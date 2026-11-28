@@ -297,6 +297,13 @@ def payload_count(manifest):
     for appearance in manifest.get('appearances') or []:
         if isinstance(appearance, dict):
             take(appearance.get('preview'))
+    for skeleton in (manifest.get('target', {}).get('skeletons') or {}).values():
+        poses = (skeleton.get('rest_poses') or {}) if isinstance(skeleton, dict) else {}
+        take(poses.get('source_payload'))
+        take(poses.get('target_payload'))
+    for component in manifest.get('target', {}).get('components') or []:
+        for bind_space in (component.get('bind_space') or {}).values():
+            take(bind_space.get('poses'))
     return highest + 1
 
 
@@ -332,6 +339,18 @@ def read_zip_package(source):
             total += len(data)
             bem.require(total <= MAX_PACKAGE, 'ZIP payloads exceed 2 GiB')
             payloads.append(data)
+    declared = manifest.get('format_version')
+    minor = None
+    if isinstance(declared, str) and declared.startswith('1.'):
+        try:
+            minor = int(declared[2:])
+        except ValueError:
+            minor = None
+    import bem_v16
+    if minor is None and bem_v16.used(manifest):
+        minor = 6
+    bem.validate_manifest(manifest, len(payloads), minor,
+                          payload_lengths=[len(payload) for payload in payloads])
     return dict(manifest=manifest, payloads=payloads, prefix=prefix, entries=len(entries))
 
 

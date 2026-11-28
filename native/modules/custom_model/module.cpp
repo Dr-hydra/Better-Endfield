@@ -108,12 +108,15 @@ using ArrayNewFn = void* (*)(void* elementTypeInfo, uintptr_t length);
 using ArrayHeaderSizeFn = int32_t (*)();
 ArrayNewFn g_il2cpp_array_new = nullptr;
 ArrayHeaderSizeFn g_il2cpp_array_header_size = nullptr;
-BE_ResolvedClassV1 g_renderer_class{},g_static_renderer_class{},g_mesh_filter_class{};
+BE_ResolvedClassV1 g_renderer_class{},g_static_renderer_class{},g_mesh_filter_class{},g_transform_class{};
 BE_ResolvedClassV1 g_game_object_class{};
 using ObjectClassFn=void*(*)(void*);
 using ArrayNewSpecificFn=void*(*)(void*,uintptr_t);
 ObjectClassFn g_object_class=nullptr;
 ArrayNewSpecificFn g_array_new_specific=nullptr;
+using ValueBoxFn=void*(*)(const void*,const void*);
+ValueBoxFn g_value_box=nullptr;
+BE_ResolvedClassV1 g_matrix4x4_class{};
 NativeMeshLayout g_native_layout{};
 std::atomic_bool g_process_terminating{false};
 struct Float2 {
@@ -273,6 +276,21 @@ MethodContract g_methods[]{
     {"component.get_transform",
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Component",
             "get_transform", nullptr, "UnityEngine.Transform", 0}, true},
+    {"game_object.ctor", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject",".ctor",nullptr,"System.Void",0},false},
+    {"transform.set_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","SetParent",
+        "UnityEngine.Transform|System.Boolean","System.Void",2},false},
+    {"skeleton.get_local_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localRotation",
+        nullptr,"UnityEngine.Quaternion",0},false},
+    {"skeleton.get_local_scale", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localScale",
+        nullptr,"UnityEngine.Vector3",0},false},
+    {"skeleton.current_player_loop", {"UnityEngine.CoreModule.dll","UnityEngine.LowLevel","PlayerLoop",
+        "GetCurrentPlayerLoopInternal",nullptr,nullptr,0},false},
+    {"transform.set_local_position", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","set_localPosition",
+        "UnityEngine.Vector3","System.Void",1},false},
+    {"transform.set_local_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","set_localRotation",
+        "UnityEngine.Quaternion","System.Void",1},false},
+    {"transform.set_local_scale", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","set_localScale",
+        "UnityEngine.Vector3","System.Void",1},false},
     {"transform.get_parent",
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Transform",
             "get_parent", nullptr, "UnityEngine.Transform", 0}, true},
@@ -561,12 +579,15 @@ void Log(const std::string& message) {
 }
 
 void DestroyUnityObject(void* object);
+struct AnimatedSkeleton;
 struct ConstructionScope;
 thread_local ConstructionScope* g_construction = nullptr;
 struct ConstructionScope {
     std::vector<std::pair<void*,uint32_t>> roots;
     std::unordered_set<void*> rooted_objects;
     std::vector<void*> assets;
+    std::unordered_map<std::string,void*> skeleton_transforms;
+    std::shared_ptr<AnimatedSkeleton> animated_skeleton;
     // Count API submissions, including assets later rolled back. These bytes
     // are payload sizes, not driver residency or a GPU peak measurement.
     std::string resource_name;
@@ -2436,6 +2457,16 @@ void* NewArrayLike(void* original, int count,bool skip_validation=false) {
     void* result=type?RootTemporary(g_array_new_specific(type,static_cast<uintptr_t>(count))):nullptr;
     return ArrayLength(result)==count?result:nullptr;
 }
+void* BoxMatrix4x4(const std::array<float,16>& values) {
+#if defined(_WIN32)
+    if(!g_value_box || !g_matrix4x4_class.class_info) return nullptr;
+    Matrix4x4Raw matrix{};std::memcpy(matrix.m,values.data(),sizeof(matrix.m));
+    return RootTemporary(g_value_box(g_matrix4x4_class.class_info,&matrix));
+#else
+    (void)values;
+    return nullptr;
+#endif
+}
 bool SetArrayValue(void* array, int index, void* object) {
     void* args[]{object,&index};
     return array && object && InvokeVoid(Contract("array.set_value"),array,args);
@@ -2487,6 +2518,125 @@ bool SameMeshSpace(void* a,void* b) {
         std::abs(ma.m[i]-mb.m[i])>0.0001f) return false;
     return true;
 }
+std::string PackageResourceId(const CharacterAdapter& adapter,void* asset) {
+    if(adapter.explicit_resource) return adapter.resource_id;
+    const auto resource=ResourceBaseName(ObjectName(asset));
+    if(resource==adapter.world_resource) return adapter.world_resource;
+    if(resource==adapter.ui_resource) return adapter.ui_resource;
+    return {};
+}
+const BemSkeletonResource* FindSkeleton(const BemPocData& bem,std::string_view resourceId) {
+    for(const auto& skeleton:bem.skeletons) if(skeleton.resource_id==resourceId) return &skeleton;
+    return nullptr;
+}
+const BemComponentPalette* FindSkeletonPalette(const BemComponent& component,std::string_view resourceId) {
+    for(const auto& palette:component.skeleton_palettes) if(palette.resource_id==resourceId) return &palette;
+    return nullptr;
+}
+bool ReadResourceTransforms(void* asset,std::unordered_map<std::string,void*>& paths) {
+    void* root=asset?Invoke(Contract("game_object.get_transform"),asset,nullptr):nullptr;
+    if(!root || !Contract("transform.child_count")->resolved || !Contract("transform.get_child")->resolved) return false;
+    std::vector<std::pair<void*,std::string>> pending{{root,{}}};
+    std::unordered_set<void*> visited;
+    while(!pending.empty()) {
+        auto [transform,path]=std::move(pending.back());pending.pop_back();
+        if(!transform || !IsNativeObjectAlive(transform) || !visited.insert(transform).second) return false;
+        auto [found,inserted]=paths.emplace(path,transform);
+        if(!inserted) found->second=nullptr;
+        int32_t count=0;
+        if(!InvokeValue(Contract("transform.child_count"),transform,nullptr,count) || count<0 || count>8192 ||
+            visited.size()+pending.size()+static_cast<size_t>(count)>65536) return false;
+        for(int32_t i=0;i<count;++i) {
+            void* args[]{&i};void* child=Invoke(Contract("transform.get_child"),transform,args);
+            if(!child) return false;
+            const auto name=ObjectName(child);
+            if(name.empty()) return false;
+            pending.emplace_back(child,path.empty()?name:path+"/"+name);
+        }
+    }
+    return true;
+}
+bool SetTransformRest(void* transform,const std::array<float,10>& rest) {
+    Float3 position{rest[0],rest[1],rest[2]};
+    Float4 rotation{rest[3],rest[4],rest[5],rest[6]};
+    Float3 scale{rest[7],rest[8],rest[9]};
+    void* p[]{&position};void* r[]{&rotation};void* s[]{&scale};
+    return InvokeVoid(Contract("transform.set_local_position"),transform,p) &&
+        InvokeVoid(Contract("transform.set_local_rotation"),transform,r) &&
+        InvokeVoid(Contract("transform.set_local_scale"),transform,s);
+}
+#if defined(_WIN32)
+std::atomic_bool g_shutdown_skeleton_pending{false},g_shutdown_other_ready{false};
+bool AnimatedSkeletonAvailable();
+bool HasAnimatedSkeleton(const BemSkeletonResource& skeleton) {
+    return std::any_of(skeleton.nodes.begin(),skeleton.nodes.end(),
+        [](const auto& node) { return node.driver!="identity"; });
+}
+std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
+    std::shared_ptr<const BemSkeletonResource> skeleton,
+    const std::unordered_map<std::string,void*>& targetTransforms,
+    const std::unordered_map<std::string,void*>& sourceTransforms);
+#endif
+bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& bem,void* asset) {
+    if(bem.skeletons.empty()) return true;
+#if !defined(_WIN32)
+    Log("BEM 1.6 skeleton runtime is currently available on Windows only");
+    return false;
+#else
+    const auto resourceId=PackageResourceId(adapter,asset);
+    const auto* skeleton=FindSkeleton(bem,resourceId);
+    if(!skeleton) return false;
+    std::unordered_map<std::string,void*> sourceTransforms;
+    if(!ReadResourceTransforms(asset,sourceTransforms)) return false;
+    std::unordered_map<std::string,void*> targetTransforms;
+    const bool animated=HasAnimatedSkeleton(*skeleton);
+    if (animated && (!g_construction || !AnimatedSkeletonAvailable())) return false;
+    for(const auto& node:skeleton->nodes) {
+        if(!node.source_path.empty()) {
+            auto found=sourceTransforms.find(node.source_path);
+            if(found==sourceTransforms.end()) {
+                Log("BEM 1.6 native skeleton source path missing: "+node.source_path);
+                return false;
+            }
+            if(!found->second) return false;
+        }
+        void* parent=nullptr;
+        if(node.parent.empty()) {
+            std::string anchorPath;
+            if(!node.source_path.empty()) {
+                const auto separator=node.source_path.find_last_of('/');
+                if(separator!=std::string::npos) anchorPath=node.source_path.substr(0,separator);
+            }
+            const auto anchor=sourceTransforms.find(anchorPath);
+            parent=anchor!=sourceTransforms.end()?anchor->second:
+                Invoke(Contract("game_object.get_transform"),asset,nullptr);
+        }
+        else {
+            const auto found=targetTransforms.find(node.parent);
+            if(found!=targetTransforms.end()) parent=found->second;
+        }
+        if(!parent || !Contract("game_object.ctor")->resolved ||
+            !Contract("transform.set_parent")->resolved) return false;
+        void* gameObject=NewAsset(g_game_object_class.class_info);
+        if(!gameObject || !InvokeVoid(Contract("game_object.ctor"),gameObject,nullptr)) return false;
+        void* name=NewString(node.path.substr(node.path.find_last_of('/')+1).c_str());
+        void* nameArgs[]{name};
+        if(!InvokeVoid(Contract("object.set_name"),gameObject,nameArgs)) return false;
+        void* transform=Invoke(Contract("game_object.get_transform"),gameObject,nullptr);
+        bool worldPositionStays=false;void* parentArgs[]{parent,&worldPositionStays};
+        if(!transform || !InvokeVoid(Contract("transform.set_parent"),transform,parentArgs) ||
+            !SetTransformRest(transform,node.target_rest) ||
+            !targetTransforms.emplace(node.path,transform).second) return false;
+    }
+    if (animated) {
+        g_construction->animated_skeleton=BindAnimatedSkeleton(asset,
+            std::make_shared<BemSkeletonResource>(*skeleton),targetTransforms,sourceTransforms);
+        if (!g_construction->animated_skeleton) return false;
+    }
+    if(g_construction) g_construction->skeleton_transforms=std::move(targetTransforms);
+    return !g_construction || !g_construction->failed;
+#endif
+}
 // Use the actual donor Transform/bindpose pair. Numeric ranges alone do not
 // prove bone identity. Unequal mesh spaces need an explicit geometry-space
 // conversion, which this bounded importer deliberately does not infer.
@@ -2500,13 +2650,49 @@ ModelMeshBuildFn g_model_build_mesh=&BuildModelMesh;
 // validate_skin=false is only for a metadata-only Job plan whose vertex streams
 // were intentionally dropped. That caller must validate the skin stream from
 // the decoded payload before it builds a Mesh (see AdvanceModelJob Mesh phase).
-bool PreparePalette(const BemComponent& component,PreparedBinding& target,
+bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* asset,
+    const BemComponent& component,PreparedBinding& target,
     const std::vector<PreparedBinding>& bindings,void*& poses,bool skip_validation=false,bool validate_skin=true) {
     if (component.static_mesh) {
         poses=nullptr; target.custom_bones=nullptr;
         return IsStaticRenderer(target.renderer) && component.bones.empty() && component.bone_names.empty();
     }
     void* template_poses=Invoke(Contract("mesh.get_bindposes"),DonorMesh(target),nullptr);
+    if(const auto* palette=FindSkeletonPalette(component,PackageResourceId(adapter,asset))) {
+        if(palette->bone_paths.empty() || palette->bone_paths.size()!=palette->bindposes.size()) return false;
+        std::unordered_map<std::string,void*> discoveredTransforms;
+        const std::unordered_map<std::string,void*>* transforms=nullptr;
+        if(g_construction && !g_construction->skeleton_transforms.empty())
+            transforms=&g_construction->skeleton_transforms;
+        else {
+            if(!ReadResourceTransforms(asset,discoveredTransforms)) return false;
+            transforms=&discoveredTransforms;
+        }
+        target.custom_bones=NewArrayLike(DonorBones(target),static_cast<int>(palette->bone_paths.size()),skip_validation);
+        poses=NewArrayLike(template_poses,static_cast<int>(palette->bindposes.size()),skip_validation);
+        if(!target.custom_bones || !poses) return false;
+        for(size_t i=0;i<palette->bone_paths.size();++i) {
+            const auto found=transforms->find(palette->bone_paths[i]);
+            if(found==transforms->end() || !found->second ||
+                !SetArrayValue(target.custom_bones,static_cast<int>(i),found->second)) return false;
+            void* bindpose=BoxMatrix4x4(palette->bindposes[i]);
+            if(!bindpose || !SetArrayValue(poses,static_cast<int>(i),bindpose)) return false;
+            target.bone_names.push_back(ObjectName(found->second));
+        }
+        size_t addedBones=0;
+        if(const auto* skeleton=FindSkeleton(bem,palette->resource_id))
+            for(const auto& node:skeleton->nodes) if(node.source_path.empty() &&
+                std::find(palette->bone_paths.begin(),palette->bone_paths.end(),node.path)!=palette->bone_paths.end())
+                ++addedBones;
+        if(addedBones) Log("BEM 1.6 package palette prepared resource="+palette->resource_id+
+            " component="+std::to_string(component.info.component_id)+
+            " bones="+std::to_string(palette->bone_paths.size())+
+            " addedBones="+std::to_string(addedBones));
+        if(!validate_skin) return true;
+        std::vector<uint8_t> counts;std::vector<BoneWeight1Raw> weights;
+        if(!DecodeComponentSkin(component,counts,weights)) return false;
+        return true;
+    }
     target.custom_bones=NewArrayLike(DonorBones(target),static_cast<int>(component.bones.size()),skip_validation);
     poses=NewArrayLike(template_poses,static_cast<int>(component.bones.size()),skip_validation);
     if (!target.custom_bones || !poses) return false;
@@ -2852,8 +3038,10 @@ bool PrepareExplicitAndroidShadows(const CharacterAdapter&,const BemPocData&,voi
 bool PrepareResource(const CharacterAdapter& adapter,const BemPocData& bem,void* asset,
     std::vector<PreparedBinding>& bindings,bool capture_only=false) {
     if (!capture_only && asset==g_ready_resource && g_ready_bindings) { bindings=*g_ready_bindings; return true; }
-    if (capture_only) return CaptureGenericResourceBindings(adapter,bem,asset,bindings);
+    if (capture_only) return CaptureGenericResourceBindings(adapter,bem,asset,bindings) &&
+        PreparePackageSkeletons(adapter,bem,asset);
     if (!CaptureGenericResourceBindings(adapter,bem,asset,bindings)) return false;
+    if (!PreparePackageSkeletons(adapter,bem,asset)) return false;
     // One upload per selected texture entry and donor sampler state for the
     // whole transaction (independent of loading_optimization). ConstructionScope
     // owns each created asset once, including on rollback; live published
@@ -2863,7 +3051,7 @@ bool PrepareResource(const CharacterAdapter& adapter,const BemPocData& bem,void*
         const auto& component=bem.components[i]; auto& binding=bindings[i];
         if (!(component.info.flags&kComponentFlagNoGeometry)) {
             void* poses=nullptr;
-            if (!PreparePalette(component,binding,bindings,poses,bem.skip_validation)) {
+            if (!PreparePalette(adapter,bem,asset,component,binding,bindings,poses,bem.skip_validation)) {
                 Log("PrepareResource: PreparePalette failed for C" + std::to_string(i));
                 return false;
             }
@@ -3307,6 +3495,7 @@ struct CompletedResource {
     std::string selection_key;
     WeakObject root;
     std::vector<CompletedBinding> bindings;
+    std::shared_ptr<AnimatedSkeleton> animated_skeleton;
     std::vector<WeakObject> experimental_assets; // Only objects created by this module.
     uint64_t last_seen_ms=GetTickCount64();
     bool retired_drop=false; // pruning mark (hot switch retired-generation bound)
@@ -3881,6 +4070,8 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
     record.adapter=&adapter;
     record.adapter_owner=OwnAdapter(adapter); record.selection_key=std::move(selection_key);
     if (!record.root.Set(asset)) return false;
+    if (!record.selection_key.empty() && g_construction)
+        record.animated_skeleton=g_construction->animated_skeleton;
     for (const auto& binding:bindings) {
         if (!PrepareRendererMaterialCache(binding)) return false;
         // First capture must retain the game's base cache, not a renderer
@@ -4714,9 +4905,23 @@ using RetireHooksFn=BE_Result(BE_CALL*)(void*,const char*);
 DeliveryFn g_original_finish=nullptr;
 PumpFn g_original_pump=nullptr;
 RetireHooksFn g_retire_hooks=nullptr;
+#if defined(_WIN32)
+#include "model_skeleton_runtime.inc"
+#endif
+#if defined(_WIN32)
+void RestoreCompletedAnimatedSkeletons() {
+    for (auto& record:g_completed) if (record.animated_skeleton)
+        RestoreAnimatedPose(*record.animated_skeleton);
+}
+#endif
 void PublishCompleted(CompletedResource&& record,void* asset) {
     CaptureExperimentalGeneratedAssets(record);
-    for (auto& old:g_completed) if (old.root.Is(asset)) QueueExperimentalRetiredAssets(old,GetTickCount64());
+    for (auto& old:g_completed) if (old.root.Is(asset)) {
+#if defined(_WIN32)
+        RetireAnimatedSkeleton(old.animated_skeleton,record.animated_skeleton);
+#endif
+        QueueExperimentalRetiredAssets(old,GetTickCount64());
+    }
     // Natural clones may still reference the preceding template generation.
     // Keep only its weak generated-asset lineage; never root old custom assets.
     for (auto& old:g_completed) if (!old.selection_key.empty() && old.root.Is(asset)) old.root.Reset();
@@ -4727,8 +4932,9 @@ void PublishCompleted(CompletedResource&& record,void* asset) {
     for (auto& binding:record.bindings) if (binding.original && binding.check_shadow &&
         binding.shadow_mesh.Is(binding.original->shadow_mesh.Get())) binding.original->shadow_mesh_pin.reset();
 #endif
+    const bool animated=bool(record.animated_skeleton);
     g_completed.push_back(std::move(record));
-    if (g_clone_support_runtime.load()) {
+    if (g_clone_support_runtime.load() || animated) {
         try {WatchModelCloneSource(asset);}
         catch (...) {Log("Experimental clone source observation failed; committed resource retained");}
     }
@@ -4778,7 +4984,9 @@ bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::ve
 #include "model_receiver_root.inc"
 #include "model_clone_lineage.inc"
 bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope& construction) {
-    if (!IsGameObjectResource(asset) || !g_hot_switch_runtime.load()) return false;
+    if (!IsGameObjectResource(asset)) return false;
+    if (!g_hot_switch_runtime.load() && std::none_of(g_completed.begin(),g_completed.end(),
+        [asset](const auto& item) { return item.animated_skeleton && item.root.Is(asset); })) return false;
     const auto refuse=[&](const char* reason) {
         if (g_instance_rebind_active) Log("Hot switch disable preparation refused resource="+ObjectName(asset)+" reason="+reason);return false;
     };
@@ -5047,6 +5255,9 @@ void __fastcall ResourcePump(void* method) {
         if (!g_enabled.load()) return;
         ConstructionScope construction;
         const bool stop=g_stopping.load();
+#if defined(_WIN32)
+        if (!stop) InstallSkeletonPlayerLoop();
+#endif
         int32_t frame=0;
         const bool frame_known=InvokeValue(Contract("time.frame_count"),nullptr,nullptr,frame) && frame>=0;
         if (!frame_known) {
@@ -5140,7 +5351,15 @@ void __fastcall ResourcePump(void* method) {
 #if defined(__ANDROID__)
             && texture_ready
 #endif
-        ) { g_shutdown_ack.store(true); g_shutdown_cv.notify_all(); }
+        ) {
+#if defined(_WIN32)
+            g_shutdown_other_ready.store(true);
+            if (!g_shutdown_skeleton_pending.load()) g_shutdown_ack.store(true);
+#else
+            g_shutdown_ack.store(true);
+#endif
+            g_shutdown_cv.notify_all();
+        }
         const uint64_t now=GetTickCount64();
         if (!stop) TickExperimentalRetiredResources(now,!g_model_jobs.empty());
         if (now>=g_next_prune) {
@@ -5448,6 +5667,8 @@ bool ResolveRuntimeContracts() {
         !resolve_class("MeshFilter",g_mesh_filter_class) ||
         !resolve_class("Texture2D",g_texture2d_class) || !resolve_class("Material",g_material_class) ||
         !resolve_class("Vector3",g_vector3_class))) return false;
+    if (models) resolve_class("Transform",g_transform_class);
+    if (models) resolve_class("Matrix4x4",g_matrix4x4_class);
     HMODULE game=GetModuleHandleW(L"GameAssembly.dll");
     if (!game) return false;
     g_il2cpp_array_new = reinterpret_cast<ArrayNewFn>(GetProcAddress(game, "il2cpp_array_new"));
@@ -5460,6 +5681,7 @@ bool ResolveRuntimeContracts() {
     // Typed array allocation remains optional for v24.
     g_object_class=reinterpret_cast<ObjectClassFn>(GetProcAddress(game,"il2cpp_object_get_class"));
     g_array_new_specific=reinterpret_cast<ArrayNewSpecificFn>(GetProcAddress(game,"il2cpp_array_new_specific"));
+    g_value_box=reinterpret_cast<ValueBoxFn>(GetProcAddress(game,"il2cpp_value_box"));
 #if defined(_WIN32)
     Log(std::string("[AnimDriver] Contract check: add_blend_shape_frame=") + (Contract("mesh.add_blend_shape_frame") && Contract("mesh.add_blend_shape_frame")->resolved ? "OK" : "FAILED") +
         " get_blend_shape_count=" + (Contract("mesh.get_blend_shape_count") && Contract("mesh.get_blend_shape_count")->resolved ? "OK" : "FAILED") +
@@ -5546,6 +5768,9 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         g_stopping.store(false); g_shutdown_ack.store(false); g_enabled.store(true,std::memory_order_release);
         InitializeModelJobs();
         InstallModelCloneHooks();
+#if defined(_WIN32)
+        ResetSkeletonPlayerLoop();
+#endif
         if (g_probe.active) {
             if(g_probe.sweep && !g_probe.persistent) {
                 const auto consumed=g_probe.request.parent_path()/(g_probe.run+".started");
@@ -5619,11 +5844,24 @@ void BE_CALL ShutdownResourceModule() {
         need_restore=need_restore || g_android_budget_policy.HasOwnedOverride() || AndroidBudgetHasLease();
 #endif
         need_restore=need_restore || g_animation_driver.DriverCount()!=0;
+#if defined(_WIN32)
+        const bool has_animated_skeleton=std::any_of(g_completed.begin(),g_completed.end(),
+            [](const auto& record) { return bool(record.animated_skeleton); });
+        need_restore=need_restore || has_animated_skeleton;
+        g_shutdown_skeleton_pending.store(has_animated_skeleton);
+        g_shutdown_other_ready.store(false);
+        g_shutdown_ack.store(false);
+#endif
         if (need_restore && g_pump_thread.load()==GetCurrentThreadId()) {
             ConstructionScope construction;
             UnloadAnimationDriver("module-shutdown");
             CancelModelJobs();
             bool restored=g_lod.Restore();
+#if defined(_WIN32)
+            RestoreCompletedAnimatedSkeletons();
+            g_shutdown_skeleton_pending.store(false);
+            g_shutdown_other_ready.store(restored);
+#endif
 #if defined(__ANDROID__)
             restored=TickAndroidTextureBudget(false,true) && restored;
 #endif

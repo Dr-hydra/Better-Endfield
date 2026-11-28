@@ -100,6 +100,7 @@ bool RegisterModelDelivery(void* asset,void* source=nullptr,bool synchronous=fal
 constexpr bool kModelCloneHooksRequested=false;
 bool g_model_clone_hooks_requested=kModelCloneHooksRequested; // tests may override
 std::atomic_bool g_model_clone_coverage{false};
+std::atomic_bool g_model_skeleton_clone_coverage{false};
 using ModelCloneSingleFn=void*(__fastcall*)(void*,void*);
 using ModelCloneWithParentFn=void*(__fastcall*)(void*,void*,bool,void*);
 struct ModelCloneVector3 { float x,y,z; };
@@ -119,9 +120,10 @@ std::unordered_map<void*,ModelCloneWatchEntry> g_model_clone_lineages;
 std::atomic<size_t> g_model_clone_watch_size{0};
 std::atomic<uint64_t> g_model_clones_registered{0};
 void WatchModelCloneSource(void* asset) {
-    if (!asset || !g_model_clone_coverage.load()) return;
-    auto lineage=g_clone_support_runtime.load()?CaptureModelCloneLineage(asset):nullptr;
-    if (g_clone_support_runtime.load() && !lineage) return;
+    const bool general=g_model_clone_coverage.load();
+    if (!asset || (!general && !g_model_skeleton_clone_coverage.load())) return;
+    auto lineage=CaptureModelCloneLineage(asset,!g_clone_support_runtime.load());
+    if ((!general || g_clone_support_runtime.load()) && !lineage) return;
     const int32_t source_id=ModelInstanceId(asset);
     std::lock_guard lock(g_model_clone_watch_mutex);
     g_model_clone_watch.insert(asset);
@@ -144,6 +146,7 @@ void NoteModelClone(void* source,void* clone) {
         if (const auto found=g_model_clone_lineages.find(source);found!=g_model_clone_lineages.end()) observed=found->second;
     }
     try {
+        if (!g_model_clone_coverage.load() && !observed.lineage) return;
         if (!RegisterModelDelivery(clone,source,false,{},observed.lineage,observed.source_id)) return;
         g_model_clones_registered.fetch_add(1);
         // Pending delivery owns a strong clone handle before it becomes a source.
@@ -172,11 +175,14 @@ void* __fastcall ModelInstantiateWithParent(void* data,void* parent,ModelCloneVe
 }
 // Coverage: both Internal_CloneSingle* entries hooked, and every Instantiate
 // (position/rotation) entry that exists in this build hooked as well.
-void InstallModelCloneHooks() {
-    g_model_clone_coverage.store(false);
-    if (!g_model_clone_hooks_requested) {
+bool InstallModelCloneHooks(bool skeletonOnly=false) {
+    if (g_model_clone_coverage.load() || g_model_skeleton_clone_coverage.load()) {
+        if (!skeletonOnly) g_model_clone_coverage.store(true);
+        return true;
+    }
+    if (!skeletonOnly && !g_model_clone_hooks_requested) {
         Log("Model clone hooks not requested (requires Host hook chaining); template delivery=synchronous");
-        return;
+        return false;
     }
     std::string failed,installed;
     const auto install=[&](const char* key,bool required,void* detour,void** original) {
@@ -193,18 +199,25 @@ void InstallModelCloneHooks() {
     complete=install("clone.instantiate",false,reinterpret_cast<void*>(&ModelInstantiate),reinterpret_cast<void**>(&g_original_instantiate)) && complete;
     complete=install("clone.instantiate_with_parent",false,reinterpret_cast<void*>(&ModelInstantiateWithParent),
         reinterpret_cast<void**>(&g_original_instantiate_with_parent)) && complete;
-    g_model_clone_coverage.store(complete);
+    (skeletonOnly?g_model_skeleton_clone_coverage:g_model_clone_coverage).store(complete);
     if (complete)
         Log("Model clone hooks installed ("+installed+"); template delivery="+
-            (g_clone_support_runtime.load()?"synchronous; experimental observation":"frame-sliced"));
+            (skeletonOnly?"synchronous; BEM 1.6 skeleton observation":
+                g_clone_support_runtime.load()?"synchronous; experimental observation":"frame-sliced"));
     else
         Log("Model clone hook unavailable ("+failed+"; installed="+installed+"); template delivery=synchronous fallback");
+    return complete;
 }
+#if defined(_WIN32)
+bool InstallSkeletonCloneHooks() { return InstallModelCloneHooks(true); }
+#endif
 // Pump maintenance (1 s): keep only live registered receivers and pending
 // deliveries in the clone watch set; new templates/clones are added at once.
 void PruneModelCloneWatch() {
-    if (!g_model_clone_coverage.load()) return;
+    if (!g_model_clone_coverage.load() && !g_model_skeleton_clone_coverage.load()) return;
     std::unordered_set<void*> watch;
+    for (const auto& record:g_completed) if (record.animated_skeleton)
+        if (void* root=record.root.Get()) watch.insert(root);
     for (const auto& target:g_model_targets) if (void* root=target.root.Get()) watch.insert(root);
     {std::lock_guard pending(g_model_delivery_mutex);
         for (const auto& delivery:g_model_deliveries) if (void* asset=delivery.asset->Get()) watch.insert(asset);}
@@ -215,6 +228,7 @@ void PruneModelCloneWatch() {
 }
 void DisableModelCloneHooks() {
     g_model_clone_coverage.store(false);
+    g_model_skeleton_clone_coverage.store(false);
     std::lock_guard lock(g_model_clone_watch_mutex);
     g_model_clone_watch.clear();g_model_clone_lineages.clear();g_model_clone_watch_size.store(0);
 }
@@ -484,7 +498,16 @@ std::string ModelMeshKey(ModelBuildJob& job,size_t index,void* poses,std::vector
     for (const auto& a:c.attributes) AssetKeyValue(key,a);
     for (const auto& d:c.draws) AssetKeyValue(key,d);
     donors.push_back(DonorMesh(target));
-    for (size_t i=0;i<c.bones.size();++i) {
+    if(const auto* palette=FindSkeletonPalette(c,PackageResourceId(*job.mod.adapter,job.asset))) {
+        for(size_t i=0;i<palette->bone_paths.size();++i) {
+            void* bone=ArrayValue(target.custom_bones,static_cast<int>(i));std::string path;
+            if(!bone || !ResourceRelativePath(job.asset,bone,path)) return {};
+            AssetKeyText(key,path);donors.push_back(bone);
+            Matrix4x4Raw matrix{};
+            if(!Unbox(ArrayValue(poses,static_cast<int>(i)),matrix)) return {};
+            AssetKeyValue(key,matrix);
+        }
+    } else for (size_t i=0;i<c.bones.size();++i) {
         AssetKeyValue(key,c.bones[i]);const auto* source=FindPrepared(job.bindings,c.bones[i].component);
         if (!source) return {};
         donors.push_back(DonorMesh(*source));
@@ -633,7 +656,8 @@ bool AdvanceModelJob(ModelBuildJob& job,uint64_t frame) {
         // bindposes need metadata only; the packed skin stream is validated from
         // the decoded payload immediately before an actual Mesh build below.
         // (Validating it from the plan rejected every geometry component.)
-        if (!job.palette_poses && !PreparePalette(c,b,job.bindings,job.palette_poses,job.mod.skip_validation,false))
+        if (!job.palette_poses && !PreparePalette(*job.mod.adapter,job.plan->data,job.asset,c,b,job.bindings,
+            job.palette_poses,job.mod.skip_validation,false))
             return JobFail(job,"palette preparation refused C"+std::to_string(c.info.component_id));
         void* poses=job.palette_poses;
         std::vector<void*> donors;const auto key=ModelMeshKey(job,job.component,poses,donors);
@@ -1246,7 +1270,7 @@ void PumpModelJobs(uint64_t frame) {
         std::string source_name;
         if (!mod && delivery.source) {source_name=ObjectName(delivery.source->Get());mod=g_registry.Match(source_name);}
         if (!mod) continue;
-        if (delivery.clone_lineage && g_clone_support_runtime.load()) {
+        if (delivery.clone_lineage && (g_clone_support_runtime.load() || delivery.clone_lineage->animated_skeleton)) {
             std::string why;
             if ((delivery.clone_source_id && delivery.clone_source_id!=ModelInstanceId(delivery.source->Get())) ||
                 !AdoptObservedModelClone(asset,*mod,*delivery.clone_lineage,why)) {
@@ -1256,6 +1280,10 @@ void PumpModelJobs(uint64_t frame) {
             WatchModelCloneSource(delivery.asset->Get());
         }
         auto* target=RememberModelTarget(asset,*mod);
+        if (target && delivery.clone_lineage && delivery.clone_lineage->animated_skeleton &&
+            std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {
+                return record.animated_skeleton && record.root.Is(asset) && record.selection_key==mod->selection_key;
+            })) target->desired=mod->selection_key;
         if (target && delivery.synchronous) {
             // The synchronous transaction already handled this selection.
             target->desired=mod->selection_key;target->verified_selection.clear();
@@ -1280,7 +1308,10 @@ void PumpModelJobs(uint64_t frame) {
         for (const auto& candidate:g_registry.enabled) if (SameAdapter(*candidate.adapter,*target.adapter)) {mod=&candidate;break;}
         if (!mod) {
             target.verified_selection.clear();
-            if (g_hot_switch_runtime.load() && !target.desired.empty()) {
+            const bool animated=std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {
+                return record.animated_skeleton && record.root.Is(asset);
+            });
+            if ((g_hot_switch_runtime.load() || animated) && !target.desired.empty()) {
                 auto permit=g_model_frame_budget.TryBegin(frame,{0,1,true,false});
                 if (permit && RestoreDisabledResource(asset,ObjectName(asset),*g_construction)) target.desired.clear();
             }
