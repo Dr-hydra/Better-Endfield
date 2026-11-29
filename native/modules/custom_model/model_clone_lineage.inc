@@ -37,7 +37,7 @@ std::shared_ptr<const ModelCloneLineage> CaptureModelCloneLineage(void* delivere
             Log("BEM 1.6 clone source refused resource="+ObjectName(asset)+" reason="+reason+" path="+path);
         return {};
     };
-    if (!BuildGenericRendererIndex(*mod->adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index))
+    if (!BuildGenericRendererIndex(*mod->adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index,ModelRuntimeDiagnosticsEnabled()))
         return refuse("renderer index unavailable");
     auto lineage=std::make_shared<ModelCloneLineage>();
     lineage->adapter=completed->adapter;lineage->owner=completed->adapter_owner;lineage->receiver_id=ModelInstanceId(asset);
@@ -77,7 +77,7 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
     if (g_completed.size()>=4096) return refuse("completed instance limit");
     std::vector<GenericRendererCandidate> index;
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
-    if (!BuildGenericRendererIndex(*mod.adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index))
+    if (!BuildGenericRendererIndex(*mod.adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index,ModelRuntimeDiagnosticsEnabled()))
         return refuse("receiver paths unavailable/ambiguous");
     CompletedResource record;record.adapter=lineage.adapter;record.adapter_owner=lineage.owner;
     record.selection_key=lineage.selection_key;
@@ -204,7 +204,7 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
         if (!record.animated_skeleton) return refuse("clone animated skeleton unavailable");
     }
     g_completed.push_back(std::move(record));
-    Log("Experimental clone lineage accepted: "+ObjectName(asset)+" generation="+lineage.selection_key+
+    if (ModelRuntimeDiagnosticsEnabled()) Log("Experimental clone lineage accepted: "+ObjectName(asset)+" generation="+lineage.selection_key+
         " components="+std::to_string(lineage.bindings.size())+(all_output?" inherited":" re-prepare"));
     return true;
 }

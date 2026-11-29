@@ -636,7 +636,7 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         result->driven.push_back(std::move(output));
     }
     BindSkeletonOffhand(*result,targetTransforms,sourceTransforms);
-    Log("BEM 1.6 animated skeleton bound resource="+assetName+
+    if (ModelRuntimeDiagnosticsEnabled()) Log("BEM 1.6 animated skeleton bound resource="+assetName+
         " total_nodes="+std::to_string(result->description->nodes.size())+
         " driven="+std::to_string(result->driven.size())+
         " skipped_unchanged="+std::to_string(skippedUnchanged)+
@@ -753,6 +753,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             Log("BEM 1.6 PlayerLoop callbacks observed: ScriptRunBehaviourUpdate -> UpdateAllSkinnedMeshes");
         }
     }
+    const bool diagnostics=ModelRuntimeDiagnosticsEnabled();
     ConstructionScope scope;
     for (auto& record:g_completed) {
         auto& skeleton=record.animated_skeleton;
@@ -773,7 +774,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             return transform && ReadSkeletonPose(transform,source.current);
         });
         AttachmentSample attachments;
-        if (sampled) try { attachments=CaptureAttachmentSample(root,*skeleton); }
+        if (diagnostics && sampled) try { attachments=CaptureAttachmentSample(root,*skeleton); }
         catch (...) { /* Diagnostics must not interrupt pose writes. */ }
         const auto offhand=sampled && skeleton->offhand?
             CaptureSkeletonOffhand(*skeleton->offhand,!attachments.nodes.empty()):OffhandFrame{};
@@ -802,9 +803,11 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         if (offhand.native_weapon_space)
             offhandResult.after_ik_error=SkeletonGripShift(*skeleton->offhand,offhand);
         ApplyModelPropOffsets(root,*skeleton);
-        try { WriteAttachmentSample(record,attachments,applied,offhand,offhandResult); }
-        catch (...) { /* Diagnostics must not interrupt pose writes. */ }
-        if (applied && !skeleton->reported) {
+        if (!attachments.nodes.empty()) {
+            try { WriteAttachmentSample(record,attachments,applied,offhand,offhandResult); }
+            catch (...) { /* Diagnostics must not interrupt pose writes. */ }
+        }
+        if (diagnostics && applied && !skeleton->reported) {
             skeleton->reported=true;
             Log("BEM 1.6 animated pose applied resource="+skeleton->description->resource_id+
                 " instance="+ObjectName(record.root.Get())+
@@ -814,11 +817,11 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             skeleton->reported_failure=true;
             Log("BEM 1.6 animated pose update incomplete resource="+skeleton->description->resource_id);
         }
-        if (applied && !skeleton->initial_dumped) {
+        if (diagnostics && applied && !skeleton->initial_dumped) {
             skeleton->initial_dumped=true;
             DumpSkeletonRuntime(record,"initial");
         }
-        if (applied && !skeleton->motion_reported) {
+        if (diagnostics && applied && !skeleton->motion_reported) {
             const auto isMotionBone=[&](const auto& bone) {
                 return IsMotionDiagnosticBone(bone.path) || IsMotionDiagnosticBone(skeleton->sources[bone.source].path);
             };

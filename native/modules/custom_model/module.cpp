@@ -35,6 +35,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <cstdlib>
 #include <chrono>
 #include <charconv>
 #include <filesystem>
@@ -585,6 +586,10 @@ MethodContract* Contract(std::string_view key) {
         if (method.key == key) return &method;
     }
     return nullptr;
+}
+std::atomic_bool g_model_runtime_diagnostics{false};
+bool ModelRuntimeDiagnosticsEnabled() {
+    return g_model_runtime_diagnostics.load(std::memory_order_relaxed);
 }
 void Log(const std::string& message) {
     if (g_host && g_host->log) {
@@ -2186,7 +2191,7 @@ void DestroyUnityObject(void* object) {
     }
 }
 ConstructionScope::~ConstructionScope() {
-    if (texture_constructed || mesh_submitted || texture_live_reuse || texture_dedup_hits) {
+    if (ModelRuntimeDiagnosticsEnabled() && (texture_constructed || mesh_submitted || texture_live_reuse || texture_dedup_hits)) {
         try {
             // "BC7 sRGB x8,RGBA32 linear x2" carries the same information the
             // per-texture detail lines used to, in one field.
@@ -2693,7 +2698,7 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
             " resource_id="+resourceId+" available=["+available+"]");
         return false;
     }
-    if(skeleton) LogSkeletonTemplateComponents(asset,resourceId);
+    if (skeleton && ModelRuntimeDiagnosticsEnabled()) LogSkeletonTemplateComponents(asset,resourceId);
     std::unordered_map<std::string,void*> sourceTransforms;
     if(!ReadResourceTransforms(asset,sourceTransforms)) return false;
     std::unordered_map<std::string,void*> targetTransforms;
@@ -2725,7 +2730,8 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
             auto found=sourceTransforms.find(node.source_path);
             if(found==sourceTransforms.end()) {
                 if(optionalNativePaths.contains(node.path)) {
-                    Log("BEM 1.6 optional native bone absent resource="+resourceId+" node="+node.path);
+                    if (ModelRuntimeDiagnosticsEnabled())
+                        Log("BEM 1.6 optional native bone absent resource="+resourceId+" node="+node.path);
                     continue;
                 }
                 Log("BEM 1.6 native skeleton source path missing resource="+resourceId+" node="+node.source_path);
@@ -2828,7 +2834,7 @@ bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* 
             for(const auto& node:skeleton->nodes) if(node.source_path.empty() &&
                 std::find(palette->bone_paths.begin(),palette->bone_paths.end(),node.path)!=palette->bone_paths.end())
                 ++addedBones;
-        if(addedBones) Log("BEM 1.6 package palette prepared resource="+palette->resource_id+
+        if (addedBones && ModelRuntimeDiagnosticsEnabled()) Log("BEM 1.6 package palette prepared resource="+palette->resource_id+
             " component="+std::to_string(component.info.component_id)+
             " bones="+std::to_string(palette->bone_paths.size())+
             " addedBones="+std::to_string(addedBones));
@@ -2984,7 +2990,8 @@ bool ApplyTextureMask(void* copy,uint64_t mask,const BemPocData& bem,
                 texture=CreateTextureFromBem(bem,t);
                 if (!texture || !CopySamplerState(match->texture,texture)) return false;
 #if defined(__ANDROID__)
-                betterendfieldnext::AndroidAuditTextureColorSpace(match->texture,texture,tex.original_name);
+                if (ModelRuntimeDiagnosticsEnabled())
+                    betterendfieldnext::AndroidAuditTextureColorSpace(match->texture,texture,tex.original_name);
                 betterendfieldnext::AndroidAuditNormalTexture(match->texture,tex.original_name);
 #endif
             }
@@ -3041,7 +3048,7 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
         if (!SetArrayValue(target.custom_materials,static_cast<int>(i),copy))
             return fail("set-array",i,donor,material,copy);
 #if defined(__ANDROID__)
-        if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy)) return fail("android-copy",i,donor,material,copy);
+        if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy,ModelRuntimeDiagnosticsEnabled())) return fail("android-copy",i,donor,material,copy);
 #endif
         if (!ApplyTextureMask(copy,draw.textures,bem,texture_cache)) return fail("texture-mask",i,donor,material,copy);
         if (i < component.draw_material_overrides.size() && !component.draw_material_overrides[i].empty()) {
@@ -4779,7 +4786,7 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
     std::vector<GenericRendererCandidate> index;
-    if (!BuildGenericRendererIndex(adapter,asset,renderers,index) || index.empty()) {
+    if (!BuildGenericRendererIndex(adapter,asset,renderers,index,ModelRuntimeDiagnosticsEnabled()) || index.empty()) {
         Log("CaptureGenericResourceBindings: BuildGenericRendererIndex failed or empty: count=" + std::to_string(index.size()));
         return false;
     }
@@ -5366,7 +5373,7 @@ void SynchronousModelDelivery(void* asset,const char* reason) {
     if (!receiver || !RootTemporary(receiver)) return;
     const EnabledMod* mod=g_registry.Match(ObjectName(receiver));
     const std::string selection=mod?mod->selection_key:std::string{};
-    if (mod) Log("Model delivery synchronous resource="+name+" role="+std::string(mod->adapter->id)+" reason="+reason);
+    if (mod && ModelRuntimeDiagnosticsEnabled()) Log("Model delivery synchronous resource="+name+" role="+std::string(mod->adapter->id)+" reason="+reason);
     const bool ok=ProcessResource(receiver,construction);
     if (ok && mod && g_clone_support_runtime.load()) WatchModelCloneSource(asset);
     // Record the receiver for hot switch / verification. A refused selection
@@ -5746,6 +5753,16 @@ bool ReadRuntimeRegistry() {
     if (g_host->copy_catalog_root(g_host->context,catalog.data(),catalog.size())<=0) return false;
     const auto root=Utf8Path(catalog.data())/"custom-model";
     g_registry_root=root;
+    auto diagnosticsFlag=root/"runtime-diagnostics.enabled";
+#if defined(__ANDROID__)
+    diagnosticsFlag.clear();
+    if (const char* logPath=std::getenv("BETTER_ENDFIELD_NEXT_DIAGNOSTICS_PATH");logPath && *logPath)
+        diagnosticsFlag=Utf8Path(logPath).parent_path()/"runtime-diagnostics.enabled";
+#endif
+    std::error_code diagnosticsError;
+    g_model_runtime_diagnostics.store(!diagnosticsFlag.empty() &&
+        std::filesystem::is_regular_file(diagnosticsFlag,diagnosticsError),std::memory_order_relaxed);
+    if (ModelRuntimeDiagnosticsEnabled()) Log("BEM runtime developer diagnostics enabled");
     ++g_registry_generation;
     try { ReadProbeRequest(root); }
     catch (const std::exception& error) { g_probe.active=false; WriteProbeStatus("request_failed",error.what()); Log(std::string("Native probe disabled: ")+error.what()); }
@@ -5909,15 +5926,17 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         g_android_texture_diagnostics={};
         InitializeAndroidTextureBudget();
         ResetAndroidLodStreamingObserver();
-        auto* offset_contract=Contract("android.lod_streaming_offset");
-        void* offset_entry=offset_contract && offset_contract->resolved
-            ? betterendfieldnext::AndroidLodStreamingOffsetEntry() : nullptr;
-        const bool offset_observer=offset_entry && host->create_hook(host->context,kModuleId,offset_entry,
-            reinterpret_cast<void*>(&AndroidObserveLodStreamingOffset),
-            reinterpret_cast<void**>(&g_original_android_lod_streaming_offset))==BE_Result_Ok && g_original_android_lod_streaming_offset;
-        g_android_lod_streaming_observer_installed.store(offset_observer,std::memory_order_release);
-        Log(offset_observer ? "Android LOD streaming offset observer active: original values forwarded; no policy writes" :
-            "Android LOD streaming offset observer unavailable; model/LOD policy unchanged");
+        if (ModelRuntimeDiagnosticsEnabled()) {
+            auto* offset_contract=Contract("android.lod_streaming_offset");
+            void* offset_entry=offset_contract && offset_contract->resolved
+                ? betterendfieldnext::AndroidLodStreamingOffsetEntry() : nullptr;
+            const bool offset_observer=offset_entry && host->create_hook(host->context,kModuleId,offset_entry,
+                reinterpret_cast<void*>(&AndroidObserveLodStreamingOffset),
+                reinterpret_cast<void**>(&g_original_android_lod_streaming_offset))==BE_Result_Ok && g_original_android_lod_streaming_offset;
+            g_android_lod_streaming_observer_installed.store(offset_observer,std::memory_order_release);
+            Log(offset_observer ? "Android LOD streaming offset observer active: original values forwarded; no policy writes" :
+                "Android LOD streaming offset observer unavailable; model/LOD policy unchanged");
+        }
 #endif
         g_stopping.store(false); g_shutdown_ack.store(false); g_enabled.store(true,std::memory_order_release);
         InitializeModelJobs();

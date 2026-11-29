@@ -20,7 +20,7 @@ void* AndroidQualityLevelSetterEntry();
 void* AndroidQualityLevelGetterEntry();
 bool AndroidReadMemoryHeadroom(uint64_t& total_bytes,uint64_t& available_bytes);
 void AndroidAuditNormalTexture(void* texture,const std::string& name);
-bool AndroidAuditMaterialCopy(void* original, void* copy);
+bool AndroidAuditMaterialCopy(void* original, void* copy, bool diagnostics);
 void AndroidAuditTextureColorSpace(void* original, void* replacement, const std::string& name);
 bool AndroidMeshBuilderReady();
 bool AndroidReadMeshStrides(void* mesh, std::vector<int32_t>& strides);

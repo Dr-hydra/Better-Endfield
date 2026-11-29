@@ -157,7 +157,7 @@ void NoteModelClone(void* source,void* clone,const char* hook) {
             if (observed.lineage) g_model_clone_lineages.try_emplace(clone,ModelCloneWatchEntry{0,observed.lineage});
             g_model_clone_watch_size.store(g_model_clone_watch.size());
         }
-        if (observed.lineage && observed.lineage->animated_skeleton)
+        if (ModelRuntimeDiagnosticsEnabled() && observed.lineage && observed.lineage->animated_skeleton)
             Log(std::string("BEM 1.6 clone captured hook=")+hook+" source="+ObjectName(source)+" clone="+ObjectName(clone));
     } catch (...) { /* Never disturb the game's Instantiate. */ }
 }
@@ -519,7 +519,8 @@ bool AdvanceModelTexture(ModelBuildJob& job,uint64_t frame) {
             return JobFail(job,"built texture readback/sampler mismatch t="+tex.name+" size="+std::to_string(width)+"x"+
                 std::to_string(height)+" format="+std::to_string(format)+" expected="+std::to_string(expected));
 #if defined(__ANDROID__)
-        betterendfieldnext::AndroidAuditTextureColorSpace(work.donor,work.object,tex.original_name);
+        if (ModelRuntimeDiagnosticsEnabled())
+            betterendfieldnext::AndroidAuditTextureColorSpace(work.donor,work.object,tex.original_name);
         betterendfieldnext::AndroidAuditNormalTexture(work.donor,tex.original_name);
 #endif
         RememberGeneratedTexture(work.object,work.identity);
@@ -623,7 +624,7 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
                 if (!copy || !InvokeVoid(Contract("material.copy"),copy,args) || !MaterialCopyCompatible(material,copy) || !SetArrayValue(b.custom_materials,i,copy))
                     return JobFail(job,"world private material copy failed");
 #if defined(__ANDROID__)
-                if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy)) return JobFail(job,"world material copy audit failed");
+                if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy,ModelRuntimeDiagnosticsEnabled())) return JobFail(job,"world material copy audit failed");
 #endif
             }
         }
@@ -937,7 +938,7 @@ bool BuildModelDiscoveryIndex(const CharacterAdapter& adapter,void* asset,
     std::vector<GenericRendererCandidate>& index,std::vector<GenericMatching::Candidate>& candidates,std::string& reason) {
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
-    if (!BuildGenericRendererIndex(adapter,asset,renderers,index) || index.empty()) {reason="renderer-index-unavailable";return false;}
+    if (!BuildGenericRendererIndex(adapter,asset,renderers,index,ModelRuntimeDiagnosticsEnabled()) || index.empty()) {reason="renderer-index-unavailable";return false;}
     for (const auto& entry:index) {
         GenericMatching::Candidate c;c.key=entry.key;c.renderer=entry.renderer;
         ReadGenericPristineMesh(adapter,asset,entry,c.pristine);candidates.push_back(std::move(c));
@@ -1379,6 +1380,7 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
     const int count=ArrayLength(models);
     if (!models || count<0 || count>512) return;
 
+    const bool diagnostics=ModelRuntimeDiagnosticsEnabled();
     std::unordered_set<int32_t> active;
     bool processed=false;
     for (int i=0;i<count;++i) {
@@ -1397,10 +1399,10 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
             void* asset=Invoke(gameObject,transform,nullptr);
             const int32_t id=ModelInstanceId(asset);
             if (!id || !active.insert(id).second) break;
-            const auto label=" resource="+name+" instance_id="+std::to_string(id);
             auto [entry,first]=attempts.try_emplace(id,0);
             const bool alreadyBound=bound.contains(id);
-            if (first) Log("BEM 1.6 Android UI scene observed"+label+" bound="+(alreadyBound?"1":"0"));
+            if (diagnostics && first) Log("BEM 1.6 Android UI scene observed resource="+name+
+                " instance_id="+std::to_string(id)+" bound="+(alreadyBound?"1":"0"));
             if (alreadyBound || processed || entry->second>=3) break;
             auto permit=g_model_frame_budget.TryBegin(frame,{0,1,true,false});
             if (!permit) break;
@@ -1414,9 +1416,9 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
                     target->verified_selection=mod->selection_key;
                     target->next_verify_ms=now+g_model_verify_interval_ms;
                 }
-                Log("BEM 1.6 Android UI scene bound"+label);
-            } else {
-                Log("BEM 1.6 Android UI scene refused"+label+" reason="+reason);
+                if (diagnostics) Log("BEM 1.6 Android UI scene bound resource="+name+" instance_id="+std::to_string(id));
+            } else if (diagnostics || entry->second==1) {
+                Log("BEM 1.6 Android UI scene refused resource="+name+" instance_id="+std::to_string(id)+" reason="+reason);
             }
             break;
         }
@@ -1469,10 +1471,11 @@ void PumpModelJobs(uint64_t frame) {
             target->desired=mod->selection_key;target->verified_selection.clear();
             if (!delivery.refused_selection.empty()) target->failed_selection=delivery.refused_selection;
         }
-        Log("Model delivery registered resource="+name+(source_name.empty()?"":" source="+source_name)+
-            " role="+std::string(mod->adapter->id)+" mode="+(delivery.synchronous?"after-synchronous":"async")+
-            (delivery.refused_selection.empty()?"":" refused=true")+" targets="+std::to_string(g_model_targets.size())+
-            (target?"":" (target table full)"));
+        if (ModelRuntimeDiagnosticsEnabled() || !target || !delivery.refused_selection.empty())
+            Log("Model delivery registered resource="+name+(source_name.empty()?"":" source="+source_name)+
+                " role="+std::string(mod->adapter->id)+" mode="+(delivery.synchronous?"after-synchronous":"async")+
+                (delivery.refused_selection.empty()?"":" refused=true")+" targets="+std::to_string(g_model_targets.size())+
+                (target?"":" (target table full)"));
     }
     std::erase_if(g_model_jobs,[&](const auto& job) {
         if (job->target.Get() && ActiveSelectionKey(*job->mod.adapter)==job->mod.selection_key) return false;

@@ -78,7 +78,8 @@ BetterEndfieldNext.BemConverter.exe build character.bemproj.json
 两端还提供默认关闭的「实验：关闭模型校验」。该选项放开兼容性和策略限制，仍要求文件能解码且能被当前表示方式读取；不增加新编码支持。用于作者测试时可能出现错误渲染或游戏崩溃。
 
 - [创作者指南](docs/custom_model/BEM_CREATOR_GUIDE.md)：工具、制作流程、导入测试、分发
-- [格式规范（1.0–1.4）](docs/custom_model/BEM_FORMAT_SPEC.md)
+- [格式规范（1.0–1.5）](docs/custom_model/BEM_FORMAT_SPEC.md)
+- [BEM 1.6 格式规范](docs/custom_model/BEM_V1_6_SPEC.md)
 - [运行时行为与兼容性](docs/custom_model/BEM_RUNTIME_COMPATIBILITY.md)
 - [其他来源 Mod 转换](docs/custom_model/BEM_SOURCE_MOD_CONVERSION.md)
 - [形态滑条可运行示例](tools/CustomModel/examples/body-slider/)
