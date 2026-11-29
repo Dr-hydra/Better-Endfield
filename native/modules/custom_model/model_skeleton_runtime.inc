@@ -304,16 +304,19 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
     for (const auto& node:result->description->nodes)
         if (!node.source_path.empty()) sourceRests.emplace(node.source_path,node.source_rest);
     std::unordered_map<std::string,size_t> sourceIndices;
+    std::unordered_set<std::string_view> nativePaths;
     result->node_transforms.reserve(result->description->nodes.size());
     result->node_sources.assign(result->description->nodes.size(),-1);
     for (size_t nodeIndex=0;nodeIndex<result->description->nodes.size();++nodeIndex) {
         const auto& node=result->description->nodes[nodeIndex];
         const auto transform=targetTransforms.find(node.path);
         if (transform==targetTransforms.end() || !transform->second) return {};
+        const bool native=!node.source_path.empty() && node.path==node.source_path;
+        if (native) nativePaths.insert(node.path);
         WeakObject nodeTransform;
         if (!nodeTransform.Set(transform->second)) return {};
         result->node_transforms.push_back(std::move(nodeTransform));
-        if (node.parent.empty()) {
+        if (!native && (node.parent.empty() || nativePaths.contains(node.parent))) {
             WeakObject gameObject;
             if (!gameObject.Set(Invoke(Contract("component.get_game_object"),transform->second,nullptr))) return {};
             result->added_roots.push_back(std::move(gameObject));
@@ -348,12 +351,14 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         if (!output.transform.Set(transform->second)) return {};
         output.path=node.path;
         output.source=index->second;
-        output.native=false;
+        output.native=native;
         output.rest=node.target_rest;
         result->driven.push_back(std::move(output));
     }
     Log("BEM 1.6 animated skeleton bound resource="+assetName+
-        " driven="+std::to_string(result->driven.size()));
+        " driven="+std::to_string(result->driven.size())+
+        " native="+std::to_string(std::count_if(result->driven.begin(),result->driven.end(),
+            [](const auto& bone){return bone.native;})));
     return result;
 }
 
@@ -394,7 +399,7 @@ std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const A
     std::unordered_map<std::string,void*> targetTransforms;
     targetTransforms.reserve(nodes.size());
     for (const auto& node:nodes) {
-        const auto fullPath=prefix.empty()?node.path:prefix+"/"+node.path;
+        const auto fullPath=node.path==node.source_path || prefix.empty()?node.path:prefix+"/"+node.path;
         const auto found=transforms.find(fullPath);
         if (found==transforms.end() || !found->second) {
             Log("BEM 1.6 clone target transform missing or ambiguous resource="+ObjectName(asset)+

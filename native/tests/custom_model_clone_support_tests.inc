@@ -205,6 +205,24 @@ void CloneSupportTests() {
         Check(!bind("ModRig") && captured_logs.back().find(
             "resource=BEM16(Clone) fullPath=ActorRoot/ModRig/Hips node.path=ModRig/Hips")!=std::string::npos,
             "BEM 1.6 clone missing-target diagnostic lost the expected paths");
+
+        auto* added=Make("Skirt");added->parent=sourceBone;added->game_object=GameObject("Skirt");
+        auto description=std::make_shared<BemSkeletonResource>();
+        description->resource_id="world";
+        description->root_path="ActorRoot/Bip001";
+        description->nodes={
+            {"ActorRoot/Bip001",{},"ActorRoot/Bip001","identity",{},rest,rest},
+            {"ActorRoot/Bip001/Bip001_Pelvis","ActorRoot/Bip001","ActorRoot/Bip001/Bip001_Pelvis","retarget_source",{},rest,rest},
+            {"ActorRoot/Bip001/Bip001_Pelvis/Skirt","ActorRoot/Bip001/Bip001_Pelvis",{},"identity",{},rest,rest},
+        };
+        AnimatedSkeleton native_source;
+        native_source.description=std::move(description);
+        auto native_clone=BindClonedAnimatedSkeleton(asset,native_source);
+        Check(native_clone && native_clone->driven.size()==1 && native_clone->driven[0].native &&
+            native_clone->driven[0].transform.Get()==sourceBone && native_clone->sources[0].transform.Get()==sourceBone,
+            "legacy BEM 1.6 clone did not use its own native Transform for writeback");
+        Check(native_clone->added_roots.size()==1 && native_clone->added_roots[0].Get()==added->game_object,
+            "legacy BEM 1.6 retirement did not isolate the added subtree from native bones");
     }
     snapshot.reset();DisableModelCloneHooks();g_model_targets.clear();g_model_jobs.clear();g_model_deliveries.clear();
     g_completed.clear();g_original_mesh_pins.clear();g_model_loader.reset();g_texture_streamer.reset();

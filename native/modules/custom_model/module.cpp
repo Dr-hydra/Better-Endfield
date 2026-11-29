@@ -2679,6 +2679,10 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
                 return false;
             }
             if(!found->second) return false;
+            if (node.path==node.source_path) {
+                targetTransforms.emplace(node.path,found->second);
+                continue;
+            }
         }
         void* parent=nullptr;
         if(node.parent.empty()) {
