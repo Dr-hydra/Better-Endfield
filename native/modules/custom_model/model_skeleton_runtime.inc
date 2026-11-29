@@ -3,6 +3,7 @@ struct AnimatedSkeleton {
     using Pose=std::array<float,10>;
     struct Source {
         WeakObject transform;
+        std::string path;
         Pose rest{}, current{};
     };
     struct Driven {
@@ -298,6 +299,7 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
     const std::unordered_map<std::string,void*>& sourceTransforms) {
     auto result=std::make_shared<AnimatedSkeleton>();
     result->description=std::move(skeleton);
+    const auto assetName=ObjectName(asset);
     std::unordered_map<std::string,AnimatedSkeleton::Pose> sourceRests;
     for (const auto& node:result->description->nodes)
         if (!node.source_path.empty()) sourceRests.emplace(node.source_path,node.source_rest);
@@ -321,17 +323,23 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         const auto& sourcePath=retarget?node.source_path:node.driver_source_path;
         const auto source=sourceTransforms.find(sourcePath);
         const auto sourceRest=sourceRests.find(sourcePath);
-        if (source==sourceTransforms.end() || !source->second ||
-            sourceRest==sourceRests.end() || !ValidSkeletonRest(sourceRest->second) ||
-            !ValidSkeletonRest(node.target_rest) ||
-            (!retarget && PoseRotationDot(sourceRest->second,node.target_rest)<0.9999f)) {
-            Log("BEM 1.6 cannot bind animated pose "+node.path+" resource="+ObjectName(asset));
+        const char* reason=nullptr;
+        if (source==sourceTransforms.end() || !source->second) reason="missing or ambiguous source transform";
+        else if (sourceRest==sourceRests.end()) reason="missing source_rest";
+        else if (!ValidSkeletonRest(sourceRest->second)) reason="invalid source_rest";
+        else if (!ValidSkeletonRest(node.target_rest)) reason="invalid target_rest";
+        else if (!retarget && PoseRotationDot(sourceRest->second,node.target_rest)<0.9999f)
+            reason="follow_source rest rotation mismatch";
+        if (reason) {
+            Log("BEM 1.6 cannot bind animated pose resource="+assetName+" node="+node.path+
+                " source_path="+sourcePath+" reason="+reason);
             return {};
         }
         auto [index,inserted]=sourceIndices.emplace(sourcePath,result->sources.size());
         if (inserted) {
             AnimatedSkeleton::Source input;
             if (!input.transform.Set(source->second)) return {};
+            input.path=sourcePath;
             input.rest=sourceRest->second;
             result->sources.push_back(std::move(input));
         }
@@ -344,7 +352,7 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         output.rest=node.target_rest;
         result->driven.push_back(std::move(output));
     }
-    Log("BEM 1.6 animated skeleton bound resource="+ObjectName(asset)+
+    Log("BEM 1.6 animated skeleton bound resource="+assetName+
         " driven="+std::to_string(result->driven.size()));
     return result;
 }
@@ -374,8 +382,28 @@ void RetireAnimatedSkeleton(const std::shared_ptr<AnimatedSkeleton>& prior,
 
 std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const AnimatedSkeleton& source) {
     std::unordered_map<std::string,void*> transforms;
-    if (!ReadResourceTransforms(asset,transforms)) return {};
-    auto clone=BindAnimatedSkeleton(asset,source.description,transforms,transforms);
+    if (!ReadResourceTransforms(asset,transforms)) {
+        Log("BEM 1.6 clone transform scan failed resource="+ObjectName(asset));
+        return {};
+    }
+    const auto& nodes=source.description->nodes;
+    const auto root=std::find_if(nodes.begin(),nodes.end(),[](const auto& node){return node.parent.empty();});
+    auto prefix=root!=nodes.end()?SkeletonAnchorPath(*root,transforms):std::string{};
+    // Some packages already include the anchor in their rig paths.
+    if (!prefix.empty() && root->path.starts_with(prefix+"/")) prefix.clear();
+    std::unordered_map<std::string,void*> targetTransforms;
+    targetTransforms.reserve(nodes.size());
+    for (const auto& node:nodes) {
+        const auto fullPath=prefix.empty()?node.path:prefix+"/"+node.path;
+        const auto found=transforms.find(fullPath);
+        if (found==transforms.end() || !found->second) {
+            Log("BEM 1.6 clone target transform missing or ambiguous resource="+ObjectName(asset)+
+                " fullPath="+fullPath+" node.path="+node.path);
+            return {};
+        }
+        targetTransforms.emplace(node.path,found->second);
+    }
+    auto clone=BindAnimatedSkeleton(asset,source.description,targetTransforms,transforms);
     if (clone) {
         for (size_t i=0;i<source.driven.size();++i) {
             const auto& old=source.driven[i];
@@ -448,6 +476,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         if (applied && !skeleton->reported) {
             skeleton->reported=true;
             Log("BEM 1.6 animated pose applied resource="+skeleton->description->resource_id+
+                " instance="+ObjectName(record.root.Get())+
                 " driven="+std::to_string(skeleton->driven.size()));
         } else if (!applied && !skeleton->reported_failure) {
             skeleton->reported_failure=true;
@@ -458,9 +487,12 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             DumpSkeletonRuntime(record,"initial");
         }
         if (applied && !skeleton->motion_reported) {
+            const auto isMotionBone=[&](const auto& bone) {
+                return IsMotionDiagnosticBone(bone.path) || IsMotionDiagnosticBone(skeleton->sources[bone.source].path);
+            };
             bool moving=false;
             for (const auto& bone:skeleton->driven) {
-                if (!bone.native || !IsMotionDiagnosticBone(bone.path)) continue;
+                if (!isMotionBone(bone)) continue;
                 const auto& source=skeleton->sources[bone.source];
                 const float dx=source.current[0]-source.rest[0];
                 const float dy=source.current[1]-source.rest[1];
@@ -473,7 +505,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
                 DumpSkeletonRuntime(record,"motion");
                 std::string sample;
                 for (const auto& bone:skeleton->driven) {
-                    if (!bone.native || !IsMotionDiagnosticBone(bone.path)) continue;
+                    if (!isMotionBone(bone)) continue;
                     if (!sample.empty()) sample+="; ";
                     sample+=FormatMotionSample(bone,skeleton->sources[bone.source]);
                 }

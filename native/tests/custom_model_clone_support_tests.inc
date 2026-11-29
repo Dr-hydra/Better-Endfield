@@ -132,6 +132,41 @@ void CloneSupportTests() {
         static_cast<Fake*>(ambiguous.root->transforms)->array.push_back(duplicate);
         Check(!AdoptObservedModelClone(ambiguous.root,g_registry.enabled.back(),*skin_snapshot,why),"ambiguous Original bone path accepted");
     }
+    {
+        ConstructionScope scope;
+        auto* asset=GameObject("BEM16(Clone)");
+        auto* anchor=Make("ActorRoot");anchor->parent=asset;
+        auto* sourceRoot=Make("Bip001");sourceRoot->parent=anchor;
+        auto* sourceBone=Make("Bip001_Pelvis");sourceBone->parent=sourceRoot;
+        auto* rig=Make("ModRig");rig->parent=anchor;rig->game_object=GameObject("ModRig");
+        auto* targetBone=Make("Hips");targetBone->parent=rig;
+        const AnimatedSkeleton::Pose rest{0,0,0,0,0,0,1,1,1,1};
+        const auto bind=[&](const std::string& rootPath) {
+            auto description=std::make_shared<BemSkeletonResource>();
+            description->resource_id="world";
+            description->root_path=rootPath;
+            description->nodes={
+                {rootPath,{},"ActorRoot/Bip001","identity",{},rest,rest},
+                {rootPath+"/Hips",rootPath,"ActorRoot/Bip001/Bip001_Pelvis","retarget_source",{},rest,rest},
+            };
+            AnimatedSkeleton source;
+            source.description=std::move(description);
+            return BindClonedAnimatedSkeleton(asset,source);
+        };
+        for (const auto* rootPath:{"ModRig","ActorRoot/ModRig"}) {
+            auto bound=bind(rootPath);
+            Check(bound && bound->node_transforms.size()==2 && bound->driven.size()==1 && bound->sources.size()==1,
+                "BEM 1.6 clone failed to bind an anchored rig");
+            Check(bound->node_transforms[0].Get()==rig && bound->driven[0].transform.Get()==targetBone &&
+                bound->sources[0].transform.Get()==sourceBone &&
+                bound->sources[0].path=="ActorRoot/Bip001/Bip001_Pelvis" && !bound->driven[0].native,
+                "BEM 1.6 clone did not isolate its target transforms from its animation sources");
+        }
+        targetBone->name="MissingHips";
+        Check(!bind("ModRig") && captured_logs.back().find(
+            "resource=BEM16(Clone) fullPath=ActorRoot/ModRig/Hips node.path=ModRig/Hips")!=std::string::npos,
+            "BEM 1.6 clone missing-target diagnostic lost the expected paths");
+    }
     snapshot.reset();DisableModelCloneHooks();g_model_targets.clear();g_model_jobs.clear();g_model_deliveries.clear();
     g_completed.clear();g_original_mesh_pins.clear();g_model_loader.reset();g_texture_streamer.reset();
     g_registry={};g_enabled=false;g_clone_support_runtime=false;g_hot_switch_runtime=false;g_model_pump_ms=0;

@@ -2568,6 +2568,80 @@ bool SetTransformRest(void* transform,const std::array<float,10>& rest) {
 #if defined(_WIN32)
 std::atomic_bool g_shutdown_skeleton_pending{false},g_shutdown_other_ready{false};
 bool AnimatedSkeletonAvailable();
+std::string SkeletonAnchorPath(const BemSkeletonNode& root,
+    const std::unordered_map<std::string,void*>& transforms) {
+    const auto separator=root.source_path.find_last_of('/');
+    if (separator==std::string::npos) return {};
+    auto path=root.source_path.substr(0,separator);
+    return transforms.contains(path)?path:std::string{};
+}
+
+void LogSkeletonTemplateComponents(void* asset,const std::string& resourceId) {
+    try {
+        static std::mutex mutex;
+        static std::set<std::string> reported;
+        {
+            std::scoped_lock lock(mutex);
+            if (!reported.insert(resourceId).second) return;
+        }
+
+        // Diagnostic GC roots must not affect the resource transaction.
+        ConstructionScope diagnosticScope;
+        const auto prefix="BEM 1.6 template components resource="+ObjectName(asset);
+        const auto* components=Contract("game_object.renderers");
+        BE_ResolvedClassV1 component{};
+        const auto game=GetModuleHandleW(L"GameAssembly.dll");
+        const auto classType=game?reinterpret_cast<const void*(*)(void*)>(GetProcAddress(game,"il2cpp_class_get_type")):nullptr;
+        const auto typeName=game?reinterpret_cast<char*(*)(const void*)>(GetProcAddress(game,"il2cpp_type_get_name")):nullptr;
+        const auto freeName=game?reinterpret_cast<void(*)(void*)>(GetProcAddress(game,"il2cpp_free")):nullptr;
+        if (!components || !components->resolved || !g_object_class || !classType || !typeName || !freeName ||
+            !g_host || !g_host->resolve_class ||
+            g_host->resolve_class(g_host->context,"UnityEngine.CoreModule.dll","UnityEngine","Component",&component)!=BE_Result_Ok ||
+            !component.type_object) {
+            Log(prefix+" skipped: component/type contracts unavailable");
+            return;
+        }
+        bool includeInactive=true;
+        void* args[]{component.type_object,&includeInactive};
+        void* array=Invoke(components,asset,args,false);
+        int dimension=0,count=0;
+        void* lengthArgs[]{&dimension};
+        if (!array || !InvokeValue(Contract("array.get_length"),array,lengthArgs,count)) {
+            Log(prefix+" skipped: could not read component array");
+            return;
+        }
+        std::unordered_set<void*> classes;
+        std::set<std::string> names;
+        for (int i=0;i<count;++i) {
+            void* entry=nullptr;
+            void* indexArgs[]{&i};
+            if (!ReadNullableObject(Contract("array.get_value"),array,entry,indexArgs)) {
+                Log(prefix+" skipped: could not read component at index="+std::to_string(i));
+                return;
+            }
+            if (!entry) continue;
+            void* klass=g_object_class(entry);
+            if (klass && !classes.insert(klass).second) continue;
+            const auto* type=klass?classType(klass):nullptr;
+            std::unique_ptr<char,decltype(freeName)> name(type?typeName(type):nullptr,freeName);
+            if (!name) {
+                Log(prefix+" skipped: could not resolve component type at index="+std::to_string(i));
+                return;
+            }
+            names.emplace(name.get());
+        }
+        std::string list;
+        for (const auto& name:names) {
+            if (!list.empty()) list+=", ";
+            list+=name;
+        }
+        Log(prefix+" types=["+list+"]");
+    } catch (...) {
+        try { Log("BEM 1.6 template components resource="+resourceId+" skipped: native diagnostic failure"); }
+        catch (...) { /* Diagnostics must not interrupt resource preparation. */ }
+    }
+}
+
 bool HasAnimatedSkeleton(const BemSkeletonResource& skeleton) {
     return std::any_of(skeleton.nodes.begin(),skeleton.nodes.end(),
         [](const auto& node) { return node.driver!="identity"; });
@@ -2586,6 +2660,7 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
     const auto resourceId=PackageResourceId(adapter,asset);
     const auto* skeleton=FindSkeleton(bem,resourceId);
     if(!skeleton) return false;
+    LogSkeletonTemplateComponents(asset,resourceId);
     std::unordered_map<std::string,void*> sourceTransforms;
     if(!ReadResourceTransforms(asset,sourceTransforms)) return false;
     std::unordered_map<std::string,void*> targetTransforms;
@@ -2602,11 +2677,7 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
         }
         void* parent=nullptr;
         if(node.parent.empty()) {
-            std::string anchorPath;
-            if(!node.source_path.empty()) {
-                const auto separator=node.source_path.find_last_of('/');
-                if(separator!=std::string::npos) anchorPath=node.source_path.substr(0,separator);
-            }
+            const auto anchorPath=SkeletonAnchorPath(node,sourceTransforms);
             const auto anchor=sourceTransforms.find(anchorPath);
             parent=anchor!=sourceTransforms.end()?anchor->second:
                 Invoke(Contract("game_object.get_transform"),asset,nullptr);
@@ -2650,15 +2721,14 @@ ModelMeshBuildFn g_model_build_mesh=&BuildModelMesh;
 // validate_skin=false is only for a metadata-only Job plan whose vertex streams
 // were intentionally dropped. That caller must validate the skin stream from
 // the decoded payload before it builds a Mesh (see AdvanceModelJob Mesh phase).
+bool PreparePalette(const BemComponent& component,PreparedBinding& target,
+    const std::vector<PreparedBinding>& bindings,void*& poses,bool skip_validation=false,bool validate_skin=true);
+
 bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* asset,
     const BemComponent& component,PreparedBinding& target,
     const std::vector<PreparedBinding>& bindings,void*& poses,bool skip_validation=false,bool validate_skin=true) {
-    if (component.static_mesh) {
-        poses=nullptr; target.custom_bones=nullptr;
-        return IsStaticRenderer(target.renderer) && component.bones.empty() && component.bone_names.empty();
-    }
-    void* template_poses=Invoke(Contract("mesh.get_bindposes"),DonorMesh(target),nullptr);
-    if(const auto* palette=FindSkeletonPalette(component,PackageResourceId(adapter,asset))) {
+    if(const auto* palette=component.static_mesh || component.skeleton_palettes.empty()?nullptr:
+        FindSkeletonPalette(component,PackageResourceId(adapter,asset))) {
         if(palette->bone_paths.empty() || palette->bone_paths.size()!=palette->bindposes.size()) return false;
         std::unordered_map<std::string,void*> discoveredTransforms;
         const std::unordered_map<std::string,void*>* transforms=nullptr;
@@ -2669,6 +2739,7 @@ bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* 
             transforms=&discoveredTransforms;
         }
         target.custom_bones=NewArrayLike(DonorBones(target),static_cast<int>(palette->bone_paths.size()),skip_validation);
+        void* template_poses=Invoke(Contract("mesh.get_bindposes"),DonorMesh(target),nullptr);
         poses=NewArrayLike(template_poses,static_cast<int>(palette->bindposes.size()),skip_validation);
         if(!target.custom_bones || !poses) return false;
         for(size_t i=0;i<palette->bone_paths.size();++i) {
@@ -2693,6 +2764,16 @@ bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* 
         if(!DecodeComponentSkin(component,counts,weights)) return false;
         return true;
     }
+    return PreparePalette(component,target,bindings,poses,skip_validation,validate_skin);
+}
+
+bool PreparePalette(const BemComponent& component,PreparedBinding& target,
+    const std::vector<PreparedBinding>& bindings,void*& poses,bool skip_validation,bool validate_skin) {
+    if (component.static_mesh) {
+        poses=nullptr; target.custom_bones=nullptr;
+        return IsStaticRenderer(target.renderer) && component.bones.empty() && component.bone_names.empty();
+    }
+    void* template_poses=Invoke(Contract("mesh.get_bindposes"),DonorMesh(target),nullptr);
     target.custom_bones=NewArrayLike(DonorBones(target),static_cast<int>(component.bones.size()),skip_validation);
     poses=NewArrayLike(template_poses,static_cast<int>(component.bones.size()),skip_validation);
     if (!target.custom_bones || !poses) return false;
