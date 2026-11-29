@@ -111,6 +111,11 @@ ModelCloneSingleFn g_original_clone_single=nullptr;
 ModelCloneWithParentFn g_original_clone_with_parent=nullptr;
 ModelInstantiateFn g_original_instantiate=nullptr;
 ModelInstantiateWithParentFn g_original_instantiate_with_parent=nullptr;
+#if defined(_WIN32)
+using ModelPublicInstantiateWithParentFn=void*(__fastcall*)(void*,ModelCloneVector3,ModelCloneQuaternion,void*,void*);
+ModelPublicInstantiateWithParentFn g_original_public_instantiate_with_parent=nullptr;
+ModelInstantiateFn g_original_public_instantiate=nullptr;
+#endif
 // Managed addresses of registered templates/receivers (and their clones). The
 // hot path checks an atomic count first; only watched sources take the lock.
 std::mutex g_model_clone_watch_mutex;
@@ -136,43 +141,54 @@ void WatchModelCloneSource(void* asset) {
     }
     g_model_clone_watch_size.store(g_model_clone_watch.size());
 }
-void NoteModelClone(void* source,void* clone) {
+void NoteModelClone(void* source,void* clone,const char* hook) {
     if (!source || !clone || !g_model_clone_watch_size.load(std::memory_order_relaxed) ||
         !g_enabled.load(std::memory_order_acquire) || g_stopping.load()) return;
-    ModelCloneWatchEntry observed;
-    {
-        std::lock_guard lock(g_model_clone_watch_mutex);
-        if (!g_model_clone_watch.contains(source)) return;
-        if (const auto found=g_model_clone_lineages.find(source);found!=g_model_clone_lineages.end()) observed=found->second;
-    }
     try {
-        if (!g_model_clone_coverage.load() && !observed.lineage) return;
-        if (!RegisterModelDelivery(clone,source,false,{},observed.lineage,observed.source_id)) return;
-        g_model_clones_registered.fetch_add(1);
-        // Pending delivery owns a strong clone handle before it becomes a source.
-        // The pump assigns its exact ID before releasing that pending ownership.
-        std::lock_guard lock(g_model_clone_watch_mutex);
-        g_model_clone_watch.insert(clone);
-        if (observed.lineage) g_model_clone_lineages.try_emplace(clone,ModelCloneWatchEntry{0,observed.lineage});
-        g_model_clone_watch_size.store(g_model_clone_watch.size());
+        ModelCloneWatchEntry observed;
+        {
+            std::lock_guard lock(g_model_clone_watch_mutex);
+            // An internal hook may already have observed this public overload's result.
+            if (!g_model_clone_watch.contains(source) || g_model_clone_watch.contains(clone)) return;
+            if (const auto found=g_model_clone_lineages.find(source);found!=g_model_clone_lineages.end()) observed=found->second;
+            if (!g_model_clone_coverage.load() && !observed.lineage) return;
+            if (!RegisterModelDelivery(clone,source,false,{},observed.lineage,observed.source_id)) return;
+            g_model_clones_registered.fetch_add(1);
+            // Pending delivery owns the clone before it becomes a source.
+            g_model_clone_watch.insert(clone);
+            if (observed.lineage) g_model_clone_lineages.try_emplace(clone,ModelCloneWatchEntry{0,observed.lineage});
+            g_model_clone_watch_size.store(g_model_clone_watch.size());
+        }
+        if (observed.lineage && observed.lineage->animated_skeleton)
+            Log(std::string("BEM 1.6 clone captured hook=")+hook+" source="+ObjectName(source)+" clone="+ObjectName(clone));
     } catch (...) { /* Never disturb the game's Instantiate. */ }
 }
 void* __fastcall ModelCloneSingle(void* data,void* method) {
     void* clone=g_original_clone_single?g_original_clone_single(data,method):nullptr;
-    NoteModelClone(data,clone);return clone;
+    NoteModelClone(data,clone,"clone.single");return clone;
 }
 void* __fastcall ModelCloneWithParent(void* data,void* parent,bool world_position_stays,void* method) {
     void* clone=g_original_clone_with_parent?g_original_clone_with_parent(data,parent,world_position_stays,method):nullptr;
-    NoteModelClone(data,clone);return clone;
+    NoteModelClone(data,clone,"clone.with_parent");return clone;
 }
 void* __fastcall ModelInstantiate(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method) {
     void* clone=g_original_instantiate?g_original_instantiate(data,position,rotation,method):nullptr;
-    NoteModelClone(data,clone);return clone;
+    NoteModelClone(data,clone,"clone.instantiate");return clone;
 }
 void* __fastcall ModelInstantiateWithParent(void* data,void* parent,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method) {
     void* clone=g_original_instantiate_with_parent?g_original_instantiate_with_parent(data,parent,position,rotation,method):nullptr;
-    NoteModelClone(data,clone);return clone;
+    NoteModelClone(data,clone,"clone.instantiate_with_parent");return clone;
 }
+#if defined(_WIN32)
+void* __fastcall ModelPublicInstantiateWithParent(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* parent,void* method) {
+    void* clone=g_original_public_instantiate_with_parent?g_original_public_instantiate_with_parent(data,position,rotation,parent,method):nullptr;
+    NoteModelClone(data,clone,"clone.public_instantiate_with_parent");return clone;
+}
+void* __fastcall ModelPublicInstantiate(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method) {
+    void* clone=g_original_public_instantiate?g_original_public_instantiate(data,position,rotation,method):nullptr;
+    NoteModelClone(data,clone,"clone.public_instantiate");return clone;
+}
+#endif
 // Coverage: both Internal_CloneSingle* entries hooked, and every Instantiate
 // (position/rotation) entry that exists in this build hooked as well.
 bool InstallModelCloneHooks(bool skeletonOnly=false) {
@@ -199,6 +215,12 @@ bool InstallModelCloneHooks(bool skeletonOnly=false) {
     complete=install("clone.instantiate",false,reinterpret_cast<void*>(&ModelInstantiate),reinterpret_cast<void**>(&g_original_instantiate)) && complete;
     complete=install("clone.instantiate_with_parent",false,reinterpret_cast<void*>(&ModelInstantiateWithParent),
         reinterpret_cast<void**>(&g_original_instantiate_with_parent)) && complete;
+#if defined(_WIN32)
+    complete=install("clone.public_instantiate_with_parent",false,reinterpret_cast<void*>(&ModelPublicInstantiateWithParent),
+        reinterpret_cast<void**>(&g_original_public_instantiate_with_parent)) && complete;
+    complete=install("clone.public_instantiate",false,reinterpret_cast<void*>(&ModelPublicInstantiate),
+        reinterpret_cast<void**>(&g_original_public_instantiate)) && complete;
+#endif
     (skeletonOnly?g_model_skeleton_clone_coverage:g_model_clone_coverage).store(complete);
     if (complete)
         Log("Model clone hooks installed ("+installed+"); template delivery="+
@@ -219,9 +241,9 @@ void PruneModelCloneWatch() {
     for (const auto& record:g_completed) if (record.animated_skeleton)
         if (void* root=record.root.Get()) watch.insert(root);
     for (const auto& target:g_model_targets) if (void* root=target.root.Get()) watch.insert(root);
+    std::lock_guard lock(g_model_clone_watch_mutex);
     {std::lock_guard pending(g_model_delivery_mutex);
         for (const auto& delivery:g_model_deliveries) if (void* asset=delivery.asset->Get()) watch.insert(asset);}
-    std::lock_guard lock(g_model_clone_watch_mutex);
     g_model_clone_watch.swap(watch);
     std::erase_if(g_model_clone_lineages,[&](const auto& entry){return !g_model_clone_watch.contains(entry.first);});
     g_model_clone_watch_size.store(g_model_clone_watch.size());

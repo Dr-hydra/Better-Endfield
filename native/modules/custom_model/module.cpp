@@ -239,9 +239,7 @@ MethodContract g_methods[]{
     {"audit.active_self", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_activeSelf",nullptr,"System.Boolean",0},false},
     {"audit.active_hierarchy", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_activeInHierarchy",nullptr,"System.Boolean",0},false},
     {"time.frame_count", {"UnityEngine.CoreModule.dll","UnityEngine","Time","get_frameCount",nullptr,"System.Int32",0},true},
-    // Clone observation for frame-sliced template delivery. Optional: only
-    // installed when g_model_clone_hooks_requested (Host hook chaining), see
-    // InstallModelCloneHooks. Unresolved/refused -> synchronous delivery.
+    // Optional clone observation for template delivery and BEM 1.6 instances.
     {"clone.single", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Internal_CloneSingle","UnityEngine.Object","UnityEngine.Object",1},false},
     {"clone.with_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Internal_CloneSingleWithParent",
         "UnityEngine.Object|UnityEngine.Transform|System.Boolean","UnityEngine.Object",3},false},
@@ -250,6 +248,13 @@ MethodContract g_methods[]{
         "UnityEngine.Object|UnityEngine.Vector3|UnityEngine.Quaternion","UnityEngine.Object",3},false},
     {"clone.instantiate_with_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Internal_InstantiateSingleWithParent",
         "UnityEngine.Object|UnityEngine.Transform|UnityEngine.Vector3|UnityEngine.Quaternion","UnityEngine.Object",4},false},
+#if defined(_WIN32)
+    // World prefab preload may call the engine directly from the public overload.
+    {"clone.public_instantiate_with_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Instantiate",
+        "UnityEngine.Object|UnityEngine.Vector3|UnityEngine.Quaternion|UnityEngine.Transform","UnityEngine.Object",4},false},
+    {"clone.public_instantiate", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Instantiate",
+        "UnityEngine.Object|UnityEngine.Vector3|UnityEngine.Quaternion","UnityEngine.Object",3},false},
+#endif
     // Optional upload-order hint: the visible receiver nearest the main camera.
     {"camera.get_main", {"UnityEngine.CoreModule.dll","UnityEngine","Camera","get_main",nullptr,"UnityEngine.Camera",0},false},
     {"pump.canvas_will_render",

@@ -101,8 +101,20 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
 #else
         const bool paired_world=false;
 #endif
-        if (!paired_world && (identity.name!=component.name || (!mod.skip_validation && identity.indices!=component.indices)))
-            return refuse("Original Mesh name/index count differs");
+        bool derived_desktop_proxy=false;
+#if defined(_WIN32)
+        // PrepareWindowsShadows borrows the visible component ID for a proxy
+        // whose own Mesh is retained. Its saved Original was verified above.
+        derived_desktop_proxy=GenericMatching::ClassifyReceiver(source.key.path)==GenericMatching::Region::DesktopProxy &&
+            source.key.path!=component.receiver_path && output && source.original->mesh.Is(candidate.mesh);
+#endif
+        if (!paired_world && !derived_desktop_proxy &&
+            (identity.name!=component.name || (!mod.skip_validation && identity.indices!=component.indices))) {
+            why="Original Mesh name/index count differs path="+source.key.path+
+                " actual="+identity.name+"/"+std::to_string(identity.indices)+
+                " expected="+component.name+"/"+std::to_string(component.indices);
+            return false;
+        }
         binding.component_id=source.component_id;
         binding.enabled=candidate.enabled;binding.generated_mesh=!source.original->mesh.Is(candidate.mesh);
         if (!binding.mesh.Set(candidate.mesh)) return refuse("clone Mesh identity unavailable");

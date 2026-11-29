@@ -1152,11 +1152,22 @@ void AsyncGeometryAndFallbackTests(const std::filesystem::path& path) {
         g_model_pump_ms=GetTickCount64();
         Check(!ModelAsyncDeliveryBlocker(GetTickCount64()),"clone coverage + live pump did not select frame-sliced delivery");
         // (d) An existing Instantiate(position,rotation) entry that cannot be hooked breaks coverage.
+        DisableModelCloneHooks();
         static int instantiate_marker=0;Contract("clone.instantiate")->pointer=&instantiate_marker;
         owners={{"betterendfieldnext.other",&instantiate_marker}};exclusive=true;InstallModelCloneHooks();
         Check(!g_model_clone_coverage.load() && LogContains("clone.instantiate="),"unhooked Instantiate entry still claimed coverage");
+        static int public_marker=0,public_parent_marker=0;
+        auto* public_instantiate=Contract("clone.public_instantiate");
+        auto* public_parent=Contract("clone.public_instantiate_with_parent");
+        Check(public_instantiate && public_parent && !public_instantiate->required && !public_parent->required,
+            "public Instantiate contracts missing or required");
+        public_instantiate->pointer=&public_marker;public_parent->pointer=&public_parent_marker;
         exclusive=false;owners.clear();InstallModelCloneHooks();
-        Check(g_model_clone_coverage.load() && owners.size()==3,"present Instantiate entry was not hooked");
+        Check(g_model_clone_coverage.load() && owners.size()==5 &&
+            LogContains("clone.public_instantiate_with_parent,clone.public_instantiate)"),
+            "present Instantiate entries were not hooked and reported");
+        public_instantiate->pointer=nullptr;public_parent->pointer=nullptr;
+        g_original_public_instantiate=nullptr;g_original_public_instantiate_with_parent=nullptr;
         Contract("clone.instantiate")->pointer=nullptr;
         g_original_clone_single=nullptr;g_original_clone_with_parent=nullptr;g_original_instantiate=nullptr;
         single->pointer=nullptr;parent->pointer=nullptr;host.create_hook=nullptr;

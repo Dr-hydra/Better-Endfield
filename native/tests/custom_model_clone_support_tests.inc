@@ -56,9 +56,26 @@ void CloneSupportTests() {
     }
     auto clone=receiver(owner->world+"(Clone)#1",output),nested=receiver(owner->world+"(Clone)#2",output);
     void* private_materials=clone.renderer->materials;
-    NoteModelClone(source.root,clone.root);NoteModelClone(clone.root,nested.root);
+    static Fake* clone_result=nullptr;
+    static Fake* nested_result=nullptr;
+    static int parent_token=0,method_token=0;
+    clone_result=clone.root;nested_result=nested.root;
+    g_original_public_instantiate_with_parent=[](void*,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* parent,void* method)->void* {
+        Check(parent==&parent_token && method==&method_token && position.z==3 && rotation.w==4,
+            "public Instantiate with parent changed the forwarded arguments");
+        return clone_result;
+    };
+    g_original_instantiate=[](void*,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method)->void* {
+        Check(method==&method_token && position.z==3 && rotation.w==4,"public Instantiate changed the forwarded arguments");
+        return nested_result;
+    };
+    g_original_public_instantiate=&ModelInstantiate;
+    Check(ModelPublicInstantiateWithParent(source.root,{1,2,3},{0,0,0,4},&parent_token,&method_token)==clone.root &&
+        g_model_deliveries.size()==1,"public Instantiate with parent did not observe the direct clone result");
+    Check(ModelPublicInstantiate(clone.root,{1,2,3},{0,0,0,4},&method_token)==nested.root,"public Instantiate changed the clone result");
+    g_original_public_instantiate_with_parent=nullptr;g_original_public_instantiate=nullptr;g_original_instantiate=nullptr;
     Check(g_model_deliveries.size()==2 && g_model_deliveries[0].clone_lineage && g_model_deliveries[1].clone_lineage,
-        "clone-of-clone before pump lost generation provenance");
+        "nested public/internal Instantiate queued a duplicate or lost clone lineage");
     {
         ConstructionScope scope;PumpModelJobs(1);
         if (!IsCompletedResource(owner->adapter,clone.root,"A") || !IsCompletedResource(owner->adapter,nested.root,"A"))
@@ -98,7 +115,7 @@ void CloneSupportTests() {
         g_clone_support_runtime=true;
         // A queued clone remains tied to A even when its source now shows B.
         auto old_clone=receiver(owner->world+"(Clone)#6",output);
-        NoteModelClone(source.root,old_clone.root);
+        NoteModelClone(source.root,old_clone.root,"clone.single");
         Check(g_model_deliveries.size()==1 && g_model_deliveries[0].clone_lineage->selection_key=="A","queued generation changed");
         source.filter->mesh=Make("BEM-output-B");g_registry.enabled[0].selection_key="B";
         Check(AdoptObservedModelClone(old_clone.root,g_registry.enabled[0],*g_model_deliveries[0].clone_lineage,why) &&
@@ -118,6 +135,25 @@ void CloneSupportTests() {
         std::vector<PreparedBinding> bindings;
         Check(CaptureGenericResourceBindings(skin_owner->adapter,skin_bem,skin_source.root,bindings),"skinned source capture failed");
         bindings[0].custom_mesh=output;bindings[0].custom_materials=skin_source.renderer->materials;bindings[0].custom_bones=skin_source.renderer->bones;
+        auto* proxy_mesh=Make("blade_mesh_lod1");proxy_mesh->index_count=3;
+        const auto add_proxy=[&](const Receiver& receiver) {
+            auto* group=Make("Shadow_Proxy");group->parent=receiver.root;
+            auto* desktop=Make("SP_Desktop");desktop->parent=group;
+            auto* proxy=Make("blade_shadowProxyDesktop");proxy->parent=desktop;
+            proxy->runtime_class=receiver.renderer->runtime_class;
+            proxy->mesh=proxy_mesh;proxy->bones=receiver.renderer->bones;proxy->materials=receiver.renderer->materials;
+            receiver.root->array.push_back(proxy);
+            return proxy;
+        };
+        auto* source_proxy=add_proxy(skin_source);
+        auto* clone_proxy=add_proxy(skin_clone);clone_proxy->enabled=false;
+        PreparedBinding proxy;
+        proxy.component_id=bindings[0].component_id;proxy.renderer=source_proxy;
+        proxy.original_mesh=proxy.custom_mesh=proxy_mesh;
+        proxy.original_bones=proxy.custom_bones=source_proxy->bones;
+        proxy.original_materials=proxy.custom_materials=source_proxy->materials;
+        proxy.original_enabled=true;proxy.custom_enabled=false;
+        bindings.push_back(std::move(proxy));
         CompletedResource record;Check(RememberResource(skin_owner->adapter,skin_source.root,bindings,record,"skin"),"skinned Original capture failed");
         Check(CommitResource<PreparedBinding>(bindings,ApplyPreparedBinding,RestorePreparedBinding)==CommitResult::Committed,"skinned commit failed");
         g_completed.push_back(std::move(record));auto skin_snapshot=CaptureModelCloneLineage(skin_source.root);
@@ -126,6 +162,9 @@ void CloneSupportTests() {
         const auto& saved=g_completed.back().bindings[0].original;
         Check(ArrayValue(saved->bones.Get(),0)==skin_clone.bone && ArrayValue(saved->bones.Get(),0)!=skin_source.bone,
             "skinned clone borrowed template Transform");
+        const auto& saved_proxy=g_completed.back().bindings[1];
+        Check(!saved_proxy.enabled && saved_proxy.original->enabled && saved_proxy.original->mesh.Is(proxy_mesh),
+            "desktop shadow proxy lost its own Original Mesh or enabled state");
         auto missing=receiver(skin_owner->world+"(Clone)#7",output,true);missing.root->transforms=Array({});
         Check(!AdoptObservedModelClone(missing.root,g_registry.enabled.back(),*skin_snapshot,why),"missing Original bone path accepted");
         auto ambiguous=receiver(skin_owner->world+"(Clone)#8",output,true);auto* duplicate=Make("bone");duplicate->parent=ambiguous.root;
