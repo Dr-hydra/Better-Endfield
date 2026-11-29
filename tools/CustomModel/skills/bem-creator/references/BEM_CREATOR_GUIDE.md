@@ -7,6 +7,7 @@ BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应
 | 本文 | 工具、制作流程、导入测试、分发、常见问题 |
 | [格式规范](BEM_FORMAT_SPEC.md) | 1.0–1.3 的文件结构、字段、上限 |
 | [BEM 1.4 扩展](BEM_V1_4_SPEC.md) | 多资源目标、武器、静态网格和平台声明 |
+| [BEM 1.6 格式规范](../../../../../docs/custom_model/BEM_V1_6_SPEC.md) | 完整骨架、动画映射、bindpose 和原生道具偏移 |
 | [运行时行为与兼容性](BEM_RUNTIME_COMPATIBILITY.md) | 游戏内如何匹配部件、几何和贴图要求、显存开销、热切换、第一人称、日志对照 |
 | [其他来源 Mod 转换](BEM_SOURCE_MOD_CONVERSION.md) | EFMI / 3DMigoto Mod 的自动转换范围、配方、身份规则、转换报错 |
 
@@ -22,7 +23,7 @@ BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应
 | Android 模型页 | Better Endfield Next App | 导入、启用、选择，以及手机纹理转换 |
 | AI Skill `bem-creator` | 独立工具包 `skills/bem-creator` | 复制到 AI 工具的技能目录（Codex 为 `~/.codex/skills`），用 `$bem-creator` 调用。只辅助准备配方和解释报告，不能代替校验 |
 
-BEM Tools 1.6.4 支持写入和读取 BEM 1.0–1.5，并提供独立 GUI；旧的 1.5.0 正式发行包不包含 BEM 1.4。工具版本与 BEM 格式版本不同，当前 `--version` 输出为 `BEM Tools 1.6.4 / BEM 1.0+1.1+1.2+1.3+1.4+1.5`。从源码运行时，用 `python tools/CustomModel/bem_tool.py` 代替 exe。发行压缩包名为 `BEM-Tools-win-x64.zip`，文件名不带版本号，**版本只能靠 `--version` 确认**，不要从文件名推断。
+BEM Tools 1.7.2 支持写入和读取 BEM 1.0–1.6，并提供独立 GUI、Windows 工具包与 Android CLI。BEM 1.6 的完整骨架及动画映射契约见 [BEM 1.6 格式规范](../../../../../docs/custom_model/BEM_V1_6_SPEC.md)。工具版本与 BEM 格式版本不同，当前 `--version` 输出为 `BEM Tools 1.7.2 / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6`。从源码运行时，用 `python tools/CustomModel/bem_tool.py` 代替 exe。
 
 独立工具请完整解压后运行 `BetterEndfieldNext.BemTools.exe`，保留同目录的命令行和支持文件。GUI 跟随系统语言；可将一个 `.bemproj.json` 工程拖到 EXE 图标上打开，或通过命令行传入该工程路径。主程序中的创作者窗口仍使用主程序的语言设置。
 
