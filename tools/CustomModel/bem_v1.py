@@ -303,7 +303,7 @@ def write_package(path, manifest, payloads):
             if 'payload' in frame:
                 frame['payload'] = mapping[frame['payload']]
     if minor >= 6:
-        for skeleton in manifest['target']['skeletons'].values():
+        for skeleton in manifest['target'].get('skeletons', {}).values():
             poses = skeleton['rest_poses']
             poses['source_payload'] = mapping[poses['source_payload']]
             poses['target_payload'] = mapping[poses['target_payload']]

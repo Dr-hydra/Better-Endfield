@@ -102,6 +102,57 @@ void ReadBaseline(const J& m,BemPackageInfo& info) {
     if(windows.empty() || android.empty() || hotfix<0) return;
     info.baseline_windows=windows; info.baseline_android=android; info.baseline_hotfix=hotfix;
 }
+constexpr auto kPropOffsetCapability = "prop-offsets-v1";
+
+bool ValidPropPath(std::string_view path) {
+    if (path.empty() || path.find_first_of("\\\\:")!=path.npos) return false;
+    while (true) {
+        const auto slash=path.find('/');
+        const auto part=path.substr(0,slash);
+        if (part.empty() || part=="." || part=="..") return false;
+        if (slash==path.npos) return true;
+        path.remove_prefix(slash+1);
+    }
+}
+
+BemPropOffsets ReadPropOffsets(const J& entries) {
+    Check(entries.is_array() && !entries.empty() && entries.size()<=64,"Invalid prop offset count");
+    BemPropOffsets offsets;
+    std::map<std::string,std::set<std::string>> selectors;
+    auto readVector=[](const J& values,auto& output) {
+        Check(values.is_array() && values.size()==output.size(),"Invalid prop offset vector length");
+        for (size_t i=0;i<output.size();++i) {
+            Check(values[i].is_number(),"Expected numeric prop offset component");
+            output[i]=values[i].get<float>();
+            Check(std::isfinite(output[i]),"Non-finite prop offset component");
+        }
+    };
+    for (const auto& entry:entries) {
+        Check(entry.is_object() && (entry.contains("translation") || entry.contains("rotation")),
+            "Prop offset requires translation or rotation");
+        BemPropOffset offset;
+        offset.anchor_path=S(entry.at("anchor_path"),4096);
+        Check(ValidPropPath(offset.anchor_path),"Invalid prop anchor path");
+        if (entry.contains("prop_name")) {
+            offset.prop_name=S(entry.at("prop_name"));
+            Check(ValidPropPath(offset.prop_name) && offset.prop_name.find('/')==std::string::npos &&
+                !offset.prop_name.ends_with("(Clone)"),"Invalid prop name");
+        }
+        auto& names=selectors[offset.anchor_path];
+        Check(!names.contains("") && (!offset.prop_name.empty() || names.empty()) &&
+            names.insert(offset.prop_name).second,"Overlapping prop offset selectors");
+        if (entry.contains("translation")) readVector(entry.at("translation"),offset.translation);
+        if (entry.contains("rotation")) {
+            readVector(entry.at("rotation"),offset.rotation);
+            float norm=0.f;
+            for (float value:offset.rotation) norm+=value*value;
+            Check(std::abs(norm-1.f)<=0.001f,"Prop offset rotation must be a unit quaternion");
+        }
+        offsets.push_back(std::move(offset));
+    }
+    return offsets;
+}
+
 BemRootOffset ReadRootOffset(const J& manifest, bool skip_validation = false) {
     BemRootOffset result;
     const char* key = manifest.contains("root_offset") ? "root_offset" : (manifest.contains("visual_root_offset") ? "visual_root_offset" : nullptr);
@@ -368,7 +419,8 @@ struct Container {
                 if (manifest.contains("resources")) minor = std::max<uint16_t>(minor, 4);
                 if (manifest.contains("root_offset") || manifest.contains("drivers"))
                     minor = std::max<uint16_t>(minor, 5);
-                if (manifest.contains("target") && manifest["target"].contains("skeletons"))
+                if (manifest.contains("target") && (manifest["target"].contains("skeletons") ||
+                    manifest["target"].contains("prop_offsets")))
                     minor = std::max<uint16_t>(minor, 6);
             }
             if (manifest.contains("required_capabilities") && manifest["required_capabilities"].is_array()) {
@@ -377,7 +429,8 @@ struct Container {
                     // are honoured here; Metadata() keeps validating against the documented set.
                     if (cap == "material-overrides-v1" || cap == kMaterialRenderStateCapability || cap == "root-offset-v1" || cap == "dynamic-drivers-v1")
                         minor = std::max<uint16_t>(minor, 5);
-                    else if (cap == "skeleton-v1" || cap == "skeleton-animation-retarget-v1")
+                    else if (cap == "skeleton-v1" || cap == "skeleton-animation-retarget-v1" ||
+                             cap == kPropOffsetCapability)
                         minor = std::max<uint16_t>(minor, 6);
                     else if (cap == "multi-resource-targets" || cap == "static-meshes" ||
                              cap == "multi-resource-v1" || cap == "static-mesh-v1")
@@ -499,7 +552,7 @@ struct Container {
         if(minor>=3) caps.insert({"body-parameters","mesh-position-deltas"});
         if(minor>=4) caps.insert({"multi-resource-targets","static-meshes"});
         if(minor>=5) caps.insert({"material-overrides-v1", kMaterialRenderStateCapability, "root-offset-v1", "dynamic-drivers-v1"});
-        if(minor>=6) caps.insert({"skeleton-v1", "skeleton-animation-retarget-v1"});
+        if(minor>=6) caps.insert({"skeleton-v1", "skeleton-animation-retarget-v1", kPropOffsetCapability});
         bool composable=false,fixed=false,keepTextureCapability=false,slotCapability=false,aliasCapability=false;
         std::set<std::string> declared;
         for(const auto& c:m.at("required_capabilities")) {auto cap=S(c);Validate(caps.contains(cap),"Unsupported required capability");
@@ -555,8 +608,25 @@ struct Container {
         }
         // Supported requirements may be a superset of the features actually used.
         Validate(!hasAliases || aliasCapability,"Bone name alias capability mismatch");
-        if(minor>=6) {
-            Check(declared.contains("skeleton-v1"),"BEM 1.6 requires skeleton-v1");
+        if (t.contains("prop_offsets")) {
+            Check(minor>=6 && declared.contains(kPropOffsetCapability),"Prop offsets require prop-offsets-v1");
+            const auto& resources=t.at("prop_offsets");
+            Check(resources.is_object() && !resources.empty(),"Invalid prop offset resources");
+            for (const auto& [id,entries]:resources.items()) {
+                const bool known=explicit_targets?
+                    std::any_of(info.resources.begin(),info.resources.end(),[&](const auto& r){return r.id==id;}):
+                    id==info.world_resource || id==info.ui_resource;
+                Check(known,"Unknown prop offset resource: "+id);
+                ReadPropOffsets(entries);
+            }
+        }
+        if (minor>=6 && !t.contains("skeletons") && t.contains("prop_offsets"))
+            for (const auto& component:cs)
+                Check(!component.contains("bone_paths") && !component.contains("bind_space"),
+                    "Skeleton palettes require target.skeletons");
+        if(minor>=6 && (t.contains("skeletons") || !t.contains("prop_offsets") ||
+            declared.contains("skeleton-v1") || declared.contains("skeleton-animation-retarget-v1"))) {
+            Check(declared.contains("skeleton-v1"),"BEM 1.6 skeleton data requires skeleton-v1");
             const auto& skeletons=t.at("skeletons"); Check(skeletons.is_object(),"Invalid target skeletons");
             std::vector<std::string> resourceIds;
             if(explicit_targets) for(const auto& resource:info.resources) resourceIds.push_back(resource.id);
@@ -1148,7 +1218,7 @@ struct Container {
             const auto found=componentMap.find(id); Check(found!=componentMap.end(),"Cross-resource selected donor");return found->second;
         };
         std::vector<std::string> skeletonResources;
-        if(minor>=6) {
+        if(minor>=6 && m.at("target").contains("skeletons")) {
             if(!resourceSelection.empty()) skeletonResources.emplace_back(resourceSelection);
             else if(m.at("target").contains("resources"))
                 for(const auto& resource:m.at("target").at("resources"))
@@ -1528,6 +1598,10 @@ struct Container {
         }
         out.header.texture_count=static_cast<uint32_t>(out.textures.size());
         out.root_offset=ReadRootOffset(m,skip_validation);
+        if (const auto propOffsets=m.at("target").find("prop_offsets"); propOffsets!=m.at("target").end())
+            for (const auto& [id,entries]:propOffsets->items())
+                if (resourceSelection.empty() || id==resourceSelection)
+                    out.prop_offsets.emplace_back(id,ReadPropOffsets(entries));
         Check(!loading_optimization || (payloadUses.empty() && cache.empty() && cacheBytes==0),
             "Selected payload consumers were not exhausted");
     }
@@ -2059,6 +2133,18 @@ bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem
         }
         if(manifest.contains("mesh_deformations")) for(auto& channel:manifest["mesh_deformations"])
             for(auto& frame:channel["frames"]) if(frame.contains("payload")) copy(frame["payload"]);
+        auto& target=manifest.at("target");
+        if(auto skeletons=target.find("skeletons");skeletons!=target.end()) {
+            for(auto& skeleton:*skeletons) {
+                auto& poses=skeleton.at("rest_poses");
+                copy(poses.at("source_payload"));
+                copy(poses.at("target_payload"));
+            }
+            for(auto& component:target.at("components")) {
+                if(auto bindings=component.find("bind_space");bindings!=component.end())
+                    for(auto& binding:*bindings) copy(binding.at("poses"));
+            }
+        }
         if(!c.minor) for(auto& appearance:manifest["appearances"]) if(appearance.contains("preview")) copy(appearance["preview"]);
         BemJson changes=BemJson::array();
         // Identical texture descriptors share converted output; geometry/texture aliases are kept separate.

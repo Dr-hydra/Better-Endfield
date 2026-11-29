@@ -117,6 +117,7 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
         }
         binding.component_id=source.component_id;
         binding.enabled=candidate.enabled;binding.generated_mesh=!source.original->mesh.Is(candidate.mesh);
+        if (!binding.renderer.Set(candidate.renderer)) return refuse("clone Renderer identity unavailable");
         if (!binding.mesh.Set(candidate.mesh)) return refuse("clone Mesh identity unavailable");
         for (int i=0;i<ArrayLength(candidate.materials);++i) {
             WeakObject material;

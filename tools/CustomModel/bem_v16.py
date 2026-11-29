@@ -5,7 +5,8 @@ import copy
 
 import bem_v1 as bem
 
-CAPABILITIES = ('skeleton-v1', 'skeleton-animation-retarget-v1')
+PROP_OFFSETS_CAPABILITY = 'prop-offsets-v1'
+CAPABILITIES = ('skeleton-v1', 'skeleton-animation-retarget-v1', PROP_OFFSETS_CAPABILITY)
 TRS_BYTES = 40
 MATRIX_BYTES = 64
 MAX_NODES = 65536
@@ -13,7 +14,8 @@ MAX_NODES = 65536
 
 def used(manifest):
     target = manifest.get('target', {})
-    return 'skeletons' in target
+    return ('skeletons' in target or 'prop_offsets' in target or
+            PROP_OFFSETS_CAPABILITY in manifest.get('required_capabilities', []))
 
 
 def _path(value, label):
@@ -103,16 +105,68 @@ def lower_for_v15(manifest):
     lowered['required_capabilities'] = [cap for cap in lowered.get('required_capabilities', [])
                                         if cap not in CAPABILITIES]
     lowered['target'].pop('skeletons', None)
+    lowered['target'].pop('prop_offsets', None)
     for component in lowered['target']['components']:
         component.pop('bone_paths', None)
         component.pop('bind_space', None)
     return lowered
 
 
+def _validate_prop_offsets(target, declared):
+    if 'prop_offsets' not in target:
+        return
+    bem.require(PROP_OFFSETS_CAPABILITY in declared, 'Prop offsets require prop-offsets-v1')
+    resource_ids = ({resource['id'] for resource in target['resources']} if 'resources' in target
+                    else {target['world_resource'], target['ui_resource']})
+    offsets = target['prop_offsets']
+    bem.require(isinstance(offsets, dict) and offsets and set(offsets) <= resource_ids,
+                'Invalid prop offset resources')
+
+    def vector(values, size):
+        bem.require(isinstance(values, list) and len(values) == size and
+                    all(type(value) in (int, float) and abs(value) <= 3.4028234663852886e38
+                        for value in values), 'Invalid prop offset vector')
+        return values
+
+    for entries in offsets.values():
+        bem.require(isinstance(entries, list) and 0 < len(entries) <= 64, 'Invalid prop offset count')
+        selectors = {}
+        for entry in entries:
+            bem.require(isinstance(entry, dict) and ('translation' in entry or 'rotation' in entry),
+                        'Prop offset requires translation or rotation')
+            path = _path(entry.get('anchor_path'), 'prop anchor path')
+            bem.require(len(path.encode('utf-8')) <= 4096, 'Prop anchor path too long')
+            name = ''
+            if 'prop_name' in entry:
+                name = _path(entry['prop_name'], 'prop name')
+                bem.require('/' not in name and not name.endswith('(Clone)') and
+                            len(name.encode('utf-8')) <= 256, 'Invalid prop name')
+            names = selectors.setdefault(path, set())
+            bem.require('' not in names and (name or not names) and name not in names,
+                        'Overlapping prop offset selectors')
+            names.add(name)
+            if 'translation' in entry:
+                vector(entry['translation'], 3)
+            if 'rotation' in entry:
+                rotation = vector(entry['rotation'], 4)
+                bem.require(abs(sum(value * value for value in rotation) - 1.0) <= 0.001,
+                            'Prop offset rotation must be a unit quaternion')
+
+
 def validate_manifest(manifest, payload_count, minor=None, payload_lengths=None):
-    bem.require(minor in (None, 6), 'Skeleton packages require BEM 1.6')
+    bem.require(minor in (None, 6), 'Skeleton and prop offset packages require BEM 1.6')
     bem.require('option_groups' in manifest, 'BEM 1.6 requires a composable project')
     target = manifest.get('target', {})
+    declared = set(manifest.get('required_capabilities', []))
+    _validate_prop_offsets(target, declared)
+    import bem_v15
+    if 'skeletons' not in target and 'prop_offsets' in target and not (
+            declared & {'skeleton-v1', 'skeleton-animation-retarget-v1'}):
+        bem.require(not any('bone_paths' in component or 'bind_space' in component
+                            for component in target['components']),
+                    'Skeleton palettes require target.skeletons')
+        bem_v15.validate_manifest(lower_for_v15(manifest), payload_count, 5)
+        return
     if 'resources' in target:
         target_resource_ids = [resource['id'] for resource in target['resources']]
         skinned_components = {component['id'] for component in target['components']
@@ -138,7 +192,6 @@ def validate_manifest(manifest, payload_count, minor=None, payload_lengths=None)
     bem.require(isinstance(skeletons, dict) and set(skeletons) == required_skeletons,
                 'BEM 1.6 requires a skeleton for every skinned target resource')
 
-    declared = set(manifest.get('required_capabilities', []))
     resource_nodes = {}
     needs_animation = False
     for resource_id, skeleton in skeletons.items():
@@ -182,9 +235,8 @@ def validate_manifest(manifest, payload_count, minor=None, payload_lengths=None)
     bem.require('skeleton-v1' in declared, 'Skeleton data requires skeleton-v1 capability')
     bem.require(not needs_animation or 'skeleton-animation-retarget-v1' in declared,
                 'Animated skeleton drivers require skeleton-animation-retarget-v1 capability')
-    downgraded = lower_for_v15(manifest)
-    import bem_v15
-    bem_v15.validate_manifest(downgraded, payload_count, 5)
+    bem_v15.validate_manifest(lower_for_v15(manifest), payload_count, 5)
+
 
 def used_minor(manifest):
     return 6 if used(manifest) else None

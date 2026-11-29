@@ -150,6 +150,13 @@ struct BemSkeletonResource {
     std::string resource_id, root_path;
     std::vector<BemSkeletonNode> nodes;
 };
+struct BemPropOffset {
+    std::string anchor_path, prop_name;
+    std::array<float, 3> translation{};
+    std::array<float, 4> rotation{0.f,0.f,0.f,1.f};
+};
+using BemPropOffsets = std::vector<BemPropOffset>;
+
 struct BemComponentPalette {
     std::string resource_id;
     std::vector<std::string> bone_paths;
@@ -216,6 +223,7 @@ struct BemPocData {
     BemFileHeader header{};
     std::vector<BemComponent> components;
     std::vector<BemSkeletonResource> skeletons;
+    std::vector<std::pair<std::string,BemPropOffsets>> prop_offsets;
     std::vector<BemTexture> textures;
     BemRootOffset root_offset;
     bool skip_validation = false; // Developer option, never read from a package.

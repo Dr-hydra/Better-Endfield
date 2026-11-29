@@ -392,6 +392,15 @@ set_target_properties(BetterEndfieldNext.MusicProbe PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/research"
 )
 
+# Read-only face probe, built explicitly for local runtime investigation.
+add_library(BetterEndfieldNext.FaceProbe SHARED EXCLUDE_FROM_ALL
+    research/face_probe/module.cpp
+)
+better_endfield_target_defaults(BetterEndfieldNext.FaceProbe)
+set_target_properties(BetterEndfieldNext.FaceProbe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/research"
+)
+
 # Standalone research probe for the mobile-UI input path. Also excluded from
 # the default build: it injects synthetic touch to answer whether the Unity
 # backend surfaces WM_POINTER as a Touchscreen device, and is not shipped.

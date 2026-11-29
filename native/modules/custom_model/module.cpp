@@ -539,6 +539,7 @@ MethodContract g_methods[]{
     {"array.set_value", {"mscorlib.dll","System","Array","SetValue","System.Object|System.Int32","System.Void",2},true},
     {"skinned.set_bones", {"UnityEngine.CoreModule.dll","UnityEngine","SkinnedMeshRenderer","set_bones","UnityEngine.Transform[]","System.Void",1},false},
     {"transform.local_to_world", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localToWorldMatrix",nullptr,"UnityEngine.Matrix4x4",0},false},
+    {"skeleton.get_world_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_rotation",nullptr,"UnityEngine.Quaternion",0},false},
     {"transform.world_to_local", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_worldToLocalMatrix",nullptr,"UnityEngine.Matrix4x4",0},false},
     {"probe.material_shader", {"UnityEngine.CoreModule.dll","UnityEngine","Material","get_shader",nullptr,"UnityEngine.Shader",0},false},
     {"material.set_float", {"UnityEngine.CoreModule.dll","UnityEngine","Material","SetFloat","System.String|System.Single","System.Void",2},false},
@@ -2525,7 +2526,8 @@ bool SameMeshSpace(void* a,void* b) {
 }
 std::string PackageResourceId(const CharacterAdapter& adapter,void* asset) {
     if(adapter.explicit_resource) return adapter.resource_id;
-    const auto resource=ResourceBaseName(ObjectName(asset));
+    const auto name=ObjectName(asset);
+    const auto resource=ResourceBaseName(name);
     if(resource==adapter.world_resource) return adapter.world_resource;
     if(resource==adapter.ui_resource) return adapter.ui_resource;
     return {};
@@ -2655,23 +2657,30 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
     std::shared_ptr<const BemSkeletonResource> skeleton,
     const std::unordered_map<std::string,void*>& targetTransforms,
     const std::unordered_map<std::string,void*>& sourceTransforms);
+void BindModelPropOffsets(void* asset,std::shared_ptr<AnimatedSkeleton>& runtime,
+    const std::string& resourceId,const BemPropOffsets& offsets,
+    const std::unordered_map<std::string,void*>& transforms);
 #endif
 bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& bem,void* asset) {
-    if(bem.skeletons.empty()) return true;
+    if(bem.skeletons.empty() && bem.prop_offsets.empty()) return true;
+    const auto resourceId=PackageResourceId(adapter,asset);
+    const auto offsets=std::find_if(bem.prop_offsets.begin(),bem.prop_offsets.end(),
+        [&](const auto& pair){return pair.first==resourceId;});
+    const bool hasOffsets=offsets!=bem.prop_offsets.end();
+    if(bem.skeletons.empty() && !hasOffsets) return true;
 #if !defined(_WIN32)
-    Log("BEM 1.6 skeleton runtime is currently available on Windows only");
+    Log("BEM 1.6 skeleton and prop offset runtime is currently available on Windows only");
     return false;
 #else
-    const auto resourceId=PackageResourceId(adapter,asset);
     const auto* skeleton=FindSkeleton(bem,resourceId);
-    if(!skeleton) return false;
-    LogSkeletonTemplateComponents(asset,resourceId);
+    if(!bem.skeletons.empty() && !skeleton) return false;
+    if(skeleton) LogSkeletonTemplateComponents(asset,resourceId);
     std::unordered_map<std::string,void*> sourceTransforms;
     if(!ReadResourceTransforms(asset,sourceTransforms)) return false;
     std::unordered_map<std::string,void*> targetTransforms;
-    const bool animated=HasAnimatedSkeleton(*skeleton);
-    if (animated && (!g_construction || !AnimatedSkeletonAvailable())) return false;
-    for(const auto& node:skeleton->nodes) {
+    const bool animated=skeleton && HasAnimatedSkeleton(*skeleton);
+    if ((animated || hasOffsets) && (!g_construction || !AnimatedSkeletonAvailable())) return false;
+    if(skeleton) for(const auto& node:skeleton->nodes) {
         if(!node.source_path.empty()) {
             auto found=sourceTransforms.find(node.source_path);
             if(found==sourceTransforms.end()) {
@@ -2713,6 +2722,8 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
             std::make_shared<BemSkeletonResource>(*skeleton),targetTransforms,sourceTransforms);
         if (!g_construction->animated_skeleton) return false;
     }
+    if(hasOffsets) BindModelPropOffsets(asset,g_construction->animated_skeleton,resourceId,
+        offsets->second,sourceTransforms);
     if(g_construction) g_construction->skeleton_transforms=std::move(targetTransforms);
     return !g_construction || !g_construction->failed;
 #endif

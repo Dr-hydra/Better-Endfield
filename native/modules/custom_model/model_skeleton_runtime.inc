@@ -1,4 +1,7 @@
 
+using SkeletonQuaternion=std::array<float,4>;
+enum class SkeletonTranslation { Delta, LockRest, ScaleRatio };
+
 struct AnimatedSkeleton {
     using Pose=std::array<float,10>;
     struct Source {
@@ -11,11 +14,36 @@ struct AnimatedSkeleton {
         std::string path;
         Pose rest{}, output{}, input{};
         size_t source=0;
+        SkeletonTranslation translation=SkeletonTranslation::Delta;
+        float translation_ratio=1.f;
+        bool uniform_attachment_scale=false;
         bool native=false;
         bool applied=false;
-        bool sampled=false;
     };
+    struct Offhand {
+        struct RotationWrite {
+            SkeletonQuaternion prior{}, output{};
+            bool applied=false;
+        };
+        std::array<WeakObject,3> bones;
+        std::array<RotationWrite,3> writes;
+        std::array<size_t,3> driven_indices{SIZE_MAX,SIZE_MAX,SIZE_MAX};
+        WeakObject weapon_anchor;
+        WeakObject ik_target;
+        float upper_rest_length=0.f, lower_rest_length=0.f;
+    };
+    struct PropWrite {
+        WeakObject anchor;
+        StrongReference target;
+        Pose input{}, output{};
+        bool applied_position=false, applied_rotation=false;
+        bool reported=false;
+    };
+    std::optional<Offhand> offhand;
     std::shared_ptr<const BemSkeletonResource> description;
+    std::shared_ptr<const BemPropOffsets> prop_offsets;
+    std::string prop_resource_id;
+    std::vector<PropWrite> prop_writes;
     std::vector<Source> sources;
     std::vector<WeakObject> node_transforms;
     std::vector<int32_t> node_sources;
@@ -25,6 +53,10 @@ struct AnimatedSkeleton {
     bool reported_failure=false;
     bool initial_dumped=false;
     bool motion_reported=false;
+    uint64_t next_attachment_sample_ms=0;
+    bool attachment_dump_started=false;
+    bool attachment_scan_failed=false;
+    size_t last_active_weapon_count=SIZE_MAX;
 };
 
 bool ReadSkeletonPose(void* transform,AnimatedSkeleton::Pose& pose) {
@@ -59,7 +91,6 @@ bool ValidSkeletonRest(const AnimatedSkeleton::Pose& pose) {
         std::abs(pose[7]-pose[9])<0.0001f;
 }
 
-using SkeletonQuaternion=std::array<float,4>;
 SkeletonQuaternion MultiplySkeletonRotation(const SkeletonQuaternion& a,const SkeletonQuaternion& b) {
     return {
         a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
@@ -68,33 +99,89 @@ SkeletonQuaternion MultiplySkeletonRotation(const SkeletonQuaternion& a,const Sk
         a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]
     };
 }
-bool MapSkeletonPose(const AnimatedSkeleton::Pose& source,const AnimatedSkeleton::Pose& target,
+#include "model_skeleton_ik_math.inc"
+#include "model_prop_offsets.inc"
+
+bool MapSkeletonPose(const AnimatedSkeleton::Pose& source,const AnimatedSkeleton::Driven& bone,
     const AnimatedSkeleton::Pose& current,AnimatedSkeleton::Pose& output) {
+    const auto& target=bone.rest;
     const SkeletonQuaternion inverseSource{-source[3],-source[4],-source[5],source[6]};
     const SkeletonQuaternion targetRotation{target[3],target[4],target[5],target[6]};
     const SkeletonQuaternion currentRotation{current[3],current[4],current[5],current[6]};
     const auto basis=MultiplySkeletonRotation(targetRotation,inverseSource);
-    const auto rotation=MultiplySkeletonRotation(basis,currentRotation);
-    const float scale=target[7]/source[7];
-    const SkeletonQuaternion delta{
-        (current[0]-source[0])*scale,(current[1]-source[1])*scale,
-        (current[2]-source[2])*scale,0
-    };
-    const SkeletonQuaternion conjugate{-basis[0],-basis[1],-basis[2],basis[3]};
-    const auto translation=MultiplySkeletonRotation(MultiplySkeletonRotation(basis,delta),conjugate);
-    float rotationSquared=0;
-    for (float channel:rotation) rotationSquared+=channel*channel;
-    const float norm=std::sqrt(rotationSquared);
-    if (!(norm>0.0001f) || !std::isfinite(norm)) return false;
-    output={target[0]+translation[0],target[1]+translation[1],target[2]+translation[2],
-        rotation[0]/norm,rotation[1]/norm,rotation[2]/norm,rotation[3]/norm,
-        current[7]*scale,current[8]*scale,current[9]*scale};
+    auto rotation=MultiplySkeletonRotation(basis,currentRotation);
+    if (!NormalizeSkeletonRotation(rotation)) return false;
+    output=target;
+    std::copy(rotation.begin(),rotation.end(),output.begin()+3);
+
+    if (bone.translation==SkeletonTranslation::ScaleRatio) {
+        for (size_t i=0;i<3;++i) output[i]+=(current[i]-source[i])*bone.translation_ratio;
+    } else if (bone.translation==SkeletonTranslation::Delta) {
+        const float scale=target[7]/source[7];
+        const auto delta=RotateSkeletonVector(basis,{
+            (current[0]-source[0])*scale,(current[1]-source[1])*scale,(current[2]-source[2])*scale
+        });
+        output[0]+=delta.x;
+        output[1]+=delta.y;
+        output[2]+=delta.z;
+        if (bone.uniform_attachment_scale && current[7]>0.f &&
+            std::abs(current[7]-current[8])<1e-5f && std::abs(current[7]-current[9])<1e-5f)
+            std::fill(output.begin()+7,output.end(),current[7]*scale);
+    }
     return std::all_of(output.begin(),output.end(),[](float value){return std::isfinite(value);});
 }
 
+std::string_view SkeletonNodeName(std::string_view path) {
+    const auto slash=path.find_last_of('/');
+    return slash==std::string_view::npos?path:path.substr(slash+1);
+}
+
+SkeletonTranslation SkeletonTranslationFor(std::string_view path) {
+    auto name=SkeletonNodeName(path);
+    if (name=="Bip001_Pelvis") return SkeletonTranslation::ScaleRatio;
+    if (!name.starts_with("Bip001_")) return SkeletonTranslation::Delta;
+    name.remove_prefix(7);
+    if (name.starts_with("L_") || name.starts_with("R_")) name.remove_prefix(2);
+    constexpr std::string_view locked[]{"Spine","Neck","Head","Clavicle","UpperArm",
+        "Forearm","Hand","Finger","Thigh","Calf","Foot","Toe"};
+    for (auto segment:locked) {
+        if (name==segment || (name.starts_with(segment) &&
+            (name[segment.size()]=='_' || (name[segment.size()]>='0' && name[segment.size()]<='9'))))
+            return SkeletonTranslation::LockRest;
+    }
+    return SkeletonTranslation::Delta;
+}
+
+float SkeletonPelvisTravelRatio(const BemSkeletonNode& pelvis,
+    const std::vector<BemSkeletonNode>& nodes) {
+    const float sourceHeight=pelvis.source_rest[1];
+    if (std::abs(sourceHeight)>1e-5f) {
+        const float ratio=pelvis.target_rest[1]/sourceHeight;
+        if (std::isfinite(ratio) && ratio>0.f) return ratio;
+    }
+
+    // Bip001 can carry the height above the pelvis, with the pelvis local Y at zero.
+    float sourceLength=0.f,targetLength=0.f;
+    for (const auto& node:nodes) {
+        if (node.source_path.empty() || !node.path.starts_with(pelvis.path) ||
+            node.path.size()<=pelvis.path.size() || node.path[pelvis.path.size()]!='/') continue;
+        const auto name=SkeletonNodeName(node.source_path);
+        if (name!="Bip001_L_Calf" && name!="Bip001_L_Foot" &&
+            name!="Bip001_R_Calf" && name!="Bip001_R_Foot") continue;
+        const auto& source=node.source_rest;
+        const auto& target=node.target_rest;
+        sourceLength+=SkeletonIkVector{source[0],source[1],source[2]}.Length();
+        targetLength+=SkeletonIkVector{target[0],target[1],target[2]}.Length();
+    }
+    if (sourceLength>1e-5f && targetLength>1e-5f && std::isfinite(targetLength/sourceLength))
+        return targetLength/sourceLength;
+    return 1.f;
+}
+
+#include "model_skeleton_offhand.inc"
+
 bool IsMotionDiagnosticBone(std::string_view path) {
-    const auto name=path.substr(path.find_last_of('/')==std::string_view::npos
-        ? 0 : path.find_last_of('/')+1);
+    const auto name=SkeletonNodeName(path);
     constexpr std::array names{
         std::string_view{"Bip001_Pelvis"}, std::string_view{"Bip001_Spine"},
         std::string_view{"Bip001_Spine1"}, std::string_view{"Bip001_Spine2"},
@@ -180,6 +267,169 @@ std::string SkeletonMatrixText(const Matrix4x4Raw& matrix) {
     }
     return text;
 }
+
+struct AttachmentSample {
+    struct Node {
+        void* transform;
+        std::string path;
+        std::string parent;
+        std::string_view kind;
+        std::string_view active;
+        std::string before;
+        std::string after;
+    };
+    std::vector<Node> nodes;
+    std::array<void*,2> hands{};
+    uint64_t time_ms=0;
+    size_t active_weapons=0;
+};
+
+std::string AttachmentPoseText(void* transform,const std::array<Matrix4x4Raw,2>& hands,
+    const std::array<bool,2>& handAvailable) {
+    Matrix4x4Raw world{},inverse{};
+    AnimatedSkeleton::Pose local{};
+    std::string result;
+    if (ReadSkeletonPose(transform,local)) result=SkeletonPoseText(local);
+    result.push_back('\t');
+    if (InvokeValue(Contract("transform.local_to_world"),transform,nullptr,world))
+        result+=SkeletonMatrixText(world);
+    const bool inverseAvailable=InvokeValue(Contract("transform.world_to_local"),transform,nullptr,inverse);
+    for (size_t side=0;side<hands.size();++side) {
+        result.push_back('\t');
+        if (!inverseAvailable || !handAvailable[side]) continue;
+        Matrix4x4Raw relative{};
+        for (int column=0;column<4;++column)
+            for (int row=0;row<4;++row)
+                for (int k=0;k<4;++k)
+                    relative.m[column*4+row]+=inverse.m[k*4+row]*hands[side].m[column*4+k];
+        result+=SkeletonMatrixText(relative);
+    }
+    return result;
+}
+
+void ReadAttachmentSample(AttachmentSample& sample,bool before) {
+    std::array<Matrix4x4Raw,2> hands{};
+    std::array<bool,2> handAvailable{};
+    for (size_t side=0;side<hands.size();++side)
+        handAvailable[side]=sample.hands[side] && InvokeValue(Contract("transform.local_to_world"),
+            sample.hands[side],nullptr,hands[side]);
+    for (auto& node:sample.nodes) {
+        auto& pose=before?node.before:node.after;
+        pose=AttachmentPoseText(node.transform,hands,handAvailable);
+    }
+}
+
+AttachmentSample CaptureAttachmentSample(void* root,AnimatedSkeleton& skeleton) {
+    const auto& resource=skeleton.description->resource_id;
+    if (resource!="chr_0040_sweetpie_postmodel" && resource!="chr_0040_sweetpie_uimodel") return {};
+    const auto now=GetTickCount64();
+    if (now<skeleton.next_attachment_sample_ms) return {};
+    skeleton.next_attachment_sample_ms=now+1000;
+    bool active=false;
+    if (!InvokeValue(Contract("audit.active_hierarchy"),root,nullptr,active) || !active) return {};
+    std::unordered_map<std::string,void*> transforms;
+    if (!ReadResourceTransforms(root,transforms)) {
+        if (!skeleton.attachment_scan_failed) Log("BEM 1.6 attachment hierarchy scan failed resource="+resource);
+        skeleton.attachment_scan_failed=true;
+        return {};
+    }
+    skeleton.attachment_scan_failed=false;
+
+    AttachmentSample sample;
+    sample.time_ms=now;
+    std::unordered_map<std::string,std::string_view> weaponPaths;
+    std::unordered_set<std::string> weaponParents;
+    for (const auto& [path,transform]:transforms) {
+        if (!transform || path.empty()) continue;
+        const auto slash=path.find_last_of('/');
+        auto name=path.substr(slash==std::string::npos?0:slash+1);
+        for (char& c:name) c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!name.starts_with("wpn_") && !name.starts_with("p_wpn_")) continue;
+        weaponParents.insert(slash==std::string::npos?std::string{}:path.substr(0,slash));
+        void* gameObject=Invoke(Contract("component.get_game_object"),transform,nullptr,false);
+        bool weaponActive=false;
+        const bool known=gameObject && InvokeValue(Contract("audit.active_hierarchy"),gameObject,nullptr,weaponActive);
+        weaponPaths.emplace(path,known?(weaponActive?"1":"0"):"");
+        if (weaponActive) ++sample.active_weapons;
+    }
+    for (const auto& [path,transform]:transforms) {
+        if (!transform) continue;
+        const auto slash=path.find_last_of('/');
+        const std::string_view name=std::string_view(path).substr(slash==std::string::npos?0:slash+1);
+        const auto parent=slash==std::string::npos?std::string{}:path.substr(0,slash);
+        std::string_view kind;
+        std::string_view activeState;
+        if (name=="Bip001_L_Hand" || name=="Bip001_R_Hand") {
+            kind="hand";
+            sample.hands[name=="Bip001_L_Hand"?0:1]=transform;
+        } else if (const auto weapon=weaponPaths.find(path);weapon!=weaponPaths.end()) {
+            kind="weapon";
+            activeState=weapon->second;
+        }
+        else if (weaponParents.contains(path)) kind="weapon_parent";
+        else if (name.starts_with("IK_") || name.starts_with("PropBone_")) kind="candidate";
+        else if (name=="Bip001_L_Clavicle" || name=="Bip001_R_Clavicle" ||
+            name=="Bip001_L_UpperArm" || name=="Bip001_R_UpperArm" ||
+            name=="Bip001_L_Forearm" || name=="Bip001_R_Forearm" ||
+            name=="Bip001_L_Foot" || name=="Bip001_R_Foot") kind="limb";
+        else if (std::any_of(weaponPaths.begin(),weaponPaths.end(),[&](const auto& entry) {
+            const auto& weapon=entry.first;
+            return path.size()>weapon.size() && path[weapon.size()]=='/' && path.starts_with(weapon);
+        })) {
+            if (path.find("/Mesh_all/")!=std::string::npos) continue;
+            kind="weapon_node";
+        }
+        if (!kind.empty()) sample.nodes.push_back({transform,path,parent,kind,activeState,{},{}});
+    }
+    std::sort(sample.nodes.begin(),sample.nodes.end(),[](const auto& a,const auto& b) {return a.path<b.path;});
+    ReadAttachmentSample(sample,true);
+    return sample;
+}
+
+void WriteAttachmentSample(const CompletedResource& record,AttachmentSample& sample,bool applied,
+    const OffhandFrame& offhand,const OffhandResult& correction) {
+    if (sample.nodes.empty()) return;
+    auto& skeleton=*record.animated_skeleton;
+    wchar_t localAppData[32768]{};
+    const DWORD length=GetEnvironmentVariableW(L"LOCALAPPDATA",localAppData,
+        static_cast<DWORD>(std::size(localAppData)));
+    if (!length || length>=std::size(localAppData)) return;
+    const auto filename="BEM16_attachments_"+skeleton.description->resource_id+"_"+
+        std::to_string(GetCurrentProcessId())+"_"+std::to_string(record.root.instance_id)+".tsv";
+    const auto path=std::filesystem::path(localAppData)/L"BetterEndfieldNext"/L"logs"/Utf8Path(filename);
+    const bool first=!skeleton.attachment_dump_started;
+    std::ofstream stream(path,std::ios::binary|(first?std::ios::trunc:std::ios::app));
+    if (!stream) {
+        Log("BEM 1.6 attachment sample open failed: "+PackagePathUtf8(path));
+        return;
+    }
+    if (first) stream<<"tick_ms\tapplied\tactive_weapons\tkind\tpath\tparent_path\tweapon_active"
+        "\tbefore_local_trs\tbefore_world_matrix\tbefore_left_hand_in_node\tbefore_right_hand_in_node"
+        "\tafter_local_trs\tafter_world_matrix\tafter_left_hand_in_node\tafter_right_hand_in_node"
+        "\toffhand_weight\toffhand_applied\toffhand_clamped\tleft_hand_before_ik_shift_m\tleft_hand_after_ik_shift_m\n";
+    ReadAttachmentSample(sample,false);
+    for (const auto& node:sample.nodes) {
+        stream<<sample.time_ms<<'\t'<<applied<<'\t'<<sample.active_weapons<<'\t'<<node.kind<<'\t'
+            <<node.path<<'\t'<<node.parent<<'\t'<<node.active<<'\t'<<node.before<<'\t'<<node.after<<'\t';
+        if (node.transform==offhand.weapon) {
+            stream<<correction.weight<<'\t'<<correction.applied<<'\t'<<correction.clamped<<'\t';
+            if (correction.before_ik_error) stream<<*correction.before_ik_error;
+            stream<<'\t';
+            if (correction.after_ik_error) stream<<*correction.after_ik_error;
+        } else stream<<"\t\t\t\t";
+        stream<<'\n';
+    }
+    stream.close();
+    if (!stream) return;
+    skeleton.attachment_dump_started=true;
+    if (first || skeleton.last_active_weapon_count!=sample.active_weapons) {
+        skeleton.last_active_weapon_count=sample.active_weapons;
+        Log("BEM 1.6 attachment sample resource="+skeleton.description->resource_id+
+            " instanceId="+std::to_string(record.root.instance_id)+
+            " activeWeapons="+std::to_string(sample.active_weapons)+" file="+PackagePathUtf8(path));
+    }
+}
+
 void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage) {
     const auto& skeleton=*record.animated_skeleton;
     wchar_t localAppData[32768]{};
@@ -301,8 +551,13 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
     result->description=std::move(skeleton);
     const auto assetName=ObjectName(asset);
     std::unordered_map<std::string,AnimatedSkeleton::Pose> sourceRests;
-    for (const auto& node:result->description->nodes)
+    std::unordered_set<std::string_view> followSources, parents;
+    for (const auto& node:result->description->nodes) {
         if (!node.source_path.empty()) sourceRests.emplace(node.source_path,node.source_rest);
+        if (node.driver=="follow_source") followSources.insert(node.driver_source_path);
+        if (!node.parent.empty()) parents.insert(node.parent);
+    }
+    size_t skippedUnchanged=0;
     std::unordered_map<std::string,size_t> sourceIndices;
     std::unordered_set<std::string_view> nativePaths;
     result->node_transforms.reserve(result->description->nodes.size());
@@ -338,6 +593,11 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
                 " source_path="+sourcePath+" reason="+reason);
             return {};
         }
+        const bool unchanged=native && retarget && SameSkeletonPose(sourceRest->second,node.target_rest);
+        if (unchanged) {
+            ++skippedUnchanged;
+            if (!followSources.contains(sourcePath)) continue;
+        }
         auto [index,inserted]=sourceIndices.emplace(sourcePath,result->sources.size());
         if (inserted) {
             AnimatedSkeleton::Source input;
@@ -347,31 +607,56 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
             result->sources.push_back(std::move(input));
         }
         result->node_sources[nodeIndex]=static_cast<int32_t>(index->second);
+        if (unchanged) continue;
         AnimatedSkeleton::Driven output;
         if (!output.transform.Set(transform->second)) return {};
         output.path=node.path;
         output.source=index->second;
         output.native=native;
         output.rest=node.target_rest;
+        output.translation=SkeletonTranslationFor(node.path);
+        if (retarget && output.translation==SkeletonTranslation::Delta)
+            output.translation=SkeletonTranslationFor(sourcePath);
+        if (output.translation==SkeletonTranslation::ScaleRatio)
+            output.translation_ratio=SkeletonPelvisTravelRatio(node,result->description->nodes);
+        const auto name=SkeletonNodeName(node.path);
+        output.uniform_attachment_scale=!parents.contains(node.path) &&
+            (name.starts_with("wep_") || name.starts_with("wpn_") || name.starts_with("PropBone_"));
         result->driven.push_back(std::move(output));
     }
+    BindSkeletonOffhand(*result,targetTransforms,sourceTransforms);
     Log("BEM 1.6 animated skeleton bound resource="+assetName+
+        " total_nodes="+std::to_string(result->description->nodes.size())+
         " driven="+std::to_string(result->driven.size())+
+        " skipped_unchanged="+std::to_string(skippedUnchanged)+
+        " offhand_ik="+(result->offhand?"1":"0")+
         " native="+std::to_string(std::count_if(result->driven.begin(),result->driven.end(),
             [](const auto& bone){return bone.native;})));
     return result;
 }
 
 void RestoreAnimatedPose(AnimatedSkeleton& skeleton) {
-    for (auto& bone:skeleton.driven) {
+    for (auto& prop:skeleton.prop_writes) RestorePropOffset(prop);
+    for (size_t i=0;i<skeleton.driven.size();++i) {
+        auto& bone=skeleton.driven[i];
         if (!bone.applied || !bone.native) continue;
         bone.applied=false;
         AnimatedSkeleton::Pose live{};
         void* transform=bone.transform.Get();
+        auto expected=bone.output;
+        if (skeleton.offhand) {
+            const auto& offhand=*skeleton.offhand;
+            for (size_t j=0;j<offhand.writes.size();++j) {
+                const auto& write=offhand.writes[j];
+                if (offhand.driven_indices[j]==i && write.applied)
+                    std::copy(write.output.begin(),write.output.end(),expected.begin()+3);
+            }
+        }
         // Respect any native writer that ran after the skinning boundary.
-        if (transform && ReadSkeletonPose(transform,live) && SameSkeletonPose(live,bone.output))
+        if (transform && ReadSkeletonPose(transform,live) && SameSkeletonPose(live,expected))
             SetTransformRest(transform,bone.input);
     }
+    if (skeleton.offhand) RestoreSkeletonOffhand(*skeleton.offhand);
 }
 
 void RetireAnimatedSkeleton(const std::shared_ptr<AnimatedSkeleton>& prior,
@@ -390,6 +675,11 @@ std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const A
     if (!ReadResourceTransforms(asset,transforms)) {
         Log("BEM 1.6 clone transform scan failed resource="+ObjectName(asset));
         return {};
+    }
+    if (!source.description) {
+        auto clone=std::make_shared<AnimatedSkeleton>();
+        BindClonedPropOffsets(asset,*clone,source,transforms);
+        return clone;
     }
     const auto& nodes=source.description->nodes;
     const auto root=std::find_if(nodes.begin(),nodes.end(),[](const auto& node){return node.parent.empty();});
@@ -410,9 +700,11 @@ std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const A
     }
     auto clone=BindAnimatedSkeleton(asset,source.description,targetTransforms,transforms);
     if (clone) {
+        BindClonedPropOffsets(asset,*clone,source,transforms);
+        if (clone->offhand && source.offhand) clone->offhand->writes=source.offhand->writes;
         for (size_t i=0;i<source.driven.size();++i) {
             const auto& old=source.driven[i];
-            if (!old.native || !old.sampled) continue;
+            if (!old.native || !old.applied) continue;
             auto& copied=clone->driven[i];
             copied.output=old.output;
             copied.applied=true;
@@ -449,9 +741,14 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
     ConstructionScope scope;
     for (auto& record:g_completed) {
         auto& skeleton=record.animated_skeleton;
-        if (!skeleton || !record.root.Get()) continue;
+        void* root=skeleton?record.root.Get():nullptr;
+        if (!root) continue;
         if (beforeAnimation || g_stopping.load()) {
             RestoreAnimatedPose(*skeleton);
+            continue;
+        }
+        if (!skeleton->description) {
+            ApplyModelPropOffsets(root,*skeleton);
             continue;
         }
         // Read the whole source set before writing any target. A shared source
@@ -460,17 +757,21 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             void* transform=source.transform.Get();
             return transform && ReadSkeletonPose(transform,source.current);
         });
+        AttachmentSample attachments;
+        if (sampled) try { attachments=CaptureAttachmentSample(root,*skeleton); }
+        catch (...) { /* Diagnostics must not interrupt pose writes. */ }
+        const auto offhand=sampled && skeleton->offhand?
+            CaptureSkeletonOffhand(*skeleton->offhand,!attachments.nodes.empty()):OffhandFrame{};
         bool applied=sampled;
         if (sampled) for (auto& bone:skeleton->driven) {
             void* transform=bone.transform.Get();
             bool wrote=false;
-            if (transform && MapSkeletonPose(skeleton->sources[bone.source].rest,bone.rest,
+            if (transform && MapSkeletonPose(skeleton->sources[bone.source].rest,bone,
                 skeleton->sources[bone.source].current,bone.output)) {
                 // Track a native write even if one of the TRS setters fails.
                 bone.input=skeleton->sources[bone.source].current;
                 bone.applied=bone.native;
                 wrote=SetTransformRest(transform,bone.output);
-                bone.sampled=wrote;
                 if (!wrote && bone.native) {
                     SetTransformRest(transform,skeleton->sources[bone.source].current);
                     bone.applied=false;
@@ -478,6 +779,16 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             }
             applied=applied && wrote;
         }
+        OffhandResult offhandResult;
+        offhandResult.weight=offhand.weight;
+        if (offhand.native_weapon_space)
+            offhandResult.before_ik_error=SkeletonGripShift(*skeleton->offhand,offhand);
+        if (applied && offhand.weight>0.f) ApplySkeletonOffhand(*skeleton,offhand,offhandResult);
+        if (offhand.native_weapon_space)
+            offhandResult.after_ik_error=SkeletonGripShift(*skeleton->offhand,offhand);
+        ApplyModelPropOffsets(root,*skeleton);
+        try { WriteAttachmentSample(record,attachments,applied,offhand,offhandResult); }
+        catch (...) { /* Diagnostics must not interrupt pose writes. */ }
         if (applied && !skeleton->reported) {
             skeleton->reported=true;
             Log("BEM 1.6 animated pose applied resource="+skeleton->description->resource_id+
