@@ -45,6 +45,7 @@ struct AnimatedSkeleton {
     std::string prop_resource_id;
     std::vector<PropWrite> prop_writes;
     std::vector<Source> sources;
+    std::unordered_set<std::string> optional_native_paths;
     std::vector<WeakObject> node_transforms;
     std::vector<int32_t> node_sources;
     std::vector<Driven> driven;
@@ -432,6 +433,11 @@ void WriteAttachmentSample(const CompletedResource& record,AttachmentSample& sam
 
 void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage) {
     const auto& skeleton=*record.animated_skeleton;
+#if defined(__ANDROID__)
+    const char* diagnostics=std::getenv("BETTER_ENDFIELD_NEXT_DIAGNOSTICS_PATH");
+    if (!diagnostics || !*diagnostics) return;
+    const auto directory=std::filesystem::path(diagnostics).parent_path();
+#else
     wchar_t localAppData[32768]{};
     const DWORD pathLength=GetEnvironmentVariableW(L"LOCALAPPDATA",localAppData,
         static_cast<DWORD>(std::size(localAppData)));
@@ -439,8 +445,9 @@ void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage)
         Log("BEM 1.6 runtime dump skipped: LOCALAPPDATA unavailable");
         return;
     }
-    std::error_code error;
     const auto directory=std::filesystem::path(localAppData)/L"BetterEndfieldNext"/L"logs";
+#endif
+    std::error_code error;
     std::filesystem::create_directories(directory,error);
     if (error) {
         Log("BEM 1.6 runtime dump directory failed: "+error.message());
@@ -546,9 +553,11 @@ void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage)
 std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
     std::shared_ptr<const BemSkeletonResource> skeleton,
     const std::unordered_map<std::string,void*>& targetTransforms,
-    const std::unordered_map<std::string,void*>& sourceTransforms) {
+    const std::unordered_map<std::string,void*>& sourceTransforms,
+    const std::unordered_set<std::string>& optionalNativePaths) {
     auto result=std::make_shared<AnimatedSkeleton>();
     result->description=std::move(skeleton);
+    result->optional_native_paths=optionalNativePaths;
     const auto assetName=ObjectName(asset);
     std::unordered_map<std::string,AnimatedSkeleton::Pose> sourceRests;
     std::unordered_set<std::string_view> followSources, parents;
@@ -557,20 +566,22 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         if (node.driver=="follow_source") followSources.insert(node.driver_source_path);
         if (!node.parent.empty()) parents.insert(node.parent);
     }
-    size_t skippedUnchanged=0;
+    size_t skippedUnchanged=0, skippedMissing=0;
     std::unordered_map<std::string,size_t> sourceIndices;
     std::unordered_set<std::string_view> nativePaths;
-    result->node_transforms.reserve(result->description->nodes.size());
+    result->node_transforms.resize(result->description->nodes.size());
     result->node_sources.assign(result->description->nodes.size(),-1);
     for (size_t nodeIndex=0;nodeIndex<result->description->nodes.size();++nodeIndex) {
         const auto& node=result->description->nodes[nodeIndex];
         const auto transform=targetTransforms.find(node.path);
+        if (transform==targetTransforms.end() && optionalNativePaths.contains(node.path)) {
+            ++skippedMissing;
+            continue;
+        }
         if (transform==targetTransforms.end() || !transform->second) return {};
         const bool native=!node.source_path.empty() && node.path==node.source_path;
         if (native) nativePaths.insert(node.path);
-        WeakObject nodeTransform;
-        if (!nodeTransform.Set(transform->second)) return {};
-        result->node_transforms.push_back(std::move(nodeTransform));
+        if (!result->node_transforms[nodeIndex].Set(transform->second)) return {};
         if (!native && (node.parent.empty() || nativePaths.contains(node.parent))) {
             WeakObject gameObject;
             if (!gameObject.Set(Invoke(Contract("component.get_game_object"),transform->second,nullptr))) return {};
@@ -629,6 +640,7 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         " total_nodes="+std::to_string(result->description->nodes.size())+
         " driven="+std::to_string(result->driven.size())+
         " skipped_unchanged="+std::to_string(skippedUnchanged)+
+        " skipped_missing="+std::to_string(skippedMissing)+
         " offhand_ik="+(result->offhand?"1":"0")+
         " native="+std::to_string(std::count_if(result->driven.begin(),result->driven.end(),
             [](const auto& bone){return bone.native;})));
@@ -692,23 +704,26 @@ std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const A
         const auto fullPath=node.path==node.source_path || prefix.empty()?node.path:prefix+"/"+node.path;
         const auto found=transforms.find(fullPath);
         if (found==transforms.end() || !found->second) {
+            if (found==transforms.end() && source.optional_native_paths.contains(node.path)) continue;
             Log("BEM 1.6 clone target transform missing or ambiguous resource="+ObjectName(asset)+
                 " fullPath="+fullPath+" node.path="+node.path);
             return {};
         }
         targetTransforms.emplace(node.path,found->second);
     }
-    auto clone=BindAnimatedSkeleton(asset,source.description,targetTransforms,transforms);
+    auto clone=BindAnimatedSkeleton(asset,source.description,targetTransforms,transforms,source.optional_native_paths);
     if (clone) {
         BindClonedPropOffsets(asset,*clone,source,transforms);
         if (clone->offhand && source.offhand) clone->offhand->writes=source.offhand->writes;
-        for (size_t i=0;i<source.driven.size();++i) {
-            const auto& old=source.driven[i];
-            if (!old.native || !old.applied) continue;
-            auto& copied=clone->driven[i];
-            copied.output=old.output;
-            copied.applied=true;
-            copied.input=old.input;
+        std::unordered_map<std::string_view,const AnimatedSkeleton::Driven*> applied;
+        for (const auto& bone:source.driven)
+            if (bone.native && bone.applied) applied.emplace(bone.path,&bone);
+        for (auto& bone:clone->driven) {
+            const auto old=applied.find(bone.path);
+            if (old==applied.end()) continue;
+            bone.output=old->second->output;
+            bone.applied=true;
+            bone.input=old->second->input;
         }
         RestoreAnimatedPose(*clone);
     }
@@ -793,6 +808,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             skeleton->reported=true;
             Log("BEM 1.6 animated pose applied resource="+skeleton->description->resource_id+
                 " instance="+ObjectName(record.root.Get())+
+                " instance_id="+std::to_string(record.root.instance_id)+
                 " driven="+std::to_string(skeleton->driven.size()));
         } else if (!applied && !skeleton->reported_failure) {
             skeleton->reported_failure=true;
@@ -846,7 +862,38 @@ void __fastcall SkeletonBeforeSkinning() {
     g_original_skeleton_skinning();
 }
 
+#if defined(__ANDROID__)
+bool IsUnityLoopAddress(const void* pointer,size_t size,unsigned flags) {
+    struct Search { uintptr_t address; size_t size; unsigned flags; };
+    Search search{reinterpret_cast<uintptr_t>(pointer),size,flags};
+    return pointer && dl_iterate_phdr([](dl_phdr_info* image,size_t,void* context) {
+        const char* path=image->dlpi_name;
+        if (!path) return 0;
+        const char* basename=std::strrchr(path,'/');
+        if (std::strcmp(basename?basename+1:path,"libunity.so")!=0) return 0;
+        const auto& query=*static_cast<const Search*>(context);
+        for (size_t i=0;i<image->dlpi_phnum;++i) {
+            const auto& segment=image->dlpi_phdr[i];
+            if (segment.p_type!=PT_LOAD || (segment.p_flags&query.flags)!=query.flags ||
+                segment.p_vaddr>UINTPTR_MAX-image->dlpi_addr) continue;
+            const uintptr_t start=image->dlpi_addr+segment.p_vaddr;
+            if (query.address>=start && query.size<=segment.p_memsz &&
+                query.address-start<=segment.p_memsz-query.size) return 1;
+        }
+        return 0;
+    },&search)!=0;
+}
+#endif
+
 void* NativeSkeletonLoopEntry(void* pointer,HMODULE player) {
+#if defined(__ANDROID__)
+    if (!player) return nullptr;
+    if (IsUnityLoopAddress(pointer,1,PF_X)) return pointer;
+    void* indirect=nullptr;
+    if (!IsUnityLoopAddress(pointer,sizeof(indirect),PF_R) ||
+        !AndroidReadMemory(reinterpret_cast<uintptr_t>(pointer),&indirect,sizeof(indirect))) return nullptr;
+    return IsUnityLoopAddress(indirect,1,PF_X)?indirect:nullptr;
+#else
     MEMORY_BASIC_INFORMATION page{};
     if (!pointer || !VirtualQuery(pointer,&page,sizeof(page)) ||
         page.State!=MEM_COMMIT || page.AllocationBase!=player ||
@@ -865,11 +912,16 @@ void* NativeSkeletonLoopEntry(void* pointer,HMODULE player) {
         page.AllocationBase!=player || (page.Protect&(PAGE_GUARD|PAGE_NOACCESS)) ||
         !executable(page.Protect)) return nullptr;
     return indirect;
+#endif
 }
 
 bool ResolveSkeletonLoop(void*& early,void*& skinning) {
     constexpr char module[]="UnityEngine.CoreModule.dll";
     const auto player=GetModuleHandleW(L"UnityPlayer.dll");
+#if defined(__ANDROID__)
+    // The compatibility lookup acquires a reference even with RTLD_NOLOAD.
+    const std::unique_ptr<void,decltype(&dlclose)> player_reference(player,&dlclose);
+#endif
     if (!player || !g_host->resolve_class || !g_host->resolve_field || !g_host->field_get_value_object ||
         !Contract("skeleton.current_player_loop")->resolved) return false;
     BE_ResolvedFieldV1 typeField{},functionField{};

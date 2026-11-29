@@ -32,17 +32,25 @@ std::shared_ptr<const ModelCloneLineage> CaptureModelCloneLineage(void* delivere
     if (!completed || completed->bindings.empty() || (animatedOnly && !completed->animated_skeleton)) return {};
     std::vector<GenericRendererCandidate> index;
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
-    if (!BuildGenericRendererIndex(*mod->adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index)) return {};
+    auto refuse=[&](const char* reason,const std::string& path={}) -> std::shared_ptr<const ModelCloneLineage> {
+        if (completed->animated_skeleton)
+            Log("BEM 1.6 clone source refused resource="+ObjectName(asset)+" reason="+reason+" path="+path);
+        return {};
+    };
+    if (!BuildGenericRendererIndex(*mod->adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index))
+        return refuse("renderer index unavailable");
     auto lineage=std::make_shared<ModelCloneLineage>();
     lineage->adapter=completed->adapter;lineage->owner=completed->adapter_owner;lineage->receiver_id=ModelInstanceId(asset);
     lineage->animated_skeleton=completed->animated_skeleton;
     lineage->selection_key=completed->selection_key;lineage->resource=ResourceBaseName(ObjectName(asset));
     for (const auto& old:completed->bindings) {
         const auto found=std::find_if(index.begin(),index.end(),[&](const auto& c){return c.key==old.receiver_key;});
-        if (found==index.end() || !old.original || !old.mesh.Is(found->mesh) || !old.mesh.instance_id ||
-            !old.original->ResolveMesh(found->mesh)) return {};
+        if (found==index.end() || !old.mesh.Is(found->mesh) || !old.mesh.instance_id)
+            return refuse("published mesh identity unavailable",old.receiver_key.path);
         GenericMatching::MeshIdentity identity;
-        if (!ReadGenericMeshIdentity(old.original->ResolveMesh(found->mesh),GenericMatching::DonorOrigin::SavedOriginal,identity)) return {};
+        if (!old.original ||
+            !ReadGenericMeshIdentity(old.original->ResolveMesh(found->mesh),GenericMatching::DonorOrigin::SavedOriginal,identity))
+            return refuse("Original mesh identity unavailable",old.receiver_key.path);
         lineage->bindings.push_back({old.receiver_key,old.mesh.instance_id,old.component_id,identity.name,identity.indices,IsStaticRenderer(found->renderer),
 #if defined(__ANDROID__) || defined(_WIN32)
             old.check_shadow,old.shadow,
@@ -53,15 +61,19 @@ std::shared_ptr<const ModelCloneLineage> CaptureModelCloneLineage(void* delivere
     }
     return lineage;
 }
-bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneLineage& lineage,std::string& why) {
+bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneLineage& lineage,std::string& why,
+    bool requireAnimatedOutput=false) {
     const auto refuse=[&](const char* text){why=text;return false;};
     if (!g_clone_support_runtime.load() && !lineage.animated_skeleton) return refuse("clone support disabled");
     if (!lineage.adapter || !SameAdapter(*lineage.adapter,*mod.adapter) ||
         ResourceBaseName(ObjectName(asset))!=lineage.resource) return refuse("source resource/adapter differs");
     // A receiver's own record always wins. Never overwrite its Original with a
     // foreign template or turn an externally changed binding into pristine.
-    for (const auto& old:g_completed)
-        if (SameAdapter(*old.adapter,*mod.adapter) && old.root.Is(asset)) return true;
+    for (const auto& old:g_completed) if (SameAdapter(*old.adapter,*mod.adapter) && old.root.Is(asset)) {
+        if (requireAnimatedOutput && (!old.animated_skeleton || old.selection_key!=mod.selection_key))
+            return refuse("clone already has a different completed binding");
+        return true;
+    }
     if (g_completed.size()>=4096) return refuse("completed instance limit");
     std::vector<GenericRendererCandidate> index;
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
@@ -184,13 +196,13 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
     if (record.bindings.empty()) return refuse("source has no model bindings");
     // A reset Mesh needs a rebuild; recording it as the current package would
     // incorrectly make IsCompletedResource return success on the bare clone.
+    if (requireAnimatedOutput && (!all_output || !lineage.animated_skeleton))
+        return refuse("clone no longer inherits all animated output meshes");
     if (!all_output) record.selection_key.clear();
-#if defined(_WIN32)
     if (all_output && lineage.animated_skeleton) {
         record.animated_skeleton=BindClonedAnimatedSkeleton(asset,*lineage.animated_skeleton);
         if (!record.animated_skeleton) return refuse("clone animated skeleton unavailable");
     }
-#endif
     g_completed.push_back(std::move(record));
     Log("Experimental clone lineage accepted: "+ObjectName(asset)+" generation="+lineage.selection_key+
         " components="+std::to_string(lineage.bindings.size())+(all_output?" inherited":" re-prepare"));

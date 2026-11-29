@@ -111,11 +111,9 @@ ModelCloneSingleFn g_original_clone_single=nullptr;
 ModelCloneWithParentFn g_original_clone_with_parent=nullptr;
 ModelInstantiateFn g_original_instantiate=nullptr;
 ModelInstantiateWithParentFn g_original_instantiate_with_parent=nullptr;
-#if defined(_WIN32)
 using ModelPublicInstantiateWithParentFn=void*(__fastcall*)(void*,ModelCloneVector3,ModelCloneQuaternion,void*,void*);
 ModelPublicInstantiateWithParentFn g_original_public_instantiate_with_parent=nullptr;
 ModelInstantiateFn g_original_public_instantiate=nullptr;
-#endif
 // Managed addresses of registered templates/receivers (and their clones). The
 // hot path checks an atomic count first; only watched sources take the lock.
 std::mutex g_model_clone_watch_mutex;
@@ -179,7 +177,6 @@ void* __fastcall ModelInstantiateWithParent(void* data,void* parent,ModelCloneVe
     void* clone=g_original_instantiate_with_parent?g_original_instantiate_with_parent(data,parent,position,rotation,method):nullptr;
     NoteModelClone(data,clone,"clone.instantiate_with_parent");return clone;
 }
-#if defined(_WIN32)
 void* __fastcall ModelPublicInstantiateWithParent(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* parent,void* method) {
     void* clone=g_original_public_instantiate_with_parent?g_original_public_instantiate_with_parent(data,position,rotation,parent,method):nullptr;
     NoteModelClone(data,clone,"clone.public_instantiate_with_parent");return clone;
@@ -187,6 +184,23 @@ void* __fastcall ModelPublicInstantiateWithParent(void* data,ModelCloneVector3 p
 void* __fastcall ModelPublicInstantiate(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method) {
     void* clone=g_original_public_instantiate?g_original_public_instantiate(data,position,rotation,method):nullptr;
     NoteModelClone(data,clone,"clone.public_instantiate");return clone;
+}
+#if defined(__ANDROID__)
+using ModelPublicParentFn=void*(*)(void*,void*,void*);
+ModelCloneSingleFn g_original_public_single=nullptr;
+ModelPublicParentFn g_original_public_parent=nullptr;
+ModelCloneWithParentFn g_original_public_with_parent=nullptr;
+void* ModelPublicSingle(void* data,void* method) {
+    void* clone=g_original_public_single?g_original_public_single(data,method):nullptr;
+    NoteModelClone(data,clone,"clone.public_single");return clone;
+}
+void* ModelPublicParent(void* data,void* parent,void* method) {
+    void* clone=g_original_public_parent?g_original_public_parent(data,parent,method):nullptr;
+    NoteModelClone(data,clone,"clone.public_parent");return clone;
+}
+void* ModelPublicWithParent(void* data,void* parent,bool world_position_stays,void* method) {
+    void* clone=g_original_public_with_parent?g_original_public_with_parent(data,parent,world_position_stays,method):nullptr;
+    NoteModelClone(data,clone,"clone.public_with_parent");return clone;
 }
 #endif
 // Coverage: both Internal_CloneSingle* entries hooked, and every Instantiate
@@ -215,11 +229,17 @@ bool InstallModelCloneHooks(bool skeletonOnly=false) {
     complete=install("clone.instantiate",false,reinterpret_cast<void*>(&ModelInstantiate),reinterpret_cast<void**>(&g_original_instantiate)) && complete;
     complete=install("clone.instantiate_with_parent",false,reinterpret_cast<void*>(&ModelInstantiateWithParent),
         reinterpret_cast<void**>(&g_original_instantiate_with_parent)) && complete;
-#if defined(_WIN32)
     complete=install("clone.public_instantiate_with_parent",false,reinterpret_cast<void*>(&ModelPublicInstantiateWithParent),
         reinterpret_cast<void**>(&g_original_public_instantiate_with_parent)) && complete;
     complete=install("clone.public_instantiate",false,reinterpret_cast<void*>(&ModelPublicInstantiate),
         reinterpret_cast<void**>(&g_original_public_instantiate)) && complete;
+#if defined(__ANDROID__)
+    complete=install("clone.public_single",false,reinterpret_cast<void*>(&ModelPublicSingle),
+        reinterpret_cast<void**>(&g_original_public_single)) && complete;
+    complete=install("clone.public_parent",false,reinterpret_cast<void*>(&ModelPublicParent),
+        reinterpret_cast<void**>(&g_original_public_parent)) && complete;
+    complete=install("clone.public_with_parent",false,reinterpret_cast<void*>(&ModelPublicWithParent),
+        reinterpret_cast<void**>(&g_original_public_with_parent)) && complete;
 #endif
     (skeletonOnly?g_model_skeleton_clone_coverage:g_model_clone_coverage).store(complete);
     if (complete)
@@ -230,9 +250,7 @@ bool InstallModelCloneHooks(bool skeletonOnly=false) {
         Log("Model clone hook unavailable ("+failed+"; installed="+installed+"); template delivery=synchronous fallback");
     return complete;
 }
-#if defined(_WIN32)
 bool InstallSkeletonCloneHooks() { return InstallModelCloneHooks(true); }
-#endif
 // Pump maintenance (1 s): keep only live registered receivers and pending
 // deliveries in the clone watch set; new templates/clones are added at once.
 void PruneModelCloneWatch() {
@@ -1267,6 +1285,146 @@ void PumpInstanceRebind(uint64_t frame) {
         " attempt="+std::to_string(attempts)+" revision="+std::to_string(request_revision)+
         (ok?"":attempts<kInstanceRebindAttempts?" retry=pending":" retry=exhausted; previous bindings retained"));
 }
+#if defined(__ANDROID__)
+bool BindAndroidUiSceneInstance(void* asset,const EnabledMod& mod,std::string& reason) {
+    bool includeInactive=true;
+    void* args[]{ModelRendererType(),&includeInactive};
+    void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
+    const int count=ArrayLength(renderers);
+    if (count<=0 || count>4096) {
+        reason="UI renderer array unavailable";
+        return false;
+    }
+    std::unordered_set<int32_t> meshIds;
+    for (int i=0;i<count;++i) {
+        const int32_t id=ModelInstanceId(GetRendererMesh(ArrayValue(renderers,i)));
+        if (id) meshIds.insert(id);
+    }
+    const auto resourceId=PackageResourceId(*mod.adapter,asset);
+    bool inheritedMesh=false;
+    for (auto it=g_completed.rbegin();it!=g_completed.rend();++it) {
+        const auto& source=*it;
+        if (!SameAdapter(*source.adapter,*mod.adapter) || !source.animated_skeleton) continue;
+        if (std::none_of(source.bindings.begin(),source.bindings.end(),[&](const auto& binding) {
+            return binding.generated_mesh && meshIds.contains(binding.mesh.instance_id);
+        })) continue;
+        inheritedMesh=true;
+        if (source.selection_key!=mod.selection_key ||
+            !source.animated_skeleton->description ||
+            source.animated_skeleton->description->resource_id!=resourceId) continue;
+        if (auto lineage=CaptureModelCloneLineage(source.root.Get(),true)) {
+            if (AdoptObservedModelClone(asset,mod,*lineage,reason,true)) return true;
+        }
+    }
+    if (inheritedMesh) {
+        if (reason.empty()) reason="UI output mesh lineage unavailable";
+        return false;
+    }
+    if (!HasCompatibleModelTarget(mod,asset,reason)) return false;
+    ConstructionScope transaction;
+    transaction.delivery_mode="android-ui-scene";
+    if (ProcessResource(asset,transaction)) {
+        if (std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {
+            return record.animated_skeleton && record.selection_key==mod.selection_key && record.root.Is(asset);
+        })) return true;
+        reason="UI scene resource committed without an animated skeleton";
+        return false;
+    }
+    reason="UI scene resource transaction refused";
+    return false;
+}
+
+void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
+    // Inspect only live UI model components, including reused scene objects
+    // that never pass through the watched Instantiate methods.
+    static uint64_t nextScan=0,revision=0;
+    static std::unordered_map<int32_t,unsigned> attempts;
+    if (now<nextScan || g_probe.sweep) return;
+    nextScan=now+500;
+    if (revision!=g_model_revision) {
+        attempts.clear();
+        revision=g_model_revision;
+    }
+    std::unordered_set<std::string> preparedUiResources;
+    std::unordered_set<int32_t> bound;
+    for (const auto& record:g_completed) {
+        if (!record.animated_skeleton || !record.animated_skeleton->description) continue;
+        void* root=record.root.Get();
+        if (!root) continue;
+        const auto* mod=g_registry.Match(record.adapter->ui_resource);
+        if (!mod || mod->selection_key!=record.selection_key ||
+            !SameAdapter(*mod->adapter,*record.adapter)) continue;
+        const auto name=ObjectName(root);
+        if (ResourceBaseName(name)!=record.adapter->ui_resource) continue;
+        preparedUiResources.emplace(record.adapter->ui_resource);
+        bound.insert(record.root.instance_id);
+    }
+    if (preparedUiResources.empty()) {
+        attempts.clear();
+        return;
+    }
+    const auto* find=Contract("android.find_active_objects");
+    const auto* gameObject=Contract("component.get_game_object");
+    static BE_ResolvedClassV1 uiModel{};
+    if (!uiModel.type_object && g_host && g_host->resolve_class)
+        g_host->resolve_class(g_host->context,"Gameplay.Beyond.dll","Beyond.Gameplay.View","CharUIModelMono",&uiModel);
+    if (!find || !find->resolved || !gameObject || !gameObject->resolved || !uiModel.type_object) {
+        static bool reported=false;
+        if (!reported) Log("BEM 1.6 Android UI scene query unavailable");
+        reported=true;
+        return;
+    }
+    void* args[]{uiModel.type_object};
+    void* models=Invoke(find,nullptr,args);
+    const int count=ArrayLength(models);
+    if (!models || count<0 || count>512) return;
+
+    std::unordered_set<int32_t> active;
+    bool processed=false;
+    for (int i=0;i<count;++i) {
+        void* component=ArrayValue(models,i);
+        if (!component || !IsNativeObjectAlive(component)) continue;
+        void* transform=Invoke(Contract("component.get_transform"),component,nullptr);
+        for (int depth=0;transform && depth<32;++depth) {
+            const auto name=ObjectName(transform);
+            const auto base=ResourceBaseName(name);
+            if (!preparedUiResources.contains(std::string(base))) {
+                transform=Invoke(Contract("transform.get_parent"),transform,nullptr);
+                continue;
+            }
+            const auto* mod=g_registry.Match(base);
+            if (!mod) break;
+            void* asset=Invoke(gameObject,transform,nullptr);
+            const int32_t id=ModelInstanceId(asset);
+            if (!id || !active.insert(id).second) break;
+            const auto label=" resource="+name+" instance_id="+std::to_string(id);
+            auto [entry,first]=attempts.try_emplace(id,0);
+            const bool alreadyBound=bound.contains(id);
+            if (first) Log("BEM 1.6 Android UI scene observed"+label+" bound="+(alreadyBound?"1":"0"));
+            if (alreadyBound || processed || entry->second>=3) break;
+            auto permit=g_model_frame_budget.TryBegin(frame,{0,1,true,false});
+            if (!permit) break;
+            processed=true;
+            ++entry->second;
+            std::string reason;
+            if (BindAndroidUiSceneInstance(asset,*mod,reason)) {
+                WatchModelCloneSource(asset);
+                if (auto* target=RememberModelTarget(asset,*mod)) {
+                    target->desired=mod->selection_key;
+                    target->verified_selection=mod->selection_key;
+                    target->next_verify_ms=now+g_model_verify_interval_ms;
+                }
+                Log("BEM 1.6 Android UI scene bound"+label);
+            } else {
+                Log("BEM 1.6 Android UI scene refused"+label+" reason="+reason);
+            }
+            break;
+        }
+    }
+    std::erase_if(attempts,[&](const auto& entry) {return !active.contains(entry.first);});
+}
+#endif
+
 void PumpModelJobs(uint64_t frame) {
     if (g_model_frame==frame || !g_model_loader) return;
     g_model_frame=frame;
@@ -1361,6 +1519,9 @@ void PumpModelJobs(uint64_t frame) {
         if (EnqueueResourceBuild(asset,*mod,target.priority)) target.desired=mod->selection_key;
     }
     PumpInstanceRebind(frame);
+#if defined(__ANDROID__)
+    ObserveAndroidUiSceneInstances(frame,now);
+#endif
     // Round robin is shared by every observed role (four team roles plus UI).
     const bool fair=g_model_foreground_streak>=3 && std::any_of(g_model_jobs.begin(),g_model_jobs.end(),[](const auto& job){return job->priority!=LoadPriority::Foreground;});
     std::sort(g_model_jobs.begin(),g_model_jobs.end(),[&](const auto& a,const auto& b){
