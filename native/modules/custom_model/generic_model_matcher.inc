@@ -34,7 +34,7 @@ bool ResourceRelativePath(void* asset,void* component,std::string& path) {
     path=result.path; return true;
 }
 bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void* renderers,
-    std::vector<GenericRendererCandidate>& candidates) {
+    std::vector<GenericRendererCandidate>& candidates,bool diagnostics=false) {
     candidates.clear();
     const int count=ArrayLength(renderers);
     auto resource=ObjectName(asset);
@@ -68,7 +68,7 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
             }
             return false;
         })) {
-            Log("BuildGenericRendererIndex path not declared: " + path + " static=" + std::to_string(IsStaticRenderer(c.renderer)));
+            if (diagnostics) Log("BuildGenericRendererIndex path not declared: "+path);
             continue;
         }
         c.key={adapter.id,resource,path,adapter.explicit_resource?GenericMatching::Region::Explicit:GenericMatching::ClassifyReceiver(path)};
@@ -79,7 +79,8 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
             Log("BuildGenericRendererIndex GetRendererEnabled failed for " + path);
             return false;
         }
-        Log("BuildGenericRendererIndex candidate accepted: path=" + path + " mesh=" + ObjectName(c.mesh));
+        if (diagnostics)
+            Log("BuildGenericRendererIndex candidate accepted: path="+path+" mesh="+ObjectName(c.mesh));
         candidates.push_back(std::move(c));
     }
     if (candidates.empty()) {

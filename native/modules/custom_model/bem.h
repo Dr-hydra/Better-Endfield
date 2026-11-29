@@ -142,6 +142,27 @@ struct BemMorphSet {
     std::vector<uint8_t> base;
 };
 
+struct BemSkeletonNode {
+    std::string path, parent, source_path, driver, driver_source_path;
+    std::array<float, 10> source_rest{}, target_rest{};
+};
+struct BemSkeletonResource {
+    std::string resource_id, root_path;
+    std::vector<BemSkeletonNode> nodes;
+};
+struct BemPropOffset {
+    std::string anchor_path, prop_name;
+    std::array<float, 3> translation{};
+    std::array<float, 4> rotation{0.f,0.f,0.f,1.f};
+};
+using BemPropOffsets = std::vector<BemPropOffset>;
+
+struct BemComponentPalette {
+    std::string resource_id;
+    std::vector<std::string> bone_paths;
+    std::vector<std::array<float, 16>> bindposes;
+};
+
 // Adds one channel's weighted deltas into `accumulated`, which holds 3 floats
 // per entry of BemMorphSet::vertices. A negative weight replays the load-time
 // weights, which is how a paused driver hands its parameter back. Kept free of
@@ -170,6 +191,7 @@ struct BemComponent {
     std::vector<std::string> keep_material_names;
     std::vector<std::array<int32_t,4>> attributes;
     std::vector<std::string> bone_names, material_names;
+    std::vector<BemComponentPalette> skeleton_palettes;
     // BEM 1.2: other names a resource's renderer may carry for palette bone i
     // (a bone the game names differently in its world and UI skeletons).
     std::vector<std::vector<std::string>> bone_aliases;
@@ -200,6 +222,8 @@ static_assert(sizeof(BemComponent::KeepMaterialOverride) == 16);
 struct BemPocData {
     BemFileHeader header{};
     std::vector<BemComponent> components;
+    std::vector<BemSkeletonResource> skeletons;
+    std::vector<std::pair<std::string,BemPropOffsets>> prop_offsets;
     std::vector<BemTexture> textures;
     BemRootOffset root_offset;
     bool skip_validation = false; // Developer option, never read from a package.

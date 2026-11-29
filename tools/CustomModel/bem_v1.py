@@ -137,7 +137,7 @@ def require_game_baseline(m, explicit=None, catalog=None):
     return baseline
 
 
-def validate_manifest(m, payload_count, minor=None):
+def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
     """`minor` is the header minor; None validates composable content under the newest limits."""
     # Match native numeric/string bounds before Python indexing (negative indexes
     # must never silently select the last donor or resource).
@@ -163,6 +163,9 @@ def validate_manifest(m, payload_count, minor=None):
     tree(m)
     # Version-independent, so it runs before the per-version dispatch below.
     validate_game_baseline(m)
+    import bem_v16
+    if minor == 6 or (minor is None and bem_v16.used(m)):
+        return bem_v16.validate_manifest(m, payload_count, minor, payload_lengths)
     if minor == 5:
         import bem_v15
         return bem_v15.validate_manifest(m, payload_count, minor)
@@ -267,7 +270,7 @@ def validate_manifest(m, payload_count, minor=None):
 
 
 def write_package(path, manifest, payloads):
-    validate_manifest(manifest, len(payloads))
+    validate_manifest(manifest, len(payloads), payload_lengths=[len(payload) for payload in payloads])
     manifest = copy.deepcopy(manifest)
     unique, mapping = [], []
     for data in payloads:
@@ -279,7 +282,11 @@ def write_package(path, manifest, payloads):
     minor = 0
     if composable:
         import bem_v11
-        summary = bem_v11.analyze_selection_space(manifest, payloads)
+        import bem_v16
+        analysis_manifest = manifest
+        if bem_v16.used(manifest):
+            analysis_manifest = bem_v16.lower_for_v15(manifest)
+        summary = bem_v11.analyze_selection_space(analysis_manifest, payloads)
         minor = bem_v11.required_minor(manifest, summary, len(unique))
     for mesh in manifest['meshes']:
         if composable:
@@ -295,6 +302,14 @@ def write_package(path, manifest, payloads):
         for frame in channel['frames']:
             if 'payload' in frame:
                 frame['payload'] = mapping[frame['payload']]
+    if minor >= 6:
+        for skeleton in manifest['target'].get('skeletons', {}).values():
+            poses = skeleton['rest_poses']
+            poses['source_payload'] = mapping[poses['source_payload']]
+            poses['target_payload'] = mapping[poses['target_payload']]
+        for component in manifest['target']['components']:
+            for bind_space in component.get('bind_space', {}).values():
+                bind_space['poses'] = mapping[bind_space['poses']]
     if not composable:
         for appearance in manifest['appearances']:
             if 'preview' in appearance:
@@ -302,7 +317,9 @@ def write_package(path, manifest, payloads):
     payloads = unique
     # Deduplication changes directory IDs; validate the remapped manifest under
     # the actual header limits, rather than comparing old IDs with the new count.
-    if composable: validate_manifest(manifest, len(payloads), minor)
+    if composable:
+        validate_manifest(manifest, len(payloads), minor,
+                          payload_lengths=[len(payload) for payload in payloads])
     raw = json.dumps(manifest, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
     require(len(raw) <= 4 * 1024 * 1024 and len(payloads) <= (16384 if minor >= 2 else 4096),
             'Manifest/directory too large')
@@ -413,12 +430,12 @@ def set_game_baseline(path, baseline, output=None, validate=True):
 
 
 def package_minor(path):
-    """Header minor version (0..4: 1.0..1.4) without reading the manifest."""
+    """Header minor version without reading the manifest."""
     with Path(path).open('rb') as f:
         h = f.read(HEADER.size)
     require(len(h) == HEADER.size, 'Truncated BEM header')
     magic, major, minor = HEADER.unpack(h)[:3]
-    require(magic == MAGIC and major == 1 and minor in (0, 1, 2, 3, 4, 5), 'Unsupported BEM header/version')
+    require(magic == MAGIC and major == 1 and minor in (0, 1, 2, 3, 4, 5, 6), 'Unsupported BEM header/version')
     return minor
 
 
@@ -428,7 +445,7 @@ def read_package(path, decode=True):
         h = f.read(HEADER.size)
         require(len(h) == HEADER.size, 'Truncated BEM header')
         magic, major, minor, hs, fs, ms, count, flags = HEADER.unpack(h)
-        require(magic == MAGIC and major == 1 and minor in (0, 1, 2, 3, 4, 5) and hs == HEADER.size and not flags,
+        require(magic == MAGIC and major == 1 and minor in (0, 1, 2, 3, 4, 5, 6) and hs == HEADER.size and not flags,
                 'Unsupported BEM header/version')
         require(fs == size and fs <= 2 * 1024**3 and 0 < ms <= 4 * 1024**2 and
                 count <= (16384 if minor >= 2 else 4096), 'Invalid BEM sizes')
@@ -450,7 +467,7 @@ def read_package(path, decode=True):
             require(codec or stored == decoded, 'Raw payload size mismatch')
             end += stored
         require(end == fs, 'Trailing/missing package bytes')
-        validate_manifest(m, count, minor or None)
+        validate_manifest(m, count, minor or None, payload_lengths=[entry[4] for entry in entries])
         payloads = []
         if decode:
             require(sum(e[4] for e in entries) <= 2 * 1024**3, 'Decoded package exceeds tool budget')

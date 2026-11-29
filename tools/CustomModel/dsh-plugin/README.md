@@ -3,8 +3,8 @@
 A DeepSeek Harness bundle for Endfield BEM packages. It contributes four
 things, and carries the converter while leaving its runtime to the host:
 
-1. **The `bem-creator` skill** — converts Endfield source Mods to BEM 1.0–1.5,
-   repairs non-standard packages, builds 1.4 projects, and validates the result.
+1. **The `bem-creator` skill** — converts Endfield source Mods to BEM 1.0–1.6,
+   repairs non-standard packages, builds explicit-resource and skeleton projects, and validates the result.
 2. **The `bem` tool** — `inspect`, `validate`, `preview`, `resources`, `convert` and `doctor`
    on a `.bem` file, so the agent stops depending on shell dialect (`bash` on
    POSIX, `pwsh` on Windows) for the read-only paths.
@@ -40,7 +40,7 @@ No additional runtime dependency is introduced.
 
 ```sh
 # from the release tarball
-dsh plugin --profile web add ./dsh-bem-creator-1.6.5.tgz
+dsh plugin --profile web add ./dsh-bem-creator-1.7.2.tgz
 
 # from a checkout
 dsh plugin --profile web add ./tools/CustomModel/dsh-plugin
@@ -59,7 +59,7 @@ Restart the harness afterwards.
 
 ```sh
 dsh plugin --profile desktop remove dsh-bem-creator
-dsh plugin --profile desktop add "F:\path\to\dsh-bem-creator-1.6.5.tgz"
+dsh plugin --profile desktop add "F:\path\to\dsh-bem-creator-1.7.2.tgz"
 ```
 
 Pass an **absolute path**, not a `file:` URL — the `file:` prefix drops the drive

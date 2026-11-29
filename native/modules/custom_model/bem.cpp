@@ -16,6 +16,7 @@
 #include <limits>
 #include <optional>
 #include <charconv>
+#include <source_location>
 
 namespace BetterEndfieldNext::CustomModel {
 struct BemSelectionMetadata {
@@ -41,8 +42,11 @@ uint32_t U(const J& j) {
     Check(j.is_number_unsigned() || j.is_number_integer(),"Expected unsigned integer");
     auto n=j.get<int64_t>(); Check(n>=0 && n<=UINT32_MAX,"Integer out of range"); return static_cast<uint32_t>(n);
 }
-std::string S(const J& j,size_t limit=256) {
-    auto s=j.get<std::string>(); Check(!s.empty() && s.size()<=limit && s.find('\0')==s.npos,"Invalid string"); return s;
+std::string S(const J& j,size_t limit=256,const std::source_location& location=std::source_location::current()) {
+    auto s=j.get<std::string>();
+    Check(!s.empty() && s.size()<=limit && s.find('\0')==s.npos,
+        "Invalid string at bem.cpp:"+std::to_string(location.line()));
+    return s;
 }
 void ReadMaterialRenderState(const J& overrides, BemMaterialOverrides* out = nullptr) {
     if (overrides.contains("render_queue")) {
@@ -98,6 +102,57 @@ void ReadBaseline(const J& m,BemPackageInfo& info) {
     if(windows.empty() || android.empty() || hotfix<0) return;
     info.baseline_windows=windows; info.baseline_android=android; info.baseline_hotfix=hotfix;
 }
+constexpr auto kPropOffsetCapability = "prop-offsets-v1";
+
+bool ValidPropPath(std::string_view path) {
+    if (path.empty() || path.find_first_of("\\\\:")!=path.npos) return false;
+    while (true) {
+        const auto slash=path.find('/');
+        const auto part=path.substr(0,slash);
+        if (part.empty() || part=="." || part=="..") return false;
+        if (slash==path.npos) return true;
+        path.remove_prefix(slash+1);
+    }
+}
+
+BemPropOffsets ReadPropOffsets(const J& entries) {
+    Check(entries.is_array() && !entries.empty() && entries.size()<=64,"Invalid prop offset count");
+    BemPropOffsets offsets;
+    std::map<std::string,std::set<std::string>> selectors;
+    auto readVector=[](const J& values,auto& output) {
+        Check(values.is_array() && values.size()==output.size(),"Invalid prop offset vector length");
+        for (size_t i=0;i<output.size();++i) {
+            Check(values[i].is_number(),"Expected numeric prop offset component");
+            output[i]=values[i].get<float>();
+            Check(std::isfinite(output[i]),"Non-finite prop offset component");
+        }
+    };
+    for (const auto& entry:entries) {
+        Check(entry.is_object() && (entry.contains("translation") || entry.contains("rotation")),
+            "Prop offset requires translation or rotation");
+        BemPropOffset offset;
+        offset.anchor_path=S(entry.at("anchor_path"),4096);
+        Check(ValidPropPath(offset.anchor_path),"Invalid prop anchor path");
+        if (entry.contains("prop_name")) {
+            offset.prop_name=S(entry.at("prop_name"));
+            Check(ValidPropPath(offset.prop_name) && offset.prop_name.find('/')==std::string::npos &&
+                !offset.prop_name.ends_with("(Clone)"),"Invalid prop name");
+        }
+        auto& names=selectors[offset.anchor_path];
+        Check(!names.contains("") && (!offset.prop_name.empty() || names.empty()) &&
+            names.insert(offset.prop_name).second,"Overlapping prop offset selectors");
+        if (entry.contains("translation")) readVector(entry.at("translation"),offset.translation);
+        if (entry.contains("rotation")) {
+            readVector(entry.at("rotation"),offset.rotation);
+            float norm=0.f;
+            for (float value:offset.rotation) norm+=value*value;
+            Check(std::abs(norm-1.f)<=0.001f,"Prop offset rotation must be a unit quaternion");
+        }
+        offsets.push_back(std::move(offset));
+    }
+    return offsets;
+}
+
 BemRootOffset ReadRootOffset(const J& manifest, bool skip_validation = false) {
     BemRootOffset result;
     const char* key = manifest.contains("root_offset") ? "root_offset" : (manifest.contains("visual_root_offset") ? "visual_root_offset" : nullptr);
@@ -260,8 +315,8 @@ struct Container {
             Check(size>=sizeof(Header),"Invalid BEM file size");
             Validate(size<=2ull*1024*MiB,"Invalid BEM file size");
             Header h{}; std::memcpy(&h,probe.data(),sizeof(h));
-            Check(std::memcmp(h.magic,"BEM\0PKG\0",8)==0 && h.major==1 && h.minor<=5 && h.size==sizeof(h) && !h.flags,
-                "Only BEM 1.0/1.1/1.2/1.3/1.4/1.5 packages are supported");
+            Check(std::memcmp(h.magic,"BEM\0PKG\0",8)==0 && h.major==1 && h.minor<=6 && h.size==sizeof(h) && !h.flags,
+                "Only BEM 1.0 through 1.6 packages are supported");
             minor=h.minor; limits=LimitsFor(minor);
             if(skip_validation) {
                 limits.choices=SIZE_MAX; limits.rules=SIZE_MAX; limits.textures=kMaxBemTextures;
@@ -283,6 +338,11 @@ struct Container {
             manifest=J::parse(json.begin(),json.end(),callback);
             if(manifestOnly) {
                 directory.resize(h.count);
+                if(minor>=6) {
+                    auto table=read(sizeof(h)+h.manifest,h.count*sizeof(Entry));
+                    Check(table.size()==h.count*sizeof(Entry),"Truncated payload directory");
+                    if(!table.empty()) std::memcpy(directory.data(),table.data(),table.size());
+                }
                 Metadata(); return;
             }
             auto table=read(sizeof(h)+h.manifest,h.count*sizeof(Entry)); directory.resize(h.count);
@@ -359,6 +419,9 @@ struct Container {
                 if (manifest.contains("resources")) minor = std::max<uint16_t>(minor, 4);
                 if (manifest.contains("root_offset") || manifest.contains("drivers"))
                     minor = std::max<uint16_t>(minor, 5);
+                if (manifest.contains("target") && (manifest["target"].contains("skeletons") ||
+                    manifest["target"].contains("prop_offsets")))
+                    minor = std::max<uint16_t>(minor, 6);
             }
             if (manifest.contains("required_capabilities") && manifest["required_capabilities"].is_array()) {
                 for (const auto& cap : manifest["required_capabilities"]) {
@@ -366,6 +429,9 @@ struct Container {
                     // are honoured here; Metadata() keeps validating against the documented set.
                     if (cap == "material-overrides-v1" || cap == kMaterialRenderStateCapability || cap == "root-offset-v1" || cap == "dynamic-drivers-v1")
                         minor = std::max<uint16_t>(minor, 5);
+                    else if (cap == "skeleton-v1" || cap == "skeleton-animation-retarget-v1" ||
+                             cap == kPropOffsetCapability)
+                        minor = std::max<uint16_t>(minor, 6);
                     else if (cap == "multi-resource-targets" || cap == "static-meshes" ||
                              cap == "multi-resource-v1" || cap == "static-mesh-v1")
                         minor = std::max<uint16_t>(minor, 4);
@@ -486,6 +552,7 @@ struct Container {
         if(minor>=3) caps.insert({"body-parameters","mesh-position-deltas"});
         if(minor>=4) caps.insert({"multi-resource-targets","static-meshes"});
         if(minor>=5) caps.insert({"material-overrides-v1", kMaterialRenderStateCapability, "root-offset-v1", "dynamic-drivers-v1"});
+        if(minor>=6) caps.insert({"skeleton-v1", "skeleton-animation-retarget-v1", kPropOffsetCapability});
         bool composable=false,fixed=false,keepTextureCapability=false,slotCapability=false,aliasCapability=false;
         std::set<std::string> declared;
         for(const auto& c:m.at("required_capabilities")) {auto cap=S(c);Validate(caps.contains(cap),"Unsupported required capability");
@@ -537,9 +604,111 @@ struct Container {
                 }
             }
             info.component_names.push_back(name); info.original_counts.push_back(count);
+            if(!explicit_targets) info.component_static.push_back(false);
         }
         // Supported requirements may be a superset of the features actually used.
         Validate(!hasAliases || aliasCapability,"Bone name alias capability mismatch");
+        if (t.contains("prop_offsets")) {
+            Check(minor>=6 && declared.contains(kPropOffsetCapability),"Prop offsets require prop-offsets-v1");
+            const auto& resources=t.at("prop_offsets");
+            Check(resources.is_object() && !resources.empty(),"Invalid prop offset resources");
+            for (const auto& [id,entries]:resources.items()) {
+                const bool known=explicit_targets?
+                    std::any_of(info.resources.begin(),info.resources.end(),[&](const auto& r){return r.id==id;}):
+                    id==info.world_resource || id==info.ui_resource;
+                Check(known,"Unknown prop offset resource: "+id);
+                ReadPropOffsets(entries);
+            }
+        }
+        if (minor>=6 && !t.contains("skeletons") && t.contains("prop_offsets"))
+            for (const auto& component:cs)
+                Check(!component.contains("bone_paths") && !component.contains("bind_space"),
+                    "Skeleton palettes require target.skeletons");
+        if(minor>=6 && (t.contains("skeletons") || !t.contains("prop_offsets") ||
+            declared.contains("skeleton-v1") || declared.contains("skeleton-animation-retarget-v1"))) {
+            Check(declared.contains("skeleton-v1"),"BEM 1.6 skeleton data requires skeleton-v1");
+            const auto& skeletons=t.at("skeletons"); Check(skeletons.is_object(),"Invalid target skeletons");
+            std::vector<std::string> resourceIds;
+            if(explicit_targets) for(const auto& resource:info.resources) resourceIds.push_back(resource.id);
+            else resourceIds={info.world_resource,info.ui_resource};
+            std::set<std::string> requiredSkeletons;
+            for(size_t i=0;i<cs.size();++i) if(!cs[i].at("bone_names").empty()) {
+                if(explicit_targets) requiredSkeletons.insert(info.component_resources[i]);
+                else requiredSkeletons.insert(resourceIds.begin(),resourceIds.end());
+            }
+            Check(skeletons.size()==requiredSkeletons.size(),"BEM 1.6 skeleton resource count differs");
+            std::map<std::string,std::set<std::string>> skeletonPaths;
+            bool needsAnimation=false;
+            for(const auto& resourceId:requiredSkeletons) {
+                Check(skeletons.contains(resourceId),"BEM 1.6 skeleton resource is missing");
+                const auto& skeleton=skeletons.at(resourceId);
+                Check(skeleton.is_object() && S(skeleton.at("coordinate_system"))=="unity-y-up-left-handed",
+                    "Invalid skeleton coordinate system");
+                const auto root=S(skeleton.at("root_path"),4096);
+                const auto& nodes=skeleton.at("nodes"); Check(nodes.is_array() && !nodes.empty() && nodes.size()<=65536,
+                    "Invalid skeleton node count");
+                size_t roots=0,sourceCount=0;
+                std::set<std::string> sourcePaths;
+                for(const auto& node:nodes) {
+                    const auto path=S(node.at("path"),4096);
+                    Check(skeletonPaths[resourceId].insert(path).second,"Duplicate skeleton node path");
+                    if(node.at("parent").is_null()) { ++roots; Check(path==root,"Skeleton root path differs"); }
+                    else {
+                        const auto parent=S(node.at("parent"),4096);
+                        Check(skeletonPaths[resourceId].contains(parent) && path.starts_with(parent+"/"),
+                            "Skeleton parent must precede child");
+                    }
+                    const auto& source=node.at("source_path");
+                    if(!source.is_null()) {
+                        const auto sourcePath=S(source,4096); ++sourceCount;
+                        Check(sourcePaths.insert(sourcePath).second,"Duplicate source skeleton path");
+                    }
+                    const auto mode=Id(node.at("driver").at("mode"));
+                    Check(mode=="identity" || mode=="retarget_source" || mode=="follow_source","Unknown skeleton driver mode");
+                    needsAnimation|=mode!="identity";
+                }
+                Check(roots==1,"Skeleton must have one root");
+                const auto& poses=skeleton.at("rest_poses");
+                Check(S(poses.at("encoding"))=="trs-f32-le-v1" &&
+                    U(poses.at("source_count"))==sourceCount && U(poses.at("target_count"))==nodes.size(),
+                    "Invalid skeleton rest pose counts");
+                const auto sourcePayload=U(poses.at("source_payload")),targetPayload=U(poses.at("target_payload"));
+                Check(sourcePayload<directory.size() && targetPayload<directory.size() &&
+                    directory[sourcePayload].decoded==sourceCount*40 && directory[targetPayload].decoded==nodes.size()*40,
+                    "Skeleton rest pose payload length differs");
+            }
+            Check(!needsAnimation || declared.contains("skeleton-animation-retarget-v1"),
+                "Animated skeleton requires skeleton-animation-retarget-v1");
+            for(size_t i=0;i<cs.size();++i) {
+                const auto& component=cs[i];
+                if(component.at("bone_names").empty()) {
+                    Check(!component.contains("bone_paths") && !component.contains("bind_space"),
+                        "Static component cannot declare a skeleton palette");
+                    continue;
+                }
+                std::vector<std::string> applicable=explicit_targets?
+                    std::vector<std::string>{info.component_resources[i]}:resourceIds;
+                const auto& paths=component.at("bone_paths"); const auto& spaces=component.at("bind_space");
+                Check(paths.is_object() && spaces.is_object() && paths.size()==applicable.size() &&
+                    spaces.size()==applicable.size(),"Component skeleton palette resources differ");
+                for(const auto& resourceId:applicable) {
+                    Check(paths.contains(resourceId) && spaces.contains(resourceId),"Component skeleton palette is missing");
+                    const auto& palette=paths.at(resourceId); const auto& binding=spaces.at(resourceId);
+                    Check(palette.is_array() && !palette.empty() && palette.size()<=256 &&
+                        binding.at("mode")=="package" && binding.at("encoding")=="matrix4x4-f32-colmajor" &&
+                        U(binding.at("count"))==palette.size(),"Invalid component skeleton palette");
+                    std::set<std::string> unique;
+                    for(const auto& path:palette) {
+                        const auto value=S(path,4096);
+                        Check(skeletonPaths.at(resourceId).contains(value) && unique.insert(value).second,
+                            "Component palette path is missing or duplicated");
+                    }
+                    const auto payload=U(binding.at("poses"));
+                    Check(payload<directory.size() && directory[payload].decoded==palette.size()*64,
+                        "Package bindpose payload length differs");
+                }
+            }
+        }
         ChoiceTable optionChoices;size_t candidateCount=0;bool hasKeepTextures=false;
         if(!minor) {
             const auto& apps=m.at("appearances"); Check(apps.is_array() && !apps.empty(),"Invalid appearances"); Validate(apps.size()<=64,"Invalid appearances");
@@ -1048,6 +1217,15 @@ struct Container {
         auto localComponent=[&](uint32_t id) {
             const auto found=componentMap.find(id); Check(found!=componentMap.end(),"Cross-resource selected donor");return found->second;
         };
+        std::vector<std::string> skeletonResources;
+        if(minor>=6 && m.at("target").contains("skeletons")) {
+            if(!resourceSelection.empty()) skeletonResources.emplace_back(resourceSelection);
+            else if(m.at("target").contains("resources"))
+                for(const auto& resource:m.at("target").at("resources"))
+                    skeletonResources.push_back(S(resource.at("id")));
+            else skeletonResources={info.world_resource,info.ui_resource};
+            std::erase_if(skeletonResources,[&](const auto& id){return !m.at("target").at("skeletons").contains(id);});
+        }
         auto ticks=ParseParameters(parameters,parameterSelection);
         for(const auto& parameter:parameters) if(parameter.contains("available_when") && !Evaluate(parameter.at("available_when"),selection.effective))
             ticks.at(parameter.at("id").get<std::string>())=U(parameter.at("neutral"));
@@ -1098,6 +1276,24 @@ struct Container {
                 }
             }
             if(!deferTextures) for(auto id:selectedTextures) add(m.at("textures").at(id).at("payload"));
+            if(minor>=6) {
+                for(const auto& resourceId:skeletonResources) {
+                    const auto& poses=m.at("target").at("skeletons").at(resourceId).at("rest_poses");
+                    add(poses.at("source_payload"),uint64_t(U(poses.at("source_count")))*40);
+                    add(poses.at("target_payload"),uint64_t(U(poses.at("target_count")))*40);
+                }
+                if(m.contains("target") && m.at("target").contains("skeletons"))
+                    for(const auto& op:selection.operations) if(op.at("operation")=="replace") {
+                        const auto cid=U(op.at("target"));
+                        if(info.component_static.at(cid)) continue;
+                        const auto& component=m.at("target").at("components").at(cid);
+                        const auto& spaces=component.at("bind_space");
+                        for(const auto& resourceId:skeletonResources) if(spaces.contains(resourceId)) {
+                            const auto& binding=spaces.at(resourceId);
+                            add(binding.at("poses"),uint64_t(U(binding.at("count")))*64);
+                        }
+                    }
+            }
         }
         if(plan) {
             plan->package=info;
@@ -1116,6 +1312,32 @@ struct Container {
                 plan->payload_ids.push_back(id);
             }
             return; // Metadata and directory only; no payload reads/decompression.
+        }
+        if(minor>=6) for(const auto& resourceId:skeletonResources) {
+            const auto& source=m.at("target").at("skeletons").at(resourceId);
+            const auto& nodes=source.at("nodes");
+            const auto& poseInfo=source.at("rest_poses");
+            const auto sourceBytes=TakePayload(poseInfo.at("source_payload"),uint64_t(U(poseInfo.at("source_count")))*40);
+            const auto poseBytes=TakePayload(poseInfo.at("target_payload"),uint64_t(nodes.size())*40);
+            size_t nextSourcePose=0;
+            BemSkeletonResource skeleton;skeleton.resource_id=resourceId;
+            skeleton.root_path=S(source.at("root_path"),4096);skeleton.nodes.reserve(nodes.size());
+            for(size_t i=0;i<nodes.size();++i) {
+                const auto& sourceNode=nodes[i];BemSkeletonNode node;
+                node.path=S(sourceNode.at("path"),4096);
+                if(!sourceNode.at("parent").is_null()) node.parent=S(sourceNode.at("parent"),4096);
+                if(!sourceNode.at("source_path").is_null()) node.source_path=S(sourceNode.at("source_path"),4096);
+                const auto& driver=sourceNode.at("driver");
+                node.driver=S(driver.at("mode"));
+                if (node.driver=="follow_source") node.driver_source_path=S(driver.at("source_path"),4096);
+                if (!node.source_path.empty()) {
+                    std::memcpy(node.source_rest.data(),sourceBytes.data()+nextSourcePose*40,40);
+                    ++nextSourcePose;
+                }
+                std::memcpy(node.target_rest.data(),poseBytes.data()+i*40,40);
+                skeleton.nodes.push_back(std::move(node));
+            }
+            out.skeletons.push_back(std::move(skeleton));
         }
         uint64_t resident=0;
         const uint64_t selectedBudget=limits.budget;
@@ -1164,6 +1386,23 @@ struct Container {
         for(const auto& op:selection.operations) {
             BemComponent c; c.skip_validation=skip_validation; auto cid=U(op.at("target")); c.info.component_id=localComponent(cid); c.info.original_index_count=info.original_counts[cid];
             c.static_mesh=!info.component_static.empty() && info.component_static.at(cid);
+            if(minor>=6 && op.at("operation")=="replace" && !c.static_mesh) {
+                const auto& targetComponent=m.at("target").at("components").at(cid);
+                for(const auto& resourceId:skeletonResources) {
+                    if(!targetComponent.at("bone_paths").contains(resourceId)) continue;
+                    const auto& paths=targetComponent.at("bone_paths").at(resourceId);
+                    const auto& binding=targetComponent.at("bind_space").at(resourceId);
+                    const auto count=U(binding.at("count"));
+                    const auto bytes=TakePayload(binding.at("poses"),uint64_t(count)*64);
+                    BemComponentPalette palette;palette.resource_id=resourceId;
+                    palette.bone_paths.reserve(paths.size());palette.bindposes.resize(count);
+                    for(const auto& path:paths) palette.bone_paths.push_back(S(path,4096));
+                    for(size_t i=0;i<count;++i)
+                        std::memcpy(palette.bindposes[i].data(),bytes.data()+i*64,64);
+                    c.skeleton_palettes.push_back(std::move(palette));
+                }
+                Check(!c.skeleton_palettes.empty(),"Selected component has no 1.6 resource palette");
+            }
             const auto action=S(op.at("operation"));
             if(action!="replace") {
                 c.info.flags=kComponentFlagNoGeometry|(action=="hide"?kComponentFlagHidden:0);
@@ -1257,11 +1496,17 @@ struct Container {
                 if(resourceAlias!=resourceTable.end()) resourceAliases=resourceAlias->second;
                 c.bone_aliases_by_resource.push_back(std::move(resourceAliases));
             }
+            uint32_t skinPaletteCount=static_cast<uint32_t>(c.bones.size());
+            if(minor>=6 && !c.static_mesh) {
+                const auto& targetComponent=m.at("target").at("components").at(cid);
+                for(const auto& resourceId:skeletonResources) if(targetComponent.at("bone_paths").contains(resourceId))
+                    skinPaletteCount=std::max(skinPaletteCount,static_cast<uint32_t>(targetComponent.at("bone_paths").at(resourceId).size()));
+            }
             if(!c.static_mesh) for(uint32_t n=0;n<h.vertex_count;++n) for(uint32_t k=0;k<4;++k) {
                 uint32_t b=0;
                 if(h.stride2==32) std::memcpy(&b,c.streams[2].data()+size_t(n)*32+16+k*4,4);
                 else b=c.streams[2][size_t(n)*h.stride2+h.stride2-4+k];
-                Validate(b<c.bones.size(),"Skin index outside palette"); h.max_bone=std::max(h.max_bone,b);
+                Validate(b<skinPaletteCount,"Skin index outside palette"); h.max_bone=std::max(h.max_bone,b);
             }
             if(!c.static_mesh && h.stride2==32) for(uint32_t n=0;n<h.vertex_count;++n) {
                 float w[4]; std::memcpy(w,c.streams[2].data()+size_t(n)*32,16);
@@ -1353,6 +1598,10 @@ struct Container {
         }
         out.header.texture_count=static_cast<uint32_t>(out.textures.size());
         out.root_offset=ReadRootOffset(m,skip_validation);
+        if (const auto propOffsets=m.at("target").find("prop_offsets"); propOffsets!=m.at("target").end())
+            for (const auto& [id,entries]:propOffsets->items())
+                if (resourceSelection.empty() || id==resourceSelection)
+                    out.prop_offsets.emplace_back(id,ReadPropOffsets(entries));
         Check(!loading_optimization || (payloadUses.empty() && cache.empty() && cacheBytes==0),
             "Selected payload consumers were not exhausted");
     }
@@ -1884,6 +2133,18 @@ bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem
         }
         if(manifest.contains("mesh_deformations")) for(auto& channel:manifest["mesh_deformations"])
             for(auto& frame:channel["frames"]) if(frame.contains("payload")) copy(frame["payload"]);
+        auto& target=manifest.at("target");
+        if(auto skeletons=target.find("skeletons");skeletons!=target.end()) {
+            for(auto& skeleton:*skeletons) {
+                auto& poses=skeleton.at("rest_poses");
+                copy(poses.at("source_payload"));
+                copy(poses.at("target_payload"));
+            }
+            for(auto& component:target.at("components")) {
+                if(auto bindings=component.find("bind_space");bindings!=component.end())
+                    for(auto& binding:*bindings) copy(binding.at("poses"));
+            }
+        }
         if(!c.minor) for(auto& appearance:manifest["appearances"]) if(appearance.contains("preview")) copy(appearance["preview"]);
         BemJson changes=BemJson::array();
         // Identical texture descriptors share converted output; geometry/texture aliases are kept separate.

@@ -7,6 +7,7 @@ BEM (`.bem`) is Better Endfield Next's model replacement package. Versions 1.0�
 | This guide | Tools, authoring workflows, import testing, distribution, and troubleshooting |
 | [Format specification](BEM_FORMAT_SPEC.en.md) | File structure, fields, and limits for 1.0–1.3 |
 | [BEM 1.4 extension](BEM_V1_4_SPEC.md) | Multiple resources, weapons, static meshes and platform declarations |
+| [BEM 1.6 format specification](BEM_V1_6_SPEC.md) | Complete skeletons, animation mapping, bindposes and native prop offsets |
 | [Runtime behavior and compatibility](BEM_RUNTIME_COMPATIBILITY.en.md) | Component matching, geometry and texture requirements, memory cost, hot switching, first-person behavior, and log messages |
 | [Converting source Mods](BEM_SOURCE_MOD_CONVERSION.en.md) | Automatic conversion coverage, recipes, identity rules, and conversion errors for EFMI / 3DMigoto Mods |
 
@@ -22,7 +23,7 @@ BEM (`.bem`) is Better Endfield Next's model replacement package. Versions 1.0�
 | Android model page | Better Endfield Next App | Importing, enabling, choosing, and converting textures on the phone |
 | AI skill `bem-creator` | Standalone `skills/bem-creator` package | Helps prepare recipes and explain reports; it does not replace validation |
 
-BEM Tools 1.6.4 reads and writes BEM 1.0–1.5 and includes the standalone GUI. The older official 1.5.0 distribution does not include BEM 1.4. Tool and format versions are separate. The current `--version` returns `BEM Tools 1.6.4 / BEM 1.0+1.1+1.2+1.3+1.4+1.5`. When running from source, use `python tools/CustomModel/bem_tool.py` instead of the executable. The release archive is named `BEM-Tools-win-x64.zip`; the filename carries no version, so **`--version` is the only authority** — do not infer the version from the archive name.
+BEM Tools 1.7.2 reads and writes BEM 1.0–1.6 and includes the standalone GUI, Windows package and Android CLI. The BEM 1.6 skeleton and animation mapping contract is defined in [the BEM 1.6 format specification](BEM_V1_6_SPEC.md). Tool and format versions are separate. The current `--version` returns `BEM Tools 1.7.2 / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6`. When running from source, use `python tools/CustomModel/bem_tool.py` instead of the executable.
 
 Extract the entire standalone package and launch `BetterEndfieldNext.BemTools.exe`, keeping the CLI and support files beside it. The GUI follows the system language. Drop one `.bemproj.json` file onto the EXE icon or pass its path as an argument to open an export project. The creator window inside the main application still uses that application's language preference.
 

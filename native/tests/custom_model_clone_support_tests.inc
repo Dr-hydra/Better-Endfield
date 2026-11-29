@@ -56,9 +56,27 @@ void CloneSupportTests() {
     }
     auto clone=receiver(owner->world+"(Clone)#1",output),nested=receiver(owner->world+"(Clone)#2",output);
     void* private_materials=clone.renderer->materials;
-    NoteModelClone(source.root,clone.root);NoteModelClone(clone.root,nested.root);
+    static Fake* clone_result=nullptr;
+    static Fake* nested_result=nullptr;
+    static int parent_token=0,method_token=0;
+    clone_result=clone.root;nested_result=nested.root;
+    g_original_public_instantiate_with_parent=[](void*,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* parent,void* method)->void* {
+        Check(parent==&parent_token && method==&method_token && position.z==3 && rotation.w==4,
+            "public Instantiate with parent changed the forwarded arguments");
+        return clone_result;
+    };
+    g_original_instantiate=[](void*,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method)->void* {
+        Check(method==&method_token && position.z==3 && rotation.w==4,"public Instantiate changed the forwarded arguments");
+        return nested_result;
+    };
+    g_original_public_instantiate=&ModelInstantiate;
+    Check(ModelPublicInstantiateWithParent(source.root,{1,2,3},{0,0,0,4},&parent_token,&method_token)==clone.root &&
+        g_model_deliveries.size()==1,"public Instantiate with parent did not observe the direct clone result");
+    Check(ModelPublicInstantiate(clone.root,{1,2,3},{0,0,0,4},&method_token)==nested.root,"public Instantiate changed the clone result");
+    nested.root->name+="_preview";
+    g_original_public_instantiate_with_parent=nullptr;g_original_public_instantiate=nullptr;g_original_instantiate=nullptr;
     Check(g_model_deliveries.size()==2 && g_model_deliveries[0].clone_lineage && g_model_deliveries[1].clone_lineage,
-        "clone-of-clone before pump lost generation provenance");
+        "nested public/internal Instantiate queued a duplicate or lost clone lineage");
     {
         ConstructionScope scope;PumpModelJobs(1);
         if (!IsCompletedResource(owner->adapter,clone.root,"A") || !IsCompletedResource(owner->adapter,nested.root,"A"))
@@ -98,7 +116,7 @@ void CloneSupportTests() {
         g_clone_support_runtime=true;
         // A queued clone remains tied to A even when its source now shows B.
         auto old_clone=receiver(owner->world+"(Clone)#6",output);
-        NoteModelClone(source.root,old_clone.root);
+        NoteModelClone(source.root,old_clone.root,"clone.single");
         Check(g_model_deliveries.size()==1 && g_model_deliveries[0].clone_lineage->selection_key=="A","queued generation changed");
         source.filter->mesh=Make("BEM-output-B");g_registry.enabled[0].selection_key="B";
         Check(AdoptObservedModelClone(old_clone.root,g_registry.enabled[0],*g_model_deliveries[0].clone_lineage,why) &&
@@ -106,31 +124,123 @@ void CloneSupportTests() {
             "old clone was mislabeled as the current package generation");
         g_model_deliveries.clear();
     }
-    // Skinned clones use their own bone palette, including on restoration.
+    // A formation clone still uses its own bone palette, including on restoration.
     {
         ConstructionScope scope;auto skin_owner=std::make_shared<OwnedCharacterAdapter>();
-        skin_owner->id="chr_clone";skin_owner->world=skin_owner->ui="chr_clone_postmodel";
+        skin_owner->id="chr_clone";skin_owner->world="chr_clone_postmodel";skin_owner->ui="chr_clone_uimodel";
         skin_owner->names={"blade_mesh"};skin_owner->components={{skin_owner->names[0].c_str(),6,"Meshes/blade",false}};
         skin_owner->adapter={skin_owner->id.c_str(),skin_owner->world.c_str(),skin_owner->ui.c_str(),"",false,skin_owner->components,"normal","assets/chr_clone.prefab",0,true};
         g_registry.owned_adapters.push_back(skin_owner);g_registry.enabled.push_back({&skin_owner->adapter,{},"",false,true,"skin"});
-        auto skin_source=receiver(skin_owner->world,original,true),skin_clone=receiver(skin_owner->world+"(Clone)",output,true);
+        auto skin_source=receiver(skin_owner->ui,original,true),skin_clone=receiver(skin_owner->ui+"(Clone)",output,true);
         auto skin_bem=bem;skin_bem.components[0].static_mesh=false;
         std::vector<PreparedBinding> bindings;
         Check(CaptureGenericResourceBindings(skin_owner->adapter,skin_bem,skin_source.root,bindings),"skinned source capture failed");
         bindings[0].custom_mesh=output;bindings[0].custom_materials=skin_source.renderer->materials;bindings[0].custom_bones=skin_source.renderer->bones;
+        auto* proxy_mesh=Make("blade_mesh_lod1");proxy_mesh->index_count=3;
+        const auto add_proxy=[&](const Receiver& receiver) {
+            auto* group=Make("Shadow_Proxy");group->parent=receiver.root;
+            auto* desktop=Make("SP_Desktop");desktop->parent=group;
+            auto* proxy=Make("blade_shadowProxyDesktop");proxy->parent=desktop;
+            proxy->runtime_class=receiver.renderer->runtime_class;
+            proxy->mesh=proxy_mesh;proxy->bones=receiver.renderer->bones;proxy->materials=receiver.renderer->materials;
+            receiver.root->array.push_back(proxy);
+            return proxy;
+        };
+        auto* source_proxy=add_proxy(skin_source);
+        auto* clone_proxy=add_proxy(skin_clone);clone_proxy->enabled=false;
+        PreparedBinding proxy;
+        proxy.component_id=bindings[0].component_id;proxy.renderer=source_proxy;
+        proxy.original_mesh=proxy.custom_mesh=proxy_mesh;
+        proxy.original_bones=proxy.custom_bones=source_proxy->bones;
+        proxy.original_materials=proxy.custom_materials=source_proxy->materials;
+        proxy.original_enabled=true;proxy.custom_enabled=false;
+        bindings.push_back(std::move(proxy));
         CompletedResource record;Check(RememberResource(skin_owner->adapter,skin_source.root,bindings,record,"skin"),"skinned Original capture failed");
         Check(CommitResource<PreparedBinding>(bindings,ApplyPreparedBinding,RestorePreparedBinding)==CommitResult::Committed,"skinned commit failed");
         g_completed.push_back(std::move(record));auto skin_snapshot=CaptureModelCloneLineage(skin_source.root);
         Check(bool(skin_snapshot),"skinned provenance capture failed");std::string why;
-        Check(AdoptObservedModelClone(skin_clone.root,g_registry.enabled.back(),*skin_snapshot,why),"skinned clone adoption failed");
-        const auto& saved=g_completed.back().bindings[0].original;
+        skin_clone.root->name+="_slot2";
+        const auto* formationMod=g_registry.Match(skin_clone.root->name);
+        Check(formationMod && AdoptObservedModelClone(skin_clone.root,*formationMod,*skin_snapshot,why),
+            "renamed formation clone adoption failed");
+        const auto& adopted_binding=g_completed.back().bindings[0];
+        Check(adopted_binding.renderer.Is(skin_clone.renderer) && !adopted_binding.renderer.Is(skin_source.renderer),
+            "skinned clone must capture its own Renderer for instance-local output");
+        const auto& saved=adopted_binding.original;
         Check(ArrayValue(saved->bones.Get(),0)==skin_clone.bone && ArrayValue(saved->bones.Get(),0)!=skin_source.bone,
             "skinned clone borrowed template Transform");
-        auto missing=receiver(skin_owner->world+"(Clone)#7",output,true);missing.root->transforms=Array({});
+        const auto& saved_proxy=g_completed.back().bindings[1];
+        Check(!saved_proxy.enabled && saved_proxy.original->enabled && saved_proxy.original->mesh.Is(proxy_mesh),
+            "desktop shadow proxy lost its own Original Mesh or enabled state");
+        auto missing=receiver(skin_owner->ui+"(Clone)#7",output,true);missing.root->transforms=Array({});
         Check(!AdoptObservedModelClone(missing.root,g_registry.enabled.back(),*skin_snapshot,why),"missing Original bone path accepted");
-        auto ambiguous=receiver(skin_owner->world+"(Clone)#8",output,true);auto* duplicate=Make("bone");duplicate->parent=ambiguous.root;
+        auto ambiguous=receiver(skin_owner->ui+"(Clone)#8",output,true);auto* duplicate=Make("bone");duplicate->parent=ambiguous.root;
         static_cast<Fake*>(ambiguous.root->transforms)->array.push_back(duplicate);
         Check(!AdoptObservedModelClone(ambiguous.root,g_registry.enabled.back(),*skin_snapshot,why),"ambiguous Original bone path accepted");
+    }
+    {
+        ConstructionScope scope;
+        auto* asset=GameObject("BEM16(Clone)");
+        auto* anchor=Make("ActorRoot");anchor->parent=asset;
+        auto* sourceRoot=Make("Bip001");sourceRoot->parent=anchor;
+        auto* sourceBone=Make("Bip001_Pelvis");sourceBone->parent=sourceRoot;
+        auto* rig=Make("ModRig");rig->parent=anchor;rig->game_object=GameObject("ModRig");
+        auto* targetBone=Make("Hips");targetBone->parent=rig;
+        const AnimatedSkeleton::Pose rest{0,0,0,0,0,0,1,1,1,1};
+        const auto bind=[&](const std::string& rootPath) {
+            auto description=std::make_shared<BemSkeletonResource>();
+            description->resource_id="world";
+            description->root_path=rootPath;
+            description->nodes={
+                {rootPath,{},"ActorRoot/Bip001","identity",{},rest,rest},
+                {rootPath+"/Hips",rootPath,"ActorRoot/Bip001/Bip001_Pelvis","retarget_source",{},rest,rest},
+            };
+            AnimatedSkeleton source;
+            source.description=std::move(description);
+            return BindClonedAnimatedSkeleton(asset,source);
+        };
+        for (const auto* rootPath:{"ModRig","ActorRoot/ModRig"}) {
+            auto bound=bind(rootPath);
+            Check(bound && bound->node_transforms.size()==2 && bound->driven.size()==1 && bound->sources.size()==1,
+                "BEM 1.6 clone failed to bind an anchored rig");
+            Check(bound->node_transforms[0].Get()==rig && bound->driven[0].transform.Get()==targetBone &&
+                bound->sources[0].transform.Get()==sourceBone &&
+                bound->sources[0].path=="ActorRoot/Bip001/Bip001_Pelvis" && !bound->driven[0].native,
+                "BEM 1.6 clone did not isolate its target transforms from its animation sources");
+        }
+        targetBone->name="MissingHips";
+        Check(!bind("ModRig") && captured_logs.back().find(
+            "resource=BEM16(Clone) fullPath=ActorRoot/ModRig/Hips node.path=ModRig/Hips")!=std::string::npos,
+            "BEM 1.6 clone missing-target diagnostic lost the expected paths");
+
+        auto* added=Make("Skirt");added->parent=sourceBone;added->game_object=GameObject("Skirt");
+        auto* unchanged=Make("Unchanged");unchanged->parent=sourceRoot;
+        auto* followed=Make("Followed");followed->parent=sourceRoot;
+        auto changed=rest;changed[1]=0.1f;
+        auto description=std::make_shared<BemSkeletonResource>();
+        description->resource_id="world";
+        description->root_path="ActorRoot/Bip001";
+        description->nodes={
+            {"ActorRoot/Bip001",{},"ActorRoot/Bip001","identity",{},rest,rest},
+            {"ActorRoot/Bip001/Bip001_Pelvis","ActorRoot/Bip001","ActorRoot/Bip001/Bip001_Pelvis","retarget_source",{},rest,changed},
+            {"ActorRoot/Bip001/Bip001_Pelvis/Skirt","ActorRoot/Bip001/Bip001_Pelvis",{},"follow_source",
+                "ActorRoot/Bip001/Followed",rest,rest},
+            {"ActorRoot/Bip001/Unchanged","ActorRoot/Bip001","ActorRoot/Bip001/Unchanged","retarget_source",{},rest,rest},
+            {"ActorRoot/Bip001/Followed","ActorRoot/Bip001","ActorRoot/Bip001/Followed","retarget_source",{},rest,rest},
+        };
+        AnimatedSkeleton native_source;
+        native_source.description=std::move(description);
+        auto native_clone=BindClonedAnimatedSkeleton(asset,native_source);
+        Check(native_clone && native_clone->driven.size()==2 && native_clone->driven[0].native &&
+            native_clone->sources.size()==2 && native_clone->driven[0].transform.Get()==sourceBone &&
+            native_clone->sources[0].transform.Get()==sourceBone,
+            "legacy BEM 1.6 clone did not use its own native Transform for writeback");
+        Check(!native_clone->driven[1].native && native_clone->driven[1].transform.Get()==added &&
+            native_clone->sources[native_clone->driven[1].source].transform.Get()==followed &&
+            native_clone->node_sources[3]==-1 && native_clone->node_sources[4]>=0,
+            "unchanged native transforms were not pruned independently of follow_source sampling");
+        Check(native_clone->added_roots.size()==1 && native_clone->added_roots[0].Get()==added->game_object,
+            "legacy BEM 1.6 retirement did not isolate the added subtree from native bones");
     }
     snapshot.reset();DisableModelCloneHooks();g_model_targets.clear();g_model_jobs.clear();g_model_deliveries.clear();
     g_completed.clear();g_original_mesh_pins.clear();g_model_loader.reset();g_texture_streamer.reset();

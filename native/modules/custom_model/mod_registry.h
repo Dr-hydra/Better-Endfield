@@ -8,12 +8,13 @@
 #include <memory>
 
 namespace BetterEndfieldNext::CustomModel {
-// Unity names an instance "<prefab>(Clone)"; the game's model pool may append
-// "#<serial>" as well (device 2026-10-04: "chr_0003_endminf_postmodel(Clone)#27").
+// Unity names an instance "<prefab>(Clone)". Formation and model pools
+// append instance labels such as "_slot2" and "#27" to that name.
 inline std::string_view ResourceBaseName(std::string_view name) {
+    if (const auto clone=name.find("(Clone)");clone!=std::string_view::npos)
+        return name.substr(0,clone);
     if (const auto hash=name.rfind('#');hash!=std::string_view::npos && hash+1<name.size() &&
-        name.find_first_not_of("0123456789",hash+1)==std::string_view::npos) name=name.substr(0,hash);
-    if (name.ends_with("(Clone)")) name.remove_suffix(7);
+        name.find_first_not_of("0123456789",hash+1)==std::string_view::npos) return name.substr(0,hash);
     return name;
 }
 struct ComponentIdentity {

@@ -1152,11 +1152,22 @@ void AsyncGeometryAndFallbackTests(const std::filesystem::path& path) {
         g_model_pump_ms=GetTickCount64();
         Check(!ModelAsyncDeliveryBlocker(GetTickCount64()),"clone coverage + live pump did not select frame-sliced delivery");
         // (d) An existing Instantiate(position,rotation) entry that cannot be hooked breaks coverage.
+        DisableModelCloneHooks();
         static int instantiate_marker=0;Contract("clone.instantiate")->pointer=&instantiate_marker;
         owners={{"betterendfieldnext.other",&instantiate_marker}};exclusive=true;InstallModelCloneHooks();
         Check(!g_model_clone_coverage.load() && LogContains("clone.instantiate="),"unhooked Instantiate entry still claimed coverage");
+        static int public_marker=0,public_parent_marker=0;
+        auto* public_instantiate=Contract("clone.public_instantiate");
+        auto* public_parent=Contract("clone.public_instantiate_with_parent");
+        Check(public_instantiate && public_parent && !public_instantiate->required && !public_parent->required,
+            "public Instantiate contracts missing or required");
+        public_instantiate->pointer=&public_marker;public_parent->pointer=&public_parent_marker;
         exclusive=false;owners.clear();InstallModelCloneHooks();
-        Check(g_model_clone_coverage.load() && owners.size()==3,"present Instantiate entry was not hooked");
+        Check(g_model_clone_coverage.load() && owners.size()==5 &&
+            LogContains("clone.public_instantiate_with_parent,clone.public_instantiate)"),
+            "present Instantiate entries were not hooked and reported");
+        public_instantiate->pointer=nullptr;public_parent->pointer=nullptr;
+        g_original_public_instantiate=nullptr;g_original_public_instantiate_with_parent=nullptr;
         Contract("clone.instantiate")->pointer=nullptr;
         g_original_clone_single=nullptr;g_original_clone_with_parent=nullptr;g_original_instantiate=nullptr;
         single->pointer=nullptr;parent->pointer=nullptr;host.create_hook=nullptr;
@@ -1865,7 +1876,77 @@ void WindowsShadowTests() {
     g_host=nullptr;g_weak_new=nullptr;g_weak_target=nullptr;g_renderer_class={};g_skinned_renderer_class={};fake_transform_type=nullptr;
     std::cout<<"PASS Windows shadow casting, exact desktop ownership, rollback, completion readback, keep/hidden restore and refusal\n";
 }
+void SkeletonTwoBoneTests() {
+    const SkeletonIkVector shoulder{0,0,0},elbow{0.18f,0,0},wrist{0.18f,0.22f,0};
+    constexpr float upper=0.18f,lower=0.22f;
+    const SkeletonIkVector target{0.19f,0.13f,0.12f};
+    SkeletonTwoBoneSolution solution;
+    const auto checkLengths=[&] {
+        Check(std::abs((solution.elbow-shoulder).Length()-upper)<0.0001f,"IK changed upper-arm length");
+        Check(std::abs((solution.wrist-solution.elbow).Length()-lower)<0.0001f,"IK changed forearm length");
+    };
+    Check(SolveSkeletonTwoBone(shoulder,elbow,wrist,target,1.f,upper,lower,solution),"reachable IK failed");
+    Check(!solution.clamped && (solution.wrist-target).Length()<0.001f,"reachable IK missed its target");
+    checkLengths();
+
+    Check(SolveSkeletonTwoBone(shoulder,elbow,wrist,{0.8f,0.1f,0},1.f,upper,lower,solution),
+        "overextended IK failed");
+    Check(solution.clamped && std::abs(solution.wrist.Length()-0.995f*(upper+lower))<0.0001f,
+        "overextended IK did not clamp to safe reach");
+    checkLengths();
+
+    Check(SolveSkeletonTwoBone(shoulder,elbow,{upper+lower,0,0},{0.22f,0,0},1.f,upper,lower,solution),
+        "collinear IK failed");
+    Check(std::isfinite(solution.elbow.Length()) && std::isfinite(solution.wrist.Length()),
+        "collinear IK produced a non-finite point");
+    checkLengths();
+
+    constexpr float weight=0.4f;
+    Check(SolveSkeletonTwoBone(shoulder,elbow,wrist,target,weight,upper,lower,solution),"weighted IK failed");
+    Check(!solution.clamped && (solution.wrist-(wrist+(target-wrist)*weight)).Length()<0.001f,
+        "weighted IK missed the interpolated goal");
+    checkLengths();
+    const SkeletonQuaternion identity{0,0,0,1},halfTurn{0,0,1,0};
+    std::array<SkeletonQuaternion,3> result{};
+    const SkeletonIkVector lowerOffset=wrist-elbow;
+    Check(SolveSkeletonTwoBoneRotations(solution,elbow-shoulder,lowerOffset,
+        {identity,identity,identity},halfTurn,result),"weighted IK rotations failed");
+    const auto forearmRotation=MultiplySkeletonRotation(result[0],result[1]);
+    const auto actualElbow=shoulder+RotateSkeletonVector(result[0],elbow-shoulder);
+    const auto actualWrist=actualElbow+RotateSkeletonVector(forearmRotation,lowerOffset);
+    Check((actualWrist-solution.wrist).Length()<0.001f &&
+        std::abs((actualElbow-shoulder).Length()-upper)<0.0001f &&
+        std::abs((actualWrist-actualElbow).Length()-lower)<0.0001f,
+        "IK quaternion writes failed to realize the target at fixed bone lengths");
+    const auto actualHand=MultiplySkeletonRotation(forearmRotation,result[2]);
+    Check((RotateSkeletonVector(actualHand,{1,0,0})-SkeletonIkVector{-1,0,0}).Length()<0.0001f,
+        "IK wrist rotation missed its target");
+    const auto blended=RotateSkeletonVector(BlendSkeletonRotation(identity,halfTurn,0.5f),{1,0,0});
+    Check((blended-SkeletonIkVector{0,1,0}).Length()<0.0001f,"weighted wrist rotation missed midpoint");
+
+    AnimatedSkeleton::Driven bone;
+    bone.rest={0,0.8f,0,0,0,0,1,1,1,1};
+    const AnimatedSkeleton::Pose source{0,1,0,0,0,0,1,1,1,1},live{0,1.2f,0,0,0,0,1,2,1,1};
+    AnimatedSkeleton::Pose mapped{};
+    bone.translation=SkeletonTranslationFor("Root/Bip001_Pelvis");
+    bone.translation_ratio=0.8f;
+    Check(MapSkeletonPose(source,bone,live,mapped) && std::abs(mapped[1]-0.96f)<0.0001f && mapped[7]==1.f,
+        "pelvis did not scale its motion delta and lock scale");
+    bone.translation=SkeletonTranslationFor("Root/Bip001_L_Forearm");
+    Check(MapSkeletonPose(source,bone,live,mapped) && mapped==bone.rest,"limb did not lock rest translation and scale");
+    bone.translation=SkeletonTranslationFor("Root/wep_R");
+    bone.uniform_attachment_scale=true;
+    Check(MapSkeletonPose(source,bone,live,mapped) && std::abs(mapped[1]-1.f)<0.0001f && mapped[7]==1.f,
+        "socket did not retain the translation delta or reject non-uniform scale");
+    auto uniform=live;
+    uniform[8]=uniform[9]=2.f;
+    Check(MapSkeletonPose(source,bone,uniform,mapped) && mapped[7]==2.f && mapped[8]==2.f && mapped[9]==2.f,
+        "leaf socket did not retain positive uniform scale");
+    std::cout<<"PASS BEM 1.6 two-bone IK, reach, collinearity, weighting and retarget modes\n";
+}
+
 int main(int argc,char** argv) {
+    if(argc==2 && std::string_view(argv[1])=="--skeleton-ik") {SkeletonTwoBoneTests();return 0;}
     if(argc==2 && std::string_view(argv[1])=="--windows-shadows") {WindowsShadowTests();return 0;}
     if(argc==2 && std::string_view(argv[1])=="--material-cache-sync") {MaterialCacheSyncTests();return 0;}
     if(argc==2 && std::string_view(argv[1])=="--retired-resources") {RetiredResourceCleanupTests();return 0;}

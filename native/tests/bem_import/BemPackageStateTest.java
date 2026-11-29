@@ -84,16 +84,26 @@ public final class BemPackageStateTest {
         rejects(()->BemInstaller.installedIndex(all,changedKind,null),"Same package ID imported with another target kind");
         JSONObject changedOwner=new JSONObject(ultimate.toString()).put("generation",UUID.randomUUID().toString()).put("target_id","other");
         rejects(()->BemInstaller.installedIndex(all,changedOwner,null),"Same package ID imported with another target owner");
-        JSONObject windowsOnly=resourceEntry("character","zhuangfy","windows-x64","ultimate",true);
-        rejects(()->BemInstaller.installedIndex(all,windowsOnly,null),"Windows-only draft imported on Android");
-        check(!BemOptions.exclusive(new JSONArray().put(windowsOnly)).getJSONObject(0).getBoolean("enabled"),"Windows-only persisted enabled flag was advertised as active");
-        rejects(()->OverlayWritePolicy.apply(new JSONArray().put(windowsOnly),new JSONArray().put(change(windowsOnly,"enabled",true))),"Windows-only draft enabled through overlay");
+        for(int minor=4;minor<=6;minor++) {
+            JSONObject windowsOnly=resourceEntry("character","zhuangfy","windows-x64","ultimate",true).put("bem_minor",minor);
+            JSONArray installedFallback=BemInstaller.installedIndex(all,windowsOnly,null);
+            check(find(installedFallback,windowsOnly.getString("generation")).getBoolean("enabled"),
+                    "BEM 1."+minor+" Windows character fallback was not enabled");
+            check(!find(installedFallback,ultimate.getString("generation")).getBoolean("enabled"),
+                    "Fallback resource did not replace the matching Android resource");
+            windowsOnly.put("enabled",false);
+            JSONArray overlay=OverlayWritePolicy.apply(new JSONArray().put(windowsOnly),
+                    new JSONArray().put(change(windowsOnly,"enabled",true)));
+            check(overlay.getJSONObject(0).getBoolean("enabled"),"Overlay did not enable the Windows character fallback");
+            windowsOnly.getJSONArray("resource_keys").put("android-arm64:alternate_ui");
+            check(!BemOptions.conflicts(windowsOnly,ultimate),"Explicit Android resources must take priority over Windows fallback");
+        }
         App app=new App();app.seed(all);
         BemInstaller.saveAll(app,new JSONArray().put(change(ultimate,"enabled",true)));
         JSONArray saved=BemInstaller.index(app);
         for(int i=0;i<saved.length();++i) check(saved.getJSONObject(i).getBoolean("enabled"),"Saved selection lost disjoint target");
         check(original.equals(all.toString()),"Install or conversion modified source metadata");
-        System.out.println("PASS BEM 1.4 resource targets, owner kinds, platform overlap, legacy index fallback and conversion identity");
+        System.out.println("PASS BEM resource targets, Android fallback, platform overlap and conversion identity");
     }
     private static JSONObject optionsEntry(String character) throws Exception {
         JSONObject value=entry(character,true);value.put("bem_minor",1).remove("selected_appearance");
@@ -392,7 +402,7 @@ public final class BemPackageStateTest {
         System.out.println("PASS ZIP review, selected imports, latched validation, partial publication failure, index rollback, payload preservation and cancellation");
     }
     public static void main(String[] args) {
-        try {coexistenceAndConversion();migrationAndImmediateSave();componentValidation();continuousParameters();runtimeDefenseAndRemoval();resourceTargets();if(args.length>0)realShapePayload(args[0]);zipSelectionAndPublication();System.out.println("PASS "+checks+" BEM package state checks");System.exit(0);}
+        try {resourceTargets();coexistenceAndConversion();migrationAndImmediateSave();componentValidation();continuousParameters();runtimeDefenseAndRemoval();if(args.length>0)realShapePayload(args[0]);zipSelectionAndPublication();System.out.println("PASS "+checks+" BEM package state checks");System.exit(0);}
         catch(Throwable error){error.printStackTrace();System.exit(1);}
     }
 }

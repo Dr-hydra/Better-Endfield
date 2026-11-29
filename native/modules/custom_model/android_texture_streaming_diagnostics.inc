@@ -166,7 +166,7 @@ void ObserveAndroidTextureStreaming(const char* event,bool force=false,std::stri
     } catch (...) { /* Optional telemetry cannot interrupt publication/rollback. */ }
 }
 void ObserveAndroidTextureStreamingBeforeUpload() noexcept {
-    if (g_android_texture_diagnostics.baseline_seen) return;
+    if (!ModelRuntimeDiagnosticsEnabled() || g_android_texture_diagnostics.baseline_seen) return;
     if (!AndroidTextureDiagnosticsOnPump()) {
         g_android_texture_diagnostics.pending_upload_observation=true;return;
     }
@@ -177,6 +177,7 @@ void ObserveAndroidTextureStreamingBeforeUpload() noexcept {
 }
 void ObserveAndroidTextureStreamingAfterUpload(bool published,uint64_t count,uint64_t bytes,
     uint64_t dedup,uint64_t live_reuse) noexcept {
+    if (!ModelRuntimeDiagnosticsEnabled()) return;
     try {
         if (!AndroidTextureDiagnosticsOnPump()) {
             g_android_texture_diagnostics.pending_upload_observation=true;return;
@@ -193,7 +194,7 @@ void ObserveAndroidTextureStreamingAfterUpload(bool published,uint64_t count,uin
     } catch (...) {}
 }
 void ObserveAndroidTextureStreamingPeriodic() noexcept {
-    if (!AndroidTextureDiagnosticsOnPump()) return;
+    if (!ModelRuntimeDiagnosticsEnabled() || !AndroidTextureDiagnosticsOnPump()) return;
     if (g_android_texture_diagnostics.pending_upload_observation) {
         g_android_texture_diagnostics.pending_upload_observation=false;
         const bool first=!g_android_texture_diagnostics.baseline_seen;

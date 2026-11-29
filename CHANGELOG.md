@@ -1,5 +1,17 @@
 # 更新日志
 
+## 4.3.1 Better Endfield Next
+
+Better Endfield Next **4.3.1** / BEM Tools & DSH **1.7.2**（资源包不重发）
+
+### BEM 1.6
+
+- 正式发布 BEM 1.6 完整骨架格式，支持原生骨骼改造、新增骨骼、自有骨架、逐资源 palette/bindpose、动画映射和原生道具局部偏移。
+- Windows 与 Android 的 World、角色详情 UI 和编队链路已实机验证。
+- 运行时开发诊断默认关闭，可按需开启骨架与挂点采样。
+- BEM Tools / DSH 插件升级至 1.7.2，支持 BEM 1.6 工程读写与校验。
+
+## 4.1.9 Better Endfield Next
 ## 4.1.9 Better Endfield Next
 
 Better Endfield Next **4.1.9** / BEM Tools & DSH **1.6.7**（资源包不重发）

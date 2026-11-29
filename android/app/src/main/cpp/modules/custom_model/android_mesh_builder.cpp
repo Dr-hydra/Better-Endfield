@@ -173,7 +173,7 @@ bool AndroidReadMemoryHeadroom(uint64_t& total_bytes,uint64_t& available_bytes) 
     return total_seen && available_seen && total_bytes>0 && available_bytes<=total_bytes;
 }
 
-bool AndroidAuditMaterialCopy(void* original,void* copy) {
+bool AndroidAuditMaterialCopy(void* original,void* copy,bool diagnostics) {
     try {
         Calls calls;
         auto method=[&](const char* name,const char* args,const char* result,int count) {
@@ -193,14 +193,14 @@ bool AndroidAuditMaterialCopy(void* original,void* copy) {
             auto left=runtime->CopyString(calls.Call(api.array_get,before,args));
             auto right=runtime->CopyString(calls.Call(api.array_get,after,args));
             if (left!=right) return false;
-            if (!list.empty()) list+=",";
-            list+=left;
+            if (diagnostics) {
+                if (!list.empty()) list+=",";
+                list+=left;
+            }
         }
         auto has=method("HasProperty","System.String","System.Boolean",1);
         auto scalar=method("GetFloat","System.String","System.Single",1);
         auto color=method("GetColor","System.String","UnityEngine.Color",1);
-        auto object_name=runtime->ResolveMethodExact(kAssembly,"UnityEngine","Object","get_name","","System.String",0);
-        std::string name=runtime->CopyString(calls.Call(object_name,original));
         unsigned checked=0;
         for (const char* property:{"_Metallic","_Smoothness","_BumpScale","_OcclusionStrength","_NormalScale"}) {
             void* key=calls.Root(runtime->NewString(property)); void* args[]{key};
@@ -217,8 +217,12 @@ bool AndroidAuditMaterialCopy(void* original,void* copy) {
             if (left!=right) return false;
             ++checked;
         }
-        LogInfo(kLog,("material copy audit PASS "+name+" shader/queue/keywords; known properties="+
-            std::to_string(checked)+" keywords="+list).c_str());
+        if (diagnostics) {
+            auto object_name=runtime->ResolveMethodExact(kAssembly,"UnityEngine","Object","get_name","","System.String",0);
+            std::string name=runtime->CopyString(calls.Call(object_name,original));
+            LogInfo(kLog,("material copy audit PASS "+name+" shader/queue/keywords; known properties="+
+                std::to_string(checked)+" keywords="+list).c_str());
+        }
         return true;
     } catch (const std::exception& error) { LogError(kLog,error.what()); return false; }
 }
@@ -468,7 +472,6 @@ void* AndroidLoadUiDonor(const std::string& resource, void*& handle, uint32_t& r
         if (!root) throw std::runtime_error("donor handle root failed");
         void* asset=calls.Call(get,runtime->Unbox(handle));
         if (!asset) throw std::runtime_error("UI donor resource unavailable");
-        LogInfo(kLog,("UI donor loaded: "+resource).c_str());
         return asset;
     } catch (const std::exception& error) {
         LogError(kLog,error.what());

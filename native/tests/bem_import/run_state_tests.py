@@ -36,7 +36,9 @@ public class AssetManager {public java.io.InputStream open(String name){throw ne
         'android/os/SystemClock.java': '''package android.os;
 public class SystemClock {public static long elapsedRealtime(){return System.nanoTime()/1000000;}}''',
         'android/util/Log.java': '''package android.util;
-public class Log {public static int e(String tag,String message,Throwable error){error.printStackTrace();return 0;}}''',
+public class Log {
+public static int e(String tag,String message,Throwable error){error.printStackTrace();return 0;}
+public static int i(String tag,String message){return 0;}}''',
         'android/util/AtomicFile.java': '''package android.util;
 public class AtomicFile {
 private final java.io.File base,temporary;
@@ -61,8 +63,20 @@ static java.io.InputStream openBem(String name)throws java.io.IOException{throw 
 static String[] listBem(){return new String[0];}
 static long bemSize(String name){return -1;}
 static boolean removeBem(String name){publishedBem.remove(name);return true;}}''',
-        'dev/betterendfield/next/AstcSupport.java': '''package dev.betterendfield.next;
-final class AstcSupport {static boolean available(){throw new UnsupportedOperationException();}}''',
+        'dev/betterendfield/next/Text.java': '''package dev.betterendfield.next;
+final class Text {static String of(String value){return value;}}''',
+        'dev/betterendfield/next/GameResourceStore.java': '''package dev.betterendfield.next;
+final class GameResourceStore {
+static java.io.InputStream openCore(android.content.Context context,String name){throw new UnsupportedOperationException();}}''',
+        'dev/betterendfield/next/TextureSupport.java': '''package dev.betterendfield.next;
+final class TextureSupport {
+static final int ASTC_4X4=48,ASTC_6X6=50;
+static Profile probe(){throw new UnsupportedOperationException();}
+static final class Profile {
+boolean astc;
+boolean supports(int format){throw new UnsupportedOperationException();}
+org.json.JSONObject describe(){throw new UnsupportedOperationException();}
+}}''',
         'dev/betterendfield/next/BemImportRequest.java': '''package dev.betterendfield.next;
 final class BemImportRequest {static android.net.Uri requireContentUri(android.net.Uri uri){if(uri==null)throw new IllegalArgumentException();return uri;}}''',
     }
@@ -74,7 +88,7 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
             urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)
         if not jar.is_file():
             parser.error('org.json jar does not exist')
-        sources = [java / f'{name}.java' for name in ('BemInstaller', 'BemOptions', 'BemParameters', 'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate', 'OverlayWritePolicy')]
+        sources = [java / f'{name}.java' for name in ('BemInstaller', 'BemComposeSession', 'BemOptions', 'BemParameters', 'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate', 'OverlayWritePolicy')]
         sources.append(Path(__file__).with_name('BemPackageStateTest.java'))
         sources.append(root / 'android/app/src/test/java/dev/betterendfield/next/BemHotSwitchUpdateTest.java')
         sources.append(root / 'android/app/src/test/java/dev/betterendfield/next/OverlayWritePolicyTest.java')

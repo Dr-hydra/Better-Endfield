@@ -27,6 +27,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         // transaction, including normal mode. Otherwise ensure_ui rebuilds it.
     }
     if (sources.size()!=bem.components.size()) return refuse("UI component mapping incomplete");
+    if (!PreparePackageSkeletons(adapter,bem,asset)) return refuse("World skeleton preparation failed");
     // Compare UI/world receiver placement relative to their own resource roots.
     // A scene instance (hot switch rebind) carries its world pose; templates
     // and the frame-sliced Job already compare root-relative.
@@ -263,7 +264,13 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                 return refuse("world shadow mode unavailable: "+target_name);
             target.original_shadow_mesh=Invoke(Contract("android.shadow_mesh_get"),renderer,nullptr);
         }
-        if (source.custom_bones) {
+        if (generated_mesh && FindSkeletonPalette(component,adapter.world_resource)) {
+            void* poses=nullptr;
+            if (!PreparePalette(adapter,bem,asset,component,target,targets,poses,bem.skip_validation))
+                return refuse("World package palette unavailable: "+target_name);
+            if (!g_model_build_mesh(component,DonorMesh(target),target.custom_mesh,poses))
+                return refuse("World Mesh with package bindposes unavailable: "+target_name);
+        } else if (source.custom_bones) {
             const int bones=ArrayLength(source.custom_bones);
             target.custom_bones=NewArrayLike(DonorBones(target),bones,bem.skip_validation);
             if (!target.custom_bones) return refuse("world bone array allocation rejected: "+target_name+" bones="+std::to_string(bones));

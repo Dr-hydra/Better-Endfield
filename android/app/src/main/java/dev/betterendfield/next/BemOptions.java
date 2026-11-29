@@ -101,7 +101,9 @@ final class BemOptions {
         if(first.optInt("bem_minor",0)<4 && second.optInt("bem_minor",0)<4 && targetKey(first).equals(targetKey(second))) return true;
         Set<String> a=resourceKeys(first),b=resourceKeys(second);
         if(a.isEmpty() || b.isEmpty()) return targetKey(first).equals(targetKey(second));
-        for(String key:a) if(key.startsWith("android-arm64:") && b.contains(key)) return true;
+        Set<String> androidA=androidResourceNames(a);
+        Set<String> androidB=androidResourceNames(b);
+        for(String name:androidA) if(androidB.contains(name)) return true;
         if(targetKind(first).equals("weapon") && targetKind(second).equals("weapon")) {
             for(String ka:a) for(String kb:b) {
                 int sa=ka.indexOf(':'), sb=kb.indexOf(':');
@@ -113,13 +115,19 @@ final class BemOptions {
 
     static boolean supportsAndroid(JSONObject entry) throws Exception {
         if(entry.optInt("bem_minor",0)<4) return true;
-        for(String key:resourceKeys(entry)) if(key.startsWith("android-arm64:")) return true;
-        if(targetKind(entry).equals("weapon")) {
-            for(String key:resourceKeys(entry)) {
-                if(key.startsWith("windows-x64:") && !key.endsWith(":android_unavailable")) return true;
-            }
+        return !androidResourceNames(resourceKeys(entry)).isEmpty();
+    }
+
+    private static Set<String> androidResourceNames(Set<String> keys) {
+        Set<String> names=new HashSet<>();
+        String androidPrefix="android-arm64:",windowsPrefix="windows-x64:";
+        for(String key:keys) if(key.startsWith(androidPrefix)) names.add(key.substring(androidPrefix.length()));
+        // The native registry falls back to Windows resources when no Android resources are declared.
+        if(names.isEmpty()) {
+            for(String key:keys) if(key.startsWith(windowsPrefix) && !key.endsWith(":android_unavailable"))
+                names.add(key.substring(windowsPrefix.length()));
         }
-        return false;
+        return names;
     }
 
     static void requireAndroid(JSONObject entry) throws Exception {
