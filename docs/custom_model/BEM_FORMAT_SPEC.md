@@ -381,6 +381,28 @@ BEM 1.5（`minor = 5`）引入了 `material-overrides-v1` 能力，允许在网�
 - 属性名必须以 `_` 开头，仅含英文字母、数字和下划线，长度 2..96 字符（正则：`^_[a-zA-Z0-9_]{1,95}$`）。
 - 关键字必须仅含大写英文字母、数字和下划线，长度 2..96 字符（正则：`^[A-Z0-9_]{2,96}$`）。
 
+### 材质滑条（material-parameter-bindings-v1）
+
+BEM 1.5 和 1.6 可在 `meshes[].draws[]` 用 `material_parameter_bindings` 把现有 `parameters` 滑条绑定到替换网格的材质属性。包声明 `body-parameters` 和 `material-parameter-bindings-v1`。同一滑条可以控制多个属性，也可以在不同 draw 上复用。传统与显式资源声明都支持此能力。
+
+同一 draw 可以这样用 `stocking_finish` 调节三项属性。属性名须对应实际 Shader。
+
+```json
+"material_parameter_bindings": {
+  "floats": {
+    "_Smoothness": {"parameter": "stocking_finish", "range": [0.18, 0.65]},
+    "_Metallic": {"parameter": "stocking_finish", "range": [0.25, 0.08]}
+  },
+  "colors": {
+    "_BaseColor": {"parameter": "stocking_finish", "range": [[0.22, 0.20, 0.19, 1], [0.13, 0.11, 0.10, 1]]}
+  }
+}
+```
+
+- `range` 前后两项分别对应滑条的 `min` 和 `max`，支持递增、递减和相同端点。float 和 RGBA 逐分量线性插值，取值与静态材质覆写一致。每个 draw 最多绑定 32 个 float 和 16 个颜色属性。
+- 滑条选项条件不满足时取 `neutral` 刻度。一个 draw 上同名属性只能绑定一次，绑定值优先于同类型静态覆写。
+- Windows 和 Android 沿用模型设置的保存与应用时机。时间驱动器运行时可以接管同一属性，释放后恢复当前滑条求出的值。
+
 ### 实验：关闭模型校验（skip_validation）
 当开启「关闭模型校验」时：
 - 属性名与关键字放宽为 ASCII 可打印字符；

@@ -13,7 +13,9 @@ import bem_v14
 
 RENDER_STATE_CAPABILITY = 'material-render-state-v1'
 RENDER_STATE_KEYS = {'render_queue', 'shader_passes'}
-CAPABILITIES = ('material-overrides-v1', 'root-offset-v1', 'dynamic-drivers-v1', RENDER_STATE_CAPABILITY)
+MATERIAL_PARAMETER_CAPABILITY = 'material-parameter-bindings-v1'
+CAPABILITIES = ('material-overrides-v1', 'root-offset-v1', 'dynamic-drivers-v1',
+                RENDER_STATE_CAPABILITY, MATERIAL_PARAMETER_CAPABILITY)
 
 PROP_RE = re.compile(r'^_[a-zA-Z0-9_]{1,95}$')
 KEYWORD_RE = re.compile(r'^[A-Z0-9_]{2,96}$')
@@ -69,7 +71,7 @@ def used(m):
         return True
     for mesh in m.get('meshes', []):
         for draw in mesh.get('draws', []):
-            if 'material_overrides' in draw:
+            if 'material_overrides' in draw or 'material_parameter_bindings' in draw:
                 return True
     return False
 
@@ -269,6 +271,40 @@ def validate_drivers(m, skip_validation=False):
                     'drivers requires dynamic-drivers-v1 capability')
 
 
+def validate_material_parameters(draw, parameter_ids):
+    bindings = draw['material_parameter_bindings']
+    bem.require(isinstance(bindings, dict) and bindings, 'Invalid material_parameter_bindings')
+    static = draw.get('material_overrides', {})
+    properties = set()
+    for kind, entries in bindings.items():
+        color = kind == 'colors'
+        bem.require(kind in ('floats', 'colors') and isinstance(entries, dict)
+                    and 0 < len(entries) <= (16 if color else 32),
+                    'Invalid material parameter property group')
+        for prop, binding in entries.items():
+            bem.require(re.fullmatch(r'_[a-zA-Z0-9_]{1,95}', prop) and prop not in properties,
+                        'Invalid or duplicate material parameter property')
+            properties.add(prop)
+            bem.require(all(kind == other or prop not in static.get(other, {})
+                            for other in ('floats', 'colors', 'vectors')),
+                        'Conflicting material parameter property type')
+            bem.require(isinstance(binding, dict) and set(binding) == {'parameter', 'range'},
+                        'Invalid material parameter binding')
+            parameter = binding['parameter']
+            bem.require(isinstance(parameter, str) and parameter in parameter_ids,
+                        'Unknown material parameter')
+            endpoints = binding['range']
+            if color:
+                bem.require(isinstance(endpoints, list) and len(endpoints) == 2,
+                            'Material parameter range requires two endpoints')
+                for value in endpoints:
+                    _rgba(value, 'Material parameter', False)
+            else:
+                bem.require(isinstance(endpoints, list) and len(endpoints) == 2
+                            and all(type(v) in (int, float) and -128 <= v <= 128 for v in endpoints),
+                            'Material parameter range requires two numbers in [-128, 128]')
+
+
 def validate_manifest(m, payload_count, minor=None, skip_validation=False):
     bem.require(minor in (None, 5), 'material-overrides-v1 requires BEM 1.5')
     bem.require('option_groups' in m, 'BEM 1.5 requires a composable project')
@@ -290,6 +326,7 @@ def validate_manifest(m, payload_count, minor=None, skip_validation=False):
 
     caps = m.get('required_capabilities', [])
     has_overrides = False
+    parameter_ids = {p['id'] for p in m.get('parameters', [])}
 
     for mesh in m.get('meshes', []):
         for draw in mesh.get('draws', []):
@@ -300,6 +337,11 @@ def validate_manifest(m, payload_count, minor=None, skip_validation=False):
                 if RENDER_STATE_KEYS.intersection(overrides):
                     bem.require(RENDER_STATE_CAPABILITY in caps and 'material-overrides-v1' in caps,
                                 'Draw render state requires material-overrides-v1 and material-render-state-v1')
+
+            if 'material_parameter_bindings' in draw:
+                bem.require(MATERIAL_PARAMETER_CAPABILITY in caps and 'body-parameters' in caps,
+                            'Material parameter bindings require their capabilities')
+                validate_material_parameters(draw, parameter_ids)
 
     if has_overrides and not skip_validation:
         bem.require('material-overrides-v1' in caps, 'material_overrides requires material-overrides-v1 capability')

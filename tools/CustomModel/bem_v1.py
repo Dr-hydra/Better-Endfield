@@ -19,7 +19,7 @@ LIMIT = 512 * 1024 * 1024
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$')
 CAPABILITIES = ['native-materials', 'palette-u8', 'indices-u32', 'fixed-appearances']
 SUPPORTED_CAPABILITIES = CAPABILITIES + ['texture-astc', 'material-overrides-v1', 'material-render-state-v1', 'root-offset-v1',
-                                         'dynamic-drivers-v1']
+                                         'dynamic-drivers-v1', 'material-parameter-bindings-v1']
 
 
 def require(ok, message):
@@ -166,6 +166,11 @@ def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
     import bem_v16
     if minor == 6 or (minor is None and bem_v16.used(m)):
         return bem_v16.validate_manifest(m, payload_count, minor, payload_lengths)
+    if minor is not None and minor < 5:
+        require('material-parameter-bindings-v1' not in m['required_capabilities'] and
+                not any('material_parameter_bindings' in draw
+                        for mesh in m['meshes'] for draw in mesh['draws']),
+                'Material parameters require BEM 1.5')
     if minor == 5:
         import bem_v15
         return bem_v15.validate_manifest(m, payload_count, minor)

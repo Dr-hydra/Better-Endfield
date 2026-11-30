@@ -366,6 +366,7 @@ std::shared_ptr<SmallModelPlan> MakeSmallModelPlan(const BemPocData& data) {
         BemComponent c;c.info=component.info;c.skip_validation=component.skip_validation;c.layout_crc=component.layout_crc;
         c.static_mesh=component.static_mesh;
         c.bones=component.bones;c.draws=component.draws;c.keep_material_overrides=component.keep_material_overrides;
+        c.draw_material_overrides=component.draw_material_overrides;
         c.attributes=component.attributes;c.bone_names=component.bone_names;c.material_names=component.material_names;
         c.keep_material_names=component.keep_material_names;c.bone_aliases=component.bone_aliases;
         c.bone_aliases_by_resource=component.bone_aliases_by_resource;

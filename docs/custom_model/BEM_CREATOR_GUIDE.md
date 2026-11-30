@@ -328,6 +328,10 @@ BetterEndfieldNext.BemConverter.exe --version
 - **配队界面偶尔缺少部位**（例如管理员的眼睛）：已知问题，原因尚未确认，退出并重新进入配队界面即可恢复。
 
 
+## 材质滑条（BEM 1.5 和 1.6）
+
+要让一个滑条同时调节光泽、反射和色调，在项目 manifest 的 `parameters` 中定义一条滑条。在各目标 draw 的 `material_parameter_bindings` 中重复引用它的 ID，为每项 Shader 属性填写对应滑条两端的值。`bem_tool.py pack-project` 会补齐能力声明。游戏和界面沿用模型滑条的保存与应用流程。参见[格式示例](BEM_FORMAT_SPEC.md#材质滑条material-parameter-bindings-v1)。
+
 ## 材质属性与关键字覆盖（BEM 1.5）
 
 > **致谢**：特别感谢 **@Saberverse** 在 BEM 1.5 格式规范设计、材质属性与关键字动态覆盖方案以及 NPC 路径适配中提供的关键技术支持与审阅材料。

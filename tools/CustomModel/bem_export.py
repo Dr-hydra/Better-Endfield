@@ -22,7 +22,9 @@ def prepare_export(manifest, payloads):
     shapes = bool(manifest.get('parameters') or manifest.get('mesh_deformations') or
                   any(c in ('body-parameters', 'mesh-position-deltas') for c in manifest['required_capabilities']))
     drivers = bool(manifest.get('drivers'))
-    if 'option_groups' not in manifest and (aliases or slots or skin32 or overrides or extended_caps or shapes or targets or drivers):
+    material_parameters = any('material_parameter_bindings' in draw
+                              for mesh in manifest['meshes'] for draw in mesh['draws'])
+    if 'option_groups' not in manifest and (aliases or slots or skin32 or overrides or extended_caps or shapes or targets or drivers or material_parameters):
         appearances = manifest.pop('appearances')
         default = manifest.pop('default_appearance_id')
         bem.require(0 < len(appearances) <= 64, 'Expected 1..64 appearances')
@@ -71,6 +73,8 @@ def prepare_export(manifest, payloads):
                 caps.append('static-meshes')
         for capability, used in (('resource-bone-aliases', aliases), ('texture-slots', slots),
             ('dynamic-drivers-v1', drivers),
+            ('body-parameters', material_parameters),
+            ('material-parameter-bindings-v1', material_parameters),
             ('keep-material-textures', any(c.get('material_overrides') for r in manifest['component_rules'] for c in r['candidates']))):
             if used and capability not in caps: caps.append(capability)
     return manifest, payloads
