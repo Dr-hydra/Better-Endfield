@@ -1,5 +1,10 @@
 # 更新日志
 
+## 4.3.2 Better Endfield Next
+
+- BEM 1.5 和 1.6 支持用同一模型滑条连续调节多个材质的浮点或 RGBA 属性，适用于传统资源和显式资源目标。
+- BEM Tools / DSH 升级至 1.7.3，支持打包和校验材质滑条绑定。
+
 ## 4.3.1 Better Endfield Next
 
 Better Endfield Next **4.3.1** / BEM Tools & DSH **1.7.2**（资源包不重发）
