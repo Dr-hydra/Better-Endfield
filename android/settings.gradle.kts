@@ -4,6 +4,11 @@ import java.util.Properties
 
 pluginManagement {
     repositories {
+        // Direct Maven Central measured ~60 KB/s from this machine on 2026-12-04,
+        // which stalls any build that still has artifacts to fetch. The mirrors
+        // come first; a missing artifact falls through to the canonical repos.
+        maven("https://maven.aliyun.com/repository/public")
+        maven("https://maven.aliyun.com/repository/google")
         google()
         mavenCentral()
         gradlePluginPortal()
@@ -72,6 +77,8 @@ gradle.extra["beWorkspace"] = workspace
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        maven("https://maven.aliyun.com/repository/public")
+        maven("https://maven.aliyun.com/repository/google")
         google()
         mavenCentral()
         maven("https://api.xposed.info/")

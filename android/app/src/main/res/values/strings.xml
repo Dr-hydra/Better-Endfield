@@ -30,6 +30,15 @@
     <string name="home_page">主页</string>
     <string name="home_title">启用功能一览</string>
     <string name="home_count">%1$d 项功能已启用</string>
+    <string name="home_count_unit">项功能已启用</string>
+    <string name="home_group_model">模型</string>
+    <string name="home_group_enhance">增强</string>
+    <string name="home_group_media">媒体</string>
+    <!-- state_on / state_off are also declared by androidx.compose.ui, whose
+         zh-rCN variants win over our default values on a Chinese device.
+         The directory tags use these private keys instead. -->
+    <string name="index_state_on">已开启</string>
+    <string name="index_state_off">已关闭</string>
     <string name="home_none">当前没有启用任何增强功能。进入「增强功能」开启需要的项目。</string>
     <string name="home_feature_logo">登录主题色</string>
     <string name="home_feature_dash">持续冲刺</string>

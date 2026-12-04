@@ -1,51 +1,56 @@
 package dev.betterendfield.next;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
-import android.text.InputType;
-import android.text.TextWatcher;
-import android.view.View;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Spinner;
-import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.compose.ui.platform.ComposeView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+
+import dev.betterendfield.next.ui.BemAction;
+import dev.betterendfield.next.ui.BemActionItem;
+import dev.betterendfield.next.ui.BemActions;
+import dev.betterendfield.next.ui.BemCaption;
+import dev.betterendfield.next.ui.BemChoice;
+import dev.betterendfield.next.ui.BemField;
+import dev.betterendfield.next.ui.BemInput;
+import dev.betterendfield.next.ui.BemRow;
+import dev.betterendfield.next.ui.BemSettings;
+import dev.betterendfield.next.ui.BemSettingsState;
+import dev.betterendfield.next.ui.BemText;
+import dev.betterendfield.next.ui.BemToggle;
 
 /** Settings and SAF imports live in the module app; playback lives in the game. */
 public final class MmdLibraryActivity extends ModuleActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final List<String> folders = new ArrayList<>();
-    private final List<Button> workButtons = new ArrayList<>();
-    private SettingRow enabled, loop, music;
-    private SettingRow body, face, terrain, keyframeLoop;
-    private Spinner selectedWork;
-    private Spinner clothMode, motionPreset;
-    private EditText seek, gain, offset;
-    private EditText motionScale, smoothing, motionSpeed, orbitSpeed, duration, targetHeight, segmentSeconds;
+    private final BemSettingsState rows = new BemSettingsState();
+    private final BemField seekField = new BemField(""), gainField = new BemField(""),
+            offsetField = new BemField(""), motionScaleField = new BemField(""),
+            smoothingField = new BemField(""), motionSpeedField = new BemField(""),
+            orbitSpeedField = new BemField(""), durationField = new BemField(""),
+            targetHeightField = new BemField(""), segmentSecondsField = new BemField("");
+    private final Map<String, String> errors = new HashMap<>();
+    private final List<String> folders = new ArrayList<>(), workNames = new ArrayList<>(),
+            workGenerations = new ArrayList<>();
+    private boolean enabled, loop, music, body, face, terrain, keyframeLoop;
     private int selectedClothMode;
     private String selectedPreset;
-    private TextView status;
-    private LinearLayout works;
-    private Button importButton;
-    private boolean initializing = true;
     private boolean pending;
     private String renderedIndex;
     private String selectedFolder = "";
     private String indexError;
+    private String signature = "";
     private final Runnable save = () -> {
         pending = false;
         saveSettings();
@@ -53,151 +58,265 @@ public final class MmdLibraryActivity extends ModuleActivity {
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             refreshLibrary();
-            boolean available = !MmdInstaller.busy && indexError == null;
-            importButton.setEnabled(available);
-            selectedWork.setEnabled(available && folders.size() > 1);
-            for (Button button : workButtons) button.setEnabled(available);
-            enabled.setAvailable(available);
-            loop.setAvailable(available);
-            music.setAvailable(available);
-            seek.setEnabled(available);
-            gain.setEnabled(available);
-            offset.setEnabled(available);
-            body.setAvailable(available);
-            face.setAvailable(available);
-            terrain.setAvailable(available && body.isChecked());
-            clothMode.setEnabled(available);
-            motionPreset.setEnabled(available);
-            keyframeLoop.setAvailable(available);
-            for (EditText field : advancedEdits()) field.setEnabled(available);
-            String message = indexError == null ? MmdInstaller.status : indexError;
-            boolean error = indexError != null || MmdInstaller.failed;
-            status.setText(message);
-            status.setVisibility(MmdInstaller.busy || error ? View.VISIBLE : View.GONE);
+            // The installer works outside this page; rebuild only when what the
+            // page shows has changed.
+            String next = renderedIndex + "|" + MmdInstaller.busy + "|" + MmdInstaller.status
+                    + "|" + MmdInstaller.failed + "|" + indexError + "|" + errors;
+            if (!next.equals(signature)) { signature = next; render(); }
             handler.postDelayed(this, 500);
         }
     };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(getColor(R.color.app_background));
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(16), dp(16), dp(16), dp(24));
-        scroll.addView(page);
+        loadSettings();
+        ComposeView view = new ComposeView(this);
+        BemSettings.bind(view, getString(R.string.mmd_title), Text.of("‹"), this::finish, rows, true);
+        setContentView(view);
+        refreshLibrary();
+        signature = "";
+        render();
+    }
 
-        Button back = button(Text.of("‹ 返回相机设置"));
-        back.setOnClickListener(view -> finish());
-        page.addView(back, SectionCard.stacked(this, 0));
+    private boolean available() { return !MmdInstaller.busy && indexError == null; }
 
-        SectionCard settings = new SectionCard(this, "MMD · CAMERA",
-                getString(R.string.mmd_title), getString(R.string.mmd_description));
-        enabled = new SettingRow(this, getString(R.string.mmd_enable),
-                getString(R.string.mmd_enable_hint), null);
-        enabled.initialize(ModuleSettings.isMmdEnabled(this));
-        enabled.onChanged((button, checked) -> {
-            if (initializing) return;
-            ModuleSettings.setMmdEnabled(this, checked);
-
-        });
-        settings.add(enabled);
-        settings.add(label(R.string.mmd_active_work));
-        selectedWork = new Spinner(this);
-        selectedWork.setBackgroundResource(R.drawable.bg_input);
-        selectedWork.setMinimumHeight(dp(52));
-        selectedWork.setContentDescription(getString(R.string.mmd_active_work));
-        settings.add(selectedWork);
-        loop = new SettingRow(this, getString(R.string.mmd_loop), Text.of("作品结束后重新播放。"), null);
-        loop.initialize(ModuleSettings.isMmdLoop(this));
-        loop.onChanged((button, checked) -> saveSettings());
-        settings.add(loop);
-        music = new SettingRow(this, getString(R.string.mmd_music),
-                Text.of("作品需在 set.ini 中配置 music 文件。音频会叠加游戏背景音乐，建议先关闭游戏 BGM。"), null);
-        music.initialize(ModuleSettings.isMmdMusicEnabled(this));
-        music.onChanged((button, checked) -> saveSettings());
-        settings.add(music);
-        seek = edit(settings, R.string.mmd_seek, ModuleSettings.getMmdSeekSeconds(this), false);
-        gain = edit(settings, R.string.mmd_gain, ModuleSettings.getMmdMusicGain(this), false);
-        offset = edit(settings, R.string.mmd_offset, ModuleSettings.getMmdAudioOffset(this), true);
+    private void loadSettings() {
+        enabled = ModuleSettings.isMmdEnabled(this);
+        loop = ModuleSettings.isMmdLoop(this);
+        music = ModuleSettings.isMmdMusicEnabled(this);
         ModuleSettings.CameraExtras extras = ModuleSettings.getCameraExtras(this);
-        body = toggle(settings, R.string.mmd_body, R.string.mmd_body_hint, extras.body());
-        face = toggle(settings, R.string.mmd_face, R.string.mmd_face_hint, extras.face());
-        motionScale = edit(settings, R.string.mmd_motion_scale,
-                ModuleSettings.number(extras.motionScale()), false);
-        terrain = toggle(settings, R.string.mmd_terrain, R.string.mmd_terrain_hint, extras.terrain());
+        body = extras.body();
+        face = extras.face();
+        terrain = extras.terrain();
+        keyframeLoop = extras.keyframeLoop();
         selectedClothMode = extras.clothMode();
-        clothMode = selection(settings, R.string.mmd_cloth_mode,
-                new String[]{getString(R.string.mmd_cloth_game), getString(R.string.mmd_cloth_stable),
-                        getString(R.string.mmd_cloth_freeze)}, selectedClothMode);
-        page.addView(settings, SectionCard.stacked(this, 12));
-
-        SectionCard advanced = new SectionCard(this, "CAMERA", getString(R.string.camera_advanced_title),
-                getString(R.string.camera_advanced_hint));
         selectedPreset = extras.preset();
-        motionPreset = selection(advanced, R.string.camera_motion_preset,
-                new String[]{Text.of("Orbit · 环绕"), Text.of("DollyZoom · 滑动变焦"), Text.of("Crane · 升降"), Text.of("Truck · 平移")},
-                ModuleSettings.choice(ModuleSettings.MOTION_PRESETS, selectedPreset, 0));
-        smoothing = edit(advanced, R.string.camera_smoothing, ModuleSettings.number(extras.smoothing()), false);
-        motionSpeed = edit(advanced, R.string.camera_motion_speed, ModuleSettings.number(extras.motionSpeed()), true);
-        orbitSpeed = edit(advanced, R.string.camera_orbit_speed, ModuleSettings.number(extras.orbitSpeed()), true);
-        duration = edit(advanced, R.string.camera_motion_duration, ModuleSettings.number(extras.duration()), false);
-        targetHeight = edit(advanced, R.string.camera_target_height, ModuleSettings.number(extras.targetHeight()), true);
-        segmentSeconds = edit(advanced, R.string.camera_keyframe_segment,
-                ModuleSettings.number(extras.segmentSeconds()), false);
-        keyframeLoop = toggle(advanced, R.string.camera_keyframe_loop,
-                R.string.camera_keyframe_loop_hint, extras.keyframeLoop());
-        page.addView(advanced, SectionCard.stacked(this, 12));
+        seekField.setText(ModuleSettings.getMmdSeekSeconds(this));
+        gainField.setText(ModuleSettings.getMmdMusicGain(this));
+        offsetField.setText(ModuleSettings.getMmdAudioOffset(this));
+        motionScaleField.setText(ModuleSettings.number(extras.motionScale()));
+        smoothingField.setText(ModuleSettings.number(extras.smoothing()));
+        motionSpeedField.setText(ModuleSettings.number(extras.motionSpeed()));
+        orbitSpeedField.setText(ModuleSettings.number(extras.orbitSpeed()));
+        durationField.setText(ModuleSettings.number(extras.duration()));
+        targetHeightField.setText(ModuleSettings.number(extras.targetHeight()));
+        segmentSecondsField.setText(ModuleSettings.number(extras.segmentSeconds()));
+        errors.clear();
+    }
 
-        SectionCard library = new SectionCard(this, "LIBRARY", Text.of("导入与管理"), "");
-        importButton = button(getString(R.string.mmd_import));
-        importButton.setOnClickListener(view -> {
+    private void render() {
+        boolean usable = available();
+        List<BemRow> list = new ArrayList<>();
+
+        list.add(new BemCaption("mmd_caption", "MMD · CAMERA"));
+        list.add(new BemToggle("enabled", getString(R.string.mmd_enable), enabled, usable, checked -> {
+            enabled = checked;
+            ModuleSettings.setMmdEnabled(this, checked);
+        }));
+        list.add(new BemChoice("work", getString(R.string.mmd_active_work), workLabel(), () -> {
+            if (!usable || folders.size() < 2) return;
+            String[] names = new String[folders.size()];
+            int selected = 0;
+            for (int i = 0; i < names.length; i++) {
+                names[i] = i == 0 ? getString(R.string.mmd_no_selection) : workNames.get(i - 1);
+                if (folders.get(i).equals(selectedFolder)) selected = i;
+            }
+            new AlertDialog.Builder(this).setTitle(getString(R.string.mmd_active_work))
+                    .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                        dialog.dismiss();
+                        String folder = folders.get(which);
+                        if (folder.equals(selectedFolder)) return;
+                        selectedFolder = folder;
+                        saveSettings();
+                        render();
+                    })
+                    .setNegativeButton(Text.of("取消"), null).show();
+        }));
+        list.add(new BemToggle("loop", getString(R.string.mmd_loop), loop, usable, checked -> {
+            loop = checked;
+            saveSettings();
+        }));
+        list.add(new BemToggle("music", getString(R.string.mmd_music), music, usable, checked -> {
+            music = checked;
+            saveSettings();
+        }));
+        list.add(number("seek", getString(R.string.mmd_seek), seekField, usable));
+        list.add(number("gain", getString(R.string.mmd_gain), gainField, usable));
+        list.add(number("offset", getString(R.string.mmd_offset), offsetField, usable));
+
+        list.add(new BemCaption("body_caption", "CAMERA"));
+        list.add(new BemToggle("body", getString(R.string.mmd_body), body, usable, checked -> {
+            body = checked;
+            saveSettings();
+        }));
+        list.add(new BemToggle("face", getString(R.string.mmd_face), face, usable, checked -> {
+            face = checked;
+            saveSettings();
+        }));
+        list.add(number("motion_scale", getString(R.string.mmd_motion_scale), motionScaleField, usable));
+        list.add(new BemToggle("terrain", getString(R.string.mmd_terrain), terrain, usable && body, checked -> {
+            terrain = checked;
+            saveSettings();
+        }));
+        String[] clothLabels = {getString(R.string.mmd_cloth_game), getString(R.string.mmd_cloth_stable),
+                getString(R.string.mmd_cloth_freeze)};
+        list.add(new BemChoice("cloth", getString(R.string.mmd_cloth_mode),
+                clothLabels[Math.max(0, Math.min(selectedClothMode, clothLabels.length - 1))], () -> {
+                    if (!usable) return;
+                    new AlertDialog.Builder(this).setTitle(getString(R.string.mmd_cloth_mode))
+                            .setSingleChoiceItems(clothLabels, selectedClothMode, (dialog, which) -> {
+                                dialog.dismiss();
+                                if (which == selectedClothMode) return;
+                                selectedClothMode = which;
+                                saveSettings();
+                                render();
+                            })
+                            .setNegativeButton(Text.of("取消"), null).show();
+                }));
+
+        list.add(new BemCaption("advanced_caption", getString(R.string.camera_advanced_title)));
+        String[] presetLabels = {Text.of("Orbit · 环绕"), Text.of("DollyZoom · 滑动变焦"),
+                Text.of("Crane · 升降"), Text.of("Truck · 平移")};
+        int presetIndex = ModuleSettings.choice(ModuleSettings.MOTION_PRESETS, selectedPreset, 0);
+        list.add(new BemChoice("preset", getString(R.string.camera_motion_preset),
+                presetLabels[Math.max(0, Math.min(presetIndex, presetLabels.length - 1))], () -> {
+                    if (!usable) return;
+                    new AlertDialog.Builder(this).setTitle(getString(R.string.camera_motion_preset))
+                            .setSingleChoiceItems(presetLabels, presetIndex, (dialog, which) -> {
+                                dialog.dismiss();
+                                String preset = ModuleSettings.MOTION_PRESETS[which];
+                                if (preset.equals(selectedPreset)) return;
+                                selectedPreset = preset;
+                                saveSettings();
+                                render();
+                            })
+                            .setNegativeButton(Text.of("取消"), null).show();
+                }));
+        list.add(number("smoothing", getString(R.string.camera_smoothing), smoothingField, usable));
+        list.add(number("motion_speed", getString(R.string.camera_motion_speed), motionSpeedField, usable));
+        list.add(number("orbit_speed", getString(R.string.camera_orbit_speed), orbitSpeedField, usable));
+        list.add(number("duration", getString(R.string.camera_motion_duration), durationField, usable));
+        list.add(number("target_height", getString(R.string.camera_target_height), targetHeightField, usable));
+        list.add(number("segment", getString(R.string.camera_keyframe_segment), segmentSecondsField, usable));
+        list.add(new BemToggle("keyframe_loop", getString(R.string.camera_keyframe_loop), keyframeLoop,
+                usable, checked -> {
+                    keyframeLoop = checked;
+                    saveSettings();
+                }));
+
+        list.add(new BemCaption("library_caption", "LIBRARY"));
+        list.add(new BemAction("import", getString(R.string.mmd_import), true, () -> {
             flushEdits();
             startActivity(new Intent(this, MmdImportActivity.class));
-        });
-        library.add(importButton);
-        status = label(0);
-        status.setVisibility(View.GONE);
-        status.setTextIsSelectable(true);
-        library.add(status);
-        works = new LinearLayout(this);
-        works.setOrientation(LinearLayout.VERTICAL);
-        library.add(works);
-        page.addView(library, SectionCard.stacked(this, 12));
-        setContentView(scroll);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            return insets;
-        });
-        scroll.requestApplyInsets();
-        refreshLibrary();
-        selectedWork.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view,
-                    int position, long id) {
-                if (initializing || position < 0 || position >= folders.size()
-                        || position != selectedWork.getSelectedItemPosition()) return;
-                String folder = folders.get(position);
-                if (folder.equals(selectedFolder)) return;
-                selectedFolder = folder;
-                saveSettings();
+        }));
+        String message = indexError == null ? MmdInstaller.status : indexError;
+        if (MmdInstaller.busy || indexError != null || MmdInstaller.failed)
+            list.add(new BemText("status", message));
+        if (workNames.isEmpty()) {
+            list.add(new BemText("empty", Text.of("暂无作品")));
+        } else {
+            for (int i = 0; i < workNames.size(); i++) {
+                String generation = workGenerations.get(i);
+                list.add(new BemText("work:" + generation, workNames.get(i)));
+                list.add(new BemActions("work_actions:" + generation, Arrays.asList(
+                        new BemActionItem(getString(R.string.mmd_publish), false, () -> {
+                            flushEdits();
+                            if (!MmdInstaller.republish(this, generation)) toast(Text.of("请等待当前作品操作完成"));
+                        }),
+                        new BemActionItem(getString(R.string.mmd_remove), false, () -> new AlertDialog.Builder(this)
+                                .setTitle(R.string.mmd_remove_title).setMessage(R.string.mmd_remove_message)
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .setPositiveButton(R.string.mmd_remove, (dialog, which) -> {
+                                    flushEdits();
+                                    if (!MmdInstaller.remove(this, generation))
+                                        toast(Text.of("请等待当前作品操作完成"));
+                                }).show()))));
             }
-            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        }
+        rows.submit(list);
+    }
+
+    private String workLabel() {
+        int position = folders.indexOf(selectedFolder);
+        if (position <= 0) return getString(R.string.mmd_no_selection);
+        return workNames.get(position - 1);
+    }
+
+    private BemRow number(String id, String title, BemField field, boolean usable) {
+        return new BemInput(id, title, field, errors.getOrDefault(id, ""), value -> {
+            if (!usable) return;
+            pending = true;
+            handler.removeCallbacks(save);
+            handler.postDelayed(save, 450);
         });
-        watchSelection(clothMode, () -> {
-            int mode = clothMode.getSelectedItemPosition();
-            if (mode == selectedClothMode) return;
-            selectedClothMode = mode;
-            saveSettings();
-        });
-        watchSelection(motionPreset, () -> {
-            String preset = ModuleSettings.MOTION_PRESETS[motionPreset.getSelectedItemPosition()];
-            if (preset.equals(selectedPreset)) return;
-            selectedPreset = preset;
-            saveSettings();
-        });
-        initializing = false;
+    }
+
+    private void flushEdits() {
+        handler.removeCallbacks(save);
+        if (pending) save.run();
+    }
+
+    private void saveSettings() {
+        handler.removeCallbacks(save);
+        pending = false;
+        ModuleSettings.CameraExtras previous = ModuleSettings.getCameraExtras(this);
+        ModuleSettings.CameraExtras extras = new ModuleSettings.CameraExtras(
+                body, face, terrain,
+                valid("motion_scale", motionScaleField, 0.05, 5, ModuleSettings.number(previous.motionScale()), 1),
+                selectedClothMode, selectedPreset,
+                valid("smoothing", smoothingField, 0, 0.95, ModuleSettings.number(previous.smoothing()), 0.3),
+                valid("motion_speed", motionSpeedField, -20, 20, ModuleSettings.number(previous.motionSpeed()), 1),
+                valid("orbit_speed", orbitSpeedField, -180, 180, ModuleSettings.number(previous.orbitSpeed()), 20),
+                valid("duration", durationField, 0, 600, ModuleSettings.number(previous.duration()), 0),
+                valid("target_height", targetHeightField, -5, 5, ModuleSettings.number(previous.targetHeight()), 1.2),
+                valid("segment", segmentSecondsField, 0.2, 60, ModuleSettings.number(previous.segmentSeconds()), 3),
+                keyframeLoop);
+        ModuleSettings.setMmdSettings(this, selectedFolder, loop, music,
+                valid("seek", seekField, 0.5, 60, ModuleSettings.getMmdSeekSeconds(this), 5),
+                valid("gain", gainField, 0, 1, ModuleSettings.getMmdMusicGain(this), 1),
+                valid("offset", offsetField, -600, 600, ModuleSettings.getMmdAudioOffset(this), 0), extras);
+        if (!errors.isEmpty()) render();
+    }
+
+    private double valid(String id, BemField field, double minimum, double maximum,
+            String previous, double fallback) {
+        double value = ModuleSettings.parse(field.getText(), Double.NaN);
+        if (!Double.isFinite(value) || value < minimum || value > maximum) {
+            errors.put(id, Text.of("范围 ") + ModuleSettings.number(minimum) + "–"
+                    + ModuleSettings.number(maximum) + Text.of("；保留上次有效值"));
+            return ModuleSettings.parse(previous, fallback);
+        }
+        errors.remove(id);
+        return value;
+    }
+
+    private void refreshLibrary() {
+        try {
+            JSONArray entries = MmdInstaller.index(this);
+            String serialized = entries.toString();
+            if (serialized.equals(renderedIndex)) return;
+            folders.clear();
+            workNames.clear();
+            workGenerations.clear();
+            folders.add("");
+            String configured = ModuleSettings.getMmdWork(this);
+            selectedFolder = "";
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject entry = entries.getJSONObject(i);
+                folders.add(entry.getString("folder"));
+                workNames.add(entry.getString("name"));
+                workGenerations.add(entry.getString("generation"));
+                if (entry.getString("folder").equals(configured)) selectedFolder = entry.getString("folder");
+            }
+            renderedIndex = serialized;
+            indexError = null;
+        } catch (Exception error) {
+            indexError = Text.of("无法读取作品库：") + error.getMessage();
+        }
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text == null ? Text.of("操作失败") : text, Toast.LENGTH_LONG).show();
     }
 
     @Override protected void onResume() {
@@ -208,7 +327,7 @@ public final class MmdLibraryActivity extends ModuleActivity {
 
     @Override protected void onPause() {
         flushEdits();
-        refreshEdits();
+        loadSettings();
         handler.removeCallbacks(poll);
         super.onPause();
     }
@@ -216,208 +335,5 @@ public final class MmdLibraryActivity extends ModuleActivity {
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
-    }
-
-    private EditText edit(SectionCard card, int label, String value, boolean signed) {
-        card.add(label(label));
-        EditText field = new EditText(this);
-        field.setSingleLine(true);
-        field.setTextColor(getColor(R.color.text_primary));
-        field.setBackgroundResource(R.drawable.bg_input);
-        field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        field.setMinimumHeight(dp(52));
-        field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL
-                | (signed ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0));
-        field.setContentDescription(getString(label));
-        field.setText(value);
-        field.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable text) {
-                if (initializing) return;
-                pending = true;
-                handler.removeCallbacks(save);
-                handler.postDelayed(save, 450);
-            }
-        });
-        field.setOnFocusChangeListener((view, focused) -> { if (!focused) flushEdits(); });
-        card.add(field);
-        return field;
-    }
-
-    private void flushEdits() {
-        handler.removeCallbacks(save);
-        if (pending) save.run();
-    }
-
-    private void refreshEdits() {
-        if (seek == null) return;
-        initializing = true;
-        seek.setText(ModuleSettings.getMmdSeekSeconds(this));
-        gain.setText(ModuleSettings.getMmdMusicGain(this));
-        offset.setText(ModuleSettings.getMmdAudioOffset(this));
-        seek.setError(null); gain.setError(null); offset.setError(null);
-        ModuleSettings.CameraExtras extras = ModuleSettings.getCameraExtras(this);
-        double[] numbers = {extras.motionScale(), extras.smoothing(), extras.motionSpeed(),
-                extras.orbitSpeed(), extras.duration(), extras.targetHeight(), extras.segmentSeconds()};
-        EditText[] fields = advancedEdits();
-        for (int i = 0; i < fields.length; i++) {
-            fields[i].setText(ModuleSettings.number(numbers[i]));
-            fields[i].setError(null);
-        }
-        initializing = false;
-    }
-
-    private void saveSettings() {
-        if (initializing || seek == null || segmentSeconds == null) return;
-        handler.removeCallbacks(save);
-        pending = false;
-        ModuleSettings.CameraExtras previous = ModuleSettings.getCameraExtras(this);
-        ModuleSettings.CameraExtras extras = new ModuleSettings.CameraExtras(
-                body.isChecked(), face.isChecked(), terrain.isChecked(),
-                valid(motionScale, 0.05, 5, ModuleSettings.number(previous.motionScale()), 1),
-                selectedClothMode, selectedPreset,
-                valid(smoothing, 0, 0.95, ModuleSettings.number(previous.smoothing()), 0.3),
-                valid(motionSpeed, -20, 20, ModuleSettings.number(previous.motionSpeed()), 1),
-                valid(orbitSpeed, -180, 180, ModuleSettings.number(previous.orbitSpeed()), 20),
-                valid(duration, 0, 600, ModuleSettings.number(previous.duration()), 0),
-                valid(targetHeight, -5, 5, ModuleSettings.number(previous.targetHeight()), 1.2),
-                valid(segmentSeconds, 0.2, 60, ModuleSettings.number(previous.segmentSeconds()), 3),
-                keyframeLoop.isChecked());
-        ModuleSettings.setMmdSettings(this, selectedFolder, loop.isChecked(), music.isChecked(),
-                valid(seek, 0.5, 60, ModuleSettings.getMmdSeekSeconds(this), 5),
-                valid(gain, 0, 1, ModuleSettings.getMmdMusicGain(this), 1),
-                valid(offset, -600, 600, ModuleSettings.getMmdAudioOffset(this), 0), extras);
-
-    }
-
-    private double valid(EditText field, double minimum, double maximum, String previous, double fallback) {
-        double value = ModuleSettings.parse(field.getText().toString(), Double.NaN);
-        if (!Double.isFinite(value) || value < minimum || value > maximum) {
-            field.setError(Text.of("范围 ") + ModuleSettings.number(minimum) + "–" + ModuleSettings.number(maximum)
-                    + Text.of("；保留上次有效值"));
-            return ModuleSettings.parse(previous, fallback);
-        }
-        field.setError(null);
-        return value;
-    }
-
-    private EditText[] advancedEdits() {
-        return new EditText[]{motionScale, smoothing, motionSpeed, orbitSpeed, duration, targetHeight, segmentSeconds};
-    }
-
-    private SettingRow toggle(SectionCard card, int title, int description, boolean checked) {
-        SettingRow row = new SettingRow(this, getString(title), getString(description), null);
-        row.initialize(checked);
-        row.onChanged((button, value) -> saveSettings());
-        card.add(row);
-        return row;
-    }
-
-    private Spinner selection(SectionCard card, int title, String[] labels, int position) {
-        card.add(label(title));
-        Spinner spinner = new Spinner(this);
-        spinner.setBackgroundResource(R.drawable.bg_input);
-        spinner.setMinimumHeight(dp(52));
-        spinner.setContentDescription(getString(title));
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setSelection(position, false);
-        card.add(spinner);
-        return spinner;
-    }
-
-    private void watchSelection(Spinner spinner, Runnable changed) {
-        spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view,
-                    int position, long id) {
-                if (initializing || position < 0 || position != spinner.getSelectedItemPosition()) return;
-                changed.run();
-            }
-            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
-        });
-    }
-
-    private void refreshLibrary() {
-        try {
-            JSONArray entries = MmdInstaller.index(this);
-            String serialized = entries.toString();
-            if (serialized.equals(renderedIndex)) return;
-            boolean wasInitializing = initializing;
-            initializing = true;
-            try {
-                folders.clear(); workButtons.clear(); works.removeAllViews();
-                List<String> names = new ArrayList<>();
-                names.add(getString(R.string.mmd_no_selection)); folders.add("");
-                String configured = ModuleSettings.getMmdWork(this);
-                int position = 0;
-                for (int i = 0; i < entries.length(); i++) {
-                    JSONObject entry = entries.getJSONObject(i);
-                    String folder = entry.getString("folder");
-                    folders.add(folder); names.add(entry.getString("name"));
-                    if (folder.equals(configured)) position = i + 1;
-                    TextView title = label(0);
-                    title.setText(entry.getString("name"));
-                    works.addView(title, SectionCard.stacked(this, 12));
-                    String generation = entry.getString("generation");
-                    Button publish = button(getString(R.string.mmd_publish));
-                    publish.setOnClickListener(view -> {
-                        flushEdits();
-                        if (!MmdInstaller.republish(this, generation)) toast(Text.of("请等待当前作品操作完成"));
-                    });
-                    works.addView(publish, SectionCard.stacked(this, 6)); workButtons.add(publish);
-                    Button remove = button(getString(R.string.mmd_remove));
-                    remove.setOnClickListener(view -> new AlertDialog.Builder(this)
-                            .setTitle(R.string.mmd_remove_title).setMessage(R.string.mmd_remove_message)
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .setPositiveButton(R.string.mmd_remove, (dialog, which) -> {
-                                flushEdits();
-                                if (!MmdInstaller.remove(this, generation)) toast(Text.of("请等待当前作品操作完成"));
-                            }).show());
-                    works.addView(remove, SectionCard.stacked(this, 6)); workButtons.add(remove);
-                }
-                if (entries.length() == 0) {
-                    TextView empty = label(0);
-                    empty.setText(Text.of("暂无作品"));
-                    works.addView(empty);
-                }
-                ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                        android.R.layout.simple_spinner_item, names);
-                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-                selectedFolder = folders.get(position);
-                selectedWork.setAdapter(adapter);
-                selectedWork.setSelection(position, false);
-                renderedIndex = serialized;
-                indexError = null;
-            } finally { initializing = wasInitializing; }
-        } catch (Exception error) {
-            indexError = Text.of("无法读取作品库：") + error.getMessage();
-        }
-    }
-
-    private Button button(String text) {
-        Button button = new Button(this);
-        button.setText(text); button.setAllCaps(false);
-        button.setTextColor(getColor(R.color.text_primary));
-        button.setBackgroundResource(R.drawable.bg_ghost_button);
-        button.setMinimumHeight(dp(52));
-        return button;
-    }
-
-    private TextView label(int resource) {
-        TextView label = new TextView(this);
-        if (resource != 0) label.setText(resource);
-        label.setTextColor(getColor(R.color.text_secondary));
-        label.setTextSize(13); label.setLineSpacing(dp(3), 1);
-        return label;
-    }
-
-    private void toast(String text) {
-        Toast.makeText(this, text == null ? Text.of("操作失败") : text, Toast.LENGTH_LONG).show();
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }

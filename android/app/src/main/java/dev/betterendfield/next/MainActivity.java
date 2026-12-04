@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -17,6 +18,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -29,10 +31,39 @@ import android.util.TypedValue;
 import android.view.Gravity;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.ComponentDialog;
+import androidx.compose.ui.platform.ComposeView;
+import dev.betterendfield.next.ui.BemHome;
+import dev.betterendfield.next.ui.BemHomeItem;
+import dev.betterendfield.next.ui.BemIndex;
+import dev.betterendfield.next.ui.BemIndexItem;
+import dev.betterendfield.next.ui.BemAction;
+import dev.betterendfield.next.ui.BemTabItem;
+import dev.betterendfield.next.ui.BemTabs;
+import dev.betterendfield.next.ui.BemTabsState;
+import dev.betterendfield.next.ui.BemActionItem;
+import dev.betterendfield.next.ui.BemActions;
+import dev.betterendfield.next.ui.BemCaption;
+import dev.betterendfield.next.ui.BemChoice;
+import dev.betterendfield.next.ui.BemEntry;
+import dev.betterendfield.next.ui.BemToggle;
+import dev.betterendfield.next.ui.BemField;
+import dev.betterendfield.next.ui.BemGap;
+import dev.betterendfield.next.ui.BemInput;
+import dev.betterendfield.next.ui.BemNative;
+import dev.betterendfield.next.ui.BemSwatches;
+import dev.betterendfield.next.ui.BemPanel;
+import dev.betterendfield.next.ui.BemRow;
+import dev.betterendfield.next.ui.BemSettings;
+import dev.betterendfield.next.ui.BemSettingsState;
+import dev.betterendfield.next.ui.BemText;
 
 public final class MainActivity extends ModuleActivity {
     static final String EXTRA_PAGE = "settings_page";
@@ -72,22 +103,30 @@ public final class MainActivity extends ModuleActivity {
     private final Map<String, Spinner> ruleSpinners = new LinkedHashMap<>();
     private boolean initializingRules = true;
     private String lastSavedRules = "";
+    private BemSettingsState voiceState;
+    private VoiceCatalogIndex voiceIndex;
+    private String voicePickCharacter;
+    private int voicePickLanguage;
+    private String voiceStatus = "";
 
     private ModelPresetIndex modelIndex;
-    private Spinner modelCharacter;
-    private Spinner modelAction;
-    private Switch modelEnabled;
-    private Switch modelFinalLoop;
-    private Switch modelForceLoop;
-    private Switch modelCrossfade;
-    private Switch logoEnabled;
-    private EditText modelScale;
-    private EditText modelLoopStart;
-    private EditText modelLoopEnd;
-    private EditText modelCrossfadeDuration;
-    private EditText logoColor;
-    private ColorWheelView logoColorWheel;
-    private View logoColorPreview;
+    private BemSettingsState modelState;
+    private String modelCharacterId = "";
+    private String modelActionId = "";
+    private boolean modelEnabled;
+    private boolean modelFinalLoop;
+    private boolean modelForceLoop;
+    private boolean modelCrossfade;
+    private boolean logoEnabled;
+    private final BemField modelScaleField = new BemField("");
+    private final BemField modelLoopStartField = new BemField("");
+    private final BemField modelLoopEndField = new BemField("");
+    private final BemField modelCrossfadeField = new BemField("");
+    private final BemField logoColorField = new BemField("");
+    private String modelLoadError;
+    private String modelScaleError = "";
+    private String modelLoopError = "";
+    private String modelColorError = "";
     private boolean initializingModel = true;
     private final Handler saveHandler = new Handler(Looper.getMainLooper());
     private boolean pendingModelSave;
@@ -98,6 +137,7 @@ public final class MainActivity extends ModuleActivity {
 
     private int currentPage;
     private AboutPage aboutPage;
+    private final BemTabsState tabsState = new BemTabsState();
     private BemInstallPage bemPage;
     private android.widget.HorizontalScrollView navigationScroll;
     private boolean resumed;
@@ -105,6 +145,20 @@ public final class MainActivity extends ModuleActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Registered explicitly so the behaviour is the same on the legacy and
+        // the predictive back paths: a sub page returns to the overview, and the
+        // overview lets the activity finish.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (currentPage != HOME_PAGE) {
+                    goTo(HOME_PAGE);
+                    return;
+                }
+                setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
+                setEnabled(true);
+            }
+        });
         setContentView(R.layout.activity_main);
         String requestedPage = getIntent().getStringExtra(EXTRA_PAGE);
         currentPage = savedInstanceState == null
@@ -119,7 +173,8 @@ public final class MainActivity extends ModuleActivity {
 
         View bemContent = findViewById(R.id.bem_content);
         bemContent.setPadding(0, 0, 0, 0);
-        bemPage = new BemInstallPage(this, bemContent, savedInstanceState);
+        bemPage = new BemInstallPage(this, bemContent, savedInstanceState,
+                () -> goTo(ENHANCEMENT_PAGE));
         setupPageNavigation();
         setupHomePage();
         setupModelPage();
@@ -127,7 +182,6 @@ public final class MainActivity extends ModuleActivity {
         setupEnhancementPage();
         setupAboutPage();
         setupWorkshopPage();
-        findViewById(R.id.sponsor_button).setOnClickListener(view -> SponsorDialog.show(this));
         applyResponsiveShell();
         applyPage();
         if (savedInstanceState == null) {
@@ -149,19 +203,7 @@ public final class MainActivity extends ModuleActivity {
                 if (result.isUpdateAvailable && !isFinishing() && !isDestroyed()) {
                     runOnUiThread(() -> {
                         if (isFinishing() || isDestroyed()) return;
-                        new AlertDialog.Builder(this)
-                                .setTitle(Text.of("发现新版本"))
-                                .setMessage(Text.of("Better Endfield Next 有可用更新：\n\n当前版本：") + result.currentVersion
-                                        + Text.of("\n最新版本：") + result.latestVersion)
-                                .setPositiveButton(Text.of("打开下载页"), (dialog, which) -> {
-                                    try {
-                                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(result.releaseUrl)));
-                                    } catch (Exception ignored) {
-                                        Toast.makeText(MainActivity.this, Text.of("无法打开链接"), Toast.LENGTH_SHORT).show();
-                                    }
-                                })
-                                .setNegativeButton(Text.of("稍后再说"), null)
-                                .show();
+                        showUpdateDialog(result);
                     });
                 }
             } catch (Exception ignored) {
@@ -170,28 +212,52 @@ public final class MainActivity extends ModuleActivity {
         }, "startup-update-check").start();
     }
 
+    private void showUpdateDialog(AppUpdateChecker.Result result) {
+        ComponentDialog dialog = new ComponentDialog(this);
+        BemSettingsState state = new BemSettingsState();
+        state.submit(Arrays.asList(
+                new BemText("message", Text.of("Better Endfield Next 有可用更新：\n\n当前版本：")
+                        + result.currentVersion + Text.of("\n最新版本：") + result.latestVersion),
+                new BemActions("actions", Arrays.asList(
+                        new BemActionItem(Text.of("打开下载页"), true, () -> {
+                            dialog.dismiss();
+                            try {
+                                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(result.releaseUrl)));
+                            } catch (Exception ignored) {
+                                Toast.makeText(MainActivity.this, Text.of("无法打开链接"), Toast.LENGTH_SHORT).show();
+                            }
+                        }),
+                        new BemActionItem(Text.of("稍后再说"), false, dialog::dismiss)))));
+        ComposeView view = new ComposeView(this);
+        BemPanel.bind(view, Text.of("发现新版本"), Text.of("关闭"), dialog::dismiss, state);
+        dialog.setContentView(view, new ViewGroup.LayoutParams(-1, -2));
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = getResources().getDisplayMetrics().widthPixels;
+            window.setLayout(Math.min(width - dp(32), dp(420)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
         // Settings pages own their own switches, so the overview is rebuilt from
         // storage every time this activity comes back to the front.
         if (currentPage == HOME_PAGE) setupHomePage();
+        // The directory shows the on/off state of every entry, and the feature
+        // activities below it change that state, so it is rebuilt on return too.
+        if (currentPage == ENHANCEMENT_PAGE) setupEnhancementPage();
         updateBemRefresh();
-    }
-
-    @Override public void onBackPressed() {
-        if (currentPage != HOME_PAGE) {
-            goTo(HOME_PAGE);
-            return;
-        }
-        super.onBackPressed();
     }
 
     @Override protected void onPause() {
         resumed = false;
         if (bemPage != null) bemPage.pause();
         flushModelEdits();
-        refreshModelEdits();
+        loadModelSettings();
+        renderModelPage();
         super.onPause();
     }
 
@@ -231,35 +297,7 @@ public final class MainActivity extends ModuleActivity {
         if (pendingModelSave) debouncedModelSave.run();
     }
 
-    private void watchModelEdit(EditText edit) {
-        edit.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable text) {
-                if (initializingModel) return;
-                pendingModelSave = true;
-                saveHandler.removeCallbacks(debouncedModelSave);
-                saveHandler.postDelayed(debouncedModelSave, 450);
-            }
-        });
-        edit.setOnFocusChangeListener((view, focused) -> {
-            if (!focused) flushModelEdits();
-        });
-    }
 
-    private void refreshModelEdits() {
-        if (initializingModel || modelIndex == null) return;
-        initializingModel = true;
-        modelScale.setText(ModuleSettings.getModelScale(this));
-        modelLoopStart.setText(ModuleSettings.getModelLoopStart(this));
-        modelLoopEnd.setText(ModuleSettings.getModelLoopEnd(this));
-        modelCrossfadeDuration.setText(ModuleSettings.getModelCrossfadeDuration(this));
-        logoColor.setText(ModuleSettings.getLogoColor(this));
-        for (EditText edit : new EditText[]{modelScale, modelLoopStart, modelLoopEnd,
-                modelCrossfadeDuration, logoColor}) edit.setError(null);
-        updateThemeColorPalette(logoColor.getText().toString());
-        initializingModel = false;
-    }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("page", currentPage);
@@ -268,34 +306,33 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void setupPageNavigation() {
-        findViewById(R.id.show_home_button).setOnClickListener(view -> goTo(HOME_PAGE));
-        findViewById(R.id.show_enhancement_button).setOnClickListener(view -> goTo(ENHANCEMENT_PAGE));
-        findViewById(R.id.show_about_button).setOnClickListener(view -> goTo(ABOUT_PAGE));
-        for (int sectionId : SUB_PAGE_SECTIONS) installSubPageBack(sectionId);
-    }
-
-    /** Every page below the improvement menu gets its own way back to it. */
-    private void installSubPageBack(int sectionId) {
-        View section = findViewById(sectionId);
-        if (!(section instanceof LinearLayout)) return;
-        Button back = enhancementButton(getString(R.string.back_to_enhancement));
-        back.setOnClickListener(view -> goTo(ENHANCEMENT_PAGE));
-        ((LinearLayout) section).addView(back, 0, SectionCard.stacked(this, 0));
+        // The shell navigation is drawn by the shared components, so the legacy
+        // buttons in the layout are no longer wired or shown.
+        tabsState.submit(Arrays.asList(
+                new BemTabItem(getString(R.string.home_page), () -> goTo(HOME_PAGE)),
+                new BemTabItem(getString(R.string.enhancement_page), () -> goTo(ENHANCEMENT_PAGE)),
+                new BemTabItem(getString(R.string.about_page), () -> goTo(ABOUT_PAGE)),
+                new BemTabItem(getString(R.string.sponsor), () -> SponsorDialog.show(this))));
     }
 
     private void goTo(int page) {
         if (currentPage == page) {
             if (page == HOME_PAGE) setupHomePage();
+            if (page == ENHANCEMENT_PAGE) setupEnhancementPage();
             scrollToTop();
             return;
         }
         flushModelEdits();
-        if (currentPage == MODEL_PAGE && page != MODEL_PAGE) refreshModelEdits();
+        if (currentPage == MODEL_PAGE && page != MODEL_PAGE) {
+            loadModelSettings();
+            renderModelPage();
+        }
         currentPage = page;
         applyPage();
         // In-app pages edit the same settings storage the overview reads, so the
         // list is rebuilt on entry rather than showing the state from before.
         if (page == HOME_PAGE) setupHomePage();
+        if (page == ENHANCEMENT_PAGE) setupEnhancementPage();
         updateBemRefresh();
         scrollSelectedNavigation();
         scrollToTop();
@@ -320,10 +357,9 @@ public final class MainActivity extends ModuleActivity {
         }
         // Pages below the improvement menu keep the menu tab highlighted, so the
         // user can always tell which branch of the app they are in.
-        findViewById(R.id.show_home_button).setSelected(currentPage == HOME_PAGE);
-        findViewById(R.id.show_enhancement_button).setSelected(currentPage != HOME_PAGE
-                && currentPage != ABOUT_PAGE && currentPage != WORKSHOP_PAGE);
-        findViewById(R.id.show_about_button).setSelected(currentPage == ABOUT_PAGE);
+        tabsState.select(currentPage == HOME_PAGE ? 0
+                : (currentPage == ABOUT_PAGE ? 2
+                        : (currentPage == WORKSHOP_PAGE ? 1 : 1)));
     }
 
     private void scrollToTop() {
@@ -332,7 +368,19 @@ public final class MainActivity extends ModuleActivity {
     }
 
     /** A single line on the home overview: what is on, and where it leads. */
-    private record HomeItem(String name, String summary, Runnable open) {}
+    private record HomeItem(String group, String name, String summary, Runnable open) {}
+
+    // Overview grouping. Display only: the features, their order inside a group
+    // and their destinations are unchanged.
+    private static final String GROUP_MODEL = "model";
+    private static final String GROUP_ENHANCE = "enhance";
+    private static final String GROUP_MEDIA = "media";
+
+    // Directory grouping on the enhancement page. Display only: the features,
+    // their order inside a group and their destinations are unchanged.
+    private static final String GROUP_INDEX_MODELS = "models";
+    private static final String GROUP_INDEX_GAMEPLAY = "gameplay";
+    private static final String GROUP_INDEX_CONTENT = "content";
 
     /**
      * The home page answers one question: what is currently switched on. Features
@@ -349,36 +397,42 @@ public final class MainActivity extends ModuleActivity {
         List<HomeItem> enabled = new ArrayList<>();
         collectEnabledFeatures(enabled);
 
-        SectionCard overview = new SectionCard(this, "",
-                getString(R.string.home_title), "");
-        if (enabled.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText(getString(R.string.home_none));
-            empty.setTextSize(13);
-            empty.setTextColor(getColor(R.color.text_secondary));
-            overview.add(empty);
-        } else {
-            TextView count = new TextView(this);
-            count.setText(getString(R.string.home_count, enabled.size()));
-            count.setTextSize(12);
-            count.setTextColor(getColor(R.color.text_muted));
-            overview.add(count);
-            for (HomeItem item : enabled) overview.add(featureRow(item));
-        }
-        page.addView(overview, SectionCard.stacked(this, 0));
+        List<BemHomeItem> items = new ArrayList<>();
+        for (HomeItem item : enabled) items.add(homeItem(item));
+        BemHomeItem entry = homeItem(new HomeItem("", getString(R.string.custom_model_page),
+                getString(R.string.home_custom_model), this::openCustomModelPage));
 
-        page.addView(featureRow(new HomeItem(getString(R.string.custom_model_page),
-                getString(R.string.home_custom_model), this::openCustomModelPage)),
-                SectionCard.stacked(this, 12));
+        Map<String, String> groupLabels = new LinkedHashMap<>();
+        groupLabels.put(GROUP_MODEL, getString(R.string.home_group_model));
+        groupLabels.put(GROUP_ENHANCE, getString(R.string.home_group_enhance));
+        groupLabels.put(GROUP_MEDIA, getString(R.string.home_group_media));
+
+        // The overview is drawn in Compose; this activity still owns the data,
+        // the strings and the navigation.
+        ComposeView overview = new ComposeView(this);
+        BemHome.bind(overview, getString(R.string.home_title), enabled.size(),
+                getString(R.string.home_count_unit), getString(R.string.home_none),
+                groupLabels, items, entry);
+        page.addView(overview, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** A Compose row still flushes pending model edits before it navigates. */
+    private BemHomeItem homeItem(HomeItem item) {
+        return new BemHomeItem(item.group(), item.name(),
+                item.summary() == null ? "" : item.summary(),
+                () -> {
+                    flushModelEdits();
+                    item.open().run();
+                });
     }
 
     private void collectEnabledFeatures(List<HomeItem> enabled) {
         if (ModuleSettings.isModelEnabled(this)) {
-            enabled.add(new HomeItem(getString(R.string.model_title), modelSummary(),
+            enabled.add(new HomeItem(GROUP_MODEL, getString(R.string.model_title), modelSummary(),
                     this::openModelPage));
         }
         if (ModuleSettings.isLogoEnabled(this)) {
-            enabled.add(new HomeItem(getString(R.string.home_feature_logo),
+            enabled.add(new HomeItem(GROUP_MODEL, getString(R.string.home_feature_logo),
                     getString(R.string.home_logo_summary, ModuleSettings.getLogoColor(this)),
                     this::openModelPage));
         }
@@ -395,38 +449,38 @@ public final class MainActivity extends ModuleActivity {
                 else if (ModuleSettings.APPEARANCE_MODE_UNMASKED.equals(mode)) parts.add(Text.of("摘面具形态"));
             }
             if (ModuleSettings.isAppearanceReplaceEffects(this)) parts.add(Text.of("水墨剑光"));
-            enabled.add(new HomeItem(getString(R.string.home_feature_appearance),
+            enabled.add(new HomeItem(GROUP_ENHANCE, getString(R.string.home_feature_appearance),
                     parts.isEmpty() ? getString(R.string.home_appearance_off)
                             : String.join(" · ", parts),
                     () -> openEnhancementFeature(EnhancementSettingsActivity.APPEARANCE)));
         }
         int voiceRules = parseRules(ModuleSettings.getVoiceRules(this)).size();
         if (voiceRules > 0) {
-            enabled.add(new HomeItem(getString(R.string.voice_page),
+            enabled.add(new HomeItem(GROUP_MEDIA, getString(R.string.voice_page),
                     getString(R.string.home_voice_summary, voiceRules), this::openVoicePage));
         }
         String interfaceState = interfaceState();
         if (interfaceState != null) {
-            enabled.add(new HomeItem(getString(R.string.ui_card_title), interfaceState,
+            enabled.add(new HomeItem(GROUP_ENHANCE, getString(R.string.ui_card_title), interfaceState,
                     () -> openEnhancementFeature(EnhancementSettingsActivity.INTERFACE)));
         }
         String cameraState = cameraState();
         if (cameraState != null) {
-            enabled.add(new HomeItem(getString(R.string.camera_card_title), cameraState,
+            enabled.add(new HomeItem(GROUP_ENHANCE, getString(R.string.camera_card_title), cameraState,
                     () -> openEnhancementFeature(EnhancementSettingsActivity.CAMERA)));
         }
         if (ModuleSettings.isSustainedDashEnabled(this)) {
-            enabled.add(new HomeItem(getString(R.string.home_feature_dash), dashState(),
+            enabled.add(new HomeItem(GROUP_ENHANCE, getString(R.string.home_feature_dash), dashState(),
                     () -> openEnhancementFeature(EnhancementSettingsActivity.DASH)));
         }
         if (ModuleSettings.isOverlayEnabled(this)) {
-            enabled.add(new HomeItem(getString(R.string.overlay_card_title),
+            enabled.add(new HomeItem(GROUP_ENHANCE, getString(R.string.overlay_card_title),
                     getString(R.string.home_overlay_summary,
                             Math.round(ModuleSettings.getOverlayTransparency(this))),
                     () -> openEnhancementFeature(EnhancementSettingsActivity.OVERLAY)));
         }
         if (ModuleSettings.isMmdEnabled(this)) {
-            enabled.add(new HomeItem(getString(R.string.mmd_title),
+            enabled.add(new HomeItem(GROUP_MEDIA, getString(R.string.mmd_title),
                     getString(R.string.home_mmd_summary, mmdWorkName()), this::openMmdLibrary));
         }
     }
@@ -524,49 +578,6 @@ public final class MainActivity extends ModuleActivity {
         return separator >= 0 ? work.substring(separator + 1) : work;
     }
 
-    private View featureRow(HomeItem item) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.setBackgroundResource(R.drawable.bg_setting_row);
-        row.setPadding(dp(14), dp(12), dp(12), dp(12));
-        row.setMinimumHeight(dp(58));
-        row.setClickable(true);
-        row.setFocusable(true);
-
-        LinearLayout text = new LinearLayout(this);
-        text.setOrientation(LinearLayout.VERTICAL);
-        TextView name = new TextView(this);
-        name.setText(item.name());
-        name.setTextSize(15);
-        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        name.setTextColor(getColor(R.color.text_primary));
-        text.addView(name);
-        if (item.summary() != null && !item.summary().isEmpty()) {
-            TextView summary = new TextView(this);
-            summary.setText(item.summary());
-            summary.setTextSize(12);
-            summary.setTextColor(getColor(R.color.text_secondary));
-            summary.setPadding(0, dp(3), 0, 0);
-            text.addView(summary);
-        }
-        row.addView(text, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView chevron = new TextView(this);
-        chevron.setText("›");
-        chevron.setTextSize(22);
-        chevron.setTextColor(getColor(R.color.text_muted));
-        chevron.setPadding(dp(10), 0, dp(2), 0);
-        row.addView(chevron);
-        row.setContentDescription(item.name());
-        row.setOnClickListener(view -> {
-            flushModelEdits();
-            item.open().run();
-        });
-        return row;
-    }
-
     private void openModelPage() { goTo(MODEL_PAGE); }
 
     private void openCustomModelPage() { goTo(CUSTOM_MODEL_PAGE); }
@@ -606,49 +617,24 @@ public final class MainActivity extends ModuleActivity {
         if (page == null) return;
         page.removeAllViews();
 
-        Button back = enhancementButton(Text.of("返回"));
-        back.setOnClickListener(view -> goTo(HOME_PAGE));
-        page.addView(back, SectionCard.stacked(this, 0));
+        List<BemRow> rows = new ArrayList<>();
+        workshopRows(rows, Text.of("直连"), WORKSHOP_DIRECT_URL);
+        workshopRows(rows, Text.of("域名"), WORKSHOP_DOMAIN_URL);
 
-        page.addView(workshopCard(Text.of("直连"), WORKSHOP_DIRECT_URL), SectionCard.stacked(this, 12));
-        page.addView(workshopCard(Text.of("域名"), WORKSHOP_DOMAIN_URL), SectionCard.stacked(this, 12));
+        BemSettingsState state = new BemSettingsState();
+        state.submit(rows);
+        ComposeView view = new ComposeView(this);
+        BemSettings.bind(view, Text.of("创意工坊"), Text.of("‹"),
+                () -> goTo(HOME_PAGE), state, false);
+        page.addView(view, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private SectionCard workshopCard(String title, String url) {
-        SectionCard card = new SectionCard(this, "", title, "");
-
-        TextView address = new TextView(this);
-        address.setText(url);
-        address.setTextSize(13);
-        address.setTextColor(getColor(R.color.text_secondary));
-        address.setTextIsSelectable(true);
-        card.add(address);
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        Button open = workshopActionButton(Text.of("打开"));
-        open.setOnClickListener(view -> openWorkshopUrl(url));
-        Button copy = workshopActionButton(Text.of("复制"));
-        copy.setOnClickListener(view -> copyWorkshopUrl(url));
-        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        copyParams.leftMargin = dp(8);
-        actions.addView(open);
-        actions.addView(copy, copyParams);
-        card.add(actions);
-
-        return card;
-    }
-
-    private Button workshopActionButton(String text) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setTextSize(14);
-        button.setAllCaps(false);
-        button.setMinHeight(0);
-        button.setMinimumHeight(dp(40));
-        button.setPadding(dp(18), 0, dp(18), 0);
-        return button;
+    private void workshopRows(List<BemRow> rows, String name, String url) {
+        rows.add(new BemCaption(name, name));
+        rows.add(new BemText(url, url));
+        rows.add(new BemActions("actions:" + url, Arrays.asList(
+                new BemActionItem(Text.of("打开"), true, () -> openWorkshopUrl(url)),
+                new BemActionItem(Text.of("复制"), false, () -> copyWorkshopUrl(url)))));
     }
 
     private void copyWorkshopUrl(String url) {
@@ -659,129 +645,182 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void setupModelPage() {
-        TextView tableStatus = findViewById(R.id.model_table_status);
-        modelCharacter = findViewById(R.id.model_character);
-        modelAction = findViewById(R.id.model_action);
-        modelEnabled = findViewById(R.id.model_enabled);
-        modelFinalLoop = findViewById(R.id.model_final_loop);
-        modelForceLoop = findViewById(R.id.model_force_loop);
-        modelCrossfade = findViewById(R.id.model_crossfade);
-        logoEnabled = findViewById(R.id.logo_enabled);
-        modelScale = findViewById(R.id.model_scale);
-        modelLoopStart = findViewById(R.id.model_loop_start);
-        modelLoopEnd = findViewById(R.id.model_loop_end);
-        modelCrossfadeDuration = findViewById(R.id.model_crossfade_duration);
-        logoColor = findViewById(R.id.logo_color);
-        logoColorWheel = findViewById(R.id.logo_color_wheel);
-        logoColorPreview = findViewById(R.id.logo_color_preview);
+        LinearLayout page = findViewById(R.id.model_section);
+        if (page == null) return;
+        page.removeAllViews();
+        modelState = new BemSettingsState();
+        ComposeView view = new ComposeView(this);
+        BemSettings.bind(view, getString(R.string.model_title), Text.of("\u2039"),
+                () -> goTo(ENHANCEMENT_PAGE), modelState, false);
+        page.addView(view, new LinearLayout.LayoutParams(-1, -2));
 
         try {
             modelIndex = ModelPresetIndex.load(this);
-            ArrayAdapter<ModelPresetIndex.Character> characters = new ArrayAdapter<>(
-                    this,
-                    android.R.layout.simple_spinner_item,
-                    modelIndex.characters());
-            characters.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-            modelCharacter.setAdapter(characters);
-
-            modelEnabled.setChecked(ModuleSettings.isModelEnabled(this));
-            modelFinalLoop.setChecked(ModuleSettings.isModelFinalLoop(this));
-            modelForceLoop.setChecked(ModuleSettings.isModelForceLoop(this));
-            modelCrossfade.setChecked(ModuleSettings.isModelCrossfade(this));
-            if (modelCrossfade.isChecked()) {
-                modelFinalLoop.setChecked(true);
-            }
-            logoEnabled.setChecked(ModuleSettings.isLogoEnabled(this));
-            modelScale.setText(ModuleSettings.getModelScale(this));
-            modelLoopStart.setText(ModuleSettings.getModelLoopStart(this));
-            modelLoopEnd.setText(ModuleSettings.getModelLoopEnd(this));
-            modelCrossfadeDuration.setText(
-                    ModuleSettings.getModelCrossfadeDuration(this));
-            logoColor.setText(ModuleSettings.getLogoColor(this));
-            installThemeColorPalette();
-            updateThemeColorPalette(logoColor.getText().toString());
-
-            int characterPosition = findCharacterPosition(
-                    ModuleSettings.getModelCharacter(this));
-            modelCharacter.setSelection(characterPosition, false);
-            refreshActionOptions(ModuleSettings.getModelAction(this));
-
-
-            installModelListeners();
-            initializingModel = false;
         } catch (Exception error) {
-            tableStatus.setText(getString(R.string.model_table_failed, error.getMessage()));
-            tableStatus.setVisibility(View.VISIBLE);
-            modelEnabled.setEnabled(false);
-            logoEnabled.setEnabled(false);
+            modelIndex = null;
+            modelLoadError = getString(R.string.model_table_failed, error.getMessage());
         }
+        loadModelSettings();
+        initializingModel = false;
+        renderModelPage();
     }
 
-    private void installModelListeners() {
-        modelCharacter.setOnItemSelectedListener(
-                new android.widget.AdapterView.OnItemSelectedListener() {
-                    @Override
-                    public void onItemSelected(
-                            android.widget.AdapterView<?> parent,
-                            View view,
-                            int position,
-                            long id) {
-                        if (initializingModel) return;
-                        ModelPresetIndex.Character selected = selectedCharacter();
-                        if (selected == null || selected.id().equalsIgnoreCase(
-                                ModuleSettings.getModelCharacter(MainActivity.this))) return;
-                        refreshActionOptions("");
-                        saveModelSettings();
-                    }
+    private void loadModelSettings() {
+        initializingModel = true;
+        modelEnabled = ModuleSettings.isModelEnabled(this);
+        modelFinalLoop = ModuleSettings.isModelFinalLoop(this);
+        modelForceLoop = ModuleSettings.isModelForceLoop(this);
+        modelCrossfade = ModuleSettings.isModelCrossfade(this);
+        if (modelCrossfade) modelFinalLoop = true;
+        logoEnabled = ModuleSettings.isLogoEnabled(this);
+        modelScaleField.setText(ModuleSettings.getModelScale(this));
+        modelLoopStartField.setText(ModuleSettings.getModelLoopStart(this));
+        modelLoopEndField.setText(ModuleSettings.getModelLoopEnd(this));
+        modelCrossfadeField.setText(ModuleSettings.getModelCrossfadeDuration(this));
+        logoColorField.setText(ModuleSettings.getLogoColor(this));
+        modelScaleError = "";
+        modelLoopError = "";
+        modelColorError = "";
+        if (modelIndex != null) {
+            modelCharacterId = modelIndex.characters()
+                    .get(findCharacterPosition(ModuleSettings.getModelCharacter(this))).id();
+            String wanted = ModuleSettings.getModelAction(this);
+            ModelPresetIndex.Character character = selectedCharacter();
+            modelActionId = character == null ? "" : character.defaultActionId();
+            if (character != null) {
+                for (ModelPresetIndex.Action action : character.actions()) {
+                    if (action.id().equalsIgnoreCase(wanted)) modelActionId = action.id();
+                }
+            }
+        }
+        initializingModel = false;
+    }
 
-                    @Override
-                    public void onNothingSelected(android.widget.AdapterView<?> parent) {}
-                });
-        modelAction.setOnItemSelectedListener(simpleModelSelectionListener());
-        modelEnabled.setOnCheckedChangeListener((button, checked) -> saveModelSettings());
-        modelFinalLoop.setOnCheckedChangeListener((button, checked) -> {
-            if (!checked && modelCrossfade.isChecked()) {
-                modelCrossfade.setChecked(false);
-            }
-            saveModelSettings();
-        });
-        modelForceLoop.setOnCheckedChangeListener((button, checked) -> saveModelSettings());
-        modelCrossfade.setOnCheckedChangeListener((button, checked) -> {
-            if (checked && !modelFinalLoop.isChecked()) {
-                modelFinalLoop.setChecked(true);
-            }
-            saveModelSettings();
-        });
-        logoEnabled.setOnCheckedChangeListener((button, checked) -> saveModelSettings());
-        watchModelEdit(modelScale);
-        watchModelEdit(modelLoopStart);
-        watchModelEdit(modelLoopEnd);
-        watchModelEdit(modelCrossfadeDuration);
-        watchModelEdit(logoColor);
-        logoColorWheel.setOnColorChangedListener((rgb, committed) -> {
-            String color = String.format(Locale.ROOT, "#%06X", rgb);
-            logoColor.setText(color);
-            updateThemeColorPalette(color);
+    private void renderModelPage() {
+        if (modelState == null) return;
+        List<BemRow> rows = new ArrayList<>();
+        if (modelIndex == null) {
+            rows.add(new BemText("model_error",
+                    modelLoadError == null ? getString(R.string.model_table_failed, "") : modelLoadError));
+            modelState.submit(rows);
+            return;
+        }
+        boolean ready = modelIndex != null;
+
+        rows.add(new BemToggle("model_enabled", getString(R.string.model_enable), modelEnabled, ready,
+                checked -> {
+                    modelEnabled = checked;
+                    saveModelSettings();
+                }));
+        ModelPresetIndex.Character character = selectedCharacter();
+        rows.add(new BemChoice("model_character", getString(R.string.model_character),
+                character == null ? "" : character.displayName(), this::pickModelCharacter));
+        ModelPresetIndex.Action action = selectedAction();
+        rows.add(new BemChoice("model_action", getString(R.string.model_action),
+                action == null ? "" : action.displayName(), this::pickModelAction));
+        rows.add(new BemToggle("model_final_loop", getString(R.string.model_final_loop),
+                modelFinalLoop, ready, checked -> {
+                    modelFinalLoop = checked;
+                    if (!checked && modelCrossfade) modelCrossfade = false;
+                    saveModelSettings();
+                }));
+        rows.add(new BemToggle("model_force_loop", getString(R.string.model_force_loop),
+                modelForceLoop, ready, checked -> {
+                    modelForceLoop = checked;
+                    saveModelSettings();
+                }));
+        rows.add(new BemToggle("model_crossfade", getString(R.string.model_crossfade),
+                modelCrossfade, ready, checked -> {
+                    modelCrossfade = checked;
+                    if (checked) modelFinalLoop = true;
+                    saveModelSettings();
+                }));
+
+        rows.add(new BemCaption("loop_caption", Text.of("\u5faa\u73af\u4e0e\u7f29\u653e")));
+        rows.add(new BemInput("model_loop_start", getString(R.string.model_loop_start),
+                modelLoopStartField, modelLoopError, value -> scheduleModelSave()));
+        rows.add(new BemInput("model_loop_end", getString(R.string.model_loop_end),
+                modelLoopEndField, modelLoopError, value -> scheduleModelSave()));
+        rows.add(new BemInput("model_crossfade_duration",
+                getString(R.string.model_crossfade_duration), modelCrossfadeField, modelLoopError,
+                value -> scheduleModelSave()));
+        rows.add(new BemInput("model_scale", getString(R.string.model_scale), modelScaleField,
+                modelScaleError, value -> scheduleModelSave()));
+
+        rows.add(new BemCaption("theme_caption", getString(R.string.model_theme_section)));
+        rows.add(new BemToggle("logo_enabled", getString(R.string.logo_enable), logoEnabled, ready,
+                checked -> {
+                    logoEnabled = checked;
+                    saveModelSettings();
+                }));
+        rows.add(new BemSwatches("logo_palette", getString(R.string.logo_palette_label),
+                java.util.Arrays.asList(THEME_COLORS), logoColorField.getText(), color -> {
+                    logoColorField.setText(color);
+                    saveModelSettings();
+                }));
+        rows.add(new BemInput("logo_color", getString(R.string.logo_color_label), logoColorField,
+                modelColorError, value -> scheduleModelSave()));
+        ColorWheelView wheel = new ColorWheelView(this);
+        if (logoColorField.getText().matches("#[0-9A-Fa-f]{6}")) {
+            wheel.setColor(Color.parseColor(logoColorField.getText()));
+        }
+        wheel.setOnColorChangedListener((rgb, committed) -> {
+            logoColorField.setText(String.format(Locale.ROOT, "#%06X", rgb));
             if (committed) saveModelSettings();
         });
+        rows.add(new BemNative("logo_wheel", wheel));
+
+        modelState.submit(rows);
     }
 
-    private android.widget.AdapterView.OnItemSelectedListener simpleModelSelectionListener() {
-        return new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(
-                    android.widget.AdapterView<?> parent,
-                    View view,
-                    int position,
-                    long id) {
-                ModelPresetIndex.Action selected = selectedAction();
-                if (!initializingModel && selected != null && !selected.id().equalsIgnoreCase(
-                        ModuleSettings.getModelAction(MainActivity.this))) saveModelSettings();
-            }
+    private void scheduleModelSave() {
+        if (initializingModel) return;
+        pendingModelSave = true;
+        saveHandler.removeCallbacks(debouncedModelSave);
+        saveHandler.postDelayed(debouncedModelSave, 450);
+    }
 
-            @Override
-            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
-        };
+    private void pickModelCharacter() {
+        if (modelIndex == null) return;
+        List<ModelPresetIndex.Character> characters = modelIndex.characters();
+        String[] names = new String[characters.size()];
+        int selected = 0;
+        for (int index = 0; index < names.length; ++index) {
+            names[index] = characters.get(index).displayName();
+            if (characters.get(index).id().equalsIgnoreCase(modelCharacterId)) selected = index;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.model_character))
+                .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    modelCharacterId = characters.get(which).id();
+                    ModelPresetIndex.Character character = selectedCharacter();
+                    modelActionId = character == null ? "" : character.defaultActionId();
+                    saveModelSettings();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void pickModelAction() {
+        ModelPresetIndex.Character character = selectedCharacter();
+        if (character == null) return;
+        List<ModelPresetIndex.Action> actions = character.actions();
+        String[] names = new String[actions.size()];
+        int selected = 0;
+        for (int index = 0; index < names.length; ++index) {
+            names[index] = actions.get(index).displayName();
+            if (actions.get(index).id().equalsIgnoreCase(modelActionId)) selected = index;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.model_action))
+                .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    modelActionId = actions.get(which).id();
+                    saveModelSettings();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private int findCharacterPosition(String id) {
@@ -795,37 +834,21 @@ public final class MainActivity extends ModuleActivity {
         return 0;
     }
 
-    private void refreshActionOptions(String preferredAction) {
-        ModelPresetIndex.Character character = selectedCharacter();
-        if (character == null) return;
-        ArrayAdapter<ModelPresetIndex.Action> actions = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_spinner_item,
-                character.actions());
-        actions.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        modelAction.setAdapter(actions);
-
-        String desired = preferredAction == null || preferredAction.isEmpty()
-                ? character.defaultActionId() : preferredAction;
-        int selected = 0;
-        for (int index = 0; index < character.actions().size(); ++index) {
-            if (character.actions().get(index).id().equalsIgnoreCase(desired)) {
-                selected = index;
-                break;
-            }
-        }
-        modelAction.setSelection(selected, false);
-
-    }
-
     private ModelPresetIndex.Character selectedCharacter() {
-        return modelCharacter == null || modelCharacter.getSelectedItem() == null
-                ? null : (ModelPresetIndex.Character) modelCharacter.getSelectedItem();
+        if (modelIndex == null) return null;
+        for (ModelPresetIndex.Character character : modelIndex.characters()) {
+            if (character.id().equalsIgnoreCase(modelCharacterId)) return character;
+        }
+        return null;
     }
 
     private ModelPresetIndex.Action selectedAction() {
-        return modelAction == null || modelAction.getSelectedItem() == null
-                ? null : (ModelPresetIndex.Action) modelAction.getSelectedItem();
+        ModelPresetIndex.Character character = selectedCharacter();
+        if (character == null) return null;
+        for (ModelPresetIndex.Action action : character.actions()) {
+            if (action.id().equalsIgnoreCase(modelActionId)) return action;
+        }
+        return character.actions().isEmpty() ? null : character.actions().get(0);
     }
 
     private void saveModelSettings() {
@@ -836,16 +859,15 @@ public final class MainActivity extends ModuleActivity {
         ModelPresetIndex.Action action = selectedAction();
         if (character == null || action == null) return;
 
-        String scaleText = modelScale.getText().toString().trim();
         double scale;
         try {
-            scale = Double.parseDouble(scaleText);
+            scale = Double.parseDouble(modelScaleField.getText().trim());
             if (!Double.isFinite(scale) || scale < 0.05 || scale > 20.0) {
-                throw new NumberFormatException(Text.of("范围 0.05–20"));
+                throw new NumberFormatException(Text.of("\u8303\u56f4 0.05\u201320"));
             }
-            modelScale.setError(null);
+            modelScaleError = "";
         } catch (NumberFormatException error) {
-            modelScale.setError(Text.of("模型缩放应为 0.05–20；保留上次有效值"));
+            modelScaleError = Text.of("\u6a21\u578b\u7f29\u653e\u5e94\u4e3a 0.05\u201320\uff1b\u4fdd\u7559\u4e0a\u6b21\u6709\u6548\u503c");
             scale = ModuleSettings.parse(ModuleSettings.getModelScale(this), 1);
         }
 
@@ -853,10 +875,9 @@ public final class MainActivity extends ModuleActivity {
         double loopEnd;
         double crossfadeDuration;
         try {
-            loopStart = Double.parseDouble(modelLoopStart.getText().toString().trim());
-            loopEnd = Double.parseDouble(modelLoopEnd.getText().toString().trim());
-            crossfadeDuration = Double.parseDouble(
-                    modelCrossfadeDuration.getText().toString().trim());
+            loopStart = Double.parseDouble(modelLoopStartField.getText().trim());
+            loopEnd = Double.parseDouble(modelLoopEndField.getText().trim());
+            crossfadeDuration = Double.parseDouble(modelCrossfadeField.getText().trim());
             if (!Double.isFinite(loopStart) || loopStart < 0.0 || loopStart > 30.0 ||
                     !Double.isFinite(loopEnd) || loopEnd < 0.05 || loopEnd > 60.0 ||
                     loopEnd < loopStart + 0.05 ||
@@ -865,84 +886,43 @@ public final class MainActivity extends ModuleActivity {
                     crossfadeDuration > (loopEnd - loopStart) * 0.5) {
                 throw new NumberFormatException();
             }
-            modelLoopEnd.setError(null);
+            modelLoopError = "";
         } catch (NumberFormatException error) {
-            modelLoopEnd.setError(Text.of("循环区间或混合时长无效；保留上次有效值"));
+            modelLoopError = Text.of("\u5faa\u73af\u533a\u95f4\u6216\u6df7\u5408\u65f6\u957f\u65e0\u6548\uff1b\u4fdd\u7559\u4e0a\u6b21\u6709\u6548\u503c");
             loopStart = ModuleSettings.parse(ModuleSettings.getModelLoopStart(this), 0.968);
             loopEnd = ModuleSettings.parse(ModuleSettings.getModelLoopEnd(this), 2.3760002);
             crossfadeDuration = ModuleSettings.parse(
                     ModuleSettings.getModelCrossfadeDuration(this), 0.2);
         }
 
-        String color = logoColor.getText().toString().trim().toUpperCase(Locale.ROOT);
+        String color = logoColorField.getText().trim().toUpperCase(Locale.ROOT);
         if (!color.matches("#[0-9A-F]{6}")) {
-            logoColor.setError(Text.of("主题色应为 #RRGGBB；保留上次有效值"));
+            modelColorError = Text.of("\u4e3b\u9898\u8272\u5e94\u4e3a #RRGGBB\uff1b\u4fdd\u7559\u4e0a\u6b21\u6709\u6548\u503c");
             color = ModuleSettings.getLogoColor(this);
         } else {
-            logoColor.setError(null);
+            modelColorError = "";
         }
-        updateThemeColorPalette(color);
 
-        boolean enableModel = modelEnabled.isChecked();
-        boolean enableLogo = logoEnabled.isChecked();
-        String configuration = enableModel || enableLogo
+        String configuration = modelEnabled || logoEnabled
                 ? buildModelConfiguration(character, action, scale, color,
                         loopStart, loopEnd, crossfadeDuration)
                 : "";
         ModuleSettings.setModelSettings(
                 this,
-                enableModel,
+                modelEnabled,
                 character.id(),
                 action.id(),
-                modelFinalLoop.isChecked(),
-                modelForceLoop.isChecked(),
-                modelCrossfade.isChecked(),
+                modelFinalLoop,
+                modelForceLoop,
+                modelCrossfade,
                 number(loopStart),
                 number(loopEnd),
                 number(crossfadeDuration),
                 number(scale),
-                enableLogo,
+                logoEnabled,
                 color,
                 configuration);
-
-    }
-
-    private void installThemeColorPalette() {
-        for (int index = 0; index < THEME_COLOR_VIEW_IDS.length; ++index) {
-            View swatch = findViewById(THEME_COLOR_VIEW_IDS[index]);
-            String color = THEME_COLORS[index];
-            swatch.setOnClickListener(view -> {
-                logoColor.setText(color);
-                updateThemeColorPalette(color);
-                saveModelSettings();
-            });
-        }
-    }
-
-    private void updateThemeColorPalette(String selectedColor) {
-        for (int index = 0; index < THEME_COLOR_VIEW_IDS.length; ++index) {
-            GradientDrawable background = new GradientDrawable();
-            background.setShape(GradientDrawable.RECTANGLE);
-            background.setColor(Color.parseColor(THEME_COLORS[index]));
-            background.setCornerRadius(dp(6));
-            int strokeColor = THEME_COLORS[index].equalsIgnoreCase(selectedColor)
-                    ? Color.WHITE : Color.TRANSPARENT;
-            background.setStroke(dp(2), strokeColor);
-            findViewById(THEME_COLOR_VIEW_IDS[index]).setBackground(background);
-        }
-        if (!selectedColor.matches("#[0-9A-Fa-f]{6}")) {
-            return;
-        }
-        int rgb = Color.parseColor(selectedColor);
-        if (logoColorWheel.getColor() != (rgb & 0xFFFFFF)) {
-            logoColorWheel.setColor(rgb);
-        }
-        GradientDrawable preview = new GradientDrawable();
-        preview.setShape(GradientDrawable.RECTANGLE);
-        preview.setColor(rgb);
-        preview.setCornerRadius(dp(8));
-        preview.setStroke(dp(1), getColor(R.color.surface_border));
-        logoColorPreview.setBackground(preview);
+        renderModelPage();
     }
 
     private String buildModelConfiguration(
@@ -956,8 +936,8 @@ public final class MainActivity extends ModuleActivity {
         StringBuilder text = new StringBuilder();
         append(text, "schema_version=5");
         append(text, "enabled=true");
-        append(text, "model_replacement_enabled=" + modelEnabled.isChecked());
-        append(text, "logo_theme_enabled=" + logoEnabled.isChecked());
+        append(text, "model_replacement_enabled=" + modelEnabled);
+        append(text, "logo_theme_enabled=" + logoEnabled);
         append(text, "logo_theme_color=" + color);
         append(text, "diagnostics=true");
         append(text, "character=" + character.id());
@@ -980,9 +960,9 @@ public final class MainActivity extends ModuleActivity {
         append(text, "sit_special_speed=1");
         append(text, "sit_to_walk_speed=1");
         append(text, "final_speed=1");
-        append(text, "final_loop=" + modelFinalLoop.isChecked());
-        append(text, "force_loop=" + modelForceLoop.isChecked());
-        append(text, "use_crossfade=" + modelCrossfade.isChecked());
+        append(text, "final_loop=" + modelFinalLoop);
+        append(text, "force_loop=" + modelForceLoop);
+        append(text, "use_crossfade=" + modelCrossfade);
         append(text, "loop_start=" + number(loopStart));
         append(text, "loop_end=" + number(loopEnd));
         append(text, "crossfade_duration=" + number(crossfadeDuration));
@@ -1006,103 +986,150 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void setupVoicePage() {
-        LinearLayout rows = findViewById(R.id.voice_rule_rows);
-        TextView tableStatus = findViewById(R.id.voice_table_status);
+        LinearLayout page = findViewById(R.id.voice_section);
+        if (page == null) return;
+        page.removeAllViews();
         if (BuildConfig.DEBUG && getIntent().hasExtra("voice_rules")) {
-            ModuleSettings.setVoiceRules(
-                    this, getIntent().getStringExtra("voice_rules"));
+            ModuleSettings.setVoiceRules(this, getIntent().getStringExtra("voice_rules"));
         }
+        voiceState = new BemSettingsState();
+        ComposeView view = new ComposeView(this);
+        BemSettings.bind(view, getString(R.string.voice_page), Text.of("‹"),
+                () -> goTo(ENHANCEMENT_PAGE), voiceState, false);
+        page.addView(view, new LinearLayout.LayoutParams(-1, -2));
+        renderVoicePage();
+    }
 
+    /**
+     * Follows the desktop page: pick a character, pick a language, then add or
+     * update one rule. The configured rules are listed below with a delete
+     * action, instead of a spinner per character on one long screen.
+     */
+    private void renderVoicePage() {
+        if (voiceState == null) return;
+        List<BemRow> rows = new ArrayList<>();
+        VoiceCatalogIndex index;
         try {
-            VoiceCatalogIndex index = VoiceCatalogIndex.load(this);
-            lastSavedRules = ModuleSettings.getVoiceRules(this);
-            Map<String, String> configured = parseRules(lastSavedRules);
-            for (VoiceCatalogIndex.CharacterChoice choice : index.characters()) {
-                addRuleRow(rows, choice, configured.getOrDefault(
-                        choice.characterId(), "FollowGlobal"));
-            }
-            // Spinner selection notifications are posted during first layout.
-            rows.post(() -> initializingRules = false);
+            index = VoiceCatalogIndex.load(this);
         } catch (Exception error) {
-            tableStatus.setText(getString(
-                    R.string.voice_table_failed, error.getMessage()));
-            tableStatus.setVisibility(View.VISIBLE);
+            rows.add(new BemText("voice_error",
+                    getString(R.string.voice_table_failed, error.getMessage())));
+            voiceState.submit(rows);
+            return;
         }
-    }
+        voiceIndex = index;
 
-    private void addRuleRow(
-            LinearLayout parent,
-            VoiceCatalogIndex.CharacterChoice choice,
-            String selectedLanguage) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.setBackgroundResource(R.drawable.bg_voice_row);
-        row.setPadding(dp(14), dp(10), dp(10), dp(10));
+        rows.add(new BemCaption("pick_caption", Text.of("设置角色语言")));
+        rows.add(new BemChoice("pick_character", Text.of("角色"),
+                voicePickCharacter == null ? Text.of("未选择") : voiceCharacterName(),
+                this::pickVoiceCharacter));
+        rows.add(new BemChoice("pick_language", Text.of("配音语言"),
+                LANGUAGE_LABELS[voicePickLanguage], this::pickVoiceLanguage));
+        rows.add(new BemAction("add_rule", Text.of("添加或更新规则"), true, this::addVoiceRule));
+        if (!voiceStatus.isEmpty()) rows.add(new BemText("voice_status", voiceStatus));
 
-        TextView label = new TextView(this);
-        label.setText(choice.displayName());
-        label.setTextSize(14);
-        label.setTextColor(getColor(R.color.text_primary));
-        row.addView(label, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
-
-        Spinner spinner = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_spinner_item,
-                LANGUAGE_LABELS);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setBackgroundResource(R.drawable.bg_input);
-        spinner.setPadding(dp(10), 0, dp(4), 0);
-        spinner.setSelection(languagePosition(selectedLanguage), false);
-        spinner.setContentDescription(choice.displayName());
-        spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(
-                    android.widget.AdapterView<?> parent,
-                    View view,
-                    int position,
-                    long id) {
-                if (!initializingRules) saveRules();
+        Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
+        rows.add(new BemCaption("configured_caption", Text.of("已配置角色")));
+        if (rules.isEmpty()) {
+            rows.add(new BemText("voice_empty",
+                    Text.of("尚未配置角色，将全部跟随游戏全局语言。")));
+        } else {
+            for (Map.Entry<String, String> entry : rules.entrySet()) {
+                String speaker = entry.getKey();
+                rows.add(new BemEntry("rule:" + speaker, voiceCharacterName(speaker),
+                        LANGUAGE_LABELS[languagePosition(entry.getValue())],
+                        Text.of("删除"), () -> removeVoiceRule(speaker)));
             }
-
-            @Override
-            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
-        });
-        ruleSpinners.put(choice.characterId(), spinner);
-        row.addView(spinner, new LinearLayout.LayoutParams(
-                dp(132), ViewGroup.LayoutParams.WRAP_CONTENT));
-        spinner.setMinimumHeight(dp(48));
-        row.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
-            boolean narrow = r-l < dp(340) || getResources().getConfiguration().fontScale >= 1.3f;
-            int orientation = narrow ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL;
-            if (row.getOrientation() == orientation) return;
-            row.setOrientation(orientation);
-            label.setLayoutParams(new LinearLayout.LayoutParams(narrow ? -1 : 0, -2, narrow ? 0 : 1));
-            spinner.setLayoutParams(new LinearLayout.LayoutParams(narrow ? -1 : dp(132), -2));
-        });
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowParams.bottomMargin = dp(8);
-        parent.addView(row, rowParams);
+        }
+        voiceState.submit(rows);
     }
 
-    private void saveRules() {
-        if (initializingRules || ruleSpinners.isEmpty()) return;
-        StringBuilder rules = new StringBuilder();
-        for (Map.Entry<String, Spinner> entry : ruleSpinners.entrySet()) {
-            int position = entry.getValue().getSelectedItemPosition();
-            if (position <= 0 || position >= LANGUAGE_VALUES.length) continue;
-            if (rules.length() > 0) rules.append(';');
-            rules.append(entry.getKey()).append(':').append(LANGUAGE_VALUES[position]);
+    private String voiceCharacterName() {
+        return voicePickCharacter == null ? "" : voiceCharacterName(voicePickCharacter);
+    }
+
+    private String voiceCharacterName(String characterId) {
+        if (voiceIndex == null) return characterId;
+        for (VoiceCatalogIndex.CharacterChoice choice : voiceIndex.characters()) {
+            if (choice.characterId().equalsIgnoreCase(characterId)) return choice.displayName();
         }
-        String serialized = rules.toString();
-        if (serialized.equals(lastSavedRules)) return;
-        ModuleSettings.setVoiceRules(this, serialized);
-        lastSavedRules = serialized;
+        return characterId;
+    }
+
+    private void pickVoiceCharacter() {
+        if (voiceIndex == null) return;
+        List<VoiceCatalogIndex.CharacterChoice> characters = voiceIndex.characters();
+        String[] names = new String[characters.size()];
+        int selected = -1;
+        for (int i = 0; i < names.length; i++) {
+            names[i] = characters.get(i).displayName();
+            if (characters.get(i).characterId().equalsIgnoreCase(voicePickCharacter)) selected = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(Text.of("角色"))
+                .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    voicePickCharacter = characters.get(which).characterId();
+                    // Opening a character preselects the language it already has,
+                    // the way the desktop page does when the combo box changes.
+                    voicePickLanguage = languagePosition(parseRules(
+                            ModuleSettings.getVoiceRules(this))
+                            .getOrDefault(voicePickCharacter, "FollowGlobal"));
+                    voiceStatus = "";
+                    renderVoicePage();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void pickVoiceLanguage() {
+        new AlertDialog.Builder(this)
+                .setTitle(Text.of("配音语言"))
+                .setSingleChoiceItems(LANGUAGE_LABELS, voicePickLanguage, (dialog, which) -> {
+                    dialog.dismiss();
+                    voicePickLanguage = which;
+                    voiceStatus = "";
+                    renderVoicePage();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void addVoiceRule() {
+        if (voicePickCharacter == null) {
+            voiceStatus = Text.of("请先选择角色。");
+            renderVoicePage();
+            return;
+        }
+        Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
+        if (voicePickLanguage <= 0) {
+            // The Android runtime only routes the four real language packs, so
+            // "follow the game" is expressed by having no rule at all.
+            rules.remove(voicePickCharacter);
+            voiceStatus = voiceCharacterName() + Text.of(" 已恢复跟随游戏全局语言。");
+        } else {
+            rules.put(voicePickCharacter, LANGUAGE_VALUES[voicePickLanguage]);
+            voiceStatus = voiceCharacterName() + Text.of(" 将使用 ")
+                    + LANGUAGE_LABELS[voicePickLanguage] + Text.of("。");
+        }
+        writeVoiceRules(rules);
+    }
+
+    private void removeVoiceRule(String speaker) {
+        Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
+        rules.remove(speaker);
+        voiceStatus = voiceCharacterName(speaker) + Text.of(" 的规则已删除。");
+        writeVoiceRules(rules);
+    }
+
+    private void writeVoiceRules(Map<String, String> rules) {
+        StringBuilder serialized = new StringBuilder();
+        for (Map.Entry<String, String> entry : rules.entrySet()) {
+            if (serialized.length() > 0) serialized.append(';');
+            serialized.append(entry.getKey()).append(':').append(entry.getValue());
+        }
+        ModuleSettings.setVoiceRules(this, serialized.toString());
+        renderVoicePage();
     }
 
     private static Map<String, String> parseRules(String value) {
@@ -1127,49 +1154,62 @@ public final class MainActivity extends ModuleActivity {
     private void setupEnhancementPage() {
         ModuleSettings.republishConfigurations(this);
         LinearLayout page = findViewById(R.id.enhancement_section);
+        if (page == null) return;
         page.removeAllViews();
 
-        SectionCard models = new SectionCard(this, "",
-                getString(R.string.enhancement_group_models), "");
-        enhancementEntry(models, getString(R.string.model_page), this::openModelPage);
-        enhancementEntry(models, getString(R.string.custom_model_page), this::openCustomModelPage);
-        addEnhancementEntry(models, getString(R.string.appearance_card_title),
-                EnhancementSettingsActivity.APPEARANCE);
-        page.addView(models, SectionCard.stacked(this, 0));
+        List<BemIndexItem> items = new ArrayList<>();
+        indexItem(items, GROUP_INDEX_MODELS, getString(R.string.model_page),
+                ModuleSettings.isModelEnabled(this), this::openModelPage);
+        // No switch to report: the third-party model page manages packages.
+        indexItem(items, GROUP_INDEX_MODELS, getString(R.string.custom_model_page),
+                null, this::openCustomModelPage);
+        indexItem(items, GROUP_INDEX_MODELS, getString(R.string.appearance_card_title),
+                ModuleSettings.isAppearanceEnabled(this),
+                () -> openEnhancementFeature(EnhancementSettingsActivity.APPEARANCE));
+        indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.ui_card_title),
+                interfaceState() != null,
+                () -> openEnhancementFeature(EnhancementSettingsActivity.INTERFACE));
+        indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.camera_card_title),
+                cameraState() != null,
+                () -> openEnhancementFeature(EnhancementSettingsActivity.CAMERA));
+        indexItem(items, GROUP_INDEX_GAMEPLAY, Text.of("持续冲刺"),
+                ModuleSettings.isSustainedDashEnabled(this),
+                () -> openEnhancementFeature(EnhancementSettingsActivity.DASH));
+        indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.overlay_card_title),
+                ModuleSettings.isOverlayEnabled(this),
+                () -> openEnhancementFeature(EnhancementSettingsActivity.OVERLAY));
+        indexItem(items, GROUP_INDEX_CONTENT, getString(R.string.voice_page),
+                parseRules(ModuleSettings.getVoiceRules(this)).size() > 0, this::openVoicePage);
+        indexItem(items, GROUP_INDEX_CONTENT, getString(R.string.mmd_title),
+                ModuleSettings.isMmdEnabled(this), this::openMmdLibrary);
+        // Neither has a switch of its own.
+        indexItem(items, GROUP_INDEX_CONTENT, Text.of("会客室媒体屏"), null, this::openMediaScreen);
+        indexItem(items, GROUP_INDEX_CONTENT, Text.of("创意工坊"), null, this::openWorkshop);
 
-        SectionCard gameplay = new SectionCard(this, "",
-                getString(R.string.enhancement_group_gameplay), "");
-        addEnhancementEntry(gameplay, getString(R.string.ui_card_title),
-                EnhancementSettingsActivity.INTERFACE);
-        addEnhancementEntry(gameplay, getString(R.string.camera_card_title),
-                EnhancementSettingsActivity.CAMERA);
-        addEnhancementEntry(gameplay, Text.of("持续冲刺"), EnhancementSettingsActivity.DASH);
-        addEnhancementEntry(gameplay, getString(R.string.overlay_card_title),
-                EnhancementSettingsActivity.OVERLAY);
-        page.addView(gameplay, SectionCard.stacked(this, 12));
+        Map<String, String> groupLabels = new LinkedHashMap<>();
+        groupLabels.put(GROUP_INDEX_MODELS, getString(R.string.enhancement_group_models));
+        groupLabels.put(GROUP_INDEX_GAMEPLAY, getString(R.string.enhancement_group_gameplay));
+        groupLabels.put(GROUP_INDEX_CONTENT, getString(R.string.enhancement_group_content));
 
-        SectionCard content = new SectionCard(this, "",
-                getString(R.string.enhancement_group_content), "");
-        enhancementEntry(content, getString(R.string.voice_page), this::openVoicePage);
-        enhancementEntry(content, getString(R.string.mmd_title), this::openMmdLibrary);
-        enhancementEntry(content, Text.of("会客室媒体屏"), this::openMediaScreen);
-        Button workshop = enhancementButton(Text.of("创意工坊"));
-        workshop.setOnClickListener(view -> openWorkshop());
-        content.add(workshop);
-        page.addView(content, SectionCard.stacked(this, 12));
+        // The directory is drawn in Compose; this activity still owns the data,
+        // the strings and the navigation.
+        ComposeView directory = new ComposeView(this);
+        BemIndex.bind(directory, getString(R.string.enhancement_page), groupLabels, items);
+        page.addView(directory, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private void enhancementEntry(SectionCard card, String title, Runnable action) {
-        Button entry = enhancementButton(title);
-        entry.setOnClickListener(view -> {
+    /**
+     * Adds one directory row. A null state means the entry has no on/off of its
+     * own, so no state tag is drawn.
+     */
+    private void indexItem(List<BemIndexItem> items, String group, String name,
+            Boolean on, Runnable action) {
+        String state = on == null ? ""
+                : getString(on ? R.string.index_state_on : R.string.index_state_off);
+        items.add(new BemIndexItem(group, name, state, on != null && on, () -> {
             flushModelEdits();
             action.run();
-        });
-        card.add(entry);
-    }
-
-    private void addEnhancementEntry(SectionCard card, String title, String feature) {
-        enhancementEntry(card, title, () -> openEnhancementFeature(feature));
+        }));
     }
 
     private Button enhancementButton(String title) {
@@ -1188,26 +1228,15 @@ public final class MainActivity extends ModuleActivity {
 
     private void setupAboutPage() {
         LinearLayout page = findViewById(R.id.about_section);
-        aboutPage = new AboutPage(this);
-        page.addView(aboutPage);
-        Button resources=new Button(this);resources.setText(Text.of("导入资源包"));
-        resources.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE),7412));
-        page.addView(resources);
-        TextView resourceStatus=new TextView(this);page.addView(resourceStatus);
-        for(String mode:List.of("core","preview","resume")) {
-            Button button=new Button(this);button.setText(Text.of(mode.equals("core")?"更新基础资源":mode.equals("preview")?"下载预览资源":"恢复资源自动更新"));
-            button.setOnClickListener(v->{
-                resourceStatus.setText(Text.of("正在下载并校验资源…"));
-                new Thread(()->{
-                    try {
-                        String result=DistributionUpdater.update(getApplicationContext(),mode.equals("preview"),mode.equals("resume"));
-                        runOnUiThread(()->{resourceStatus.setText(Text.of("资源检查完成，重启应用及游戏后生效。")+"\n"+result);});
-                    }catch(Exception error){runOnUiThread(()->resourceStatus.setText(Text.of("资源更新失败：")+error.getMessage()));}
-                },"resource-update").start();
-            });
-            page.addView(button);
-        }
-        Button cancel=new Button(this);cancel.setText(Text.of("取消下载"));cancel.setOnClickListener(v->DistributionUpdater.cancelled.set(true));page.addView(cancel);
+        if (page == null) return;
+        page.removeAllViews();
+
+        // One page, one ComposeView, one scroll area. A second ComposeView below
+        // the About content measures to zero height inside the unbounded scroll
+        // shell, so resource updates are rows of this page instead.
+        ComposeView view = new ComposeView(this);
+        page.addView(view, new LinearLayout.LayoutParams(-1, -2));
+        aboutPage = new AboutPage(this, view);
     }
 
     private void applyResponsiveShell() {
@@ -1215,6 +1244,8 @@ public final class MainActivity extends ModuleActivity {
         LinearLayout content = findViewById(R.id.responsive_content);
         LinearLayout navigation = findViewById(R.id.page_navigation);
 
+        // The legacy tab buttons are dropped from the shell; the bar is drawn by
+        // the shared components so it follows the same palette as the pages.
         content.removeView(navigation);
         ((ViewGroup) scroll.getParent()).removeView(scroll);
         LinearLayout shell = new LinearLayout(this);
@@ -1222,6 +1253,8 @@ public final class MainActivity extends ModuleActivity {
         boolean wide = getResources().getConfiguration().screenWidthDp >= 720
                 && getResources().getConfiguration().fontScale < 1.5f;
         shell.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        ComposeView tabs = new ComposeView(this);
+        BemTabs.bind(tabs, tabsState, wide);
         if (wide) {
             LinearLayout rail = new LinearLayout(this);
             rail.setOrientation(LinearLayout.VERTICAL);
@@ -1233,50 +1266,16 @@ public final class MainActivity extends ModuleActivity {
             title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             title.setPadding(dp(8), dp(8), dp(8), dp(16));
             rail.addView(title);
-            navigation.setOrientation(LinearLayout.VERTICAL);
-            for (int i = 0; i < navigation.getChildCount(); i++) {
-                View tab = navigation.getChildAt(i);
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-                p.topMargin = dp(6);
-                p.setMarginStart(0);
-                tab.setLayoutParams(p);
-                tab.setMinimumHeight(dp(52));
-            }
-            rail.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
+            rail.addView(tabs, new LinearLayout.LayoutParams(-2, -2));
             shell.addView(rail, new LinearLayout.LayoutParams(dp(240), -1));
             shell.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
         } else {
-            // Remove top banner: only add scroll in the center
             shell.addView(scroll, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
-
-            // Bottom navigation bar: 4 equal parts (四等分) across any device resolution
-            navigation.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams navParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             navParams.setMargins(dp(12), dp(4), dp(12), dp(8));
-            navigation.setLayoutParams(navParams);
-            navigation.setPadding(dp(4), dp(4), dp(4), dp(4));
-            navigation.setBackgroundResource(R.drawable.bg_tabs);
-            shell.addView(navigation);
-
-            int count = navigation.getChildCount();
-            for (int i = 0; i < count; i++) {
-                View tab = navigation.getChildAt(i);
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(44), 1.0f);
-                if (i > 0) p.setMarginStart(dp(4));
-                tab.setLayoutParams(p);
-                tab.setMinimumWidth(0);
-                tab.setMinimumHeight(dp(44));
-                tab.setPadding(dp(2), 0, dp(2), 0);
-                if (tab instanceof TextView tv) {
-                    tv.setGravity(Gravity.CENTER);
-                    tv.setMaxLines(1);
-                    tv.setEllipsize(TextUtils.TruncateAt.END);
-                    tv.setAutoSizeTextTypeUniformWithConfiguration(
-                            10, 14, 1, TypedValue.COMPLEX_UNIT_SP);
-                }
-            }
+            shell.addView(tabs, navParams);
         }
         setContentView(shell);
         shell.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -1300,10 +1299,6 @@ public final class MainActivity extends ModuleActivity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
     private void scrollSelectedNavigation() {
-        if(navigationScroll==null)return;
-        LinearLayout navigation=findViewById(R.id.page_navigation);
-        navigationScroll.post(()->{for(int i=0;i<navigation.getChildCount();++i)if(navigation.getChildAt(i).isSelected()) {
-            navigationScroll.smoothScrollTo(Math.max(0,navigation.getChildAt(i).getLeft()-dp(16)),0);break;
-        }});
+        // The Compose tab bar always fits, so there is nothing to scroll.
     }
 }

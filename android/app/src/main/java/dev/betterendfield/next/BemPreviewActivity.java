@@ -11,17 +11,31 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
-import android.widget.TextView;
+
+import androidx.compose.ui.platform.ComposeView;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import dev.betterendfield.next.ui.BemActionItem;
+import dev.betterendfield.next.ui.BemActions;
+import dev.betterendfield.next.ui.BemChoice;
+import dev.betterendfield.next.ui.BemPanel;
+import dev.betterendfield.next.ui.BemRow;
+import dev.betterendfield.next.ui.BemSettingsState;
+import dev.betterendfield.next.ui.BemText;
 
 /** Standalone preview; drafts use the installed settings transaction on explicit save. */
 public final class BemPreviewActivity extends ModuleActivity {
@@ -40,7 +54,10 @@ public final class BemPreviewActivity extends ModuleActivity {
     private String compositionSignature="",outputPrefix="",editRegion="neck";
     private int outputIndex;
     private boolean editing;
-    private ButtonRow composeBar;
+    private boolean editAvailable;
+    private String outputLabel=Text.of("预览包");
+    private String failure="";
+    private final BemSettingsState rows=new BemSettingsState();
     private final java.util.ArrayDeque<String> undo=new java.util.ArrayDeque<>();
     private static native String previewNative(String input,String output,String selection,String parameters,String resource,String cancel,String gpu) throws java.io.IOException;
 
@@ -53,9 +70,19 @@ public final class BemPreviewActivity extends ModuleActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);setContentView(root);
+        root.setOnApplyWindowInsetsListener((view,insets)->{
+            view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        root.requestApplyInsets();
+        // The bar above the canvas is drawn by the shared row components.
+        ComposeView bar=new ComposeView(this);
+        BemPanel.bind(bar,Text.of("模型预览"),Text.of("关闭"),this::finish,rows);
+        root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
+        renderBar();
         generation=getIntent().getStringExtra("generation");
         String session=getIntent().getStringExtra("composition");
-        if(session!=null)try{composition=BemComposeSession.open(this,session);inspection=composition.read("inspection.json");addCompositionBar();}catch(Exception failure){error(failure.getMessage());return;}
+        if(session!=null)try{composition=BemComposeSession.open(this,session);inspection=composition.read("inspection.json");renderBar();}catch(Exception failure){error(failure.getMessage());return;}
         else if(generation==null || !generation.matches("[a-f0-9-]{36}")) {error("Invalid installed package");return;}
         setTitle(Text.of("模型预览"));
         if(GameResourceStore.resolve(this,"preview")==null)
@@ -103,7 +130,74 @@ public final class BemPreviewActivity extends ModuleActivity {
         return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",java.util.Map.of(),new ByteArrayInputStream(new byte[0]));
     }
     private void error(String message) {
-        TextView label=new TextView(this);label.setPadding(24,24,24,24);label.setText(message);root.addView(label);
+        failure=message==null?"":message;
+        renderBar();
+    }
+
+    /** Rebuilds the bar above the canvas. */
+    private void renderBar() {
+        List<BemRow> list=new ArrayList<>();
+        if(composition!=null) {
+            List<BemActionItem> first=new ArrayList<>();
+            first.add(new BemActionItem(Text.of("返回组合"),false,this::finish));
+            first.add(new BemActionItem(outputLabel,false,this::chooseOutput));
+            list.add(new BemActions("bar",first));
+            if(!inspection.has("choices")) {
+                list.add(new BemChoice("region",Text.of("修正区域"),BemComposeSession.bodyName(editRegion),this::chooseRegion));
+                list.add(new BemActions("edit",Arrays.asList(
+                        new BemActionItem(editing?Text.of("结束修正"):Text.of("点面修正"),false,this::toggleEdit),
+                        new BemActionItem(Text.of("撤销"),false,this::undo),
+                        new BemActionItem(Text.of("自动分区"),false,this::autoRegion))));
+            }
+        }
+        if(!failure.isEmpty()) list.add(new BemText("failure",failure));
+        rows.submit(list);
+    }
+
+    private void chooseOutput() {
+        if(compositionReport==null || loading.get()) return;
+        JSONArray outputs=compositionReport.optJSONArray("outputs");
+        if(outputs==null) return;
+        String[] names=new String[outputs.length()];
+        for(int i=0;i<names.length;i++)names[i]=Text.of("预览包 ")+(i+1);
+        new android.app.AlertDialog.Builder(this).setItems(names,(d,w)->{
+            outputIndex=w;editing=false;outputLabel=names[w];
+            script("window.bemPreviewBodyEdit([]);window.bemPreviewRefreshDraft(false)");
+            renderBar();
+        }).show();
+    }
+
+    private void chooseRegion() {
+        String[] regions={"neck","head","torso","pelvis","left_arm","right_arm","left_leg","right_leg","unclassified"};
+        String[] names=new String[regions.length];
+        int selected=0;
+        for(int i=0;i<regions.length;i++){names[i]=BemComposeSession.bodyName(regions[i]);if(regions[i].equals(editRegion))selected=i;}
+        new android.app.AlertDialog.Builder(this).setTitle(Text.of("修正区域"))
+                .setSingleChoiceItems(names,selected,(d,w)->{d.dismiss();editRegion=regions[w];renderBar();})
+                .setNegativeButton(Text.of("取消"),null).show();
+    }
+
+    private void toggleEdit() {
+        if(loading.get() || !editAvailable) return;
+        editing=!editing;
+        syncBodyEdit();
+    }
+
+    private void undo() {
+        if(loading.get() || undo.isEmpty()) return;
+        try{composition.write("choices.json",new JSONObject(undo.removeLast()));script("window.bemPreviewRefreshDraft(true)");}
+        catch(Exception failure){error(failure.getMessage());}
+    }
+
+    private void autoRegion() {
+        if(loading.get()) return;
+        try{
+            JSONObject choices=composition.read("choices.json");
+            undo.add(choices.toString());
+            choices.remove("body_edits");
+            composition.write("choices.json",choices);
+            script("window.bemPreviewRefreshDraft(true)");
+        }catch(Exception failure){error(failure.getMessage());}
     }
     public final class Bridge {
         @JavascriptInterface public void request(String message) {
@@ -218,55 +312,27 @@ public final class BemPreviewActivity extends ModuleActivity {
             JSONObject report=composition.run("draft",next,cancelFile,defaults);
             File previous=compositionOutput;compositionOutput=next;compositionReport=report;compositionSignature=signature;
             if(previous!=null)remove(previous);
-            runOnUiThread(()->{if(!closed && composeBar!=null)composeBar.outputs.setText(Text.of("预览包 ")+(outputIndex+1)+" / "+report.optJSONArray("outputs").length());});
+            runOnUiThread(()->{
+                if(closed)return;
+                outputLabel=Text.of("预览包 ")+(outputIndex+1)+" / "+report.optJSONArray("outputs").length();
+                renderBar();
+            });
         }
         return compositionSource();
     }
     private void script(String script){runOnUiThread(()->{if(!closed && web!=null)web.evaluateJavascript(script,null);});}
-    private final class ButtonRow {
-        android.widget.Button outputs,edit;
-        android.widget.Spinner region;
-    }
-    private android.widget.Button composeButton(LinearLayout line,String title,Runnable action){
-        android.widget.Button button=new android.widget.Button(this);button.setText(Text.of(title));button.setAllCaps(false);button.setOnClickListener(v->{if(!loading.get())action.run();});line.addView(button,new LinearLayout.LayoutParams(0,-2,1));return button;
-    }
-    private void addCompositionBar() {
-        composeBar=new ButtonRow();LinearLayout first=new LinearLayout(this);root.addView(first);
-        composeButton(first,"返回组合",this::finish);
-        composeBar.outputs=composeButton(first,"预览包",()->{
-            if(compositionReport==null)return;
-            JSONArray outputs=compositionReport.optJSONArray("outputs");String[] names=new String[outputs.length()];
-            for(int i=0;i<names.length;i++)names[i]=Text.of("预览包 ")+(i+1);
-            new android.app.AlertDialog.Builder(this).setItems(names,(d,w)->{outputIndex=w;editing=false;script("window.bemPreviewBodyEdit([]);window.bemPreviewRefreshDraft(false)");composeBar.outputs.setText(names[w]);}).show();
-        });
-        if(inspection.has("choices"))return;
-        LinearLayout second=new LinearLayout(this);root.addView(second);
-        composeBar.region=new android.widget.Spinner(this);
-        String[] regions={"neck","head","torso","pelvis","left_arm","right_arm","left_leg","right_leg","unclassified"};String[] names=new String[regions.length];
-        for(int i=0;i<regions.length;i++)names[i]=BemComposeSession.bodyName(regions[i]);
-        composeBar.region.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
-        composeBar.region.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(android.widget.AdapterView<?> parent){} public void onItemSelected(android.widget.AdapterView<?> parent,android.view.View view,int index,long id){editRegion=regions[index];}});
-        second.addView(composeBar.region,new LinearLayout.LayoutParams(0,-2,1));
-        composeBar.edit=composeButton(second,"点面修正",()->{editing=!editing;syncBodyEdit();});
-        composeButton(second,"撤销",()->{
-            if(undo.isEmpty())return;
-            try{composition.write("choices.json",new JSONObject(undo.removeLast()));script("window.bemPreviewRefreshDraft(true)");}catch(Exception failure){error(failure.getMessage());}
-        });
-        composeButton(second,"自动分区",()->{
-            try{JSONObject choices=composition.read("choices.json");undo.add(choices.toString());choices.remove("body_edits");composition.write("choices.json",choices);script("window.bemPreviewRefreshDraft(true)");}catch(Exception failure){error(failure.getMessage());}
-        });
-    }
     private void syncBodyEdit() {
-        if(composition==null || composeBar==null || composeBar.edit==null)return;
-        composeBar.edit.setText(Text.of(editing?"结束修正":"点面修正"));
+        if(composition==null)return;
         try {
             BemComposeState state=new BemComposeState(composition.read("plan.json"),composition.read("choices.json"));
             java.util.Set<String> draws=new java.util.LinkedHashSet<>();
             for(JSONObject group:state.groups())if(outputPrefix.isEmpty() || group.optString("id").startsWith(outputPrefix))
                 for(JSONObject segment:BemComposeState.objects(group.optJSONArray("segments")))if(segment.has("body_draw"))draws.add(segment.optString("body_draw"));
-            composeBar.edit.setEnabled(!draws.isEmpty());
+            editAvailable=!draws.isEmpty();
+            if(!editAvailable)editing=false;
             script("window.bemPreviewBodyEdit("+new JSONArray(editing?draws:java.util.Set.of())+")");
         }catch(Exception failure){error(failure.getMessage());}
+        renderBar();
     }
     private void pickBody(JSONObject request) throws Exception {
         String draw=request.optString("bodyDraw");int triangle=request.optInt("triangle",-1);if(triangle<0)return;

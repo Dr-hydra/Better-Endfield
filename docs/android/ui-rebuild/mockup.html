@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Better Endfield Next · 安卓 UI 样板页（深 / 浅双模）</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5/index.css">
+<style>
+  :root {
+    --sans: "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, monospace;
+    --cut: 10px;
+  }
+  .dark {
+    --bg: #07090C;
+    --surface: #12161C;
+    --row: #181E26;
+    --border: #2B333E;
+    --border-soft: #1F2630;
+    --accent: #FFC845;
+    --accent-ink: #120E03;
+    --accent-soft: rgba(255, 200, 69, 0.12);
+    --text: #F4F6F8;
+    --text-2: #A7B0BC;
+    --text-3: #75808E;
+    --track: #39424F;
+    --thumb-off: #C7CEDA;
+  }
+  .light {
+    --bg: #F2F0EC;
+    --surface: #FFFFFF;
+    --row: #FAF9F6;
+    --border: #D8D4CC;
+    --border-soft: #E6E2DA;
+    --accent: #C98200;
+    --accent-ink: #FFFFFF;
+    --accent-soft: rgba(201, 130, 0, 0.10);
+    --text: #16181B;
+    --text-2: #5C646E;
+    --text-3: #8A9199;
+    --track: #D8D4CC;
+    --thumb-off: #FFFFFF;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 24px 40px;
+    background: #DAD7D2;
+    font-family: var(--sans);
+    color: #16181B;
+  }
+  .head { max-width: 840px; margin: 0 auto 24px; }
+  .head h1 { font-size: 17px; font-weight: 500; margin: 0 0 6px; }
+  .head p { font-size: 13px; line-height: 1.6; margin: 0; color: #5C646E; }
+  .stage {
+    max-width: 840px; margin: 0 auto;
+    display: flex; gap: 32px; flex-wrap: wrap; justify-content: center;
+  }
+  .col { width: 360px; }
+  .caption {
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.06em;
+    color: #5C646E; margin: 0 0 10px 2px;
+  }
+  .bezel {
+    background: #0E0F11; padding: 10px; border-radius: 26px;
+  }
+  .screen {
+    background: var(--bg); color: var(--text);
+    border-radius: 16px; overflow: hidden;
+    padding: 0 0 20px;
+  }
+
+  /* 顶栏 */
+  .topbar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 16px 16px 12px;
+  }
+  .back { width: 9px; height: 9px; border-left: 1.5px solid var(--text-2); border-bottom: 1.5px solid var(--text-2); transform: rotate(45deg); margin-left: 3px; }
+  .title { font-size: 15px; font-weight: 500; }
+  .ver { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+
+  /* 状态条：左侧色条 + 等宽文字，不用圆角胶囊 */
+  .status {
+    display: flex; align-items: center; gap: 10px;
+    margin: 0 16px 4px; padding: 9px 12px;
+    background: var(--accent-soft);
+    border-left: 3px solid var(--accent);
+  }
+  .status span { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+  .status b { margin-left: auto; font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--accent); }
+
+  /* 分组标签：小字 + 延伸细线 */
+  .group { margin: 18px 16px 0; }
+  .glabel {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
+    color: var(--text-3); margin-bottom: 6px;
+  }
+  .glabel::after { content: ""; flex: 1; height: 1px; background: var(--border-soft); }
+
+  /* 行：密集列表 + 细分隔线，不用卡片 */
+  .row {
+    display: flex; align-items: center; gap: 12px;
+    min-height: 48px; padding: 0 2px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .row:last-child { border-bottom: 0; }
+  .row .name { font-size: 14px; }
+  .row .val { margin-left: auto; font-family: var(--mono); font-size: 13px; color: var(--text-2); }
+  .row.active { position: relative; }
+  .row.active::before {
+    content: ""; position: absolute; left: -16px; top: 10px; bottom: 10px;
+    width: 3px; background: var(--accent);
+  }
+
+  .pkg { font-family: var(--mono); font-size: 13px; }
+  .tag {
+    font-family: var(--mono); font-size: 11px; padding: 2px 7px;
+    color: var(--accent-ink); background: var(--accent);
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  }
+  .tag.off { background: transparent; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--border); }
+
+  /* 开关：方角，不用胶囊 */
+  .sw { margin-left: auto; width: 38px; height: 20px; background: var(--track); position: relative; flex: none; }
+  .sw i { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; background: var(--thumb-off); transition: transform .12s; }
+  .sw.on { background: var(--accent); }
+  .sw.on i { transform: translateX(18px); background: var(--accent-ink); }
+
+  /* 滑条：细轨 + 方块滑块 */
+  .slider { flex: 1; height: 20px; position: relative; }
+  .slider::before { content: ""; position: absolute; left: 0; right: 0; top: 9px; height: 2px; background: var(--track); }
+  .slider i { position: absolute; left: 0; top: 9px; height: 2px; background: var(--accent); }
+  .slider b { position: absolute; top: 3px; width: 8px; height: 14px; background: var(--accent); }
+
+  /* 按钮：切角填充 / 描边 */
+  .actions { display: flex; gap: 8px; margin: 14px 16px 0; }
+  .btn {
+    flex: 1; height: 44px; display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 500;
+    border: 1px solid var(--border); color: var(--text); background: transparent;
+  }
+  .btn.primary {
+    border: 0; background: var(--accent); color: var(--accent-ink);
+    clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, 0 100%);
+  }
+
+  .foot {
+    margin: 18px 16px 0; font-family: var(--mono); font-size: 11px; color: var(--text-3);
+  }
+</style>
+</head>
+<body>
+
+<div class="head">
+  <h1>第三方模型页 · 深 / 浅双模样板</h1>
+  <p>同一份结构，只换 token。语言特征：方角与切角（不用圆角卡片）、等宽数字、分组列表加细分隔线、左侧色条代替胶囊标签。实验功能区按 <code>android/AGENTS.md</code> 只留标题，不加说明文字。</p>
+</div>
+
+<div class="stage">
+  <div class="col">
+    <p class="caption">DARK · 终端黑</p>
+    <div class="bezel"><div class="screen dark">
+      <div class="topbar"><div class="back"></div><div class="title">第三方模型</div><div class="ver">4.3.1</div></div>
+      <div class="status"><span>框架已连接 · 游戏运行中</span><b>3 包</b></div>
+
+      <div class="group">
+        <div class="glabel">已安装</div>
+        <div class="row active"><span class="pkg">yvonne.summer-v7.bem</span><span class="tag">启用</span></div>
+        <div class="row"><span class="pkg">chr_0036_jsspsi.bem</span><span class="tag off">停用</span></div>
+        <div class="row"><span class="pkg">chr_0014_aurora.bem</span><span class="tag off">停用</span></div>
+      </div>
+
+      <div class="group">
+        <div class="glabel">实验功能</div>
+        <div class="row"><span class="name">模型热切换</span><span class="sw on"><i></i></span></div>
+        <div class="row"><span class="name">模型加载优化</span><span class="sw on"><i></i></span></div>
+        <div class="row"><span class="name">关闭模型校验</span><span class="sw"><i></i></span></div>
+      </div>
+
+      <div class="group">
+        <div class="glabel">参数</div>
+        <div class="row"><span class="name">缩放</span><span class="slider"><i style="width:45%"></i><b style="left:calc(45% - 4px)"></b></span><span class="val">1.00</span></div>
+        <div class="row"><span class="name">淡入时长</span><span class="slider"><i style="width:28%"></i><b style="left:calc(28% - 4px)"></b></span><span class="val">0.35s</span></div>
+      </div>
+
+      <div class="actions">
+        <div class="btn primary">导入包</div>
+        <div class="btn">预览</div>
+        <div class="btn">合成</div>
+      </div>
+      <div class="foot">dev.betterendfield.next</div>
+    </div></div>
+  </div>
+
+  <div class="col">
+    <p class="caption">LIGHT · 图纸白</p>
+    <div class="bezel"><div class="screen light">
+      <div class="topbar"><div class="back"></div><div class="title">第三方模型</div><div class="ver">4.3.1</div></div>
+      <div class="status"><span>框架已连接 · 游戏运行中</span><b>3 包</b></div>
+
+      <div class="group">
+        <div class="glabel">已安装</div>
+        <div class="row active"><span class="pkg">yvonne.summer-v7.bem</span><span class="tag">启用</span></div>
+        <div class="row"><span class="pkg">chr_0036_jsspsi.bem</span><span class="tag off">停用</span></div>
+        <div class="row"><span class="pkg">chr_0014_aurora.bem</span><span class="tag off">停用</span></div>
+      </div>
+
+      <div class="group">
+        <div class="glabel">实验功能</div>
+        <div class="row"><span class="name">模型热切换</span><span class="sw on"><i></i></span></div>
+        <div class="row"><span class="name">模型加载优化</span><span class="sw on"><i></i></span></div>
+        <div class="row"><span class="name">关闭模型校验</span><span class="sw"><i></i></span></div>
+      </div>
+
+      <div class="group">
+        <div class="glabel">参数</div>
+        <div class="row"><span class="name">缩放</span><span class="slider"><i style="width:45%"></i><b style="left:calc(45% - 4px)"></b></span><span class="val">1.00</span></div>
+        <div class="row"><span class="name">淡入时长</span><span class="slider"><i style="width:28%"></i><b style="left:calc(28% - 4px)"></b></span><span class="val">0.35s</span></div>
+      </div>
+
+      <div class="actions">
+        <div class="btn primary">导入包</div>
+        <div class="btn">预览</div>
+        <div class="btn">合成</div>
+      </div>
+      <div class="foot">dev.betterendfield.next</div>
+    </div></div>
+  </div>
+</div>
+
+</body>
+</html>

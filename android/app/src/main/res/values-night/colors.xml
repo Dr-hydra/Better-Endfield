@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The dark scale: the terminal black set. Every surface step is far enough
+      from its neighbour to be visible on an OLED phone, and every text colour
+      meets at least 4.5:1 against the surface it is used on.
+    -->
+    <color name="app_background">#07090C</color>
+    <color name="surface">#12161C</color>
+    <color name="surface_high">#1B212A</color>
+    <color name="surface_row">#181E26</color>
+    <color name="surface_border">#2B333E</color>
+    <color name="surface_border_soft">#1F2630</color>
+
+    <color name="accent">#FFC845</color>
+    <color name="accent_dark">#E0A513</color>
+    <color name="accent_soft">#1FFFC845</color>
+    <color name="accent_ink">#120E03</color>
+    <color name="sponsor_background">#FFCFA3</color>
+    <color name="sponsor_pressed">#F3B880</color>
+    <color name="sponsor_ink">#4A2B18</color>
+
+    <color name="text_primary">#F4F6F8</color>
+    <color name="text_secondary">#A7B0BC</color>
+    <color name="text_muted">#75808E</color>
+
+    <color name="input_background">#0C1014</color>
+    <color name="icon_background">#151A21</color>
+
+    <color name="slider_track">#39424F</color>
+    <color name="switch_thumb_off">#C7CEDA</color>
+    <color name="switch_track_on">#59FFC845</color>
+    <color name="switch_track_off">#3A424E</color>
+
+    <color name="overlay_panel">#F00C1016</color>
+    <color name="overlay_row">#1B222B</color>
+    <color name="overlay_border">#33FFC845</color>
+</resources>

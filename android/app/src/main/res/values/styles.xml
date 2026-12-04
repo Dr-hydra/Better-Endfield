@@ -6,9 +6,19 @@
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:navigationBarColor">@color/app_background</item>
         <item name="android:statusBarColor">@color/app_background</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <!-- Pages inside the shell switch instantly, so activity jumps must not
+             animate either: one navigation model, one feel. -->
+        <item name="android:windowAnimationStyle">@style/BemWindowAnimation</item>
+    </style>
+
+    <style name="BemWindowAnimation" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@null</item>
+        <item name="android:activityOpenExitAnimation">@null</item>
+        <item name="android:activityCloseEnterAnimation">@null</item>
+        <item name="android:activityCloseExitAnimation">@null</item>
     </style>
 
     <style name="SectionEyebrow">

@@ -30,6 +30,12 @@
     <string name="home_page">Home</string>
     <string name="home_title">Enabled features</string>
     <string name="home_count">%1$d features enabled</string>
+    <string name="home_count_unit">features enabled</string>
+    <string name="home_group_model">Models</string>
+    <string name="home_group_enhance">Enhancements</string>
+    <string name="home_group_media">Media</string>
+    <string name="index_state_on">On</string>
+    <string name="index_state_off">Off</string>
     <string name="home_none">No enhancements are enabled. Open Enhancements to turn some on.</string>
     <string name="home_feature_logo">Login theme color</string>
     <string name="home_feature_dash">Sustained Dash</string>

@@ -18,7 +18,7 @@ public final class BemInstallActivity extends ModuleActivity {
                     insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
             return insets;
         });
-        page=new BemInstallPage(this,findViewById(R.id.bem_content),state);
+        page=new BemInstallPage(this,findViewById(R.id.bem_content),state,this::finish);
         if(state==null) page.receiveImport(getIntent());
     }
 

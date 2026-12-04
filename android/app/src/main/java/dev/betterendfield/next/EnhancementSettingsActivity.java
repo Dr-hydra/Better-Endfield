@@ -1,23 +1,20 @@
 package dev.betterendfield.next;
 
-import android.app.Activity;
-import android.content.res.Configuration;
-import android.graphics.Insets;
-import android.os.Build;
 import android.os.Bundle;
-import android.view.Gravity;
-import android.view.WindowInsets;
-import android.widget.Button;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
-import java.util.function.DoubleSupplier;
+import androidx.compose.ui.platform.ComposeView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+import dev.betterendfield.next.ui.BemAction;
+import dev.betterendfield.next.ui.BemCaption;
+import dev.betterendfield.next.ui.BemRow;
+import dev.betterendfield.next.ui.BemSettings;
+import dev.betterendfield.next.ui.BemSettingsState;
+import dev.betterendfield.next.ui.BemSlider;
+import dev.betterendfield.next.ui.BemToggle;
 
 /** Each feature edits only its own settings; the main page is a navigation menu. */
 public final class EnhancementSettingsActivity extends ModuleActivity {
@@ -28,18 +25,13 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     static final String OVERLAY = "overlay";
     static final String APPEARANCE = "appearance";
 
-    private final Map<Integer, SettingRow> rows = new LinkedHashMap<>();
-    private final Map<Integer, BooleanSupplier> rowValues = new LinkedHashMap<>();
-    private final Map<Integer, ValueSlider> sliders = new LinkedHashMap<>();
-    private final Map<Integer, DoubleSupplier> sliderValues = new LinkedHashMap<>();
     private String feature;
-    private ScrollView scroll;
+    private String title = "";
+    private final BemSettingsState state = new BemSettingsState();
     private GameOverlay overlayPreview;
-    private int portraitScrollY = -1;
-    private int landscapeScrollY = -1;
 
-    @Override protected void onCreate(Bundle state) {
-        super.onCreate(state);
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
         feature = getIntent().getStringExtra(EXTRA_FEATURE);
         if (!INTERFACE.equals(feature) && !CAMERA.equals(feature)
                 && !DASH.equals(feature) && !OVERLAY.equals(feature)
@@ -47,67 +39,20 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
             finish();
             return;
         }
+        title = title();
+        setTitle(title);
 
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(getColor(R.color.app_background));
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(16), dp(16), dp(16), dp(24));
-        scroll.addView(page, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
-
-        Button back = button(Text.of("‹ 返回"));
-        back.setOnClickListener(view -> finish());
-        page.addView(back, SectionCard.stacked(this, 0));
-
-        if (APPEARANCE.equals(feature)) {
-            buildAppearanceCards(page);
-        } else {
-            SectionCard card;
-            if (INTERFACE.equals(feature)) card = buildInterfaceCard();
-            else if (CAMERA.equals(feature)) card = buildCameraCard();
-            else if (DASH.equals(feature)) card = buildDashCard();
-            else card = buildOverlayCard();
-            page.addView(card, SectionCard.stacked(this, 12));
-        }
-        setContentView(scroll);
-
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
-            } else {
-                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            }
-            return insets;
-        });
-        if (state != null) {
-            portraitScrollY = state.getInt("portrait_scroll_y", -1);
-            landscapeScrollY = state.getInt("landscape_scroll_y", -1);
-        }
-        int orientationY = isLandscape() ? landscapeScrollY : portraitScrollY;
-        int restoredY = orientationY >= 0 ? orientationY
-                : (state == null ? 0 : state.getInt("scroll_y", 0));
-        scroll.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> {
-            int width = Math.max(0, right - left - scroll.getPaddingLeft() - scroll.getPaddingRight());
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) page.getLayoutParams();
-            int contentWidth = Math.min(width, dp(860));
-            if (params.width != contentWidth) {
-                params.width = contentWidth;
-                page.setLayoutParams(params);
-            }
-        });
-        // Wait until the bounded content has been measured, including after rotation.
-        scroll.post(() -> scroll.post(() -> scroll.scrollTo(0, restoredY)));
-        scroll.requestApplyInsets();
+        ComposeView page = new ComposeView(this);
+        BemSettings.bind(page, title, Text.of("‹"), this::finish, this.state, true);
+        setContentView(page);
+        render();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        refreshControls();
+        // The page reads storage on every return, so a change made elsewhere is
+        // never shown stale.
+        render();
     }
 
     @Override protected void onPause() {
@@ -120,117 +65,197 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         super.onDestroy();
     }
 
-    @Override protected void onSaveInstanceState(Bundle state) {
-        if (scroll != null) {
-            int y = scroll.getScrollY();
-            if (isLandscape()) landscapeScrollY = y;
-            else portraitScrollY = y;
-            state.putInt("scroll_y", y);
-        }
-        state.putInt("portrait_scroll_y", portraitScrollY);
-        state.putInt("landscape_scroll_y", landscapeScrollY);
-        super.onSaveInstanceState(state);
+    private String title() {
+        if (APPEARANCE.equals(feature)) return getString(R.string.appearance_card_title);
+        if (INTERFACE.equals(feature)) return getString(R.string.ui_card_title);
+        if (CAMERA.equals(feature)) return getString(R.string.camera_card_title);
+        if (OVERLAY.equals(feature)) return getString(R.string.overlay_card_title);
+        return Text.of("持续冲刺");
     }
 
-    private boolean isLandscape() {
-        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    /**
+     * Rebuilds the whole page from storage. Taps write the setting and call this
+     * again, so there is never a row showing a value the storage does not hold.
+     */
+    private void render() {
+        List<BemRow> rows = new ArrayList<>();
+        if (APPEARANCE.equals(feature)) appearance(rows);
+        else if (INTERFACE.equals(feature)) interfaceRows(rows);
+        else if (CAMERA.equals(feature)) camera(rows);
+        else if (DASH.equals(feature)) dash(rows);
+        else overlay(rows);
+        state.submit(rows);
     }
 
-    private SectionCard buildInterfaceCard() {
-        SectionCard card = card(getString(R.string.ui_card_title));
-        addToggle(card, R.string.ui_hide_uid, () -> ModuleSettings.isHideUidEnabled(this),
+    private void interfaceRows(List<BemRow> rows) {
+        toggle(rows, "ui_hide_uid", getString(R.string.ui_hide_uid),
+                ModuleSettings.isHideUidEnabled(this),
                 checked -> saveInterfaceSetting(R.string.ui_hide_uid, checked));
-        addToggle(card, R.string.ui_hide_hud, () -> ModuleSettings.isHideHudEnabled(this),
+        toggle(rows, "ui_hide_hud", getString(R.string.ui_hide_hud),
+                ModuleSettings.isHideHudEnabled(this),
                 checked -> saveInterfaceSetting(R.string.ui_hide_hud, checked));
-        addToggle(card, R.string.ui_pc, () -> ModuleSettings.isPcUiEnabled(this),
+        toggle(rows, "ui_pc", getString(R.string.ui_pc),
+                ModuleSettings.isPcUiEnabled(this),
                 checked -> ModuleSettings.setPcUiEnabled(this, checked));
-        return card;
     }
 
-    private SectionCard buildCameraCard() {
-        SectionCard card = card(getString(R.string.camera_card_title));
-        addCameraToggle(card, R.string.camera_dither, () -> ModuleSettings.isDisableDitherEnabled(this));
-        addCameraToggle(card, R.string.camera_free, () -> ModuleSettings.isFreeCameraEnabled(this));
-        addToggle(card, R.string.camera_follow_character,
-                () -> ModuleSettings.isCameraFollowCharacter(this),
+    private void camera(List<BemRow> rows) {
+        toggle(rows, "camera_dither", getString(R.string.camera_dither),
+                ModuleSettings.isDisableDitherEnabled(this),
+                checked -> saveCameraSetting(R.string.camera_dither, checked, 0));
+        boolean free = ModuleSettings.isFreeCameraEnabled(this);
+        toggle(rows, "camera_free", getString(R.string.camera_free), free,
+                checked -> saveCameraSetting(R.string.camera_free, checked, 0));
+        toggle(rows, "camera_follow_character", getString(R.string.camera_follow_character),
+                ModuleSettings.isCameraFollowCharacter(this),
                 checked -> ModuleSettings.setCameraFollowCharacter(this, checked));
-        addToggle(card, R.string.camera_global_fov,
-                () -> ModuleSettings.isGlobalFovEnabled(this),
+        boolean globalFov = ModuleSettings.isGlobalFovEnabled(this);
+        toggle(rows, "camera_global_fov", getString(R.string.camera_global_fov), globalFov,
                 checked -> ModuleSettings.setGlobalFovEnabled(this, checked));
-        addCameraToggle(card, R.string.camera_pause, () -> ModuleSettings.isWorldPauseEnabled(this));
-        addCameraSlider(card, R.string.camera_speed_label, "",
+        toggle(rows, "camera_pause", getString(R.string.camera_pause),
+                ModuleSettings.isWorldPauseEnabled(this),
+                checked -> saveCameraSetting(R.string.camera_pause, checked, 0));
+        slider(rows, "camera_speed", getString(R.string.camera_speed_label), "",
                 ModuleSettings.SPEED_MINIMUM, ModuleSettings.SPEED_MAXIMUM,
-                () -> ModuleSettings.parse(ModuleSettings.getCameraSpeed(this), 5));
-        addCameraSlider(card, R.string.camera_fov_label, getString(R.string.degree_suffix),
+                ModuleSettings.parse(ModuleSettings.getCameraSpeed(this), 5), free,
+                value -> saveCameraSetting(R.string.camera_speed_label, false, value));
+        slider(rows, "camera_fov", getString(R.string.camera_fov_label),
+                getString(R.string.degree_suffix),
                 ModuleSettings.FOV_MINIMUM, ModuleSettings.FOV_MAXIMUM,
-                () -> ModuleSettings.parse(ModuleSettings.getCameraFieldOfView(this), 60));
-        addCameraSlider(card, R.string.camera_global_fov_value, getString(R.string.degree_suffix),
-                5, 150, () -> ModuleSettings.parse(ModuleSettings.getGlobalFieldOfView(this), 60));
-        return card;
+                ModuleSettings.parse(ModuleSettings.getCameraFieldOfView(this), 60), free,
+                value -> saveCameraSetting(R.string.camera_fov_label, false, value));
+        slider(rows, "camera_global_fov_value", getString(R.string.camera_global_fov_value),
+                getString(R.string.degree_suffix), 5, 150,
+                ModuleSettings.parse(ModuleSettings.getGlobalFieldOfView(this), 60), globalFov,
+                value -> ModuleSettings.setGlobalFieldOfView(this, value));
     }
 
-    private SectionCard buildDashCard() {
-        SectionCard card = card(Text.of("持续冲刺"));
-        addDashToggle(card, R.string.dash_enable, () -> ModuleSettings.isSustainedDashEnabled(this));
-        addDashToggle(card, R.string.dash_aglina, () -> ModuleSettings.isDashCharacterEnabled(this, "aglina"));
-        addDashToggle(card, R.string.dash_liino, () -> ModuleSettings.isDashCharacterEnabled(this, "liino"));
-        addDashToggle(card, R.string.dash_liino_clean, () -> ModuleSettings.isLiinoCleanDashEnabled(this));
-        addDashToggle(card, R.string.dash_jsspsi, () -> ModuleSettings.isDashCharacterEnabled(this, "jsspsi"));
-        addDashToggle(card, R.string.dash_jsspsi_quality, () -> ModuleSettings.isJsspsiQualityEnabled(this));
-        return card;
+    private void dash(List<BemRow> rows) {
+        boolean dash = ModuleSettings.isSustainedDashEnabled(this);
+        boolean liino = ModuleSettings.isDashCharacterEnabled(this, "liino");
+        boolean jsspsi = ModuleSettings.isDashCharacterEnabled(this, "jsspsi");
+        toggle(rows, "dash_enable", getString(R.string.dash_enable), dash,
+                checked -> saveDashSetting(R.string.dash_enable, checked));
+        toggle(rows, "dash_aglina", getString(R.string.dash_aglina),
+                ModuleSettings.isDashCharacterEnabled(this, "aglina"), dash,
+                checked -> saveDashSetting(R.string.dash_aglina, checked));
+        toggle(rows, "dash_liino", getString(R.string.dash_liino), liino, dash,
+                checked -> saveDashSetting(R.string.dash_liino, checked));
+        toggle(rows, "dash_liino_clean", getString(R.string.dash_liino_clean),
+                ModuleSettings.isLiinoCleanDashEnabled(this), dash && liino,
+                checked -> saveDashSetting(R.string.dash_liino_clean, checked));
+        toggle(rows, "dash_jsspsi", getString(R.string.dash_jsspsi), jsspsi, dash,
+                checked -> saveDashSetting(R.string.dash_jsspsi, checked));
+        toggle(rows, "dash_jsspsi_quality", getString(R.string.dash_jsspsi_quality),
+                ModuleSettings.isJsspsiQualityEnabled(this), dash && jsspsi,
+                checked -> saveDashSetting(R.string.dash_jsspsi_quality, checked));
     }
 
-    /** Mirrors the desktop WeaponAppearancePage: master switch card plus weapon,
-     * character and effects section cards, each with its own toggle and style rows. */
-    private void buildAppearanceCards(LinearLayout page) {
-        setTitle(getString(R.string.appearance_card_title));
+    private void overlay(List<BemRow> rows) {
+        toggle(rows, "overlay_enable", getString(R.string.overlay_enable),
+                ModuleSettings.isOverlayEnabled(this),
+                checked -> {
+                    ModuleSettings.setOverlayEnabled(this, checked);
+                    refreshOverlayPreview();
+                });
+        toggle(rows, "overlay_auto_snap", getString(R.string.overlay_auto_snap),
+                ModuleSettings.isOverlayAutoSnap(this),
+                checked -> {
+                    ModuleSettings.setOverlayAutoSnap(this, checked);
+                    refreshOverlayPreview();
+                });
+        slider(rows, "overlay_transparency", getString(R.string.overlay_transparency), "%",
+                0, ModuleSettings.OVERLAY_TRANSPARENCY_MAXIMUM,
+                ModuleSettings.getOverlayTransparency(this), true,
+                value -> {
+                    ModuleSettings.setOverlayTransparency(this, value.floatValue());
+                    refreshOverlayPreview();
+                });
+        rows.add(new BemAction("overlay_preview", getString(R.string.overlay_preview), false,
+                () -> {
+                    removeOverlayPreview();
+                    overlayPreview = new GameOverlay(this, true);
+                }));
+    }
 
-        SectionCard masterCard = new SectionCard(this, "", getString(R.string.appearance_card_title), "");
-        addToggle(masterCard, R.string.appearance_enable,
-                () -> ModuleSettings.isAppearanceEnabled(this),
+    /** Mirrors the desktop WeaponAppearancePage: master switch, then weapon,
+     * character and effects, each with its own toggle and style rows. */
+    private void appearance(List<BemRow> rows) {
+        boolean enabled = ModuleSettings.isAppearanceEnabled(this);
+        boolean weapon = enabled && ModuleSettings.isAppearanceReplaceWeapon(this);
+        boolean character = enabled && ModuleSettings.isAppearanceReplaceCharacter(this);
+
+        toggle(rows, "appearance_enable", getString(R.string.appearance_enable), enabled, true,
                 checked -> saveAppearanceSetting(R.string.appearance_enable, checked));
-        page.addView(masterCard, SectionCard.stacked(this, 12));
 
-        SectionCard weaponCard = new SectionCard(this, "", getString(R.string.appearance_weapon_section_title), "");
-        addToggle(weaponCard, R.string.appearance_weapon_toggle,
-                () -> ModuleSettings.isAppearanceReplaceWeapon(this),
+        rows.add(new BemCaption("weapon_caption", getString(R.string.appearance_weapon_section_title)));
+        toggle(rows, "appearance_weapon_toggle", getString(R.string.appearance_weapon_toggle),
+                ModuleSettings.isAppearanceReplaceWeapon(this), enabled,
                 checked -> saveAppearanceSetting(R.string.appearance_weapon_toggle, checked));
-        weaponCard.addGroupLabel(getString(R.string.appearance_weapon_mode_label));
-        addToggle(weaponCard, R.string.appearance_weapon_mode_ink,
-                () -> ModuleSettings.APPEARANCE_MODE_INK.equals(
-                        ModuleSettings.getAppearanceWeaponMode(this)),
+        toggle(rows, "appearance_weapon_mode_ink", getString(R.string.appearance_weapon_mode_ink),
+                ModuleSettings.APPEARANCE_MODE_INK.equals(ModuleSettings.getAppearanceWeaponMode(this)),
+                weapon,
                 checked -> saveAppearanceSetting(R.string.appearance_weapon_mode_ink, checked));
-        addToggle(weaponCard, R.string.appearance_weapon_mode_default,
-                () -> ModuleSettings.APPEARANCE_MODE_DEFAULT.equals(
+        toggle(rows, "appearance_weapon_mode_default",
+                getString(R.string.appearance_weapon_mode_default),
+                ModuleSettings.APPEARANCE_MODE_DEFAULT.equals(
                         ModuleSettings.getAppearanceWeaponMode(this)),
+                weapon,
                 checked -> saveAppearanceSetting(R.string.appearance_weapon_mode_default, checked));
-        page.addView(weaponCard, SectionCard.stacked(this, 12));
 
-        SectionCard characterCard = new SectionCard(this, "", getString(R.string.appearance_character_section_title), "");
-        addToggle(characterCard, R.string.appearance_character_toggle,
-                () -> ModuleSettings.isAppearanceReplaceCharacter(this),
+        rows.add(new BemCaption("character_caption",
+                getString(R.string.appearance_character_section_title)));
+        toggle(rows, "appearance_character_toggle",
+                getString(R.string.appearance_character_toggle),
+                ModuleSettings.isAppearanceReplaceCharacter(this), enabled,
                 checked -> saveAppearanceSetting(R.string.appearance_character_toggle, checked));
-        characterCard.addGroupLabel(getString(R.string.appearance_character_mode_label));
-        // The style rows are radio groups: tapping either row selects it.
-        addToggle(characterCard, R.string.appearance_character_ink,
-                () -> ModuleSettings.APPEARANCE_MODE_INK.equals(
-                        ModuleSettings.getAppearanceMode(this)),
+        toggle(rows, "appearance_character_ink", getString(R.string.appearance_character_ink),
+                ModuleSettings.APPEARANCE_MODE_INK.equals(ModuleSettings.getAppearanceMode(this)),
+                character,
                 checked -> saveAppearanceSetting(R.string.appearance_character_ink, checked));
-        addToggle(characterCard, R.string.appearance_character_unmasked,
-                () -> ModuleSettings.APPEARANCE_MODE_UNMASKED.equals(
-                        ModuleSettings.getAppearanceMode(this)),
+        toggle(rows, "appearance_character_unmasked",
+                getString(R.string.appearance_character_unmasked),
+                ModuleSettings.APPEARANCE_MODE_UNMASKED.equals(ModuleSettings.getAppearanceMode(this)),
+                character,
                 checked -> saveAppearanceSetting(R.string.appearance_character_unmasked, checked));
-        addToggle(characterCard, R.string.appearance_character_default,
-                () -> ModuleSettings.APPEARANCE_MODE_DEFAULT.equals(
-                        ModuleSettings.getAppearanceMode(this)),
+        toggle(rows, "appearance_character_default",
+                getString(R.string.appearance_character_default),
+                ModuleSettings.APPEARANCE_MODE_DEFAULT.equals(ModuleSettings.getAppearanceMode(this)),
+                character,
                 checked -> saveAppearanceSetting(R.string.appearance_character_default, checked));
-        page.addView(characterCard, SectionCard.stacked(this, 12));
 
-        SectionCard effectsCard = new SectionCard(this, "", getString(R.string.appearance_effects_section_title), "");
-        addToggle(effectsCard, R.string.appearance_effects_toggle,
-                () -> ModuleSettings.isAppearanceReplaceEffects(this),
+        rows.add(new BemCaption("effects_caption",
+                getString(R.string.appearance_effects_section_title)));
+        toggle(rows, "appearance_effects_toggle", getString(R.string.appearance_effects_toggle),
+                ModuleSettings.isAppearanceReplaceEffects(this), enabled,
                 checked -> saveAppearanceSetting(R.string.appearance_effects_toggle, checked));
-        page.addView(effectsCard, SectionCard.stacked(this, 12));
+    }
+
+    private void toggle(List<BemRow> rows, String id, String name, boolean checked,
+            java.util.function.Consumer<Boolean> changed) {
+        toggle(rows, id, name, checked, true, changed);
+    }
+
+    private void toggle(List<BemRow> rows, String id, String name, boolean checked,
+            boolean available, java.util.function.Consumer<Boolean> changed) {
+        rows.add(new BemToggle(id, name, checked, available, value -> {
+            changed.accept(value);
+            render();
+        }));
+    }
+
+    private void slider(List<BemRow> rows, String id, String name, String unit,
+            float minimum, float maximum, double current, boolean available,
+            java.util.function.Consumer<Double> changed) {
+        float clamped = (float) Math.max(minimum, Math.min(maximum, current));
+        float fraction = (clamped - minimum) / (maximum - minimum);
+        String text = clamped >= 10f
+                ? String.format(Locale.ROOT, "%.0f%s", clamped, unit)
+                : String.format(Locale.ROOT, "%.1f%s", clamped, unit);
+        rows.add(new BemSlider(id, name, text, fraction, available, value -> {
+            changed.accept(minimum + (maximum - minimum) * (double) value);
+            render();
+        }));
     }
 
     private void saveAppearanceSetting(int option, boolean checked) {
@@ -250,122 +275,6 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
                         : ModuleSettings.getAppearanceMode(this),
                 option == R.string.appearance_effects_toggle ? checked
                         : ModuleSettings.isAppearanceReplaceEffects(this));
-    }
-
-    private SectionCard buildOverlayCard() {
-        SectionCard card = card(getString(R.string.overlay_card_title));
-        addToggle(card, R.string.overlay_enable, () -> ModuleSettings.isOverlayEnabled(this),
-                checked -> ModuleSettings.setOverlayEnabled(this, checked));
-        addToggle(card, R.string.overlay_auto_snap, () -> ModuleSettings.isOverlayAutoSnap(this),
-                checked -> {
-                    ModuleSettings.setOverlayAutoSnap(this, checked);
-                    refreshOverlayPreview();
-                });
-        ValueSlider transparency = new ValueSlider(this, getString(R.string.overlay_transparency),
-                "%", 0, ModuleSettings.OVERLAY_TRANSPARENCY_MAXIMUM);
-        transparency.setValue(ModuleSettings.getOverlayTransparency(this));
-        transparency.onChanged(() -> {
-            ModuleSettings.setOverlayTransparency(this, transparency.getValue());
-            refreshOverlayPreview();
-        });
-        sliders.put(R.string.overlay_transparency, transparency);
-        sliderValues.put(R.string.overlay_transparency, () -> ModuleSettings.getOverlayTransparency(this));
-        card.add(transparency);
-        Button preview = button(getString(R.string.overlay_preview));
-        preview.setOnClickListener(view -> {
-            removeOverlayPreview();
-            overlayPreview = new GameOverlay(this, true);
-        });
-        card.add(preview);
-        return card;
-    }
-
-    private SectionCard card(String title) {
-        setTitle(title);
-        return new SectionCard(this, "", title, "");
-    }
-
-    private Button button(String title) {
-        Button button = new Button(this);
-        button.setText(title);
-        button.setTextSize(15);
-        button.setAllCaps(false);
-        button.setMinHeight(0);
-        button.setMinimumHeight(dp(52));
-        button.setPadding(dp(14), dp(12), dp(14), dp(12));
-        button.setTextColor(getColor(R.color.text_primary));
-        button.setBackgroundResource(R.drawable.bg_ghost_button);
-        return button;
-    }
-
-    private void addToggle(SectionCard card, int title, BooleanSupplier current,
-            Consumer<Boolean> changed) {
-        SettingRow row = new SettingRow(this, getString(title), "", null);
-        row.initialize(current.getAsBoolean());
-        row.onChanged((button, checked) -> {
-            changed.accept(checked);
-            refreshControls();
-        });
-        rows.put(title, row);
-        rowValues.put(title, current);
-        card.add(row);
-    }
-
-    private void addCameraToggle(SectionCard card, int title, BooleanSupplier current) {
-        addToggle(card, title, current, checked -> saveCameraSetting(title, checked, 0));
-    }
-
-    private void addDashToggle(SectionCard card, int title, BooleanSupplier current) {
-        addToggle(card, title, current, checked -> saveDashSetting(title, checked));
-    }
-
-    private void addCameraSlider(SectionCard card, int title, String unit, float minimum,
-            float maximum, DoubleSupplier current) {
-        ValueSlider slider = new ValueSlider(this, getString(title), unit, minimum, maximum);
-        slider.setValue((float) current.getAsDouble());
-        slider.onChanged(() -> {
-            saveCameraSetting(title, false, slider.getValue());
-            refreshControls();
-        });
-        sliders.put(title, slider);
-        sliderValues.put(title, current);
-        card.add(slider);
-    }
-
-    private void refreshControls() {
-        for (Map.Entry<Integer, SettingRow> entry : rows.entrySet()) {
-            entry.getValue().initialize(rowValues.get(entry.getKey()).getAsBoolean());
-        }
-        for (Map.Entry<Integer, ValueSlider> entry : sliders.entrySet()) {
-            entry.getValue().setValue((float) sliderValues.get(entry.getKey()).getAsDouble());
-        }
-        if (CAMERA.equals(feature)) {
-            boolean free = ModuleSettings.isFreeCameraEnabled(this);
-            sliders.get(R.string.camera_speed_label).setAvailable(free);
-            sliders.get(R.string.camera_fov_label).setAvailable(free);
-            // Pausing the world remains independent of free camera.
-        } else if (DASH.equals(feature)) {
-            boolean dash = ModuleSettings.isSustainedDashEnabled(this);
-            rows.get(R.string.dash_aglina).setAvailable(dash);
-            rows.get(R.string.dash_liino).setAvailable(dash);
-            rows.get(R.string.dash_jsspsi).setAvailable(dash);
-            rows.get(R.string.dash_liino_clean).setAvailable(
-                    dash && ModuleSettings.isDashCharacterEnabled(this, "liino"));
-            rows.get(R.string.dash_jsspsi_quality).setAvailable(
-                    dash && ModuleSettings.isDashCharacterEnabled(this, "jsspsi"));
-        } else if (APPEARANCE.equals(feature)) {
-            boolean enabled = ModuleSettings.isAppearanceEnabled(this);
-            boolean weapon = enabled && ModuleSettings.isAppearanceReplaceWeapon(this);
-            boolean character = enabled && ModuleSettings.isAppearanceReplaceCharacter(this);
-            rows.get(R.string.appearance_weapon_toggle).setAvailable(enabled);
-            rows.get(R.string.appearance_weapon_mode_ink).setAvailable(weapon);
-            rows.get(R.string.appearance_weapon_mode_default).setAvailable(weapon);
-            rows.get(R.string.appearance_character_toggle).setAvailable(enabled);
-            rows.get(R.string.appearance_character_ink).setAvailable(character);
-            rows.get(R.string.appearance_character_unmasked).setAvailable(character);
-            rows.get(R.string.appearance_character_default).setAvailable(character);
-            rows.get(R.string.appearance_effects_toggle).setAvailable(enabled);
-        }
     }
 
     // Read the latest group immediately before saving. Never serialize untouched
@@ -409,9 +318,5 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
 
     private void refreshOverlayPreview() {
         if (overlayPreview != null) overlayPreview.refreshAppearance();
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }

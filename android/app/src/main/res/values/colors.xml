@@ -1,42 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!--
-      One dark scale plus one accent. The previous palette put cards at #15181D on
-      a #0B0D10 page, which is a 1.15:1 step: on an OLED phone the cards simply
-      disappeared and every page read as one flat wall of switches. The surfaces
-      below are spaced far enough apart to be visible, and every text colour meets
-      at least 4.5:1 against the surface it is used on.
+      The light scale: paper white with the same structure as the dark one, so
+      every surface, border and text step keeps its role. values-night holds the
+      dark scale and the app picks one of the two from the appearance setting.
     -->
-    <color name="app_background">#07090C</color>
-    <color name="surface">#12161C</color>
-    <color name="surface_high">#1B212A</color>
-    <color name="surface_row">#181E26</color>
-    <color name="surface_border">#2B333E</color>
-    <color name="surface_border_soft">#1F2630</color>
+    <color name="app_background">#F2F0EC</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_high">#FFFFFF</color>
+    <color name="surface_row">#FAF8F5</color>
+    <color name="surface_border">#D8D4CC</color>
+    <color name="surface_border_soft">#E6E2DA</color>
 
-    <color name="accent">#FFC845</color>
-    <color name="accent_dark">#E0A513</color>
-    <color name="accent_soft">#1FFFC845</color>
-    <color name="accent_ink">#120E03</color>
+    <color name="accent">#C98200</color>
+    <color name="accent_dark">#A86C00</color>
+    <color name="accent_soft">#1AC98200</color>
+    <color name="accent_ink">#FFFFFF</color>
     <color name="sponsor_background">#FFCFA3</color>
     <color name="sponsor_pressed">#F3B880</color>
     <color name="sponsor_ink">#4A2B18</color>
 
-    <color name="text_primary">#F4F6F8</color>
-    <color name="text_secondary">#A7B0BC</color>
-    <color name="text_muted">#75808E</color>
+    <color name="text_primary">#16181B</color>
+    <color name="text_secondary">#5C646E</color>
+    <color name="text_muted">#6B727A</color>
 
-    <color name="input_background">#0C1014</color>
-    <color name="icon_background">#151A21</color>
+    <color name="input_background">#FFFFFF</color>
+    <color name="icon_background">#F2F0EC</color>
 
-    <color name="slider_track">#39424F</color>
-    <color name="switch_thumb_off">#C7CEDA</color>
-    <color name="switch_track_on">#59FFC845</color>
-    <color name="switch_track_off">#3A424E</color>
+    <color name="slider_track">#D8D4CC</color>
+    <color name="switch_thumb_off">#FFFFFF</color>
+    <color name="switch_track_on">#59C98200</color>
+    <color name="switch_track_off">#D8D4CC</color>
 
     <!-- Panel surfaces. The in-game overlay sits on top of the rendered scene, so
-         it needs to be darker and more opaque than anything in the settings app
-         to stay readable over a bright frame. -->
+         it stays dark and opaque in both appearances to stay readable over a
+         bright frame. -->
     <color name="overlay_panel">#F00C1016</color>
     <color name="overlay_row">#1B222B</color>
     <color name="overlay_border">#33FFC845</color>

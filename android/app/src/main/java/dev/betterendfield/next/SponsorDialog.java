@@ -8,19 +8,32 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.Button;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Toast;
+
+import androidx.activity.ComponentDialog;
+import androidx.compose.ui.platform.ComposeView;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Arrays;
+
+import dev.betterendfield.next.ui.BemActionItem;
+import dev.betterendfield.next.ui.BemActions;
+import dev.betterendfield.next.ui.BemPanel;
+import dev.betterendfield.next.ui.BemRow;
+import dev.betterendfield.next.ui.BemSettingsState;
+import dev.betterendfield.next.ui.BemText;
 
 /** Local channel chooser; payment is handled by each provider. */
 final class SponsorDialog {
@@ -31,32 +44,33 @@ final class SponsorDialog {
     private SponsorDialog() {}
 
     static void show(Activity activity) {
-        LinearLayout channels = new LinearLayout(activity);
-        channels.setOrientation(LinearLayout.VERTICAL);
-        channels.setPadding(dp(activity, 20), dp(activity, 8), dp(activity, 20), 0);
-        addChannel(activity, channels, R.string.sponsor_wechat, () -> showWechat(activity));
-        addChannel(activity, channels, R.string.sponsor_afdian, () -> open(activity, AFDIAN));
-        addChannel(activity, channels, R.string.sponsor_paypal, () -> open(activity, PAYPAL));
-        addChannel(activity, channels, R.string.sponsor_kofi, () -> open(activity, KOFI));
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(channels);
-        new AlertDialog.Builder(activity).setTitle(R.string.sponsor).setView(scroll)
-                .setNegativeButton(R.string.sponsor_close, null).show();
-    }
+        ComponentDialog dialog = new ComponentDialog(activity);
+        BemSettingsState state = new BemSettingsState();
+        state.submit(Arrays.asList(
+                new BemText("note", Text.of("赞助完全自愿，不影响任何功能。支付由各平台自行处理。")),
+                new BemActions("channels", Arrays.asList(
+                        new BemActionItem(activity.getString(R.string.sponsor_wechat), true,
+                                () -> showWechat(activity)),
+                        new BemActionItem(activity.getString(R.string.sponsor_afdian), false,
+                                () -> open(activity, AFDIAN)))),
+                new BemActions("channels_global", Arrays.asList(
+                        new BemActionItem(activity.getString(R.string.sponsor_paypal), false,
+                                () -> open(activity, PAYPAL)),
+                        new BemActionItem(activity.getString(R.string.sponsor_kofi), false,
+                                () -> open(activity, KOFI))))));
 
-    private static void addChannel(Activity activity, LinearLayout parent, int title, Runnable action) {
-        Button button = new Button(activity);
-        button.setText(title);
-        button.setTextSize(16);
-        button.setAllCaps(false);
-        button.setTextColor(activity.getColor(R.color.text_primary));
-        button.setBackgroundResource(R.drawable.bg_ghost_button);
-        button.setBackgroundTintList(null);
-        button.setMinimumHeight(dp(activity, 52));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(activity, 10);
-        parent.addView(button, params);
-        button.setOnClickListener(view -> action.run());
+        ComposeView view = new ComposeView(activity);
+        BemPanel.bind(view, activity.getString(R.string.sponsor), Text.of("关闭"),
+                dialog::dismiss, state);
+        dialog.setContentView(view, new ViewGroup.LayoutParams(-1, -2));
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = activity.getResources().getDisplayMetrics().widthPixels;
+            window.setLayout(Math.min(width - dp(activity, 32), dp(activity, 420)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
     }
 
     private static void showWechat(Activity activity) {
