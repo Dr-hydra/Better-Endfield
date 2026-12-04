@@ -76,6 +76,35 @@ void Position(const BemPocData& data,float x,float y,float z) {
 }
 int main() {try {
     Fixture fixture;Temp file;file.Write(fixture.Pack());std::string error;BemPackageInfo info;
+    {
+        Fixture material = fixture;
+        auto& manifest = material.manifest;
+        manifest.erase("mesh_deformations");
+        manifest["required_capabilities"] = J::array(
+            {"composable-options", "body-parameters", "material-parameter-bindings-v1"});
+        auto& draw = manifest["meshes"][0]["draws"][0];
+        draw["material_parameter_bindings"] = J::parse(R"({
+            "floats": {"_Gloss": {"parameter":"height","range":[0,1]},
+                       "_Roughness": {"parameter":"height","range":[1,0]}},
+            "colors": {"_Tint": {"parameter":"height","range":[[0,0,0,1],[1,0.5,0,1]]}}
+        })");
+        Temp package;
+        package.Write(material.Pack(5));
+        BemPocData data;
+        for (const auto& [options, weight] : {std::pair{"base:on", 0.75f}, {"base:off", 0.5f}}) {
+            Check(LoadBem(package.path, data, error, options, nullptr, false, true, "height:750"), error);
+            const auto& overrides = data.components.at(0).draw_material_overrides.at(0);
+            Check(overrides.floats.size() == 2 && overrides.floats[0].second == weight &&
+                  overrides.floats[1].second == 1.f - weight, "Shared material slider float values");
+            Check(overrides.colors.size() == 1 &&
+                  overrides.colors[0].second == std::array<float,4>{weight, weight * 0.5f, 0.f, 1.f},
+                  "Shared material slider color value");
+        }
+        manifest["required_capabilities"].erase(2);
+        package.Write(material.Pack(5));
+        BemPackageInfo invalid;
+        Check(!ReadBemManagementInfo(package.path, invalid, error), "Undeclared material slider accepted");
+    }
     Check(ReadBemPackageInfo(file.path,info,error),error);Check(info.minor==3 && info.default_parameters=="width:0&height:500","Missing parameter metadata");
     {   // 1.5 extends 1.3: a header bump alone must not demand explicit resource targets.
         Temp bumped_file;bumped_file.Write(fixture.Pack(5));BemPackageInfo bumped;

@@ -266,6 +266,59 @@ ParameterTicks ParseParameters(const J& definitions,std::string_view requested,s
     for(const auto& [id,_]:saved) Check(result.contains(id),"Unknown parameter");
     return result;
 }
+constexpr auto kMaterialParameterCapability = "material-parameter-bindings-v1";
+
+void ResolveDrawMaterialParameters(const J& bindings, const J& parameters,
+                                   const ParameterTicks& ticks, BemMaterialOverrides* output = nullptr) {
+    Check(bindings.is_object() && !bindings.empty(), "Invalid material_parameter_bindings");
+    std::set<std::string> properties;
+    auto endpoint = [](const J& value, float low, float high) {
+        Check(value.is_number(), "Material parameter endpoint must be numeric");
+        const auto number = value.get<double>();
+        Check(std::isfinite(number) && number >= low && number <= high,
+              "Material parameter endpoint is out of range");
+        return static_cast<float>(number);
+    };
+    auto write = [](auto& entries, const std::string& key, const auto& value) {
+        const auto found = std::find_if(entries.begin(), entries.end(),
+            [&](const auto& entry) { return entry.first == key; });
+        if (found == entries.end()) entries.emplace_back(key, value);
+        else found->second = value;
+    };
+    for (const auto& [kind, entries] : bindings.items()) {
+        const bool color = kind == "colors";
+        Check((color || kind == "floats") && entries.is_object() && !entries.empty() &&
+              entries.size() <= (color ? 16u : 32u), "Invalid material parameter property group");
+        for (const auto& [property, binding] : entries.items()) {
+            Check(ValidOverrideProperty(property, false) && properties.insert(property).second,
+                  "Invalid or duplicate material parameter property");
+            Check(binding.is_object() && binding.size() == 2, "Invalid material parameter binding");
+            const auto id = Id(binding.at("parameter"));
+            const auto parameter = std::find_if(parameters.begin(), parameters.end(),
+                [&](const J& entry) { return entry.at("id") == id; });
+            Check(parameter != parameters.end(), "Unknown material parameter: " + id);
+            const auto& range = binding.at("range");
+            Check(range.is_array() && range.size() == 2, "Material parameter range requires two endpoints");
+            const auto min = U(parameter->at("min")), max = U(parameter->at("max"));
+            const float weight = static_cast<float>(ticks.at(id) - min) / static_cast<float>(max - min);
+            if (color) {
+                Check(range[0].is_array() && range[0].size() == 4 &&
+                      range[1].is_array() && range[1].size() == 4, "Material parameter color requires RGBA");
+                std::array<float,4> result{};
+                for (size_t channel = 0; channel < result.size(); ++channel) {
+                    const float from = endpoint(range[0][channel], 0.f, 8.f);
+                    const float to = endpoint(range[1][channel], 0.f, 8.f);
+                    result[channel] = std::lerp(from, to, weight);
+                }
+                if (output) write(output->colors, property, result);
+            } else {
+                const float from = endpoint(range[0], -128.f, 128.f);
+                const float to = endpoint(range[1], -128.f, 128.f);
+                if (output) write(output->floats, property, std::lerp(from, to, weight));
+            }
+        }
+    }
+}
 static size_t ZipReadFunc(void *pOpaque, mz_uint64 file_ofs, void *pBuf, size_t n) {
     auto* read_fn = static_cast<const std::function<std::vector<uint8_t>(uint64_t, size_t)>*>(pOpaque);
     if (!read_fn || !(*read_fn)) return 0;
@@ -427,7 +480,7 @@ struct Container {
                 for (const auto& cap : manifest["required_capabilities"]) {
                     // Both the documented capability names and the early prototype spellings
                     // are honoured here; Metadata() keeps validating against the documented set.
-                    if (cap == "material-overrides-v1" || cap == kMaterialRenderStateCapability || cap == "root-offset-v1" || cap == "dynamic-drivers-v1")
+                    if (cap == "material-overrides-v1" || cap == kMaterialRenderStateCapability || cap == "root-offset-v1" || cap == "dynamic-drivers-v1" || cap == kMaterialParameterCapability)
                         minor = std::max<uint16_t>(minor, 5);
                     else if (cap == "skeleton-v1" || cap == "skeleton-animation-retarget-v1" ||
                              cap == kPropOffsetCapability)
@@ -551,7 +604,7 @@ struct Container {
         if(minor>=2) caps.insert({"texture-slots","resource-bone-aliases"});
         if(minor>=3) caps.insert({"body-parameters","mesh-position-deltas"});
         if(minor>=4) caps.insert({"multi-resource-targets","static-meshes"});
-        if(minor>=5) caps.insert({"material-overrides-v1", kMaterialRenderStateCapability, "root-offset-v1", "dynamic-drivers-v1"});
+        if(minor>=5) caps.insert({"material-overrides-v1", kMaterialRenderStateCapability, "root-offset-v1", "dynamic-drivers-v1", kMaterialParameterCapability});
         if(minor>=6) caps.insert({"skeleton-v1", "skeleton-animation-retarget-v1", kPropOffsetCapability});
         bool composable=false,fixed=false,keepTextureCapability=false,slotCapability=false,aliasCapability=false;
         std::set<std::string> declared;
@@ -849,7 +902,25 @@ struct Container {
         Validate(parameters.empty() || declared.contains("body-parameters"),"Body parameter capability mismatch");
         info.parameter_groups_json=parameters.dump();
         info.parameter_frame_values.resize(parameters.size());
-        ParseParameters(parameters,{},&info.default_parameters);
+        const auto defaultTicks = ParseParameters(parameters,{},&info.default_parameters);
+        if (minor < 5) Check(!declared.contains(kMaterialParameterCapability), "Material parameters require BEM 1.5");
+        for (const auto& mesh : m.at("meshes")) for (const auto& draw : mesh.at("draws")) {
+            const auto bindings = draw.find("material_parameter_bindings");
+            if (bindings == draw.end()) continue;
+            Check(minor >= 5 && declared.contains(kMaterialParameterCapability) &&
+                  declared.contains("body-parameters"), "Material parameter bindings require their capabilities");
+            const auto staticOverrides = draw.find("material_overrides");
+            ResolveDrawMaterialParameters(*bindings, parameters, defaultTicks);
+            if (staticOverrides != draw.end()) for (const auto& [kind, entries] : bindings->items()) {
+                for (const auto& [property, binding] : entries.items()) {
+                    (void)binding;
+                    for (const auto* other : {"floats", "colors", "vectors"})
+                        Check(kind == other || !staticOverrides->contains(other) ||
+                              !staticOverrides->at(other).contains(property),
+                              "Conflicting material parameter property type");
+                }
+            }
+        }
         if(m.contains("mesh_deformations")) {
             Check(minor>=3 && m.at("mesh_deformations").is_array(),"Mesh deformations require BEM 1.3");
             Validate(m.at("mesh_deformations").size()<=4096,"More than 4096 mesh deformation channels");
@@ -1589,6 +1660,8 @@ struct Container {
                         }
                     }
                 }
+                if (const auto bindings = d.find("material_parameter_bindings"); bindings != d.end())
+                    ResolveDrawMaterialParameters(*bindings, parameters, ticks, &overrides);
                 c.draws.push_back({start,count,localComponent(donor),slot,Crc(name),0,mask});
                 c.draw_material_overrides.push_back(std::move(overrides));
                 c.material_names.push_back(name);

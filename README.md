@@ -8,7 +8,7 @@ Better Endfield Next 是面向《明日方舟：终末地》的开源模块化�
 
 **第三方模块与第一人称已迁移至独立项目 [Endfield Mod Loader（E Mod Loader）](https://github.com/Dr-hydra/Endfield-Mod-Loader)。** EML **0.1.1-dev Windows 开发预览**现已提供 Windows 加载器、Android APK 和独立第一人称模块。**[下载 EML 与第一人称模块](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest)** · [第一人称使用说明](https://github.com/Dr-hydra/Endfield-Mod-Loader/blob/main/examples/first-person/README.md)。Windows、Android 的创意工坊入口继续保留；BE 的通用 Host、内置模块加载及共享 Hook 链继续维护。游戏及 Android 设备效果尚未实机验证。
 
-当前版本为 **4.3.1**，独立 BEM Tools / DSH 为 **1.7.2**。本版正式发布 BEM 1.6 完整骨架格式及 Windows、Android 运行时接入，并默认关闭开发采样。详情见 [4.3.1 更新记录](docs/workspace/releases/4.3.1/RELEASE_4_3_1.md)。
+当前版本为 **4.3.2**，独立 BEM Tools / DSH 为 **1.7.3**。BEM 1.5 和 1.6 支持用同一滑条连续调节多项材质属性。详见 [4.3.2 更新记录](docs/workspace/releases/4.3.2/RELEASE_4_3_2.md)。
 
 Next 4.0.x 沿用现有安装身份。Next 使用新的安装身份、内部标识和发布签名，与 3.x 旧版独立。从 3.x 升级时，请先卸载旧版（Windows 同时卸载旧 XInput 代理），重新安装并设置；Android 需重新启用模块和游戏作用域。旧设置不迁移，BEM/MMD 文件可手动重新导入。Logo 保留。第一人称功能现由 [E Mod Loader 独立模块](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest) 提供。[实施与构建说明](docs/workspace/NEXT_IMPLEMENTATION.md)。
 
