@@ -167,6 +167,7 @@ add_library(betterendfieldnext_android SHARED
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/custom_model/driver_audio_android.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/custom_model/native_mesh_layout_android.cpp"
     modules/character_voice/character_voice_module.cpp
+    modules/display/display_module.cpp
     modules/desktop/desktop_module.cpp
     modules/login_model/login_model_module.cpp
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/model/module.cpp")

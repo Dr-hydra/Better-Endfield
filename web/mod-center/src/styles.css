@@ -69,7 +69,7 @@
 .resource-cover.type-mmd { background-color: #e5e0ec; color: #8b759f; }
 .resource-cover.type-tool { background-color: #dde9e4; color: #528b78; }
 .resource-cover.type-other { background-color: #e4e7e9; color: #738087; }
-.resource-cover > img { width: 100%; height: 100%; object-fit: cover; }
+.resource-cover > img { width: 100%; height: 100%; object-fit: contain; }
 .cover-placeholder { height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 9px; padding: 20px; }
 .cover-placeholder > span { font: 800 17px Consolas, monospace; letter-spacing: .15em; }
 .cover-placeholder > small { font: 7px Consolas, monospace; letter-spacing: .17em; opacity: .65; }
@@ -152,7 +152,7 @@
 .uploaded-file { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; overflow-wrap: anywhere; }
 .uploaded-file button, .upload-previews button { border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; font: inherit; font-size: 10px; padding: 6px; }
 .upload-previews > div { min-width: 0; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.upload-previews img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border: 1px solid var(--line); }
+.upload-previews img { width: 100%; aspect-ratio: 16 / 10; object-fit: contain; border: 1px solid var(--line); background: var(--panel); }
 .upload-previews span { padding: 5px; background: var(--yellow); font-size: 10px; color: var(--accent-ink); }
 .upload-progress { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .upload-progress progress { width: 55%; accent-color: var(--yellow); }

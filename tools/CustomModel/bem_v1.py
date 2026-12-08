@@ -146,7 +146,7 @@ def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
         if isinstance(value, dict):
             for k, v in value.items():
                 tree(v, depth+1, allow_float or k in (
-                    'material_overrides', 'floats', 'colors', 'vectors', 'translation',
+                    'material_overrides', 'floats', 'colors', 'vectors', 'translation', 'prop_offsets',
                     # Section 13 clock parameters are fractional by nature and are
                     # validated field by field in bem_v15.
                     'drivers'))

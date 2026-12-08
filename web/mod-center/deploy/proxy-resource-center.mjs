@@ -7,10 +7,9 @@ export function serveResourceCenter(req, res) {
   if (pathname !== '/endfield' && !pathname.startsWith('/endfield/')) return false;
   const headers = { ...req.headers };
   for (const name of ['forwarded', 'connection', 'keep-alive', 'proxy-authorization', 'proxy-authenticate', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', ...String(req.headers.connection || '').split(',').map(value => value.trim().toLowerCase())]) delete headers[name];
-  headers.host = '127.0.0.1:9017';
   headers['x-forwarded-for'] = req.socket.remoteAddress || '';
   headers['x-forwarded-proto'] = 'https';
-  const target = http.request({ hostname: '127.0.0.1', port: 9017, method: req.method, path: req.url, headers, agent, timeout: 20000 }, response => {
+  const target = http.request({ hostname: '127.0.0.1', port: 9017, method: req.method, path: req.url, headers, agent, timeout: 900_000 }, response => {
     const forwarded = { ...response.headers };
     for (const name of ['connection', 'keep-alive', 'transfer-encoding', ...String(response.headers.connection || '').split(',').map(value => value.trim().toLowerCase())]) delete forwarded[name];
     res.writeHead(response.statusCode || 502, forwarded);

@@ -1,6 +1,8 @@
 package dev.betterendfield.next;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.compose.ui.platform.ComposeView;
 
@@ -10,6 +12,9 @@ import java.util.Locale;
 
 import dev.betterendfield.next.ui.BemAction;
 import dev.betterendfield.next.ui.BemCaption;
+import dev.betterendfield.next.ui.BemChoice;
+import dev.betterendfield.next.ui.BemField;
+import dev.betterendfield.next.ui.BemInput;
 import dev.betterendfield.next.ui.BemRow;
 import dev.betterendfield.next.ui.BemSettings;
 import dev.betterendfield.next.ui.BemSettingsState;
@@ -24,23 +29,45 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     static final String DASH = "dash";
     static final String OVERLAY = "overlay";
     static final String APPEARANCE = "appearance";
+    static final String DISPLAY = "display";
+
+    private static final String[] ORIENTATION_VALUES = {
+            ModuleSettings.DISPLAY_OFF,
+            ModuleSettings.DISPLAY_ORIENTATION_LANDSCAPE,
+            ModuleSettings.DISPLAY_ORIENTATION_REVERSE,
+            ModuleSettings.DISPLAY_ORIENTATION_PORTRAIT};
+    private static final String[] ORIENTATION_LABELS = {
+            Text.of("不干预"), Text.of("横屏"), Text.of("反向横屏"), Text.of("竖屏")};
+    private static final String[] RESOLUTION_PRESETS =
+            {"off", "0.75", "0.9", "1.0", "1.25", "1.5", "2.0"};
+    private static final String[] FRAME_RATE_PRESETS = {"off", "30", "45", "60", "90", "120"};
 
     private String feature;
     private String title = "";
     private final BemSettingsState state = new BemSettingsState();
     private GameOverlay overlayPreview;
 
+    // The display page owns its three fields, so rebuilding the page after a
+    // change never moves the caret or drops what the user is typing.
+    private final BemField resolutionWidth = new BemField("");
+    private final BemField resolutionHeight = new BemField("");
+    private final BemField frameRate = new BemField("");
+    private final Handler displayCommit = new Handler(Looper.getMainLooper());
+    private Runnable pendingResolution;
+    private Runnable pendingFrameRate;
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         feature = getIntent().getStringExtra(EXTRA_FEATURE);
         if (!INTERFACE.equals(feature) && !CAMERA.equals(feature)
                 && !DASH.equals(feature) && !OVERLAY.equals(feature)
-                && !APPEARANCE.equals(feature)) {
+                && !APPEARANCE.equals(feature) && !DISPLAY.equals(feature)) {
             finish();
             return;
         }
         title = title();
         setTitle(title);
+        if (DISPLAY.equals(feature)) syncDisplayFields();
 
         ComposeView page = new ComposeView(this);
         BemSettings.bind(page, title, Text.of("‹"), this::finish, this.state, true);
@@ -62,6 +89,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
 
     @Override protected void onDestroy() {
         removeOverlayPreview();
+        displayCommit.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
@@ -70,6 +98,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         if (INTERFACE.equals(feature)) return getString(R.string.ui_card_title);
         if (CAMERA.equals(feature)) return getString(R.string.camera_card_title);
         if (OVERLAY.equals(feature)) return getString(R.string.overlay_card_title);
+        if (DISPLAY.equals(feature)) return Text.of("显示增强");
         return Text.of("持续冲刺");
     }
 
@@ -83,8 +112,139 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         else if (INTERFACE.equals(feature)) interfaceRows(rows);
         else if (CAMERA.equals(feature)) camera(rows);
         else if (DASH.equals(feature)) dash(rows);
+        else if (DISPLAY.equals(feature)) display(rows);
         else overlay(rows);
         state.submit(rows);
+    }
+
+    /**
+     * Render resolution, frame-rate ceiling and orientation. The two sizes are
+     * exact pixels; the preset only fills them in, and nothing is clamped.
+     */
+    private void display(List<BemRow> rows) {
+        boolean enabled = ModuleSettings.isDisplayEnabled(this);
+        toggle(rows, "display_enabled", Text.of("启用显示增强"), enabled, true,
+                checked -> ModuleSettings.setDisplayEnabled(this, checked));
+
+        rows.add(new BemChoice("display_orientation", Text.of("屏幕方向"),
+                labelFor(ORIENTATION_LABELS, ORIENTATION_VALUES,
+                        ModuleSettings.getDisplayOrientation(this)),
+                () -> pickDisplayOption(Text.of("屏幕方向"), ORIENTATION_LABELS,
+                        indexOf(ORIENTATION_VALUES, ModuleSettings.getDisplayOrientation(this)),
+                        index -> {
+                            ModuleSettings.setDisplayOrientation(this, ORIENTATION_VALUES[index]);
+                            syncDisplayFields();
+                        })));
+
+        rows.add(new BemCaption("resolution_caption", Text.of("渲染分辨率")));
+        rows.add(new BemChoice("resolution_preset", Text.of("按比例预设"),
+                resolutionText(), () -> pickDisplayOption(Text.of("渲染分辨率"),
+                        RESOLUTION_PRESETS, indexOf(RESOLUTION_PRESETS,
+                                ModuleSettings.getDisplayResolution(this)),
+                        index -> applyResolutionPreset(RESOLUTION_PRESETS[index]))));
+        rows.add(new BemInput("resolution_width", Text.of("宽（像素）"), resolutionWidth, "",
+                value -> scheduleResolutionCommit()));
+        rows.add(new BemInput("resolution_height", Text.of("高（像素）"), resolutionHeight, "",
+                value -> scheduleResolutionCommit()));
+
+        rows.add(new BemCaption("frame_rate_caption", Text.of("帧率上限")));
+        rows.add(new BemChoice("frame_rate_preset", Text.of("按数值预设"),
+                ModuleSettings.DISPLAY_OFF.equals(ModuleSettings.getDisplayFrameRate(this))
+                        ? Text.of("不干预") : ModuleSettings.getDisplayFrameRate(this),
+                () -> pickDisplayOption(Text.of("帧率上限"), FRAME_RATE_PRESETS,
+                        indexOf(FRAME_RATE_PRESETS, ModuleSettings.getDisplayFrameRate(this)),
+                        index -> {
+                            frameRate.setText(ModuleSettings.DISPLAY_OFF.equals(
+                                    FRAME_RATE_PRESETS[index]) ? "" : FRAME_RATE_PRESETS[index]);
+                            ModuleSettings.setDisplayFrameRate(this, FRAME_RATE_PRESETS[index]);
+                        })));
+        rows.add(new BemInput("frame_rate", Text.of("上限（留空为不干预）"), frameRate, "",
+                value -> scheduleFrameRateCommit()));
+    }
+
+    private String resolutionText() {
+        int[] pixels = ModuleSettings.displayPixels(this, ModuleSettings.getDisplayResolution(this));
+        return pixels[0] > 0 ? pixels[0] + " × " + pixels[1] : Text.of("不干预");
+    }
+
+    private void applyResolutionPreset(String preset) {
+        if (ModuleSettings.DISPLAY_OFF.equals(preset)) {
+            resolutionWidth.setText("");
+            resolutionHeight.setText("");
+            ModuleSettings.setDisplayResolution(this, ModuleSettings.DISPLAY_OFF);
+            return;
+        }
+        int[] size = ModuleSettings.displaySize(this,
+                ModuleSettings.DISPLAY_ORIENTATION_PORTRAIT.equals(
+                        ModuleSettings.getDisplayOrientation(this)));
+        double scale = ModuleSettings.parse(preset, 1);
+        int width = (int) Math.round(size[0] * scale);
+        int height = (int) Math.round(size[1] * scale);
+        resolutionWidth.setText(String.valueOf(width));
+        resolutionHeight.setText(String.valueOf(height));
+        ModuleSettings.setDisplayResolution(this, width + "x" + height);
+    }
+
+    /** Saves only after the typing settles, so one edit is one disk write. */
+    private void scheduleResolutionCommit() {
+        if (pendingResolution != null) displayCommit.removeCallbacks(pendingResolution);
+        pendingResolution = () -> {
+            String width = resolutionWidth.getText().trim();
+            String height = resolutionHeight.getText().trim();
+            if (width.isEmpty() && height.isEmpty()) {
+                ModuleSettings.setDisplayResolution(this, ModuleSettings.DISPLAY_OFF);
+                return;
+            }
+            int parsedWidth = (int) Math.round(ModuleSettings.parse(width, 0));
+            int parsedHeight = (int) Math.round(ModuleSettings.parse(height, 0));
+            if (parsedWidth > 0 && parsedHeight > 0) {
+                ModuleSettings.setDisplayResolution(this, parsedWidth + "x" + parsedHeight);
+            }
+        };
+        displayCommit.postDelayed(pendingResolution, 400);
+    }
+
+    private void scheduleFrameRateCommit() {
+        if (pendingFrameRate != null) displayCommit.removeCallbacks(pendingFrameRate);
+        pendingFrameRate = () -> {
+            String value = frameRate.getText().trim();
+            ModuleSettings.setDisplayFrameRate(this,
+                    value.isEmpty() ? ModuleSettings.DISPLAY_OFF : value);
+        };
+        displayCommit.postDelayed(pendingFrameRate, 400);
+    }
+
+    /** Fills the fields from storage, used whenever the page opens. */
+    private void syncDisplayFields() {
+        int[] pixels = ModuleSettings.displayPixels(this, ModuleSettings.getDisplayResolution(this));
+        resolutionWidth.setText(pixels[0] > 0 ? String.valueOf(pixels[0]) : "");
+        resolutionHeight.setText(pixels[0] > 0 ? String.valueOf(pixels[1]) : "");
+        String rate = ModuleSettings.getDisplayFrameRate(this);
+        frameRate.setText(ModuleSettings.DISPLAY_OFF.equals(rate) ? "" : rate);
+    }
+
+    private void pickDisplayOption(String title, String[] labels, int selected,
+            java.util.function.IntConsumer picked) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    picked.accept(which);
+                    render();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private static int indexOf(String[] values, String current) {
+        for (int index = 0; index < values.length; index++) {
+            if (values[index].equals(current)) return index;
+        }
+        return 0;
+    }
+
+    private static String labelFor(String[] labels, String[] values, String current) {
+        return labels[indexOf(values, current)];
     }
 
     private void interfaceRows(List<BemRow> rows) {

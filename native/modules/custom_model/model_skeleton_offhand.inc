@@ -1,8 +1,9 @@
 void BindSkeletonOffhand(AnimatedSkeleton& skeleton,
     const std::unordered_map<std::string,void*>& targets,
     const std::unordered_map<std::string,void*>& sources) {
-    constexpr std::array<std::string_view,4> names{
-        "Bip001_L_UpperArm","Bip001_L_Forearm","Bip001_L_Hand","Bip001_R_Hand"
+    constexpr std::array<std::string_view,6> names{
+        "Bip001_L_UpperArm","Bip001_L_Forearm","Bip001_L_Hand",
+        "Bip001_R_UpperArm","Bip001_R_Forearm","Bip001_R_Hand"
     };
     std::array<const BemSkeletonNode*,names.size()> nodes{};
     for (const auto& node:skeleton.description->nodes) {
@@ -13,7 +14,7 @@ void BindSkeletonOffhand(AnimatedSkeleton& skeleton,
         if (selected) return;
         selected=&node;
     }
-    if (!std::all_of(nodes.begin(),nodes.end(),[](const auto* node){return node!=nullptr;}) ||
+    if (!nodes[0] || !nodes[1] || !nodes[2] || !nodes[5] ||
         nodes[1]->parent!=nodes[0]->path || nodes[2]->parent!=nodes[1]->path ||
         !Contract("skeleton.get_world_rotation")->resolved) return;
 
@@ -21,33 +22,45 @@ void BindSkeletonOffhand(AnimatedSkeleton& skeleton,
         return;
     const auto ik=sources.find("Root/IK_Root/IK_Hand_L_001");
     if (ik==sources.end() || !ik->second) return;
-    const auto anchor=sources.find(nodes[3]->path+"/wep_R");
-    const auto hand=targets.find(nodes[3]->path);
+    const auto anchor=sources.find(nodes[5]->path+"/wep_R");
+    const auto hand=targets.find(nodes[5]->path);
     if (hand==targets.end()) return;
     void* weaponAnchor=anchor!=sources.end() && anchor->second?anchor->second:hand->second;
-    auto& offhand=skeleton.offhand.emplace();
-    bool bound=offhand.weapon_anchor.Set(weaponAnchor) && offhand.ik_target.Set(ik->second);
-    for (size_t i=0;i<offhand.bones.size() && bound;++i) {
-        const auto target=targets.find(nodes[i]->path);
-        bound=target!=targets.end() && offhand.bones[i].Set(target->second);
-        const auto driven=std::find_if(skeleton.driven.begin(),skeleton.driven.end(),
-            [&](const auto& bone){return bone.path==nodes[i]->path;});
-        if (driven!=skeleton.driven.end())
-            offhand.driven_indices[i]=static_cast<size_t>(driven-skeleton.driven.begin());
-        if (i) {
-            const auto& rest=nodes[i]->target_rest;
-            const float length=SkeletonIkVector{rest[0],rest[1],rest[2]}.Length()*nodes[0]->target_rest[7];
-            if (i==1) offhand.upper_rest_length=length;
-            else offhand.lower_rest_length=length*nodes[1]->target_rest[7];
+    const auto bindArm=[&](AnimatedSkeleton::Offhand& arm,size_t first) {
+        for (size_t i=0;i<arm.bones.size();++i) {
+            const auto& node=*nodes[first+i];
+            const auto target=targets.find(node.path);
+            if (target==targets.end() || !arm.bones[i].Set(target->second)) return false;
+            const auto driven=std::find_if(skeleton.driven.begin(),skeleton.driven.end(),
+                [&](const auto& bone){return bone.path==node.path;});
+            if (driven!=skeleton.driven.end())
+                arm.driven_indices[i]=static_cast<size_t>(driven-skeleton.driven.begin());
+            if (i) {
+                const auto& rest=node.target_rest;
+                const float length=SkeletonIkVector{rest[0],rest[1],rest[2]}.Length()*nodes[first]->target_rest[7];
+                if (i==1) arm.upper_rest_length=length;
+                else arm.lower_rest_length=length*nodes[first+1]->target_rest[7];
+            }
         }
-    }
-    if (!bound || !(offhand.upper_rest_length>1e-5f && offhand.lower_rest_length>1e-5f))
+        return arm.upper_rest_length>1e-5f && arm.lower_rest_length>1e-5f;
+    };
+    auto& offhand=skeleton.offhand.emplace();
+    if (!offhand.weapon_anchor.Set(weaponAnchor) || !offhand.ik_target.Set(ik->second) || !bindArm(offhand,0)) {
         skeleton.offhand.reset();
+        return;
+    }
+    if (skeleton.description->resource_id!="chr_0017_yvonne_postmodel" || !nodes[3] || !nodes[4] ||
+        nodes[4]->parent!=nodes[3]->path || nodes[5]->parent!=nodes[4]->path) return;
+    const auto leftAnchor=sources.find(nodes[2]->path+"/wep_L");
+    if (leftAnchor==sources.end() || anchor==sources.end() || !leftAnchor->second || !anchor->second) return;
+    auto& right=skeleton.right_grip.emplace();
+    if (!bindArm(right,3) || !offhand.own_weapon_anchor.Set(leftAnchor->second) ||
+        !right.own_weapon_anchor.Set(anchor->second)) skeleton.right_grip.reset();
 }
 
 void* ActiveSkeletonWeapon(void* anchor) {
     int32_t count=0;
-    if (!InvokeValue(Contract("transform.child_count"),anchor,nullptr,count) || count<0 || count>8192)
+    if (!anchor || !InvokeValue(Contract("transform.child_count"),anchor,nullptr,count) || count<0 || count>8192)
         return nullptr;
     for (int32_t i=0;i<count;++i) {
         void* args[]{&i};
@@ -97,7 +110,10 @@ struct OffhandFrame {
     std::array<SkeletonQuaternion,3> native_rotations{};
     SkeletonIkVector grip_position;
     SkeletonQuaternion grip_rotation{};
+    SkeletonIkVector native_elbow_offset;
+    bool independent=false;
     std::optional<SkeletonIkVector> native_weapon_space;
+    std::optional<float> native_ik_distance;
     float weight=0.f;
 };
 
@@ -125,6 +141,7 @@ OffhandFrame CaptureSkeletonOffhand(const AnimatedSkeleton::Offhand& offhand,boo
     if (diagnostics && InvokeValue(Contract("transform.world_to_local"),frame.weapon,nullptr,weaponInverse))
         frame.native_weapon_space=SkeletonTransformPoint(weaponInverse,nativePosition);
     const float distance=(nativePosition-SkeletonMatrixPosition(targetWorld)).Length();
+    if (diagnostics && std::isfinite(distance)) frame.native_ik_distance=distance;
     if (!(distance<0.035f)) return frame;
     frame.weight=std::min(1.f,(0.035f-distance)/0.020f);
 
@@ -143,6 +160,25 @@ OffhandFrame CaptureSkeletonOffhand(const AnimatedSkeleton::Offhand& offhand,boo
     return frame;
 }
 
+OffhandFrame CaptureIndependentGrip(const AnimatedSkeleton::Offhand& arm,void* weapon) {
+    OffhandFrame frame;
+    std::array<SkeletonIkVector,3> points;
+    for (size_t i=0;i<frame.bones.size();++i) {
+        frame.bones[i]=arm.bones[i].Get();
+        Matrix4x4Raw world{};
+        if (!ReadSkeletonRotation(frame.bones[i],"skeleton.get_local_rotation",frame.native_rotations[i]) ||
+            !InvokeValue(Contract("transform.local_to_world"),frame.bones[i],nullptr,world)) return {};
+        points[i]=SkeletonMatrixPosition(world);
+    }
+    if (!ReadSkeletonRotation(frame.bones.back(),"skeleton.get_world_rotation",frame.grip_rotation)) return {};
+    frame.grip_position=points[2]-points[0];
+    frame.native_elbow_offset=points[1]-points[0];
+    frame.weapon=weapon;
+    frame.independent=true;
+    frame.weight=1.f;
+    return frame;
+}
+
 std::optional<float> SkeletonGripShift(const AnimatedSkeleton::Offhand& offhand,const OffhandFrame& frame) {
     void* hand=offhand.bones.back().Get();
     Matrix4x4Raw handWorld{},weaponInverse{};
@@ -153,15 +189,15 @@ std::optional<float> SkeletonGripShift(const AnimatedSkeleton::Offhand& offhand,
     return std::isfinite(distance)?std::optional<float>{distance}:std::nullopt;
 }
 
-void ApplySkeletonOffhand(AnimatedSkeleton& skeleton,const OffhandFrame& frame,OffhandResult& result) {
-    auto& offhand=*skeleton.offhand;
+void ApplySkeletonOffhand(AnimatedSkeleton::Offhand& offhand,const OffhandFrame& frame,OffhandResult& result) {
     void* parent=Invoke(Contract("transform.get_parent"),frame.bones.front(),nullptr);
     Matrix4x4Raw anchorWorld{},parentInverse{};
     SkeletonQuaternion anchorRotation{},parentRotation{};
     if (!parent || !ReadSkeletonRotation(parent,"skeleton.get_world_rotation",parentRotation) ||
-        !ReadSkeletonRotation(frame.anchor,"skeleton.get_world_rotation",anchorRotation) ||
-        !InvokeValue(Contract("transform.local_to_world"),frame.anchor,nullptr,anchorWorld) ||
         !InvokeValue(Contract("transform.world_to_local"),parent,nullptr,parentInverse)) return;
+    if (!frame.independent &&
+        (!ReadSkeletonRotation(frame.anchor,"skeleton.get_world_rotation",anchorRotation) ||
+         !InvokeValue(Contract("transform.local_to_world"),frame.anchor,nullptr,anchorWorld))) return;
 
     // Solve in the shoulder parent's space so actor placement and scaling do not
     // change the reach limit. Inside the arm, rotation preserves length for uniform scales.
@@ -180,11 +216,25 @@ void ApplySkeletonOffhand(AnimatedSkeleton& skeleton,const OffhandFrame& frame,O
     const auto elbow=shoulder+RotateSkeletonVector(rotation[0],upperOffset);
     const auto forearmRotation=MultiplySkeletonRotation(rotation[0],rotation[1]);
     const auto wrist=elbow+RotateSkeletonVector(forearmRotation,lowerOffset);
-    const auto gripWorld=SkeletonTransformPoint(anchorWorld,frame.grip_position);
-    const auto goal=SkeletonTransformPoint(parentInverse,gripWorld);
+    auto poleElbow=elbow;
+    auto poleWrist=wrist;
+    SkeletonIkVector goal;
+    auto desiredRotation=frame.grip_rotation;
+    if (frame.independent) {
+        // Each pistol follows its own native arm. Keep the original elbow plane
+        // and wrist aim while allowing for the replacement model's shoulder position.
+        const auto toParentVector=[&](SkeletonIkVector offset) {
+            return SkeletonTransformPoint(parentInverse,offset)-SkeletonMatrixPosition(parentInverse);
+        };
+        goal=shoulder+toParentVector(frame.grip_position);
+        poleElbow=shoulder+toParentVector(frame.native_elbow_offset);
+        poleWrist=goal;
+    } else {
+        goal=SkeletonTransformPoint(parentInverse,SkeletonTransformPoint(anchorWorld,frame.grip_position));
+        desiredRotation=MultiplySkeletonRotation(anchorRotation,frame.grip_rotation);
+    }
     const auto wristRotation=MultiplySkeletonRotation(forearmRotation,rotation[2]);
-    const auto gripRotation=MultiplySkeletonRotation(InverseSkeletonRotation(parentRotation),
-        MultiplySkeletonRotation(anchorRotation,frame.grip_rotation));
+    const auto gripRotation=MultiplySkeletonRotation(InverseSkeletonRotation(parentRotation),desiredRotation);
     const auto goalRotation=BlendSkeletonRotation(wristRotation,gripRotation,frame.weight);
 
     SkeletonTwoBoneSolution solution;
@@ -194,7 +244,7 @@ void ApplySkeletonOffhand(AnimatedSkeleton& skeleton,const OffhandFrame& frame,O
         ? offhand.upper_rest_length : upperOffset.Length();
     const float lowerLength=offhand.driven_indices[2]!=SIZE_MAX && offhand.driven_indices[1]!=SIZE_MAX &&
         offhand.driven_indices[0]!=SIZE_MAX ? offhand.lower_rest_length : lowerOffset.Length();
-    if (!SolveSkeletonTwoBone(shoulder,elbow,wrist,goal,frame.weight,upperLength,lowerLength,solution)) return;
+    if (!SolveSkeletonTwoBone(shoulder,poleElbow,poleWrist,goal,frame.weight,upperLength,lowerLength,solution)) return;
     result.clamped=solution.clamped;
 
     std::array<SkeletonQuaternion,3> output{};

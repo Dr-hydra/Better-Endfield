@@ -1169,6 +1169,9 @@ public final class MainActivity extends ModuleActivity {
         indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.ui_card_title),
                 interfaceState() != null,
                 () -> openEnhancementFeature(EnhancementSettingsActivity.INTERFACE));
+        indexItem(items, GROUP_INDEX_GAMEPLAY, Text.of("显示增强"),
+                ModuleSettings.isDisplayEnabled(this),
+                () -> openEnhancementFeature(EnhancementSettingsActivity.DISPLAY));
         indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.camera_card_title),
                 cameraState() != null,
                 () -> openEnhancementFeature(EnhancementSettingsActivity.CAMERA));

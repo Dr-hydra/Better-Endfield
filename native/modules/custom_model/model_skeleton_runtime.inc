@@ -29,6 +29,7 @@ struct AnimatedSkeleton {
         std::array<RotationWrite,3> writes;
         std::array<size_t,3> driven_indices{SIZE_MAX,SIZE_MAX,SIZE_MAX};
         WeakObject weapon_anchor;
+        WeakObject own_weapon_anchor;
         WeakObject ik_target;
         float upper_rest_length=0.f, lower_rest_length=0.f;
     };
@@ -39,7 +40,7 @@ struct AnimatedSkeleton {
         bool applied_position=false, applied_rotation=false;
         bool reported=false;
     };
-    std::optional<Offhand> offhand;
+    std::optional<Offhand> offhand, right_grip;
     std::shared_ptr<const BemSkeletonResource> description;
     std::shared_ptr<const BemPropOffsets> prop_offsets;
     std::string prop_resource_id;
@@ -322,7 +323,8 @@ void ReadAttachmentSample(AttachmentSample& sample,bool before) {
 
 AttachmentSample CaptureAttachmentSample(void* root,AnimatedSkeleton& skeleton) {
     const auto& resource=skeleton.description->resource_id;
-    if (resource!="chr_0040_sweetpie_postmodel" && resource!="chr_0040_sweetpie_uimodel") return {};
+    if (resource!="chr_0040_sweetpie_postmodel" && resource!="chr_0040_sweetpie_uimodel" &&
+        resource!="chr_0017_yvonne_postmodel" && resource!="chr_0017_yvonne_uimodel") return {};
     const auto now=GetTickCount64();
     if (now<skeleton.next_attachment_sample_ms) return {};
     skeleton.next_attachment_sample_ms=now+1000;
@@ -388,7 +390,8 @@ AttachmentSample CaptureAttachmentSample(void* root,AnimatedSkeleton& skeleton) 
 }
 
 void WriteAttachmentSample(const CompletedResource& record,AttachmentSample& sample,bool applied,
-    const OffhandFrame& offhand,const OffhandResult& correction) {
+    const OffhandFrame& offhand,const OffhandResult& correction,const OffhandFrame& rightGrip,
+    const OffhandResult& rightCorrection) {
     if (sample.nodes.empty()) return;
     auto& skeleton=*record.animated_skeleton;
     wchar_t localAppData[32768]{};
@@ -407,7 +410,8 @@ void WriteAttachmentSample(const CompletedResource& record,AttachmentSample& sam
     if (first) stream<<"tick_ms\tapplied\tactive_weapons\tkind\tpath\tparent_path\tweapon_active"
         "\tbefore_local_trs\tbefore_world_matrix\tbefore_left_hand_in_node\tbefore_right_hand_in_node"
         "\tafter_local_trs\tafter_world_matrix\tafter_left_hand_in_node\tafter_right_hand_in_node"
-        "\toffhand_weight\toffhand_applied\toffhand_clamped\tleft_hand_before_ik_shift_m\tleft_hand_after_ik_shift_m\n";
+        "\toffhand_weight\toffhand_applied\toffhand_clamped\tleft_hand_before_ik_shift_m\tleft_hand_after_ik_shift_m"
+        "\tnative_left_hand_to_ik_target_m\tindependent_grip_applied\tindependent_grip_clamped\n";
     ReadAttachmentSample(sample,false);
     for (const auto& node:sample.nodes) {
         stream<<sample.time_ms<<'\t'<<applied<<'\t'<<sample.active_weapons<<'\t'<<node.kind<<'\t'
@@ -417,7 +421,15 @@ void WriteAttachmentSample(const CompletedResource& record,AttachmentSample& sam
             if (correction.before_ik_error) stream<<*correction.before_ik_error;
             stream<<'\t';
             if (correction.after_ik_error) stream<<*correction.after_ik_error;
-        } else stream<<"\t\t\t\t";
+            stream<<'\t';
+            if (offhand.native_ik_distance) stream<<*offhand.native_ik_distance;
+        } else stream<<"\t\t\t\t\t";
+        stream<<'\t';
+        const OffhandResult* independent=nullptr;
+        if (offhand.independent && node.transform==offhand.weapon) independent=&correction;
+        if (rightGrip.independent && node.transform==rightGrip.weapon) independent=&rightCorrection;
+        if (independent) stream<<independent->applied<<'\t'<<independent->clamped;
+        else stream<<'\t';
         stream<<'\n';
     }
     stream.close();
@@ -656,11 +668,11 @@ void RestoreAnimatedPose(AnimatedSkeleton& skeleton) {
         AnimatedSkeleton::Pose live{};
         void* transform=bone.transform.Get();
         auto expected=bone.output;
-        if (skeleton.offhand) {
-            const auto& offhand=*skeleton.offhand;
-            for (size_t j=0;j<offhand.writes.size();++j) {
-                const auto& write=offhand.writes[j];
-                if (offhand.driven_indices[j]==i && write.applied)
+        for (const auto* arm:{&skeleton.offhand,&skeleton.right_grip}) {
+            if (!*arm) continue;
+            for (size_t j=0;j<(*arm)->writes.size();++j) {
+                const auto& write=(*arm)->writes[j];
+                if ((*arm)->driven_indices[j]==i && write.applied)
                     std::copy(write.output.begin(),write.output.end(),expected.begin()+3);
             }
         }
@@ -669,6 +681,7 @@ void RestoreAnimatedPose(AnimatedSkeleton& skeleton) {
             SetTransformRest(transform,bone.input);
     }
     if (skeleton.offhand) RestoreSkeletonOffhand(*skeleton.offhand);
+    if (skeleton.right_grip) RestoreSkeletonOffhand(*skeleton.right_grip);
 }
 
 void RetireAnimatedSkeleton(const std::shared_ptr<AnimatedSkeleton>& prior,
@@ -715,6 +728,7 @@ std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const A
     if (clone) {
         BindClonedPropOffsets(asset,*clone,source,transforms);
         if (clone->offhand && source.offhand) clone->offhand->writes=source.offhand->writes;
+        if (clone->right_grip && source.right_grip) clone->right_grip->writes=source.right_grip->writes;
         std::unordered_map<std::string_view,const AnimatedSkeleton::Driven*> applied;
         for (const auto& bone:source.driven)
             if (bone.native && bone.applied) applied.emplace(bone.path,&bone);
@@ -776,8 +790,20 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         AttachmentSample attachments;
         if (diagnostics && sampled) try { attachments=CaptureAttachmentSample(root,*skeleton); }
         catch (...) { /* Diagnostics must not interrupt pose writes. */ }
-        const auto offhand=sampled && skeleton->offhand?
-            CaptureSkeletonOffhand(*skeleton->offhand,!attachments.nodes.empty()):OffhandFrame{};
+        OffhandFrame offhand,rightGrip;
+        if (sampled && skeleton->offhand) {
+            void* leftWeapon=skeleton->right_grip?
+                ActiveSkeletonWeapon(skeleton->offhand->own_weapon_anchor.Get()):nullptr;
+            void* rightWeapon=leftWeapon?
+                ActiveSkeletonWeapon(skeleton->right_grip->own_weapon_anchor.Get()):nullptr;
+            if (leftWeapon && rightWeapon) {
+                offhand=CaptureIndependentGrip(*skeleton->offhand,leftWeapon);
+                rightGrip=CaptureIndependentGrip(*skeleton->right_grip,rightWeapon);
+                if (!offhand.independent || !rightGrip.independent) offhand=rightGrip={};
+            } else {
+                offhand=CaptureSkeletonOffhand(*skeleton->offhand,!attachments.nodes.empty());
+            }
+        }
         bool applied=sampled;
         if (sampled) for (auto& bone:skeleton->driven) {
             void* transform=bone.transform.Get();
@@ -799,12 +825,16 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         offhandResult.weight=offhand.weight;
         if (offhand.native_weapon_space)
             offhandResult.before_ik_error=SkeletonGripShift(*skeleton->offhand,offhand);
-        if (applied && offhand.weight>0.f) ApplySkeletonOffhand(*skeleton,offhand,offhandResult);
+        if (applied && offhand.weight>0.f) ApplySkeletonOffhand(*skeleton->offhand,offhand,offhandResult);
+        OffhandResult rightGripResult;
+        rightGripResult.weight=rightGrip.weight;
+        if (applied && rightGrip.weight>0.f)
+            ApplySkeletonOffhand(*skeleton->right_grip,rightGrip,rightGripResult);
         if (offhand.native_weapon_space)
             offhandResult.after_ik_error=SkeletonGripShift(*skeleton->offhand,offhand);
         ApplyModelPropOffsets(root,*skeleton);
         if (!attachments.nodes.empty()) {
-            try { WriteAttachmentSample(record,attachments,applied,offhand,offhandResult); }
+            try { WriteAttachmentSample(record,attachments,applied,offhand,offhandResult,rightGrip,rightGripResult); }
             catch (...) { /* Diagnostics must not interrupt pose writes. */ }
         }
         if (diagnostics && applied && !skeleton->reported) {

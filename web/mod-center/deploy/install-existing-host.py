@@ -79,6 +79,12 @@ if 'if (serveResourceCenter(req, res)) return;' not in modified:
     if needle not in modified:
         raise SystemExit('Existing proxy structure changed; leaving it untouched')
     modified = modified.replace(needle, needle + '  if (serveResourceCenter(req, res)) return;\n', 1)
+old_timeout = 'server.requestTimeout = 50_000;'
+upload_timeout = 'server.requestTimeout = 900_000;'
+if upload_timeout not in modified:
+    if modified.count(old_timeout) != 1:
+        raise SystemExit('Existing proxy request timeout changed; leaving it untouched')
+    modified = modified.replace(old_timeout, upload_timeout, 1)
 shutil.copy2(stage / 'deploy/proxy-resource-center.mjs', proxy.parent / 'proxy-resource-center.mjs')
 stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
 backup = proxy.with_name(f'https-proxy.mjs.before-endfield-{stamp}')
