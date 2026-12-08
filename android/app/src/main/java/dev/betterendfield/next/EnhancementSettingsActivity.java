@@ -139,7 +139,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         rows.add(new BemCaption("resolution_caption", Text.of("渲染分辨率")));
         rows.add(new BemChoice("resolution_preset", Text.of("按比例预设"),
                 resolutionText(), () -> pickDisplayOption(Text.of("渲染分辨率"),
-                        RESOLUTION_PRESETS, indexOf(RESOLUTION_PRESETS,
+                        RESOLUTION_PRESETS, presetIndex(RESOLUTION_PRESETS,
                                 ModuleSettings.getDisplayResolution(this)),
                         index -> applyResolutionPreset(RESOLUTION_PRESETS[index]))));
         rows.add(new BemInput("resolution_width", Text.of("宽（像素）"), resolutionWidth, "",
@@ -152,7 +152,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
                 ModuleSettings.DISPLAY_OFF.equals(ModuleSettings.getDisplayFrameRate(this))
                         ? Text.of("不干预") : ModuleSettings.getDisplayFrameRate(this),
                 () -> pickDisplayOption(Text.of("帧率上限"), FRAME_RATE_PRESETS,
-                        indexOf(FRAME_RATE_PRESETS, ModuleSettings.getDisplayFrameRate(this)),
+                        presetIndex(FRAME_RATE_PRESETS, ModuleSettings.getDisplayFrameRate(this)),
                         index -> {
                             frameRate.setText(ModuleSettings.DISPLAY_OFF.equals(
                                     FRAME_RATE_PRESETS[index]) ? "" : FRAME_RATE_PRESETS[index]);
@@ -241,6 +241,18 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
             if (values[index].equals(current)) return index;
         }
         return 0;
+    }
+
+    /**
+     * The row to tick in a preset list, or -1 for none. A preset only fills the
+     * fields in, so a stored value that is not itself a preset — exact pixels, or
+     * a frame rate typed by hand — must not leave the first entry looking chosen.
+     */
+    private static int presetIndex(String[] presets, String current) {
+        for (int index = 0; index < presets.length; index++) {
+            if (presets[index].equals(current)) return index;
+        }
+        return -1;
     }
 
     private static String labelFor(String[] labels, String[] values, String current) {
