@@ -1141,6 +1141,7 @@ public final class MainActivity extends ModuleActivity {
                 getString(R.string.enhancement_group_gameplay), "");
         addEnhancementEntry(gameplay, getString(R.string.ui_card_title),
                 EnhancementSettingsActivity.INTERFACE);
+        addEnhancementEntry(gameplay, Text.of("显示增强"), EnhancementSettingsActivity.DISPLAY);
         addEnhancementEntry(gameplay, getString(R.string.camera_card_title),
                 EnhancementSettingsActivity.CAMERA);
         addEnhancementEntry(gameplay, Text.of("持续冲刺"), EnhancementSettingsActivity.DASH);

@@ -13,6 +13,7 @@
 #include "core/command_pump.h"
 #include "modules/module.h"
 #include "modules/character_voice/character_voice_module.h"
+#include "modules/display/display_module.h"
 #include "modules/desktop/desktop_module.h"
 #include "modules/login_model/login_model_module.h"
 #include "modules/custom_model/resource_probe.h"
@@ -110,6 +111,9 @@ void RunModules() {
     if (Configured("BETTER_ENDFIELD_NEXT_MODEL_CONFIG") != nullptr) {
         state.modules.emplace_back(std::make_unique<LoginModelModule>());
     }
+    if (Configured("BETTER_ENDFIELD_NEXT_DISPLAY_CONFIG") != nullptr) {
+        state.modules.emplace_back(std::make_unique<DisplayModule>());
+    }
     // The three ported desktop modules. Their configurations are independent, so
     // a user who only wants one of them never has the others in the process.
     if (Configured("BETTER_ENDFIELD_NEXT_UI_CONFIG") != nullptr) {
@@ -164,6 +168,7 @@ void RunModules() {
             runtime.HasAssembly("Audio.Beyond.dll");
         if (name == "betterendfieldnext.weapon_appearance") return runtime.HasAssembly("Common.Beyond.dll") &&
             runtime.HasAssembly("Gameplay.Beyond.dll");
+        if (name == "betterendfieldnext.display") return runtime.HasAssembly("UnityEngine.CoreModule.dll");
         return runtime.HasAssembly("Gameplay.Beyond.dll");
     };
     size_t remaining = state.modules.size();
@@ -205,6 +210,7 @@ bool AnyModuleRequested() {
         "BETTER_ENDFIELD_NEXT_CUSTOM_MODEL_CONFIG",
         "BETTER_ENDFIELD_NEXT_MEDIA_SCREEN_CONFIG",
         "BETTER_ENDFIELD_NEXT_APPEARANCE_CONFIG",
+        "BETTER_ENDFIELD_NEXT_DISPLAY_CONFIG",
     };
     for (const char* variable : kVariables) {
         if (Configured(variable) != nullptr) return true;

@@ -3,12 +3,17 @@ package dev.betterendfield.next;
 import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Insets;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.WindowInsets;
+import android.widget.PopupMenu;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -27,6 +32,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     static final String DASH = "dash";
     static final String OVERLAY = "overlay";
     static final String APPEARANCE = "appearance";
+    static final String DISPLAY = "display";
 
     private final Map<Integer, SettingRow> rows = new LinkedHashMap<>();
     private final Map<Integer, BooleanSupplier> rowValues = new LinkedHashMap<>();
@@ -34,6 +40,10 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     private final Map<Integer, DoubleSupplier> sliderValues = new LinkedHashMap<>();
     private String feature;
     private ScrollView scroll;
+    private boolean syncingDisplayInput;
+    private EditText displayResolutionInput;
+    private EditText displayResolutionHeightInput;
+    private EditText displayFrameRateInput;
     private GameOverlay overlayPreview;
     private int portraitScrollY = -1;
     private int landscapeScrollY = -1;
@@ -43,7 +53,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         feature = getIntent().getStringExtra(EXTRA_FEATURE);
         if (!INTERFACE.equals(feature) && !CAMERA.equals(feature)
                 && !DASH.equals(feature) && !OVERLAY.equals(feature)
-                && !APPEARANCE.equals(feature)) {
+                && !APPEARANCE.equals(feature) && !DISPLAY.equals(feature)) {
             finish();
             return;
         }
@@ -65,6 +75,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         } else {
             SectionCard card;
             if (INTERFACE.equals(feature)) card = buildInterfaceCard();
+            else if (DISPLAY.equals(feature)) card = buildDisplayCard();
             else if (CAMERA.equals(feature)) card = buildCameraCard();
             else if (DASH.equals(feature)) card = buildDashCard();
             else card = buildOverlayCard();
@@ -145,6 +156,292 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         addToggle(card, R.string.ui_pc, () -> ModuleSettings.isPcUiEnabled(this),
                 checked -> ModuleSettings.setPcUiEnabled(this, checked));
         return card;
+    }
+
+    /** Render resolution, frame-rate ceiling and orientation. The two sizes are
+     * exact pixels; the dropdown only fills them, and nothing is clamped. */
+    private SectionCard buildDisplayCard() {
+        SectionCard card = card(Text.of("显示增强"));
+
+        SettingRow master = new SettingRow(this, Text.of("启用显示增强"), "", null);
+        master.initialize(ModuleSettings.isDisplayEnabled(this));
+        master.onChanged((button, checked) -> {
+            ModuleSettings.setDisplayEnabled(this, checked);
+            refreshControls();
+        });
+        card.add(master);
+
+        addDisplayChoice(card, Text.of("屏幕方向"),
+                new String[]{Text.of("不干预"), Text.of("横屏"), Text.of("反向横屏"), Text.of("竖屏")},
+                new String[]{ModuleSettings.DISPLAY_OFF, ModuleSettings.DISPLAY_ORIENTATION_LANDSCAPE,
+                        ModuleSettings.DISPLAY_ORIENTATION_REVERSE,
+                        ModuleSettings.DISPLAY_ORIENTATION_PORTRAIT},
+                ModuleSettings.getDisplayOrientation(this),
+                value -> ModuleSettings.setDisplayOrientation(this, value));
+
+        addResolutionRow(card);
+        addFrameRateRow(card);
+        return card;
+    }
+
+    /** Label, the current choice in the accent colour, options in a popup. */
+    private void addDisplayChoice(SectionCard card, String title, String[] labels, String[] values,
+            String current, Consumer<String> save) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(14), dp(4), dp(14));
+
+        TextView label = new TextView(this);
+        label.setText(title);
+        label.setTextSize(14);
+        label.setTextColor(getColor(R.color.text_primary));
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView value = new TextView(this);
+        value.setTextSize(14);
+        value.setTextColor(getColor(R.color.accent));
+        value.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        value.setText(labelFor(labels, values, current));
+        row.addView(value);
+
+        TextView chevron = new TextView(this);
+        chevron.setText(" \u25be");
+        chevron.setTextSize(14);
+        chevron.setTextColor(getColor(R.color.text_muted));
+        row.addView(chevron);
+
+        row.setOnClickListener(view -> {
+            PopupMenu popup = new PopupMenu(this, row);
+            for (int index = 0; index < labels.length; index++) {
+                popup.getMenu().add(0, index, index, labels[index]);
+            }
+            popup.setOnMenuItemClickListener(item -> {
+                int index = item.getItemId();
+                save.accept(values[index]);
+                value.setText(labels[index]);
+                return true;
+            });
+            popup.show();
+        });
+        card.add(row);
+    }
+
+    private String labelFor(String[] labels, String[] values, String current) {
+        for (int index = 0; index < values.length; index++) {
+            if (values[index].equals(current)) return labels[index];
+        }
+        return labels[0];
+    }
+
+    private static final String[] RESOLUTION_PRESETS =
+            {"off", "0.75", "0.9", "1.0", "1.25", "1.5", "2.0"};
+
+    /** Exact width and height in pixels, both editable, presets on the arrow. */
+    private void addResolutionRow(SectionCard card) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(8), dp(4), dp(8));
+
+        TextView label = new TextView(this);
+        label.setText(Text.of("渲染分辨率"));
+        label.setTextSize(14);
+        label.setTextColor(getColor(R.color.text_primary));
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        int[] pixels = ModuleSettings.displayPixels(this, ModuleSettings.getDisplayResolution(this));
+        EditText width = numberInput(pixels[0] > 0 ? String.valueOf(pixels[0]) : "", "宽");
+        EditText height = numberInput(pixels[0] > 0 ? String.valueOf(pixels[1]) : "", "高");
+        row.addView(width, new LinearLayout.LayoutParams(dp(74), -2));
+
+        TextView times = new TextView(this);
+        times.setText(" \u00d7 ");
+        times.setTextSize(13);
+        times.setTextColor(getColor(R.color.text_muted));
+        row.addView(times);
+
+        row.addView(height, new LinearLayout.LayoutParams(dp(74), -2));
+
+        TextView arrow = new TextView(this);
+        arrow.setText(" \u25be");
+        arrow.setTextSize(14);
+        arrow.setTextColor(getColor(R.color.text_muted));
+        arrow.setPadding(dp(6), dp(8), dp(2), dp(8));
+        row.addView(arrow);
+
+        Runnable commit = () -> {
+            String widthText = width.getText().toString().trim();
+            String heightText = height.getText().toString().trim();
+            if (widthText.isEmpty() && heightText.isEmpty()) {
+                ModuleSettings.setDisplayResolution(this, ModuleSettings.DISPLAY_OFF);
+                return;
+            }
+            int parsedWidth = (int) Math.round(ModuleSettings.parse(widthText, 0));
+            int parsedHeight = (int) Math.round(ModuleSettings.parse(heightText, 0));
+            if (parsedWidth > 0 && parsedHeight > 0) {
+                ModuleSettings.setDisplayResolution(this,
+                        parsedWidth + "x" + parsedHeight);
+            }
+        };
+        debounce(width, commit);
+        debounce(height, commit);
+
+        arrow.setOnClickListener(view -> {
+            PopupMenu popup = new PopupMenu(this, arrow);
+            for (int index = 0; index < RESOLUTION_PRESETS.length; index++) {
+                popup.getMenu().add(0, index, index, RESOLUTION_PRESETS[index]);
+            }
+            popup.setOnMenuItemClickListener(item -> {
+                String preset = RESOLUTION_PRESETS[item.getItemId()];
+                if (ModuleSettings.DISPLAY_OFF.equals(preset)) {
+                    syncingDisplayInput = true;
+                    width.setText("");
+                    height.setText("");
+                    syncingDisplayInput = false;
+                    ModuleSettings.setDisplayResolution(this, ModuleSettings.DISPLAY_OFF);
+                    return true;
+                }
+                int[] size = ModuleSettings.displaySize(this,
+                        ModuleSettings.DISPLAY_ORIENTATION_PORTRAIT.equals(
+                                ModuleSettings.getDisplayOrientation(this)));
+                double scale = ModuleSettings.parse(preset, 1);
+                int targetWidth = (int) Math.round(size[0] * scale);
+                int targetHeight = (int) Math.round(size[1] * scale);
+                syncingDisplayInput = true;
+                width.setText(String.valueOf(targetWidth));
+                height.setText(String.valueOf(targetHeight));
+                syncingDisplayInput = false;
+                ModuleSettings.setDisplayResolution(this, targetWidth + "x" + targetHeight);
+                return true;
+            });
+            popup.show();
+        });
+        label.setOnClickListener(view -> arrow.performClick());
+
+        card.add(row);
+        displayResolutionInput = width;
+        displayResolutionHeightInput = height;
+    }
+
+    private void addFrameRateRow(SectionCard card) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(8), dp(4), dp(8));
+
+        TextView label = new TextView(this);
+        label.setText(Text.of("帧率上限"));
+        label.setTextSize(14);
+        label.setTextColor(getColor(R.color.text_primary));
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        String current = ModuleSettings.getDisplayFrameRate(this);
+        EditText input = numberInput(
+                ModuleSettings.DISPLAY_OFF.equals(current) ? "" : current, "off");
+        row.addView(input, new LinearLayout.LayoutParams(dp(96), -2));
+
+        TextView arrow = new TextView(this);
+        arrow.setText(" \u25be");
+        arrow.setTextSize(14);
+        arrow.setTextColor(getColor(R.color.text_muted));
+        arrow.setPadding(dp(6), dp(8), dp(2), dp(8));
+        row.addView(arrow);
+
+        Runnable commit = () -> {
+            String text = input.getText().toString().trim();
+            ModuleSettings.setDisplayFrameRate(this,
+                    text.isEmpty() ? ModuleSettings.DISPLAY_OFF : text);
+        };
+        debounce(input, commit);
+
+        arrow.setOnClickListener(view -> {
+            PopupMenu popup = new PopupMenu(this, arrow);
+            String[] presets = {"off", "30", "45", "60", "90", "120"};
+            for (int index = 0; index < presets.length; index++) {
+                popup.getMenu().add(0, index, index, presets[index]);
+            }
+            popup.setOnMenuItemClickListener(item -> {
+                String preset = presets[item.getItemId()];
+                String value = ModuleSettings.DISPLAY_OFF.equals(preset) ? "" : preset;
+                syncingDisplayInput = true;
+                input.setText(value);
+                syncingDisplayInput = false;
+                ModuleSettings.setDisplayFrameRate(this, preset);
+                return true;
+            });
+            popup.show();
+        });
+        label.setOnClickListener(view -> arrow.performClick());
+
+        card.add(row);
+        displayFrameRateInput = input;
+    }
+
+    private EditText numberInput(String value, String hint) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTextSize(14);
+        input.setHint(hint);
+        input.setTextColor(getColor(R.color.accent));
+        input.setHintTextColor(getColor(R.color.text_muted));
+        input.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        input.setBackgroundColor(getColor(R.color.input_background));
+        input.setPadding(dp(10), dp(8), dp(10), dp(8));
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setText(value);
+        return input;
+    }
+
+    /** Saves only after the typing settles, so one edit is one disk write. */
+    private void debounce(EditText input, Runnable commit) {
+        final Runnable[] pending = new Runnable[1];
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable text) {
+                if (syncingDisplayInput) return;
+                if (pending[0] != null) input.removeCallbacks(pending[0]);
+                pending[0] = commit;
+                input.postDelayed(pending[0], 400);
+            }
+        });
+        input.setOnEditorActionListener((view, action, event) -> {
+            if (pending[0] != null) input.removeCallbacks(pending[0]);
+            commit.run();
+            return false;
+        });
+    }
+
+    private void syncDisplayInputs() {
+        if (displayResolutionInput != null && !displayResolutionInput.hasFocus()) {
+            int[] pixels =
+                    ModuleSettings.displayPixels(this, ModuleSettings.getDisplayResolution(this));
+            String text = pixels[0] > 0 ? String.valueOf(pixels[0]) : "";
+            if (!text.equals(displayResolutionInput.getText().toString())) {
+                syncingDisplayInput = true;
+                displayResolutionInput.setText(text);
+                syncingDisplayInput = false;
+            }
+            if (displayResolutionHeightInput != null
+                    && !displayResolutionHeightInput.hasFocus()) {
+                String heightText = pixels[0] > 0 ? String.valueOf(pixels[1]) : "";
+                if (!heightText.equals(displayResolutionHeightInput.getText().toString())) {
+                    syncingDisplayInput = true;
+                    displayResolutionHeightInput.setText(heightText);
+                    syncingDisplayInput = false;
+                }
+            }
+        }
+        if (displayFrameRateInput != null && !displayFrameRateInput.hasFocus()) {
+            String value = ModuleSettings.getDisplayFrameRate(this);
+            String text = ModuleSettings.DISPLAY_OFF.equals(value) ? "" : value;
+            if (!text.equals(displayFrameRateInput.getText().toString())) {
+                syncingDisplayInput = true;
+                displayFrameRateInput.setText(text);
+                syncingDisplayInput = false;
+            }
+        }
     }
 
     private SectionCard buildCameraCard() {
@@ -339,6 +636,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         for (Map.Entry<Integer, ValueSlider> entry : sliders.entrySet()) {
             entry.getValue().setValue((float) sliderValues.get(entry.getKey()).getAsDouble());
         }
+        if (DISPLAY.equals(feature)) syncDisplayInputs();
         if (CAMERA.equals(feature)) {
             boolean free = ModuleSettings.isFreeCameraEnabled(this);
             sliders.get(R.string.camera_speed_label).setAvailable(free);

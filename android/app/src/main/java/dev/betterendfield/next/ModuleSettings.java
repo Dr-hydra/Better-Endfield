@@ -613,6 +613,10 @@ final class ModuleSettings {
                 isAppearanceReplaceCharacter(context),
                 getAppearanceMode(context),
                 isAppearanceReplaceEffects(context));
+        // The display size can change between launches (rotation, external
+        // display), and the stored value may be a scale rather than pixels, so
+        // the resolved configuration is rebuilt rather than copied.
+        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context));
     }
 
     static synchronized void republishCameraConfiguration(Context context) {
@@ -625,8 +629,187 @@ final class ModuleSettings {
                 parse(getCameraFieldOfView(context), 60.0));
     }
 
-    static double parse(String value, double fallback) {
+    // ------------------------------------------------------------------ display
+
+    /**
+     * betterendfieldnext.display — the render resolution and frame-rate ceiling.
+     *
+     * Both values are stored exactly as the user typed them ("off", "1.25",
+     * "1200x2608", "120") and resolved to absolute pixels only when the
+     * configuration string is built. The module itself applies whatever number it
+     * is given: it exists to lift the game's caps, so it does not re-impose any.
+     */
+    static final String DISPLAY_RESOLUTION = "display_resolution";
+    static final String DISPLAY_FRAME_RATE = "display_frame_rate";
+    static final String DISPLAY_ENABLED = "display_enabled";
+    static final String DISPLAY_ORIENTATION = "display_orientation";
+    static final String DISPLAY_CONFIGURATION = "display_configuration";
+    static final String DISPLAY_OFF = "off";
+    static final String DISPLAY_ORIENTATION_LANDSCAPE = "landscape";
+    static final String DISPLAY_ORIENTATION_REVERSE = "reverse";
+    static final String DISPLAY_ORIENTATION_PORTRAIT = "portrait";
+    static final String DISPLAY_ORIENTATION_AUTO = "auto";
+
+    static String getDisplayResolution(Context context) {
+        String value = preferences(context).getString(DISPLAY_RESOLUTION, DISPLAY_OFF);
+        return value == null || value.trim().isEmpty() ? DISPLAY_OFF : value;
+    }
+
+    static boolean isDisplayEnabled(Context context) {
+        return preferences(context).getBoolean(DISPLAY_ENABLED, true);
+    }
+
+    static void setDisplayEnabled(Context context, boolean enabled) {
+        preferences(context).edit().putBoolean(DISPLAY_ENABLED, enabled).commit();
+        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context));
+    }
+
+    static String getDisplayOrientation(Context context) {
+        String value = preferences(context).getString(DISPLAY_ORIENTATION, DISPLAY_OFF);
+        return value == null || value.trim().isEmpty() ? DISPLAY_OFF : value;
+    }
+
+    static void setDisplayResolution(Context context, String resolution) {
+        setDisplaySettings(context, resolution, getDisplayFrameRate(context));
+    }
+
+    static void setDisplayFrameRate(Context context, String frameRate) {
+        setDisplaySettings(context, getDisplayResolution(context), frameRate);
+    }
+
+    /** Exact pixels for a stored value, which may be "WxH" or a multiplier. */
+    static int[] displayPixels(Context context, String value) {
+        if (value == null || DISPLAY_OFF.equalsIgnoreCase(value.trim())) {
+            return new int[]{0, 0};
+        }
+        String text = value.trim();
+        int crossed = text.toLowerCase(Locale.ROOT).indexOf('x');
+        if (crossed > 0) {
+            return new int[]{
+                    (int) Math.round(parse(text.substring(0, crossed), 0)),
+                    (int) Math.round(parse(text.substring(crossed + 1), 0))};
+        }
+        double scale = parse(text, 0);
+        if (scale <= 0) return new int[]{0, 0};
+        int[] size = displaySize(context, DISPLAY_ORIENTATION_PORTRAIT.equals(
+                getDisplayOrientation(context)));
+        return new int[]{(int) Math.round(size[0] * scale), (int) Math.round(size[1] * scale)};
+    }
+
+    static void setDisplayOrientation(Context context, String orientation) {
+        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context),
+                orientation);
+    }
+
+    static String getDisplayFrameRate(Context context) {
+        String value = preferences(context).getString(DISPLAY_FRAME_RATE, DISPLAY_OFF);
+        return value == null || value.trim().isEmpty() ? DISPLAY_OFF : value;
+    }
+
+    /** The physical display size, ordered the way the engine sees it. */
+    static int[] displaySize(Context context) {
+        return displaySize(context, isDisplayPortrait(context));
+    }
+
+    static boolean isDisplayPortrait(Context context) {
+        return DISPLAY_ORIENTATION_PORTRAIT.equals(getDisplayOrientation(context));
+    }
+
+    /**
+     * The engine's coordinate space follows the game's orientation, not the
+     * panel's natural one: in landscape Unity's Screen buffer is 2608x1200 on a
+     * 1200x2608 panel. Feeding it the portrait pair squashes the whole layer,
+     * so the long side goes first whenever the game is landscape.
+     */
+    static int[] displaySize(Context context, boolean portrait) {
+        android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+        android.view.WindowManager windows =
+                (android.view.WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+        if (windows != null && windows.getDefaultDisplay() != null) {
+            windows.getDefaultDisplay().getRealMetrics(metrics);
+        }
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            metrics = context.getResources().getDisplayMetrics();
+        }
+        int longSide = Math.max(metrics.widthPixels, metrics.heightPixels);
+        int shortSide = Math.min(metrics.widthPixels, metrics.heightPixels);
+        return portrait ? new int[]{shortSide, longSide} : new int[]{longSide, shortSide};
+    }
+
+    static void setDisplaySettings(Context context, String resolution, String frameRate) {
+        setDisplaySettings(context, resolution, frameRate, getDisplayOrientation(context));
+    }
+
+    static void setDisplaySettings(Context context, String resolution, String frameRate,
+            String orientation) {
+        String resolutionValue = resolution == null || resolution.trim().isEmpty()
+                ? DISPLAY_OFF : resolution.trim();
+        String frameRateValue = frameRate == null || frameRate.trim().isEmpty()
+                ? DISPLAY_OFF : frameRate.trim();
+        String orientationValue = orientation == null || orientation.trim().isEmpty()
+                ? DISPLAY_OFF : orientation.trim();
+
+        // A bare number is a multiplier of the engine system resolution and is
+        // left as a multiplier: the engine is the only one that knows the
+        // current orientation, so resolving it here produced portrait pixels for
+        // a landscape game. "WxH" is taken literally.
+        int width = 0;
+        int height = 0;
+        double scale = 0;
+        if (!DISPLAY_OFF.equalsIgnoreCase(resolutionValue)) {
+            int crossed = resolutionValue.toLowerCase(Locale.ROOT).indexOf('x');
+            if (crossed > 0) {
+                width = (int) Math.round(parse(resolutionValue.substring(0, crossed), 0));
+                height = (int) Math.round(parse(resolutionValue.substring(crossed + 1), 0));
+                if (width <= 0 || height <= 0) {
+                    width = 0;
+                    height = 0;
+                }
+            } else {
+                double parsed = parse(resolutionValue, 0);
+                if (parsed > 0) scale = parsed;
+            }
+        }
+
+        int frameRateLimit = DISPLAY_OFF.equalsIgnoreCase(frameRateValue)
+                ? -1 : (int) Math.round(parse(frameRateValue, -1));
+
+        String scaleText = scale > 0 ? number(scale) : "0";
+        // The master switch off means "keep this module out of the game process",
+        // which is the same empty string the other modules use for unselected.
+        boolean active = isDisplayEnabled(context) && ((width > 0 && height > 0) || scale > 0
+                || frameRateLimit >= 0 || !DISPLAY_OFF.equals(orientationValue) || displayProbe());
+        String configuration = active
+                ? "schema_version=1\n"
+                        + (displayProbe() ? "probe=1\n" : "")
+                        + "resolution_width=" + width + "\n"
+                        + "resolution_height=" + height + "\n"
+                        + "resolution_scale=" + scaleText + "\n"
+                        + "frame_rate=" + frameRateLimit + "\n"
+                        + "orientation=" + orientationValue + "\n"
+                : "";
+        preferences(context)
+                .edit()
+                .putString(DISPLAY_RESOLUTION, resolutionValue)
+                .putString(DISPLAY_FRAME_RATE, frameRateValue)
+                .putString(DISPLAY_ORIENTATION, orientationValue)
+                .putString(DISPLAY_CONFIGURATION, configuration)
+                .commit();
+    }
+
+    /** Observation-only mode for a device run; set with setprop, never by the UI. */
+    private static boolean displayProbe() {
         try {
+            Class<?> properties = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method get =
+                    properties.getDeclaredMethod("get", String.class, String.class);
+            return "1".equals(get.invoke(null, "debug.betterendfieldnext.display_probe", "0"));
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static double parse(String value, double fallback) {        try {
             double parsed = Double.parseDouble(value.trim());
             return Double.isFinite(parsed) ? parsed : fallback;
         } catch (NumberFormatException | NullPointerException invalid) {
