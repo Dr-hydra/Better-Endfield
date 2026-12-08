@@ -73,6 +73,22 @@ class Bem16Tests(unittest.TestCase):
             bem.validate_manifest(manifest, len(self.builder.payloads),
                                   payload_lengths=[len(payload) for payload in self.builder.payloads])
 
+    def test_world_prop_offset_with_fractional_rotation_round_trips(self):
+        builder = legacy_fixture()
+        builder.m['required_capabilities'].append('prop-offsets-v1')
+        target = builder.m['target']
+        offsets = {target['world_resource']: [{
+            'anchor_path': 'Root/Hand/wep_R',
+            'prop_name': 'example_prop',
+            'translation': [0.0, -0.02, 0.01],
+            'rotation': [-0.1, 0.0, 0.0, 0.99 ** 0.5],
+        }]}
+        target['prop_offsets'] = offsets
+        bem.write_package(self.path, builder.m, builder.payloads)
+        self.assertEqual(bem.package_minor(self.path), 6)
+        manifest, _ = bem.read_package(self.path, decode=False)
+        self.assertEqual(manifest['target']['prop_offsets'], offsets)
+
     def test_legacy_world_ui_target_round_trips_with_resource_scoped_skeletons(self):
         builder = legacy_fixture()
         builder.m['required_capabilities'].append('skeleton-v1')
