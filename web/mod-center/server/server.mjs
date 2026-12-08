@@ -172,7 +172,7 @@ export function createApp(options = {}) {
     const author = db.prepare('SELECT * FROM users WHERE id=?').get(row.owner_id);
     const latest = db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC LIMIT 1').get(row.id);
     const images = uploads.gallery(row.id);
-    return { id: row.id, name: row.name, type: row.type, description: row.description, cover: images[0]?.url || row.cover, cover_link: row.cover, images, visibility: visibilityOf(row), author_hidden: Boolean(row.author_hidden), admin_hidden: Boolean(row.admin_hidden), hide_reason: row.hide_reason, ...social.stats(row.id, userId), created_at: row.created_at, updated_at: row.updated_at, author: userView(author), ...(canAdmin(viewer) ? { authorBanned: moderation.isBanned(author), authorBanReason: author.ban_reason || '', canBanAuthor: moderation.canBanTarget(viewer, author) } : {}), latest: releaseView(latest), ...(history ? { releases: db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC').all(row.id).map(releaseView) } : {}) };
+    return { id: row.id, name: row.name, type: row.type, description: row.description, cover: images[0]?.url || row.cover, cover_link: row.cover, images, visibility: visibilityOf(row), author_hidden: Boolean(row.author_hidden), admin_hidden: Boolean(row.admin_hidden), hide_reason: row.hide_reason, ...social.stats(row.id, userId), downloads: uploads.downloadCount(row.id), created_at: row.created_at, updated_at: row.updated_at, author: userView(author), ...(canAdmin(viewer) ? { authorBanned: moderation.isBanned(author), authorBanReason: author.ban_reason || '', canBanAuthor: moderation.canBanTarget(viewer, author) } : {}), latest: releaseView(latest), ...(history ? { releases: db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC').all(row.id).map(releaseView) } : {}) };
   };
   const prepareDraft = (body, user) => {
     const draft = validateDraft(body);
@@ -227,6 +227,32 @@ export function createApp(options = {}) {
         if (avatar && !avatar.startsWith('https://')) fail(400, '头像地址必须使用 HTTPS。');
         db.prepare('UPDATE users SET login=?, avatar=? WHERE id=?').run(login, avatar, user.id);
         return json(res, 200, sessionView(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)));
+      }
+      if (route === 'api/uploads/sessions' && req.method === 'POST') {
+        const user = authorize(req);
+        rate(`upload-session:${user.id}`, 60, 3600000);
+        const body = await bodyOf(req);
+        return json(res, 201, await uploads.beginFile(user, body.filename, body.size));
+      }
+      const uploadSessionRoute = /^api\/uploads\/sessions\/([a-f0-9-]{36})(?:\/(complete))?$/.exec(route);
+      if (uploadSessionRoute) {
+        const id = uploadSessionRoute[1];
+        if (req.method === 'GET' && !uploadSessionRoute[2]) {
+          // Same-origin browser GETs may omit Origin. This endpoint is read-only,
+          // so authenticate the session and owner without requiring CSRF headers.
+          const viewer = session(req);
+          if (!viewer) fail(401, '请先登录。');
+          moderation.requireNotBanned(viewer);
+          const uploadSession = uploads.getSession(id, viewer);
+          return json(res, 200, { id, offset: uploadSession.offset, size: uploadSession.size, chunkSize: 4 * 1024 ** 2 });
+        }
+        const user = authorize(req);
+        if (req.method === 'PATCH' && !uploadSessionRoute[2]) {
+          rate(`upload-chunks:${user.id}`, 600, 3600000); rate('upload-chunks-global', 6000, 3600000);
+          const offset = Number(req.headers['upload-offset']);
+          return json(res, 200, await uploads.appendFileChunk(req, id, user, offset));
+        }
+        if (req.method === 'POST' && uploadSessionRoute[2]) return json(res, 201, await uploads.finishFile(id, user));
       }
       if (route === 'api/uploads' && req.method === 'POST') {
         const user = authorize(req);
@@ -367,8 +393,9 @@ export function createApp(options = {}) {
         if (filterVisibility === 'admin-hidden') where.push('r.admin_hidden=1');
         const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
         const total = db.prepare(`SELECT COUNT(*) AS total FROM resources r JOIN users u ON u.id=r.owner_id ${clause}`).get(...params).total;
-        const sort = url.searchParams.get('sort') === 'newest' ? 'r.created_at' : 'r.updated_at';
-        const items = db.prepare(`SELECT r.* FROM resources r JOIN users u ON u.id=r.owner_id ${clause} ORDER BY ${sort} DESC,r.id LIMIT 24 OFFSET ?`).all(...params, (page - 1) * 24).map(row => resourceView(row, false, viewer));
+        const sort = url.searchParams.get('sort');
+        const orderBy = sort === 'newest' ? 'r.created_at DESC,r.id' : sort === 'downloads' ? 'COALESCE((SELECT downloads FROM resource_download_counts d WHERE d.resource_id=r.id),0) DESC,r.updated_at DESC,r.id' : 'r.updated_at DESC,r.id';
+        const items = db.prepare(`SELECT r.* FROM resources r JOIN users u ON u.id=r.owner_id ${clause} ORDER BY ${orderBy} LIMIT 24 OFFSET ?`).all(...params, (page - 1) * 24).map(row => resourceView(row, false, viewer));
         const counts = Object.fromEntries(types.map(item => [item.id, 0]));
         const rows = mine ? db.prepare('SELECT type,COUNT(*) AS n FROM resources WHERE owner_id=? GROUP BY type').all(user.id) : db.prepare(`SELECT type,COUNT(*) AS n FROM resources ${manage ? '' : 'WHERE author_hidden=0 AND admin_hidden=0'} GROUP BY type`).all();
         for (const row of rows) counts[row.type] = row.n;

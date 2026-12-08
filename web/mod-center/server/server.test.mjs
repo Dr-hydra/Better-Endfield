@@ -17,10 +17,10 @@ async function fixture(extra = {}) {
   const author = makeSession(app.db, 'author'), other = makeSession(app.db, 'other');
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const root = `http://127.0.0.1:${app.server.address().port}/endfield/`;
-  const call = async (route, { method = 'GET', body, raw, who = author, headers = {}, anonymous = false } = {}) => {
+  const call = async (route, { method = 'GET', body, raw, who = author, headers = {}, anonymous = false, origin = 'https://mods.example' } = {}) => {
     const response = await fetch(root + route, { method, redirect: 'manual', headers: {
       ...(anonymous ? {} : { Cookie: `be_session=${who.value}`, 'X-CSRF-Token': who.csrf }),
-      Origin: 'https://mods.example', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers,
+      ...(origin ? { Origin: origin } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers,
     }, ...(raw !== undefined ? { body: raw, duplex: 'half' } : body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: response.status, headers: response.headers, data: method !== 'HEAD' && response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text() };
   };
@@ -265,6 +265,47 @@ test('file upload rights use stable GitHub IDs; hosted files preserve old releas
     assert.equal(release.data.releases.length, 2); assert.equal(release.data.releases[1].file.id, first.data.id);
     await app.call(`api/resources/${created.data.id}`, { method: 'DELETE' });
     assert.equal((await app.call(media, { anonymous: true })).status, 404);
+  } finally { await app.close(); }
+});
+
+test('resumable file uploads acknowledge offsets, reject mismatched offsets, and finalize once complete', async () => {
+  const app = await fixture({ fileUploadGithubIds: '123' });
+  try {
+    const bytes = Buffer.from('resumable-mod-package');
+    const started = await app.call('api/uploads/sessions', { method: 'POST', body: { filename: '续传.zip', size: bytes.length } });
+    assert.equal(started.status, 201); assert.equal(started.data.offset, 0);
+    const id = started.data.id;
+    assert.equal((await app.call(`api/uploads/sessions/${id}`, { who: app.other })).status, 404);
+    const first = await app.call(`api/uploads/sessions/${id}`, { method: 'PATCH', raw: bytes.subarray(0, 7), headers: { 'Upload-Offset': '0', 'Content-Type': 'application/offset+octet-stream' } });
+    assert.equal(first.status, 200); assert.equal(first.data.offset, 7);
+    const originlessRead = await app.call(`api/uploads/sessions/${id}`, { origin: null });
+    assert.equal(originlessRead.status, 200); assert.equal(originlessRead.data.offset, 7);
+    assert.equal((await app.call(`api/uploads/sessions/${id}`, { method: 'PATCH', raw: bytes.subarray(0, 7), headers: { 'Upload-Offset': '0', 'Content-Type': 'application/offset+octet-stream' } })).status, 409);
+    const resumed = await app.call(`api/uploads/sessions/${id}`, { method: 'PATCH', raw: bytes.subarray(7), headers: { 'Upload-Offset': '7', 'Content-Type': 'application/offset+octet-stream' } });
+    assert.equal(resumed.status, 200); assert.equal(resumed.data.offset, bytes.length);
+    const complete = await app.call(`api/uploads/sessions/${id}/complete`, { method: 'POST' });
+    assert.equal(complete.status, 201); assert.equal(complete.data.filename, '续传.zip');
+    assert.equal((await app.call(`media/${id}`)).data, bytes.toString());
+    assert.equal((await app.call(`api/uploads/sessions/${id}/complete`, { method: 'POST' })).status, 404);
+  } finally { await app.close(); }
+});
+
+test('download totals count only completed hosted file responses and drive the catalog sort', async () => {
+  const app = await fixture({ fileUploadGithubIds: '123' });
+  try {
+    const hosted = await app.call('api/uploads?kind=file', { method: 'POST', raw: Buffer.from('hosted payload'), headers: uploadHeaders('hosted.zip') });
+    const hostedWork = await app.call('api/resources', { method: 'POST', body: { ...minimum, name: 'Hosted', url: '', file_id: hosted.data.id } });
+    const externalWork = await app.call('api/resources', { method: 'POST', body: { ...minimum, name: 'External', url: 'https://example.com/mod.zip' } });
+    assert.equal(hostedWork.status, 201); assert.equal(externalWork.status, 201);
+    assert.equal((await app.call(`media/${hosted.data.id}`, { method: 'HEAD', anonymous: true })).status, 200);
+    assert.equal((await app.call(`media/${hosted.data.id}`, { headers: { Range: 'bytes=0-2' }, anonymous: true })).status, 206);
+    let listing = await app.call('api/resources?sort=downloads', { anonymous: true });
+    assert.equal(listing.data.items.find(item => item.id === hostedWork.data.id).downloads, 0);
+    assert.equal((await app.call(`media/${hosted.data.id}`, { anonymous: true })).data, 'hosted payload');
+    listing = await app.call('api/resources?sort=downloads', { anonymous: true });
+    assert.equal(listing.data.items[0].id, hostedWork.data.id);
+    assert.equal(listing.data.items[0].downloads, 1);
+    assert.equal(listing.data.items.find(item => item.id === externalWork.data.id).downloads, 0);
   } finally { await app.close(); }
 });
 
