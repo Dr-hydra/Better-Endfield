@@ -23,7 +23,7 @@ BEM (`.bem`) is Better Endfield Next's model replacement package. Versions 1.0�
 | Android model page | Better Endfield Next App | Importing, enabling, choosing, and converting textures on the phone |
 | AI skill `bem-creator` | Standalone `skills/bem-creator` package | Helps prepare recipes and explain reports; it does not replace validation |
 
-BEM Tools 1.7.3 reads and writes BEM 1.0–1.6 and includes the standalone GUI, Windows package and Android CLI. The BEM 1.6 skeleton and animation mapping contract is defined in [the BEM 1.6 format specification](BEM_V1_6_SPEC.md). Tool and format versions are separate. The current `--version` returns `BEM Tools 1.7.3 / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6`. When running from source, use `python tools/CustomModel/bem_tool.py` instead of the executable.
+BEM Tools 1.7.4 reads and writes BEM 1.0–1.6 and includes the standalone GUI, Windows package and Android CLI. The BEM 1.6 skeleton and animation mapping contract is defined in [the BEM 1.6 format specification](BEM_V1_6_SPEC.md). Tool and format versions are separate. The current `--version` returns `BEM Tools 1.7.4 / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6`. When running from source, use `python tools/CustomModel/bem_tool.py` instead of the executable.
 
 Extract the entire standalone package and launch `BetterEndfieldNext.BemTools.exe`, keeping the CLI and support files beside it. The GUI follows the system language. Drop one `.bemproj.json` file onto the EXE icon or pass its path as an argument to open an export project. The creator window inside the main application still uses that application's language preference.
 
