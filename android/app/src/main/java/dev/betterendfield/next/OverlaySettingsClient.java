@@ -26,18 +26,31 @@ final class OverlaySettingsClient {
         frameworkPreferences = preferences;
         AppLanguage.read(preferences.get());
     }
+    static java.io.InputStream openCustomVoiceCatalog(Context app) throws java.io.IOException {
+        Bundle reply = readResource(app, "read_custom_voice_catalog", null);
+        android.os.ParcelFileDescriptor file = reply.getParcelable("file");
+        return file == null ? null : new android.os.ParcelFileDescriptor.AutoCloseInputStream(file);
+    }
+
     static java.io.InputStream openCore(Context app,String path) throws java.io.IOException {
+        Bundle reply = readResource(app, "read_resource", path);
+        android.os.ParcelFileDescriptor file = reply.getParcelable("file");
+        if (file == null) throw new java.io.IOException("Missing resource descriptor");
+        return new GameResourceStore.VersionedInput(
+                new android.os.ParcelFileDescriptor.AutoCloseInputStream(file),
+                reply.getString("version", ""), reply.getLong("length"));
+    }
+
+    private static Bundle readResource(Context app, String method, String path) throws java.io.IOException {
         Bundle request=new Bundle();
         Supplier<SharedPreferences> source=frameworkPreferences;
         if(source==null)throw new java.io.IOException("Resource bridge is not initialized");
         request.putString(OverlayWriteAuthorization.REQUEST,source.get().getString(OverlayWriteAuthorization.PREFERENCE,""));
-        request.putString("path",path);
+        if (path != null) request.putString("path",path);
         try {
-            Bundle reply=app.getContentResolver().call(Uri.parse("content://"+OverlaySettingsProvider.AUTHORITY),"read_resource",null,request);
+            Bundle reply=app.getContentResolver().call(Uri.parse("content://"+OverlaySettingsProvider.AUTHORITY),method,null,request);
             if(reply==null || !reply.getBoolean("success"))throw new java.io.IOException(reply==null?"Resource bridge unavailable":reply.getString("error"));
-            android.os.ParcelFileDescriptor file=reply.getParcelable("file");
-            if(file==null)throw new java.io.IOException("Missing resource descriptor");
-            return new GameResourceStore.VersionedInput(new android.os.ParcelFileDescriptor.AutoCloseInputStream(file),reply.getString("version",""),reply.getLong("length"));
+            return reply;
         }catch(RuntimeException error){throw new java.io.IOException("Resource bridge failed",error);}
     }
     private static final java.util.concurrent.ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {

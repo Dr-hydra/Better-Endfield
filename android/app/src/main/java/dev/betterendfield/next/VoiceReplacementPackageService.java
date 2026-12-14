@@ -32,6 +32,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 final class VoiceReplacementPackageService {
+    static final String CATALOG_FILE = "voice.custom.becat";
     private static final String PACKAGE_KIND = "betterendfield-voice-pack";
     private static final String INDEX_ASSET = "voice-catalog-index.json";
     private static final int CATALOG_VERSION = 3;
@@ -160,7 +161,7 @@ final class VoiceReplacementPackageService {
         if (!catalogRoot.isDirectory() && !catalogRoot.mkdirs()) {
             throw new IOException(Text.of("无法创建语音 catalog 目录"));
         }
-        File output = new File(catalogRoot, "voice.custom.becat");
+        File output = catalogFile(context);
         if (replacements.isEmpty()) {
             if (output.exists() && !output.delete()) {
                 throw new IOException(Text.of("无法清理旧自定义语音 catalog"));
@@ -168,6 +169,29 @@ final class VoiceReplacementPackageService {
             return;
         }
         writeCatalog(output, replacements, durations);
+    }
+
+    static File catalogFile(Context context) {
+        return new File(context.getFilesDir(), "betterendfieldnext/catalog/" + CATALOG_FILE);
+    }
+
+    static void materialize(Context context) throws IOException {
+        File output = catalogFile(context);
+        try (InputStream source = OverlaySettingsClient.openCustomVoiceCatalog(context)) {
+            if (source == null) {
+                Files.deleteIfExists(output.toPath());
+                return;
+            }
+            Files.createDirectories(output.getParentFile().toPath());
+            File pending = File.createTempFile("voice-custom-", ".tmp", output.getParentFile());
+            try {
+                Files.copy(source, pending.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                Files.move(pending.toPath(), output.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(pending.toPath());
+            }
+        }
     }
 
     private static void unpack(InputStream input, File staging) throws IOException {

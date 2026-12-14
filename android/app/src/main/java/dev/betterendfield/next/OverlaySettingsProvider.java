@@ -47,6 +47,17 @@ public final class OverlaySettingsProvider extends ContentProvider {
         long identity = Binder.clearCallingIdentity();
         Bundle result = new Bundle();
         try {
+            if ("read_custom_voice_catalog".equals(method)) {
+                if (extras != null && !extras.isEmpty())
+                    throw new IllegalArgumentException("Unexpected voice catalog request fields");
+                java.io.File file = VoiceReplacementPackageService.catalogFile(app);
+                if (file.isFile()) {
+                    result.putParcelable("file", android.os.ParcelFileDescriptor.open(
+                            file, android.os.ParcelFileDescriptor.MODE_READ_ONLY));
+                }
+                result.putBoolean("success", true);
+                return result;
+            }
             if("read_resource".equals(method)) {
                 String path=extras==null?null:extras.getString("path");
                 if(path==null || path.length()>1024)throw new java.io.IOException("Invalid resource request");
