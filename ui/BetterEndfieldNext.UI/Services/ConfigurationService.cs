@@ -558,6 +558,10 @@ internal static class ConfigurationService
             values,
             "voice_router_enabled",
             configuration.VoiceRouterEnabled);
+        configuration.VoiceCustomReplacementsEnabled = Boolean(
+            values,
+            "voice_custom_replacements",
+            configuration.VoiceCustomReplacementsEnabled);
         configuration.ReplaceNarrativeVoice = Boolean(
             values,
             "replace_narrative_voice",

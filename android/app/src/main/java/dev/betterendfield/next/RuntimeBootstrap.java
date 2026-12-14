@@ -52,6 +52,7 @@ final class RuntimeBootstrap {
                                 VoiceCatalogMaterializer.prepare(context, module, configs.voice());
                         log.accept("catalog prepared: " + result.summary());
                         for (String failure : result.failures()) log.accept(failure);
+                        VoiceReplacementPackageService.prepare(context, module);
                     }
                     if (configs.needsActionPoses()) {
                         poseRoot = ActionPoseAssets.materialize(context, module, log);

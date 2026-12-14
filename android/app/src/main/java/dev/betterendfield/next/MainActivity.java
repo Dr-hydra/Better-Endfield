@@ -75,6 +75,7 @@ public final class MainActivity extends ModuleActivity {
     private static final int VOICE_PAGE = 4;
     private static final int ABOUT_PAGE = 5;
     private static final int WORKSHOP_PAGE = 6;
+    private static final int VOICE_PACKAGE_PICK = 7413;
     // The workshop has two entries to the same site; the client ships both so the
     // direct address keeps working when the Cloudflare domain is unreachable.
     private static final String WORKSHOP_DIRECT_URL = "https://146.235.16.65:8443/endfield/";
@@ -276,6 +277,12 @@ public final class MainActivity extends ModuleActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == VOICE_PACKAGE_PICK) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                importVoiceReplacementPackage(data.getData());
+            }
+            return;
+        }
         if(request==7412 && result==RESULT_OK && data!=null && data.getData()!=null) {
             Uri uri=data.getData();
             if(!DistributionUpdater.busy.compareAndSet(false,true)){Toast.makeText(this,Text.of("资源更新正在进行"),Toast.LENGTH_LONG).show();return;}
@@ -1026,6 +1033,19 @@ public final class MainActivity extends ModuleActivity {
         rows.add(new BemChoice("pick_language", Text.of("配音语言"),
                 LANGUAGE_LABELS[voicePickLanguage], this::pickVoiceLanguage));
         rows.add(new BemAction("add_rule", Text.of("添加或更新规则"), true, this::addVoiceRule));
+        rows.add(new BemCaption("replacement_caption", Text.of("自定义语音包")));
+        rows.add(new BemAction("replacement_import", Text.of("导入语音包"), true,
+                this::pickVoiceReplacementPackage));
+        List<VoiceReplacementPackageService.VoicePack> packs =
+                VoiceReplacementPackageService.list(this);
+        if (packs.isEmpty()) {
+            rows.add(new BemText("replacement_empty", Text.of("暂无自定义语音包。")));
+        } else {
+            for (VoiceReplacementPackageService.VoicePack pack : packs) {
+                rows.add(new BemEntry("replacement:" + pack.id(), pack.name(), pack.id(),
+                        Text.of("移除"), () -> removeVoiceReplacementPackage(pack.id())));
+            }
+        }
         if (!voiceStatus.isEmpty()) rows.add(new BemText("voice_status", voiceStatus));
 
         Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
@@ -1093,6 +1113,54 @@ public final class MainActivity extends ModuleActivity {
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
+    }
+
+    private void pickVoiceReplacementPackage() {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_TITLE, Text.of("选择 .bevoice 语音包"))
+                .addCategory(Intent.CATEGORY_OPENABLE), VOICE_PACKAGE_PICK);
+    }
+
+    private void importVoiceReplacementPackage(Uri uri) {
+        new Thread(() -> {
+            try {
+                android.content.Context module = createPackageContext(
+                        RuntimeBootstrap.MODULE_PACKAGE,
+                        android.content.Context.CONTEXT_IGNORE_SECURITY |
+                                android.content.Context.CONTEXT_INCLUDE_CODE);
+                VoiceReplacementPackageService.VoicePack pack;
+                try (java.io.InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) throw new java.io.IOException(Text.of("无法读取语音包"));
+                    pack = VoiceReplacementPackageService.install(this, module, input);
+                }
+                VoiceReplacementPackageService.prepare(this, module);
+                runOnUiThread(() -> {
+                    voiceStatus = Text.of("已导入：") + pack.name();
+                    renderVoicePage();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    voiceStatus = Text.of("导入失败：") + error.getMessage();
+                    renderVoicePage();
+                });
+            }
+        }, "voice-package-import").start();
+    }
+
+    private void removeVoiceReplacementPackage(String id) {
+        try {
+            VoiceReplacementPackageService.remove(this, id);
+            android.content.Context module = createPackageContext(
+                    RuntimeBootstrap.MODULE_PACKAGE,
+                    android.content.Context.CONTEXT_IGNORE_SECURITY |
+                            android.content.Context.CONTEXT_INCLUDE_CODE);
+            VoiceReplacementPackageService.prepare(this, module);
+            voiceStatus = Text.of("语音包已移除。");
+        } catch (Exception error) {
+            voiceStatus = Text.of("移除失败：") + error.getMessage();
+        }
+        renderVoicePage();
     }
 
     private void addVoiceRule() {

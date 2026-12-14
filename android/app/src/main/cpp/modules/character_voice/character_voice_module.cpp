@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -221,7 +222,12 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
     const char* root = std::getenv(kCatalogRoot);
     const std::vector<std::pair<std::string, int>> configured_rules = ParseRules(
         std::getenv(kVoiceRules));
-    if (configured_rules.empty()) {
+    const std::filesystem::path custom_catalog_path = root == nullptr
+        ? std::filesystem::path{} : std::filesystem::path(root) / "voice.custom.becat";
+    const bool has_custom_catalog =
+        !custom_catalog_path.empty() &&
+        std::filesystem::is_regular_file(custom_catalog_path);
+    if (configured_rules.empty() && !has_custom_catalog) {
         return {false, "disabled; no per-character voice rules were selected"};
     }
 
@@ -391,12 +397,13 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
 
     catalogs_.clear();
     routes_.clear();
+    custom_durations_.clear();
     rules_.clear();
     rules_.reserve(configured_rules.size());
     for (const auto& [speaker, language] : configured_rules) {
         rules_.push_back({Normalize(speaker), language});
     }
-    catalogs_.reserve(rules_.size());
+    catalogs_.reserve(rules_.size() + (has_custom_catalog ? 1 : 0));
     struct SelectedTarget {
         uint32_t target_media_id = 0;
         size_t route_index = 0;
@@ -420,15 +427,19 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
         const auto* header = reinterpret_cast<const CatalogHeader*>(
             catalog.blob.data());
         const uint64_t size = catalog.blob.size();
+        const uint64_t media_limit = header->reserved;
         const bool entries_in_bounds = header->entry_offset <= size &&
             header->entry_count <=
                 (size - header->entry_offset) / sizeof(CatalogEntry);
         if (std::memcmp(header->magic, "BEVCAT01", 8) != 0 ||
-            header->version != 1 || header->language != rule.language ||
-            !entries_in_bounds || header->data_offset > size) {
+            header->version != 3 || header->language != rule.language ||
+            !entries_in_bounds || header->data_offset > media_limit ||
+            media_limit > size) {
             return {false, "catalog header validation failed: " + catalog.file_name};
         }
 
+        const int active_language = reinterpret_cast<GetCurrentLanguageFn>(
+            get_current_language_)(nullptr);
         catalogs_.push_back(std::move(catalog));
         const Catalog& resident = catalogs_.back();
         header = reinterpret_cast<const CatalogHeader*>(resident.blob.data());
@@ -436,9 +447,14 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
             resident.blob.data() + header->entry_offset);
         for (uint32_t index = 0; index < header->entry_count; ++index) {
             const CatalogEntry& entry = entries[index];
+            if (entry.reserved != 0xffff'ffff &&
+                entry.reserved != static_cast<uint32_t>(active_language)) {
+                continue;
+            }
             if (entry.source_media_id == 0 || entry.target_media_id == 0 ||
                 entry.data_size == 0 || entry.data_offset < header->data_offset ||
-                entry.data_offset > size || entry.data_size > size - entry.data_offset) {
+                entry.data_offset > media_limit ||
+                entry.data_size > media_limit - entry.data_offset) {
                 return {false, "catalog media bounds validation failed: " + resident.file_name};
             }
 
@@ -473,6 +489,105 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
                 entry.data_size,
                 0,
             });
+        }
+    }
+
+    if (has_custom_catalog) {
+        Catalog catalog;
+        catalog.file_name = "voice.custom.becat";
+        if (!ReadFile(custom_catalog_path, catalog.blob)) {
+            return {false, "custom voice catalog could not be read"};
+        }
+        const auto* header = reinterpret_cast<const CatalogHeader*>(
+            catalog.blob.data());
+        const uint64_t size = catalog.blob.size();
+        const bool entries_in_bounds = header->entry_offset <= size &&
+            header->entry_count <=
+                (size - header->entry_offset) / sizeof(CatalogEntry);
+        const uint64_t duration_offset = header->reserved;
+        if (std::memcmp(header->magic, "BEVCAT01", 8) != 0 ||
+            header->version != 3 || header->language != 0xffff ||
+            !entries_in_bounds || header->data_offset > duration_offset ||
+            duration_offset > size) {
+            return {false, "custom voice catalog header validation failed"};
+        }
+
+        const int active_language = reinterpret_cast<GetCurrentLanguageFn>(
+            get_current_language_)(nullptr);
+        catalogs_.push_back(std::move(catalog));
+        const Catalog& resident = catalogs_.back();
+        header = reinterpret_cast<const CatalogHeader*>(resident.blob.data());
+        const auto* entries = reinterpret_cast<const CatalogEntry*>(
+            resident.blob.data() + header->entry_offset);
+        for (uint32_t index = 0; index < header->entry_count; ++index) {
+            const CatalogEntry& entry = entries[index];
+            if (entry.reserved != static_cast<uint32_t>(active_language)) {
+                continue;
+            }
+            if (entry.source_media_id == 0 || entry.target_media_id == 0 ||
+                entry.data_size == 0 || entry.data_offset < header->data_offset ||
+                entry.data_offset > duration_offset ||
+                entry.data_size > duration_offset - entry.data_offset) {
+                return {false, "custom voice catalog media bounds validation failed"};
+            }
+            const auto [found, inserted] = selected_targets.emplace(
+                entry.source_media_id,
+                SelectedTarget{entry.target_media_id, routes_.size(), false});
+            if (inserted) {
+                routes_.push_back({
+                    entry.source_media_id,
+                    0,
+                    resident.blob.data() + entry.data_offset,
+                    entry.data_size,
+                    0,
+                });
+            } else {
+                routes_[found->second.route_index] = {
+                    entry.source_media_id,
+                    0,
+                    resident.blob.data() + entry.data_offset,
+                    entry.data_size,
+                    0,
+                };
+                found->second.target_media_id = entry.target_media_id;
+                found->second.wildcard = false;
+            }
+        }
+
+        size_t position = static_cast<size_t>(duration_offset);
+        auto read_u32 = [&](uint32_t& value) {
+            if (position > resident.blob.size() ||
+                resident.blob.size() - position < sizeof(value)) {
+                return false;
+            }
+            std::memcpy(&value, resident.blob.data() + position, sizeof(value));
+            position += sizeof(value);
+            return true;
+        };
+        uint32_t count = 0;
+        if (!read_u32(count) || count > 100000) {
+            return {false, "custom voice duration table header is invalid"};
+        }
+        for (uint32_t index = 0; index < count; ++index) {
+            uint32_t length = 0;
+            if (!read_u32(length) || length == 0 || length > 4096 ||
+                position > resident.blob.size() ||
+                resident.blob.size() - position < length + sizeof(float)) {
+                return {false, "custom voice duration table entry is invalid"};
+            }
+            std::string identity(reinterpret_cast<const char*>(
+                resident.blob.data() + position), length);
+            position += length;
+            float seconds = 0.0f;
+            std::memcpy(&seconds, resident.blob.data() + position, sizeof(seconds));
+            position += sizeof(seconds);
+            if (!std::isfinite(seconds) || seconds <= 0.0f || seconds > 3600.0f) {
+                return {false, "custom voice duration is out of range"};
+            }
+            custom_durations_.insert_or_assign(Normalize(std::move(identity)), seconds);
+        }
+        if (position != resident.blob.size()) {
+            return {false, "custom voice duration table has trailing data"};
         }
     }
 
@@ -1000,6 +1115,12 @@ bool CharacterVoiceModule::HookDuration(
     const uint64_t hit = module->duration_hits_.fetch_add(
         1, std::memory_order_relaxed) + 1;
     const std::string identity = Normalize(module->runtime_->CopyString(voice_id));
+    const auto custom_duration = module->custom_durations_.find(identity);
+    if (custom_duration != module->custom_durations_.end() &&
+        duration != nullptr) {
+        *duration = custom_duration->second;
+        return true;
+    }
     const int target_language = module->SelectLanguage(identity, true);
     const bool selected = target_language >= 0;
     const auto original = reinterpret_cast<DurationFn>(module->duration_original_);

@@ -82,6 +82,8 @@ internal sealed class ModConfiguration
 
     public bool VoiceRouterEnabled { get; set; } = false;
 
+    public bool VoiceCustomReplacementsEnabled { get; set; } = false;
+
     public bool ReplaceNarrativeVoice { get; set; } = true;
 
     public bool VoiceDiagnostics { get; set; } = false;
@@ -191,6 +193,7 @@ internal sealed class ModConfiguration
     public bool RequiresInjection() =>
         ModelReplacementEnabled ||
         VoiceRouterEnabled ||
+        VoiceCustomReplacementsEnabled ||
         MusicReplacementEnabled ||
         CombatStatsEnabled ||
         UiEnhancementEnabled ||
@@ -271,8 +274,9 @@ internal sealed class ModConfiguration
         text.AppendLine();
         text.AppendLine("[betterendfieldnext.voice]");
         text.AppendLine("; speakerChannel:Chinese|English|Japanese|Korean|FollowGlobal");
-        text.AppendLine($"enabled={Boolean(VoiceRouterEnabled)}");
+        text.AppendLine($"enabled={Boolean(VoiceRouterEnabled || VoiceCustomReplacementsEnabled)}");
         text.AppendLine($"voice_router_enabled={Boolean(VoiceRouterEnabled)}");
+        text.AppendLine($"voice_custom_replacements={Boolean(VoiceCustomReplacementsEnabled)}");
         text.AppendLine($"replace_narrative_voice={Boolean(ReplaceNarrativeVoice)}");
         text.AppendLine($"voice_diagnostics={Boolean(VoiceDiagnostics)}");
         text.AppendLine($"voice_language_rules={VoiceRules(VoiceLanguageRules)}");

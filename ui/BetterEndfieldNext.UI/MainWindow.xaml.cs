@@ -42,6 +42,15 @@ internal sealed class VoiceRuleEntry
     public required string LanguageDisplayName { get; init; }
 }
 
+internal sealed class VoiceReplacementPackEntry
+{
+    public required string Id { get; init; }
+
+    public required string Name { get; init; }
+
+    public required string Version { get; init; }
+}
+
 internal sealed class OfficialLauncherItem
 {
     public required string Path { get; init; }
@@ -111,6 +120,7 @@ public sealed partial class MainWindow : Window
     private string _durationLogPath = string.Empty;
     private DateTime _durationLogWriteUtc;
     private readonly ObservableCollection<VoiceRuleEntry> _voiceRules = [];
+    private readonly ObservableCollection<VoiceReplacementPackEntry> _voiceReplacementPacks = [];
     private readonly ObservableCollection<CombatSessionRecord> _combatSessions = [];
     private readonly ObservableCollection<CombatCharacterFilterChoice> _combatCharacterFilters = [];
     private readonly ObservableCollection<CombatLegendItem> _combatCategoryLegend = [];
@@ -148,6 +158,8 @@ public sealed partial class MainWindow : Window
         VoiceCharacterComboBox.ItemsSource = _voiceCharacters;
         VoiceCharacterComboBox.SelectedIndex = 0;
         VoiceRulesListView.ItemsSource = _voiceRules;
+        VoiceReplacementPacksListView.ItemsSource = _voiceReplacementPacks;
+        RefreshVoiceReplacementPacks();
         CombatSessionsListView.ItemsSource = _combatSessions;
         foreach (ComboBox comboBox in CombatCharacterFilterBoxes())
             comboBox.ItemsSource = _combatCharacterFilters;
@@ -2279,6 +2291,77 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async void ImportVoiceReplacementButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker
+        {
+            SuggestedStartLocation = PickerLocationId.Downloads
+        };
+        picker.FileTypeFilter.Add(".bevoice");
+        WinRT.Interop.InitializeWithWindow.Initialize(
+            picker,
+            WinRT.Interop.WindowNative.GetWindowHandle(this));
+        Windows.Storage.StorageFile? file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+
+        try
+        {
+            VoiceReplacementPack pack = await VoiceReplacementPackageService.ImportAsync(file.Path);
+            RefreshVoiceReplacementPacks();
+            bool saved = await SaveAsync(showSuccess: false);
+            if (saved)
+            {
+                ShowStatus(
+                    "语音包已导入",
+                    $"{pack.Name} 已安装并加入当前语音配置。",
+                    InfoBarSeverity.Success);
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or
+                InvalidDataException or InvalidOperationException or JsonException)
+        {
+            ShowStatus("语音包导入失败", exception.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private async void RemoveVoiceReplacementButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id }) return;
+        try
+        {
+            await VoiceReplacementPackageService.RemoveAsync(id);
+            RefreshVoiceReplacementPacks();
+            await SaveAsync(showSuccess: false);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ShowStatus("语音包移除失败", exception.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private void RefreshVoiceReplacementPacks()
+    {
+        _voiceReplacementPacks.Clear();
+        foreach (VoiceReplacementPack pack in VoiceReplacementPackageService.List())
+        {
+            _voiceReplacementPacks.Add(new VoiceReplacementPackEntry
+            {
+                Id = pack.Id,
+                Name = pack.Name,
+                Version = pack.Version
+            });
+        }
+        VoiceReplacementEmptyTextBlock.Visibility = _voiceReplacementPacks.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         await SaveAsync(showSuccess: true);
@@ -2744,6 +2827,8 @@ public sealed partial class MainWindow : Window
             }
             IReadOnlyList<VoiceCatalogRequest> catalogRequests =
                 BuildVoiceCatalogRequests(configuration.VoiceRouterEnabled);
+            configuration.VoiceCustomReplacementsEnabled =
+                VoiceReplacementPackageService.HasInstalledPackages();
             if (catalogRequests.Count > 0)
             {
                 ShowStatus(
@@ -2756,6 +2841,7 @@ public sealed partial class MainWindow : Window
                 await VoiceCatalogService.PrepareAsync(
                     gamePath,
                     catalogRequests);
+            await VoiceReplacementPackageService.PrepareAsync();
             await ConfigurationService.SaveModConfigurationAsync(
                 injectorPath,
                 GetSelectedLoaderMode(),
@@ -4456,6 +4542,11 @@ public sealed partial class MainWindow : Window
         VoicePageDownloadHintTextBlock.Text = isZh
             ? "请先下载对应语言包。"
             : "Please ensure corresponding language packs are downloaded in game first.";
+        VoiceReplacementSectionTitle.Text = isZh ? "自定义语音包" : "Custom Voice Packs";
+        ImportVoiceReplacementButtonTextBlock.Text = isZh ? "导入 .bevoice" : "Import .bevoice";
+        VoiceReplacementEmptyTextBlock.Text = isZh
+            ? "暂无自定义语音包。"
+            : "No custom voice packs installed.";
         VoiceRouterToggle.Header = isZh ? "启用按角色配音" : "Enable Per-Character Voice";
         VoiceRouterToggle.OffContent = isZh ? "全部跟随游戏" : "Follow game global language";
         VoiceRouterToggle.OnContent = isZh ? "应用下方角色规则" : "Apply custom rules below";

@@ -26,8 +26,13 @@ record ModuleConfigurations(
     }
 
     static ModuleConfigurations read(SharedPreferences settings) {
+        String voice = string(settings, ModuleSettings.VOICE_RULES);
+        String packs = settings.getString("voice_replacement_packs", "");
+        if (voice.isEmpty() && packs != null && !packs.isEmpty()) {
+            voice = "__custom_voice_replacements__";
+        }
         return new ModuleConfigurations(
-                string(settings, ModuleSettings.VOICE_RULES),
+                voice,
                 string(settings, ModuleSettings.MODEL_CONFIGURATION),
                 string(settings, ModuleSettings.UI_CONFIGURATION),
                 string(settings, ModuleSettings.CAMERA_CONFIGURATION),
