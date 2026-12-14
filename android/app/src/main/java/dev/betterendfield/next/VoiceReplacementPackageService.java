@@ -263,7 +263,8 @@ final class VoiceReplacementPackageService {
             Context moduleContext,
             String characterId,
             String voiceId) throws Exception {
-        JSONObject index = new JSONObject(readAsset(moduleContext, INDEX_ASSET));
+        JSONObject index = new JSONObject(
+                new String(readAsset(moduleContext, INDEX_ASSET), StandardCharsets.UTF_8));
         int schema = index.getInt("schemaVersion");
         if (schema != 2 ||
                 !"betterendfield-voice-catalog-index".equals(index.optString("kind"))) {
