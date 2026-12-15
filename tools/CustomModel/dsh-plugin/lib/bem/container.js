@@ -22,7 +22,6 @@ import { zstdDecompressSync } from 'node:zlib'
 export const MAGIC = Buffer.from([0x42, 0x45, 0x4d, 0x00, 0x50, 0x4b, 0x47, 0x00])
 export const HEADER_SIZE = 40
 export const ENTRY_SIZE = 32
-export const MAX_HEADER_MINOR = 5
 
 /** Raised when a file is not a BEM container this reader understands. */
 export class ContainerError extends Error {
@@ -66,10 +65,6 @@ export function readPackage(path) {
   const count = buf.readUInt32LE(32)
   const flags = buf.readUInt32LE(36)
 
-  if (major !== 1 || minor > MAX_HEADER_MINOR) {
-    throw new ContainerError('UNSUPPORTED_VERSION',
-      `${path}: unsupported BEM header ${major}.${minor}`)
-  }
   if (headerSize !== HEADER_SIZE || flags !== 0) {
     throw new ContainerError('BAD_HEADER', `${path}: unexpected header shape`)
   }
@@ -138,8 +133,9 @@ export function readPackage(path) {
   return {
     path,
     size: stats.size,
+    major,
     minor,
-    formatVersion: FORMAT_VERSION[minor] || `1.${minor}`,
+    formatVersion: major === 1 ? (FORMAT_VERSION[minor] || `1.${minor}`) : `${major}.${minor}`,
     manifest,
     payloadCount: count,
     payload,
