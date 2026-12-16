@@ -53,8 +53,12 @@ void ResetModelOwnerReload() { g_owner_reload_tasks.clear(); }
 bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& reason) {
     if (!root || !IsNativeObjectAlive(root) || !IsGameObjectResource(root)) {reason="root-invalid";return false;}
     if (!ModelOwnerReloadContractsResolved()) {reason="contracts-unavailable";return false;}
+    // GetComponentInParent is declared on Component: call it on the root's
+    // Transform, never on the GameObject wrapper (wrong native layout).
+    void* transform=Invoke(Contract("game_object.get_transform"),root,nullptr);
+    if (!transform || !IsNativeObjectAlive(transform)) {reason="transform-unavailable";return false;}
     void* type_args[]{g_base_model_component_class.type_object};
-    void* component=Invoke(Contract("component.get_component_in_parent"),root,type_args);
+    void* component=Invoke(Contract("component.get_component_in_parent"),transform,type_args);
     if (!component || !IsNativeObjectAlive(component)) {reason="model-component-not-found";return false;}
     // The component's current model must be the scanned root; refuse otherwise.
     if (const auto* get_model=Contract("model.get_model_go"); get_model && get_model->resolved) {
