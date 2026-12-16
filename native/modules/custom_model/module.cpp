@@ -304,6 +304,8 @@ MethodContract g_methods[]{
     {"game_instance.get_instance", {"Gameplay.Beyond.dll","Beyond.Gameplay","GameInstance","get_instance",nullptr,"Beyond.Gameplay.GameInstance",0},false},
     {"model_manager.discard_pool", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash","System.Void",1},false},
     {"model_manager.discard_pool_unload", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash|System.Boolean","System.Void",2},false},
+    {"ui_loader.load_model", {"UI.Beyond.dll","Beyond.UI","UIModelLoader","LoadModel","System.String|UnityEngine.Transform","UnityEngine.GameObject",2},false},
+    {"ui_loader.unload_model", {"UI.Beyond.dll","Beyond.UI","UIModelLoader","UnloadModel","UnityEngine.GameObject","System.Void",1},false},
     {"transform.set_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","SetParent",
         "UnityEngine.Transform|System.Boolean","System.Void",2},false},
     {"skeleton.get_local_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localRotation",
@@ -6005,6 +6007,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         g_stopping.store(false); g_shutdown_ack.store(false); g_enabled.store(true,std::memory_order_release);
         InitializeModelJobs();
         InstallModelCloneHooks();
+        InstallOwnerReloadUiHooks();
         ResetSkeletonPlayerLoop();
         if (g_probe.active) {
             if(g_probe.sweep && !g_probe.persistent) {

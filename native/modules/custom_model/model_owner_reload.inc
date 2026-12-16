@@ -76,18 +76,84 @@ bool IsClonedModelInstanceRoot(void* root) {
 }
 
 struct OwnerReloadTask {
-    StrongReference root,component,entity;
-    std::string resource;
+    StrongReference root,component,entity,ui_loader;
+    WeakObject ui_parent;
+    std::string resource,ui_path;
     uint64_t revision=0,ready_ms=0,wait_started_ms=0;
     int32_t old_root_id=0;
     bool waiting_logged=false;
+    bool ui_model=false;
     unsigned step=0; // 0 = remove old main part; 1 = load; 2 = wait for the new root
     void* Root() const {return root.Get();}
     void* Component() const {return component.Get();}
 };
+
+// UI models are owned by Beyond.UI.UIModelLoader, a plain C# object. Record
+// loader/parent/path when the loader returns a model root so a hot switch can
+// ask the same loader to unload and recreate it.
+struct UiModelOwner {
+    WeakObject root,loader,parent;
+    std::string path;
+    int32_t root_id=0;
+};
+std::vector<UiModelOwner> g_ui_model_owners;
+
+void ForgetUiModelOwner(void* root) {
+    if (!root) return;
+    const int32_t id=ModelInstanceId(root);
+    if (!id) return;
+    std::erase_if(g_ui_model_owners,[&](const auto& entry){return entry.root_id==id;});
+}
+
+const UiModelOwner* FindUiModelOwner(void* root) {
+    if (!root) return nullptr;
+    const int32_t id=ModelInstanceId(root);
+    for (const auto& entry:g_ui_model_owners)
+        if (entry.root_id==id && entry.root.Is(root)) return &entry;
+    return nullptr;
+}
+
+using UiLoadHookFn=void*(__fastcall*)(void*,void*,void*,void*);
+using UiUnloadHookFn=void(__fastcall*)(void*,void*,void*);
+UiLoadHookFn g_owner_reload_ui_load_original=nullptr;
+UiUnloadHookFn g_owner_reload_ui_unload_original=nullptr;
+void* __fastcall OwnerReloadUiLoadHook(void* self,void* path,void* parent,void* method) {
+    void* root=g_owner_reload_ui_load_original?g_owner_reload_ui_load_original(self,path,parent,method):nullptr;
+    try {
+        if (root && IsNativeObjectAlive(root) && self) {
+            UiModelOwner entry;entry.root.Set(root);entry.loader.Set(self);entry.parent.Set(parent);
+            entry.path=ManagedString(path);entry.root_id=ModelInstanceId(root);
+            ForgetUiModelOwner(root);
+            if (entry.root_id) g_ui_model_owners.push_back(std::move(entry));
+            if (g_ui_model_owners.size()>64) Log("[OwnerReload] UI model owner table is full");
+        }
+    } catch (...) {}
+    return root;
+}
+void __fastcall OwnerReloadUiUnloadHook(void* self,void* root,void* method) {
+    try { ForgetUiModelOwner(root); } catch (...) {}
+    if (g_owner_reload_ui_unload_original) g_owner_reload_ui_unload_original(self,root,method);
+}
+void InstallOwnerReloadUiHooks() {
+    if (!g_owner_reload_runtime.load()) return;
+    const auto* load=Contract("ui_loader.load_model");
+    if (load && load->resolved && load->pointer &&
+        g_host->create_hook(g_host->context,kModuleId,load->pointer,
+            reinterpret_cast<void*>(&OwnerReloadUiLoadHook),
+            reinterpret_cast<void**>(&g_owner_reload_ui_load_original))==BE_Result_Ok && g_owner_reload_ui_load_original)
+        Log("[OwnerReload] UI loader LoadModel hook installed");
+    else Log("[OwnerReload] UI loader LoadModel hook unavailable");
+    const auto* unload=Contract("ui_loader.unload_model");
+    if (unload && unload->resolved && unload->pointer &&
+        g_host->create_hook(g_host->context,kModuleId,unload->pointer,
+            reinterpret_cast<void*>(&OwnerReloadUiUnloadHook),
+            reinterpret_cast<void**>(&g_owner_reload_ui_unload_original))==BE_Result_Ok && g_owner_reload_ui_unload_original)
+        Log("[OwnerReload] UI loader UnloadModel hook installed");
+    else Log("[OwnerReload] UI loader UnloadModel hook unavailable");
+}
 std::vector<std::unique_ptr<OwnerReloadTask>> g_owner_reload_tasks;
 
-void ResetModelOwnerReload() { g_owner_reload_tasks.clear(); }
+void ResetModelOwnerReload() { g_owner_reload_tasks.clear(); g_ui_model_owners.clear(); }
 
 // Called during the scene scan (render phase): only read-only lookups here.
 bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& reason) {
@@ -95,6 +161,21 @@ bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& r
     if (!ModelOwnerReloadContractsResolved()) {reason="contracts-unavailable";return false;}
     // GetComponentInParent is declared on Component: call it on the root's
     // Transform, never on the GameObject wrapper (wrong native layout).
+    if (resource.find("_uimodel")!=std::string::npos) {
+        const UiModelOwner* owner=FindUiModelOwner(root);
+        if (!owner || !owner->loader.Get() || !IsNativeObjectAlive(owner->loader.Get())) {
+            reason="ui-owner-not-tracked";return false;
+        }
+        auto ui=std::make_unique<OwnerReloadTask>();
+        if (!ui->root.Set(root) || !ui->ui_loader.Set(owner->loader.Get())) {reason="reference-failed";return false;}
+        ui->ui_model=true;ui->ui_parent.Set(owner->parent.Get());ui->ui_path=owner->path;
+        ui->resource=resource;ui->revision=g_model_revision;
+        if (const auto* instance_id=Contract("object.instance_id"); instance_id && instance_id->resolved)
+            InvokeValue(instance_id,root,nullptr,ui->old_root_id);
+        g_owner_reload_tasks.push_back(std::move(ui));
+        reason="queued-ui";
+        return true;
+    }
     void* transform=Invoke(Contract("game_object.get_transform"),root,nullptr);
     if (!transform || !IsNativeObjectAlive(transform)) {reason="transform-unavailable";return false;}
     void* mono_args[]{g_object_mono_class.type_object};
@@ -163,6 +244,10 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
                     " resource="+task.resource);
             } else Log("Hot switch owner reload animation data unavailable resource="+task.resource);
         } else Log("Hot switch owner reload animation contracts unavailable resource="+task.resource);
+    }
+    if (!g_registry.Match(task.resource)) {
+        Log("Hot switch owner reload restored original resource="+task.resource);
+        return;
     }
     if (new_root && IsNativeObjectAlive(new_root)) {
         const int32_t new_id=ModelInstanceId(new_root);
@@ -255,6 +340,56 @@ void PumpOwnerReload() {
     });
     if (due==g_owner_reload_tasks.end()) return;
     auto task=std::move(*due);g_owner_reload_tasks.erase(due);
+    if (task->ui_model) {
+        void* loader=task->ui_loader.Get();
+        if (!loader || !IsNativeObjectAlive(loader)) {
+            Log("Hot switch owner reload dropped resource="+task->resource+" reason=ui-loader-destroyed");return;
+        }
+        if (task->step==0) {
+            Log("Hot switch owner reload step=remove resource="+task->resource+" ui=1 rootId="+std::to_string(task->old_root_id));
+            void* old_root=task->Root();
+            ForgetUiModelOwner(old_root);
+            if (old_root && IsNativeObjectAlive(old_root)) {
+                void* args[]{old_root};
+                if (!InvokeVoid(Contract("ui_loader.unload_model"),loader,args)) {
+                    Log("Hot switch owner reload failed step=remove resource="+task->resource+" ui=1");return;
+                }
+            }
+            task->step=1;task->ready_ms=GetTickCount64()+80;
+            g_owner_reload_tasks.push_back(std::move(task));
+            return;
+        }
+        Log("Hot switch owner reload step=load resource="+task->resource+" ui=1 path="+task->ui_path);
+        void* parent=task->ui_parent.Get();
+        void* text=NewString(task->ui_path.c_str());
+        void* args[]{text,parent};
+        void* new_root=Invoke(Contract("ui_loader.load_model"),loader,args);
+        if (!new_root || !IsNativeObjectAlive(new_root)) {
+            Log("Hot switch owner reload failed step=load resource="+task->resource+" ui=1");return;
+        }
+        const int32_t new_id=ModelInstanceId(new_root);
+        bool registered=false;
+        if (const EnabledMod* active=g_registry.Match(task->resource)) {
+            if (void* template_root=FindOwnerReloadTemplate(task->resource)) {
+                auto lineage=CaptureModelCloneLineage(template_root);
+                if (lineage) {
+                    registered=RegisterModelDelivery(new_root,template_root,false,{},lineage,ModelInstanceId(template_root));
+                    WatchModelCloneSource(template_root);
+                } else {
+                    registered=RegisterModelDelivery(new_root,template_root,false);
+                }
+                if (lineage) WatchModelCloneSource(template_root);
+            } else {
+                Log("Hot switch owner reload template not found resource="+task->resource);
+                registered=RegisterModelDelivery(new_root,nullptr,false);
+            }
+        } else {
+            Log("Hot switch owner reload restored original resource="+task->resource);
+        }
+        Log("Hot switch owner reload committed resource="+task->resource+" ui=1 oldRootId="+std::to_string(task->old_root_id)+
+            " newRootId="+std::to_string(new_id)+" delivery registered="+std::to_string(registered?1:0));
+        return;
+    }
     void* component=task->Component();
     if (!component || !IsNativeObjectAlive(component)) {
         Log("Hot switch owner reload dropped resource="+task->resource+" reason=component-destroyed");return;
