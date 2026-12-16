@@ -54,6 +54,19 @@ void ResolveModelOwnerReloadClass() {
         manager_field.field_info) g_game_instance_model_manager_field=manager_field;
 }
 
+void LogOwnerReloadApiState() {
+    const auto resolved=[](const char* key) {
+        const auto* contract=Contract(key);
+        return contract && contract->resolved ? "1" : "0";
+    };
+    Log(std::string("[OwnerReload] api modelPath=")+resolved("model.get_model_path")+
+        " pathHash="+resolved("path_hash.from_string")+
+        " pathHashCreate="+resolved("path_hash.create")+
+        " instance="+resolved("game_instance.get_instance")+
+        " discardPool="+resolved("model_manager.discard_pool")+
+        " managerField="+(g_game_instance_model_manager_field.field_info?"1":"0"));
+}
+
 // Scene instances cloned from a prefab carry Unity's "(Clone)" suffix (or the
 // module's "(Clone)#N" tag); delivered template assets do not.
 bool IsClonedModelInstanceRoot(void* root) {
@@ -178,18 +191,25 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
 void DiscardOwnerModelPool(void* component,const std::string& resource) {
     const auto* get_path=Contract("model.get_model_path");
     const auto* to_hash=Contract("path_hash.from_string");
+    const auto* create_hash=Contract("path_hash.create");
     const auto* get_instance=Contract("game_instance.get_instance");
     const auto* discard=Contract("model_manager.discard_pool");
-    if (!get_path || !get_path->resolved || !to_hash || !to_hash->resolved ||
-        !discard || !discard->resolved || !g_game_instance_model_manager_field.field_info) {
-        Log("Hot switch owner reload pool discard skipped: contracts unavailable resource="+resource);
+    std::string path;
+    if (get_path && get_path->resolved) path=ManagedString(Invoke(get_path,component,nullptr));
+    if (path.empty()) path=resource;
+    if ((!to_hash || !to_hash->resolved) && (!create_hash || !create_hash->resolved)) {
+        Log("Hot switch owner reload pool discard skipped: path hash contracts unavailable resource="+resource);
         return;
     }
-    const std::string path=ManagedString(Invoke(get_path,component,nullptr));
-    if (path.empty()) {Log("Hot switch owner reload pool discard skipped: modelPath unavailable resource="+resource);return;}
+    if (!discard || !discard->resolved || !g_game_instance_model_manager_field.field_info) {
+        Log(std::string("Hot switch owner reload pool discard skipped: discard=")+((discard&&discard->resolved)?"1":"0")+
+            " managerField="+(g_game_instance_model_manager_field.field_info?"1":"0")+" resource="+resource);
+        return;
+    }
     void* text=NewString(path.c_str());
     void* hash_args[]{text};
-    void* boxed=Invoke(to_hash,nullptr,hash_args);
+    const MethodContract* converter=(to_hash && to_hash->resolved)?to_hash:create_hash;
+    void* boxed=Invoke(converter,nullptr,hash_args);
     void* raw=boxed && g_host && g_host->object_unbox?g_host->object_unbox(g_host->context,boxed):nullptr;
     if (!raw) {Log("Hot switch owner reload pool discard skipped: path hash failed resource="+resource+" path="+path);return;}
     void* manager=nullptr;

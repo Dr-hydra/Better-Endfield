@@ -300,6 +300,7 @@ MethodContract g_methods[]{
     {"animator.change_animation_config", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ComplexAnimatorComponent","ChangeAnimationConfig","Beyond.Gameplay.View.ComplexAnimatorComponentData|System.Boolean","System.Boolean",2},false},
     {"model.get_model_path", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","get_modelPath",nullptr,"System.String",0},false},
     {"path_hash.from_string", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","op_Implicit","System.String","Beyond.Resource.StringPathHash",1},false},
+    {"path_hash.create", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","CreateStringPathHash","System.String","Beyond.Resource.StringPathHash",1},false},
     {"game_instance.get_instance", {"Gameplay.Beyond.dll","Beyond.Gameplay","GameInstance","get_instance",nullptr,"Beyond.Gameplay.GameInstance",0},false},
     {"model_manager.discard_pool", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash","System.Void",1},false},
     {"transform.set_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","SetParent",
@@ -5891,8 +5892,10 @@ bool ResolveRuntimeContracts() {
     if (models) resolve_class("Transform",g_transform_class);
     if (models) {
         ResolveModelOwnerReloadClass();
-        if (g_registry.owner_reload)
+        if (g_registry.owner_reload) {
             Log(std::string("[OwnerReload] lifecycle available=")+(ModelOwnerReloadContractsResolved()?"1":"0"));
+            LogOwnerReloadApiState();
+        }
     }
     if (models) resolve_class("Matrix4x4",g_matrix4x4_class);
     HMODULE game=GetModuleHandleW(L"GameAssembly.dll");
