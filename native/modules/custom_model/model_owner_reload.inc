@@ -56,7 +56,7 @@ bool IsClonedModelInstanceRoot(void* root) {
 }
 
 struct OwnerReloadTask {
-    StrongReference root,component;
+    StrongReference root,component,entity;
     std::string resource;
     uint64_t revision=0,ready_ms=0;
     unsigned step=0; // 0 = remove old main part; 1 = reload from refreshed template
@@ -100,11 +100,63 @@ bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& r
         }
     }
     auto task=std::make_unique<OwnerReloadTask>();
-    if (!task->root.Set(root) || !task->component.Set(component)) {reason="reference-failed";return false;}
+    if (!task->root.Set(root) || !task->component.Set(component) || !task->entity.Set(entity)) {reason="reference-failed";return false;}
     task->resource=resource;task->revision=g_model_revision;
     g_owner_reload_tasks.push_back(std::move(task));
     reason="queued";
     return true;
+}
+
+// The delivered template asset keeps the exact resource name (clones carry
+// "(Clone)"). Capturing its lineage lets the delivery pump adopt the recreated
+// clone so BEM 1.6 skeleton bindings attach per instance.
+void* FindOwnerReloadTemplate(const std::string& resource) {
+    for (const auto& record:g_completed) {
+        void* root=record.root.Get();
+        if (root && IsNativeObjectAlive(root) && ObjectName(root)==resource) return root;
+    }
+    return nullptr;
+}
+
+// Rebind the game animation component to the recreated model root, then hand
+// the new root to the normal delivery pipeline.
+void FinishOwnerReload(OwnerReloadTask& task,void* component) {
+    void* new_root=nullptr;
+    if (const auto* get_model=Contract("model.get_model_go"); get_model && get_model->resolved)
+        new_root=Invoke(get_model,component,nullptr);
+    Log("Hot switch owner reload new root resource="+task.resource+
+        " root="+(new_root?ObjectName(new_root):std::string("<none>")));
+    if (const auto* get_animator=Contract("entity.get_animator_com");
+        get_animator && get_animator->resolved && task.entity.Get()) {
+        void* animator=Invoke(get_animator,task.entity.Get(),nullptr);
+        const auto* get_data=Contract("animator.get_data");
+        const auto* change=Contract("animator.change_animation_config");
+        if (animator && get_data && get_data->resolved && change && change->resolved) {
+            void* data=Invoke(get_data,animator,nullptr);
+            if (data) {
+                unsigned char resume=1;void* args[]{data,&resume};uint8_t result=0;
+                const bool called=InvokeValue(change,animator,args,result);
+                Log(std::string("Hot switch owner reload animation rebind ")+(called&&result?"committed":"failed")+
+                    " resource="+task.resource);
+            } else Log("Hot switch owner reload animation data unavailable resource="+task.resource);
+        } else Log("Hot switch owner reload animation contracts unavailable resource="+task.resource);
+    }
+    if (new_root && IsNativeObjectAlive(new_root) && new_root!=task.Root()) {
+        void* template_root=FindOwnerReloadTemplate(task.resource);
+        if (template_root) {
+            auto lineage=CaptureModelCloneLineage(template_root);
+            if (lineage) {
+                RegisterModelDelivery(new_root,template_root,false,{},lineage,ModelInstanceId(template_root));
+                WatchModelCloneSource(template_root);
+            } else {
+                Log("Hot switch owner reload clone lineage unavailable resource="+task.resource);
+                RegisterModelDelivery(new_root,template_root,false);
+            }
+        } else {
+            Log("Hot switch owner reload template not found resource="+task.resource);
+            RegisterModelDelivery(new_root,nullptr,false);
+        }
+    }
 }
 
 // Driven from the PlayerLoop update phase, outside Unity's render callback.
@@ -135,5 +187,6 @@ void PumpOwnerReload() {
     if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {
         Log("Hot switch owner reload failed step=load resource="+task->resource);return;
     }
+    FinishOwnerReload(*task,component);
     Log("Hot switch owner reload committed resource="+task->resource+" revision="+std::to_string(task->revision));
 }

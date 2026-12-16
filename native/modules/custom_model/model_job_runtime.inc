@@ -1141,6 +1141,9 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
         if (g_owner_reload_runtime.load() && IsClonedModelInstanceRoot(object)) {
             std::string reason;
             if (QueueModelOwnerReload(object,std::string(base),reason)) {
+                // The old clone is about to be removed by the game; never queue
+                // an in-place rebuild for it.
+                std::erase_if(g_model_targets,[&](const auto& target){return target.root.Is(object);});
                 Log("Hot switch owner reload queued resource="+name+" revision="+std::to_string(g_model_revision)+
                     (reason=="already-queued"?" (already queued)":""));
                 ++found;
