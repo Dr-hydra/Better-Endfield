@@ -793,9 +793,30 @@ bool EnqueueResourceBuild(void* asset,const EnabledMod& mod,LoadPriority priorit
     g_model_jobs.push_back(std::move(job));
     return true;
 }
+// The same prefab asset can be owned by adapters of different shapes across
+// packages (a normal character adapter vs an explicit-resource adapter for the
+// same uimodel/postmodel). Refresh the registered target's adapter when the
+// active package changes so the pump does not treat the shared asset as an
+// orphan of the disabled adapter and restore it to the original.
+void RefreshModelTargetAdapter(void* asset,const EnabledMod& mod) {
+    for (auto& target:g_model_targets) if (target.root.Get()==asset) {
+        target.failed_selection.clear();
+        if (!target.adapter || !SameAdapter(*target.adapter,*mod.adapter)) {
+            target.owner=OwnAdapter(*mod.adapter);
+            target.adapter=mod.adapter;
+        }
+    }
+}
 KnownModelTarget* RememberModelTarget(void* asset,const EnabledMod& mod) {
     if (!IsGameObjectResource(asset)) return nullptr;
-    for (auto& target:g_model_targets) if (target.root.Get()==asset) {target.failed_selection.clear();return &target;}
+    for (auto& target:g_model_targets) if (target.root.Get()==asset) {
+        target.failed_selection.clear();
+        if (!target.adapter || !SameAdapter(*target.adapter,*mod.adapter)) {
+            target.owner=OwnAdapter(*mod.adapter);
+            target.adapter=mod.adapter;
+        }
+        return &target;
+    }
     if (g_model_targets.size()>=128) return nullptr;
     KnownModelTarget target;target.owner=OwnAdapter(*mod.adapter);target.adapter=mod.adapter;
     if (!target.root.Set(asset)) return nullptr;
@@ -1291,11 +1312,14 @@ void PumpInstanceRebind(uint64_t frame) {
     try {ConstructionScope scope;scope.delivery_mode="hot-switch-instance";ok=ProcessResource(asset,scope);}
     catch (const std::exception& error) {Log(std::string("Hot switch instance rebind failed: ")+error.what());}
     catch (...) {Log("Hot switch instance rebind failed with a native C++ exception.");}
-    if (ok) for (auto& target:g_model_targets) if (target.root.Is(asset)) {
-        const auto* mod=g_registry.Match(name);
-        target.desired=mod?mod->selection_key:std::string{};
-        target.verified_selection=target.desired;target.failed_selection.clear();
-        target.next_verify_ms=GetTickCount64()+g_model_verify_interval_ms;
+    if (ok) {
+        const auto* active_mod=g_registry.Match(name);
+        if (active_mod) RefreshModelTargetAdapter(asset,*active_mod);
+        for (auto& target:g_model_targets) if (target.root.Is(asset)) {
+            target.desired=active_mod?active_mod->selection_key:std::string{};
+            target.verified_selection=target.desired;target.failed_selection.clear();
+            target.next_verify_ms=GetTickCount64()+g_model_verify_interval_ms;
+        }
     }
     const auto attempts=reference->attempts;
     const auto request_revision=reference->revision;
