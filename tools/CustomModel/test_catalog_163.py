@@ -80,9 +80,7 @@ class Catalog163Tests(unittest.TestCase):
 
     def test_snowshine_current_contract_and_source_identity_replace_old_revision(self):
         catalog = load(ROOT / "catalog/chr_0014_aurora.json")
-        self.assertEqual(catalog["revision"], "20261216-1.7.2-hf1-skeleton1")
-        self.assertEqual(catalog["game"]["hotfix"], 1)
-        self.assertIn("skeletons", catalog)
+        self.assertEqual(catalog["revision"], "20261015-1.6.3-snowshine1")
         self.assertEqual(catalog["components"]["1"]["original_index_count"], 87288)
         self.assertEqual(catalog["components"]["1"]["vertex_count"], 23141)
         self.assertEqual(catalog["entries"]["e21af1da"], 1)

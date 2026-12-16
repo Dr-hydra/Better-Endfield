@@ -228,10 +228,6 @@ def build_role(database,observations,character,name,version,old=None,*,game=None
             ordered.append(c['mesh_name'])
     ordered+=sorted(set(candidates)-set(ordered))
     if not ordered:raise ValueError('no reusable native components')
-    skeletons=database.get('skeletons') or {}
-    if skeletons:
-        for label,component in candidates.items():
-            component['bind_space']=component_bind_space(database,native_rows,meshes,world,ui,label,skeletons)
     result=dict(schema=1,kind='bem-character-catalog',character_id=character,name=name,platform='windows-x64',
         profile_id=old['profile_id'] if old else character+'-pc',revision=revision or '20260919-sweep1',verified=True,
         world_resource=world,ui_resource=ui,source_snapshot={'manifest_version':version},
@@ -245,8 +241,6 @@ def build_role(database,observations,character,name,version,old=None,*,game=None
         result['game']=copy.deepcopy(game)
     elif old and old.get('game') is not None:
         result['game']=copy.deepcopy(old['game'])
-    if skeletons:
-        result['skeletons']=compact_skeleton(database,skeletons)
     if old and old.get('identity_policy'):
         for field in ('identity_policy','entry_identity_evidence','identity_issues'):
             if field in old:result[field]=copy.deepcopy(old[field])

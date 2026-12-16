@@ -66,27 +66,14 @@ class CatalogImportTests(unittest.TestCase):
         self.db['source']['snapshot']['manifest_version']='other'
         with self.assertRaisesRegex(ValueError,'snapshot differs'):self.build()
 
-    def test_offline_skeleton_and_bind_space_are_packed_into_catalog(self):
-        import base64, struct
+    def test_offline_skeleton_is_not_embedded_in_catalog(self):
         self.db['skeletons']={}
         for row in (self.world,self.ui):
             self.db['skeletons'][row['resource_root']]={
                 'root':'Root','coordinate_system':'unity-y-up-left-handed',
                 'nodes':[{'path':'root','parent':-1,'rest':[0,0,0,0,0,0,1,1,1,1]}]}
         result=self.build()
-        for row in (self.world,self.ui):
-            skeleton=result['skeletons'][row['resource_root']]
-            self.assertEqual(skeleton['names'],['root'])
-            self.assertEqual(skeleton['parents'],[-1])
-            self.assertEqual(skeleton['rest_poses']['encoding'],'trs-f32-le-v1')
-            self.assertEqual(skeleton['rest_poses']['count'],1)
-            self.assertEqual(len(base64.b64decode(skeleton['rest_poses']['data'])),40)
-            bind_space=result['components']['0']['bind_space'][row['resource_root']]
-            self.assertEqual(bind_space['bone_nodes'],[0])
-            poses=base64.b64decode(bind_space['bindposes']['data'])
-            self.assertEqual(bind_space['bindposes']['count'],1)
-            self.assertEqual(list(struct.unpack('<16f',poses)),
-                [self.pose[r*4+c] for c in range(4) for r in range(4)])
-
+        self.assertNotIn('skeletons',result)
+        self.assertNotIn('bind_space',result['components']['0'])
 
 if __name__=='__main__':unittest.main()

@@ -259,9 +259,7 @@
       "components": 10,
       "mapping_status": "offline-resource-identities",
       "excluded": [],
-      "unsupported_source_layouts": [
-        "S_actor_lifeng_eyebrow_01_lod0"
-      ],
+      "unsupported_source_layouts": [],
       "observations": {
         "chr_0015_lifeng_postmodel": 0,
         "chr_0015_lifeng_uimodel": 10
@@ -663,8 +661,7 @@
         }
       ],
       "unsupported_source_layouts": [
-        "S_actor_typhoea_brow_01_lod0",
-        "S_actor_typhoea_cloth_01_lod0"
+        "S_actor_typhoea_brow_01_lod0"
       ],
       "observations": {
         "chr_0034_typhoea_postmodel": 0,
