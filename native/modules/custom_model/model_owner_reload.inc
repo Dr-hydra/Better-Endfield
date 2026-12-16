@@ -10,24 +10,42 @@
 // existing in-place rebind.
 std::atomic_bool g_owner_reload_runtime{false};
 BE_ResolvedClassV1 g_base_model_component_class{};
+BE_ResolvedClassV1 g_object_mono_class{};
+BE_ResolvedFieldV1 g_object_mono_entity_field{};
 
 bool ModelOwnerReloadContractsResolved() {
     return g_base_model_component_class.class_info && g_base_model_component_class.type_object &&
+        g_object_mono_class.type_object && g_object_mono_entity_field.field_info &&
         Contract("component.get_component_in_parent") && Contract("component.get_component_in_parent")->resolved &&
+        Contract("entity.get_model_com") && Contract("entity.get_model_com")->resolved &&
         Contract("model.remove_main_part") && Contract("model.remove_main_part")->resolved &&
         Contract("model.load_main_model_sync") && Contract("model.load_main_model_sync")->resolved;
 }
 
 void ResolveModelOwnerReloadClass() {
-    g_base_model_component_class={};
+    g_base_model_component_class={};g_object_mono_class={};g_object_mono_entity_field={};
     if (!g_host || !g_host->resolve_class) return;
     BE_ResolvedClassV1 resolved{};
     if (g_host->resolve_class(g_host->context,"Gameplay.Beyond.dll","Beyond.Gameplay.View",
-            "BaseModelComponent",&resolved)==BE_Result_Ok && resolved.class_info && resolved.type_object) {
+            "BaseModelComponent",&resolved)==BE_Result_Ok && resolved.class_info && resolved.type_object)
         g_base_model_component_class=resolved;
-        return;
+    else Log("[OwnerReload] BaseModelComponent class unavailable; live instances keep in-place rebind");
+    // BaseModelComponent is a plain C# object, not a UnityEngine.Component; it
+    // is reached through the entity's ObjectMono component: ObjectMono.entity
+    // -> Entity.get_modelCom().
+    BE_ResolvedClassV1 mono{};
+    if (g_host->resolve_class(g_host->context,"Gameplay.Beyond.dll","Beyond.Gameplay.Core",
+            "ObjectMono",&mono)==BE_Result_Ok && mono.class_info && mono.type_object) {
+        const BE_FieldDescriptorV1 entity_descriptor{"Gameplay.Beyond.dll","Beyond.Gameplay.Core",
+            "ObjectMono","<entity>k__BackingField","Beyond.Gameplay.Core.Entity"};
+        BE_ResolvedFieldV1 entity_field{};
+        if (g_host->resolve_field && g_host->resolve_field(g_host->context,&entity_descriptor,&entity_field)==BE_Result_Ok &&
+            entity_field.field_info) {
+            g_object_mono_class=mono;g_object_mono_entity_field=entity_field;
+        }
     }
-    Log("[OwnerReload] BaseModelComponent class unavailable; live instances keep in-place rebind");
+    if (!g_object_mono_class.type_object || !g_object_mono_entity_field.field_info)
+        Log("[OwnerReload] ObjectMono/Entity binding unavailable; live instances keep in-place rebind");
 }
 
 // Scene instances cloned from a prefab carry Unity's "(Clone)" suffix (or the
@@ -57,13 +75,17 @@ bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& r
     // Transform, never on the GameObject wrapper (wrong native layout).
     void* transform=Invoke(Contract("game_object.get_transform"),root,nullptr);
     if (!transform || !IsNativeObjectAlive(transform)) {reason="transform-unavailable";return false;}
-    void* type_args[]{g_base_model_component_class.type_object};
-    void* component=Invoke(Contract("component.get_component_in_parent"),transform,type_args);
+    void* mono_args[]{g_object_mono_class.type_object};
+    void* object_mono=Invoke(Contract("component.get_component_in_parent"),transform,mono_args);
+    if (!object_mono || !IsNativeObjectAlive(object_mono)) {reason="entity-mono-not-found";return false;}
+    void* entity=RootTemporary(g_host->field_get_value_object(g_host->context,g_object_mono_entity_field.field_info,object_mono));
+    if (!entity || !IsNativeObjectAlive(entity)) {reason="entity-not-found";return false;}
+    void* component=Invoke(Contract("entity.get_model_com"),entity,nullptr);
     if (!component || !IsNativeObjectAlive(component)) {reason="model-component-not-found";return false;}
     // The component's current model must be the scanned root; refuse otherwise.
     if (const auto* get_model=Contract("model.get_model_go"); get_model && get_model->resolved) {
         void* current=Invoke(get_model,component,nullptr);
-        if (current && current!=root) {reason="owner-model-mismatch";return false;}
+        if (current && current!=root) {reason="owner-model-mismatch("+ObjectName(current)+")";return false;}
     }
     const auto* instance_id=Contract("object.instance_id");
     int32_t component_id=0;

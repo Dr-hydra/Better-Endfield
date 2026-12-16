@@ -294,6 +294,7 @@ MethodContract g_methods[]{
     {"model.remove_main_part", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","RemoveMainPart",nullptr,"System.Void",0},false},
     {"model.load_main_model_sync", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","LoadMainModelSync",nullptr,"System.Void",0},false},
     {"model.get_model_go", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","GetModelGo",nullptr,"UnityEngine.GameObject",0},false},
+    {"entity.get_model_com", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_modelCom",nullptr,"Beyond.Gameplay.View.ModelComponent",0},false},
     {"transform.set_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","SetParent",
         "UnityEngine.Transform|System.Boolean","System.Void",2},false},
     {"skeleton.get_local_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localRotation",
