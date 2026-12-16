@@ -304,6 +304,11 @@ MethodContract g_methods[]{
     {"game_instance.get_instance", {"Gameplay.Beyond.dll","Beyond.Gameplay","GameInstance","get_instance",nullptr,"Beyond.Gameplay.GameInstance",0},false},
     {"model_manager.discard_pool", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash","System.Void",1},false},
     {"model_manager.discard_pool_unload", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash|System.Boolean","System.Void",2},false},
+    {"prefab_proxy.preload_hook", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","_PreloadPrefab","System.Boolean","System.Void",1},false},
+    {"prefab_proxy.asset_handles", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","get_assetHandles",nullptr,"Beyond.Resource.IAssetProxy",0},false},
+    {"prefab_proxy.try_unload", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxyManager","TryUnloadImmediately","Beyond.Resource.Runtime.PrefabInstantiateProxy","System.Boolean",1},false},
+    {"asset_proxy.path_name", {"Common.Beyond.dll","Beyond.Resource","IAssetProxy","get_pathOrName",nullptr,"System.String",0},false},
+    {"asset_proxy.path_name_impl", {"Common.Beyond.dll","Beyond.Resource.Runtime","BundleAssetProxy","get_pathOrName",nullptr,"System.String",0},false},
     {"transform.set_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","SetParent",
         "UnityEngine.Transform|System.Boolean","System.Void",2},false},
     {"skeleton.get_local_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localRotation",
@@ -6005,6 +6010,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         g_stopping.store(false); g_shutdown_ack.store(false); g_enabled.store(true,std::memory_order_release);
         InitializeModelJobs();
         InstallModelCloneHooks();
+        InstallOwnerReloadProxyHooks();
         ResetSkeletonPlayerLoop();
         if (g_probe.active) {
             if(g_probe.sweep && !g_probe.persistent) {

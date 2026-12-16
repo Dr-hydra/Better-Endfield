@@ -65,6 +65,8 @@ void LogOwnerReloadApiState() {
         " instance="+resolved("game_instance.get_instance")+
         " discardPool="+resolved("model_manager.discard_pool")+
         " discardPoolUnload="+resolved("model_manager.discard_pool_unload")+
+        " prefabProxyUnload="+resolved("prefab_proxy.try_unload")+
+        " prefabProxyHook="+resolved("prefab_proxy.preload_hook")+
         " managerField="+(g_game_instance_model_manager_field.field_info?"1":"0"));
 }
 
@@ -73,6 +75,72 @@ void LogOwnerReloadApiState() {
 bool IsClonedModelInstanceRoot(void* root) {
     if (!root) return false;
     return ObjectName(root).find("(Clone)")!=std::string::npos;
+}
+
+// Game prefab instances are cached by PrefabInstantiateProxy. A template that
+// gained new BEM 1.6 skeleton nodes must not be re-instantiated from an older
+// cached prefab instance, so observe proxies and ask the game to unload the
+// matching ones before reloading the owner.
+struct PrefabProxyWatch {
+    WeakObject proxy;
+    std::string path;
+};
+std::vector<PrefabProxyWatch> g_prefab_proxy_watch;
+using PrefabPreloadHookFn=void(__fastcall*)(void*,bool,void*);
+PrefabPreloadHookFn g_prefab_proxy_preload_original=nullptr;
+
+void __fastcall PrefabProxyPreloadHook(void* self,bool asynchronous,void* method) {
+    if (g_prefab_proxy_preload_original) g_prefab_proxy_preload_original(self,asynchronous,method);
+    try {
+        if (!self || g_prefab_proxy_watch.size()>=128) return;
+        const auto* handles=Contract("prefab_proxy.asset_handles");
+        if (!handles || !handles->resolved) return;
+        void* asset_proxy=Invoke(handles,self,nullptr);
+        if (!asset_proxy) return;
+        std::string path;
+        for (const char* key:{"asset_proxy.path_name","asset_proxy.path_name_impl"}) {
+            const auto* get_path=Contract(key);
+            if (get_path && get_path->resolved) {path=ManagedString(Invoke(get_path,asset_proxy,nullptr));if(!path.empty())break;}
+        }
+        if (path.empty()) return;
+        if (path.find("postmodel")==std::string::npos && path.find("uimodel")==std::string::npos) return;
+        for (auto& c:path) c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (const auto& watch:g_prefab_proxy_watch)
+            if (watch.path==path && watch.proxy.Get()==self) return;
+        PrefabProxyWatch watch;
+        if (watch.proxy.Set(self)) {watch.path=std::move(path);g_prefab_proxy_watch.push_back(std::move(watch));}
+    } catch (...) {}
+}
+
+void InstallOwnerReloadProxyHooks() {
+    if (!g_owner_reload_runtime.load()) return;
+    const auto* preload=Contract("prefab_proxy.preload_hook");
+    if (preload && preload->resolved && preload->pointer &&
+        g_host->create_hook(g_host->context,kModuleId,preload->pointer,
+            reinterpret_cast<void*>(&PrefabProxyPreloadHook),
+            reinterpret_cast<void**>(&g_prefab_proxy_preload_original))==BE_Result_Ok && g_prefab_proxy_preload_original)
+        Log("[OwnerReload] prefab proxy preload hook installed");
+    else Log("[OwnerReload] prefab proxy preload hook unavailable");
+}
+
+void InvalidateOwnerPrefabProxies(const std::string& path) {
+    std::string key=path;
+    for (auto& c:key) c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto* unload=Contract("prefab_proxy.try_unload");
+    size_t matched=0,unloaded=0;
+    for (auto it=g_prefab_proxy_watch.begin();it!=g_prefab_proxy_watch.end();) {
+        if (it->path!=key) {++it;continue;}
+        void* proxy=it->proxy.Get();
+        if (!proxy) {it=g_prefab_proxy_watch.erase(it);continue;}
+        ++matched;
+        if (unload && unload->resolved) {
+            void* args[]{proxy};uint8_t result=0;
+            if (InvokeValue(unload,nullptr,args,result) && result) ++unloaded;
+        }
+        it=g_prefab_proxy_watch.erase(it);
+    }
+    Log("Hot switch owner reload prefab proxy invalidate matched="+std::to_string(matched)+
+        " unloaded="+std::to_string(unloaded)+" path="+path);
 }
 
 struct OwnerReloadTask {
@@ -87,7 +155,7 @@ struct OwnerReloadTask {
 };
 std::vector<std::unique_ptr<OwnerReloadTask>> g_owner_reload_tasks;
 
-void ResetModelOwnerReload() { g_owner_reload_tasks.clear(); }
+void ResetModelOwnerReload() { g_owner_reload_tasks.clear(); g_prefab_proxy_watch.clear(); }
 
 // Called during the scene scan (render phase): only read-only lookups here.
 bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& reason) {
@@ -205,6 +273,7 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
     std::string path;
     if (get_path && get_path->resolved) path=ManagedString(Invoke(get_path,component,nullptr));
     if (path.empty()) path=resource;
+    InvalidateOwnerPrefabProxies(path);
     if ((!to_hash || !to_hash->resolved) && (!create_hash || !create_hash->resolved)) {
         Log("Hot switch owner reload pool discard skipped: path hash contracts unavailable resource="+resource);
         return;
