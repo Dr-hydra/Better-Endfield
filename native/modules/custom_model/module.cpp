@@ -5027,8 +5027,7 @@ bool InstallRegistryUpdate(std::string_view text) {
     if (!ParseModRegistry(text,g_registry_root,candidate,error)) { Log("Hot switch configuration rejected; previous selection retained: "+error); return false; }
     if (candidate.hot_switch!=g_registry.hot_switch || candidate.skip_validation!=g_registry.skip_validation ||
         candidate.fast_loading!=g_registry.fast_loading || candidate.clone_support!=g_registry.clone_support ||
-        candidate.release_retired_resources!=g_registry.release_retired_resources || candidate.force_apply!=g_registry.force_apply ||
-        candidate.owner_reload!=g_registry.owner_reload) {
+        candidate.release_retired_resources!=g_registry.release_retired_resources || candidate.force_apply!=g_registry.force_apply) {
         Log("Hot switch flags changed; restart the game to apply experimental/validation settings."); return false;
     }
     for (const auto& diagnostic:candidate.diagnostics) if (!diagnostic.starts_with("Developer mode:")) {
@@ -5842,12 +5841,14 @@ bool ReadRuntimeRegistry() {
     g_last_registry_text=text;
     g_hot_switch_runtime.store(g_registry.hot_switch);
     g_force_apply_runtime.store(g_registry.force_apply);
-    g_owner_reload_runtime.store(g_registry.owner_reload);
+    // Hot switch owns the whole live-instance refresh; owner reload is no
+    // longer a separate experimental selection.
+    g_owner_reload_runtime.store(g_registry.hot_switch);
     g_clone_support_runtime.store(g_registry.clone_support);
     if (g_registry.force_apply)
         Log("Force apply runtime enabled: validation bypassed; failures are not rolled back.");
-    if (g_registry.owner_reload)
-        Log("Owner reload runtime enabled: hot switch refreshes templates and recreates live owners.");
+    if (g_registry.hot_switch)
+        Log("Owner reload follows hot switch: template refresh recreates live owners.");
     g_release_retired_resources_runtime.store(g_registry.release_retired_resources);
     Log(std::string("[RetiredResourceCleanup] enabled=")+(g_registry.release_retired_resources?"1 delayMs=1000":"0"));
     g_model_clone_hooks_requested=g_registry.clone_support;
@@ -5898,7 +5899,7 @@ bool ResolveRuntimeContracts() {
     if (models) resolve_class("Transform",g_transform_class);
     if (models) {
         ResolveModelOwnerReloadClass();
-        if (g_registry.owner_reload) {
+        if (g_registry.hot_switch) {
             Log(std::string("[OwnerReload] lifecycle available=")+(ModelOwnerReloadContractsResolved()?"1":"0"));
             LogOwnerReloadApiState();
         }

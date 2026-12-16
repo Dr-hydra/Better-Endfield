@@ -60,7 +60,6 @@ struct ModRegistry {
     bool skip_validation = false;
     bool hot_switch = false;
     bool force_apply = false; // Experimental runtime force apply, latched at game startup.
-    bool owner_reload = false; // Experimental hot-switch owner reload, latched at game startup.
     bool clone_support = false; // Experimental, latched at game startup.
     bool release_retired_resources = false; // Experimental delayed cleanup, latched at startup.
     // Payload move/release parsing; verified byte-identical, always on.
