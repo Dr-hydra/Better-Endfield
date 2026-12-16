@@ -53,6 +53,14 @@
       "process_ids": [
         13768
       ]
+    },
+    {
+      "run": "1-7-2-hf1-mimino",
+      "process_ids": [
+        3712,
+        15156,
+        18612
+      ]
     }
   ],
   "characters": [
@@ -803,6 +811,22 @@
           "reason": "same IB identity for multiple native parts"
         }
       ]
+    },
+    {
+      "character_id": "chr_0039_mimino",
+      "name": "米米诺",
+      "components": 12,
+      "mapping_status": "source-resource-identities-pending",
+      "excluded": [],
+      "unsupported_source_layouts": [
+        "S_actor_mimino_brow_01_lod0",
+        "S_actor_mimino_fur_01_lod0_20",
+        "S_actor_mimino_fur_02_lod0_20"
+      ],
+      "observations": {
+        "chr_0039_mimino_postmodel": 12,
+        "chr_0039_mimino_uimodel": 12
+      }
     },
     {
       "character_id": "chr_0040_sweetpie",

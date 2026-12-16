@@ -77,6 +77,73 @@ class Graph:
         return {"names": list(reversed(names)), "ids": list(reversed(ids)), "path": "/".join(reversed(names))}
 
 
+SKELETON_COLLIDER_PREFIXES = ("Magica Capsule Collider", "Magica Plane Collider")
+
+
+def extract_skeletons(graph, renderers):
+    """Collect each resource root's complete source skeleton with local rest TRS.
+
+    The skeleton is the transform subtree under the resource's ``Root`` child,
+    excluding editor/runtime collider helper transforms. Paths are relative to
+    the resource root; parent is the preceding node index or -1 for the root.
+    """
+    by_id = {transform["id"]: transform for transform in graph.transforms.values()}
+    children = {}
+    for transform in by_id.values():
+        parent = transform.get("parent")
+        if parent and parent.get("resolved") and parent.get("id") in by_id:
+            children.setdefault(parent["id"], []).append(transform["id"])
+    name_cache = {}
+
+    def name(tid):
+        if tid not in name_cache:
+            name_cache[tid] = graph.objects[by_id[tid]["game_object"]["id"]]["name"]
+        return name_cache[tid]
+
+    roots = {}
+    for row in renderers:
+        if row.get("transform_ids") and row.get("resource_root"):
+            roots.setdefault(row["resource_root"], set()).add(row["transform_ids"][0])
+    skeletons = {}
+    for root, transform_ids in sorted(roots.items()):
+        if len(transform_ids) != 1:
+            continue
+        root_id = next(iter(transform_ids))
+        candidate = [child for child in children.get(root_id, []) if name(child) == "Root"]
+        if len(candidate) != 1:
+            continue
+        nodes = []
+
+        def visit(tid, parent_index, depth, prefix):
+            if depth > 256:
+                raise ValueError("skeleton hierarchy depth limit")
+            transform = by_id[tid]
+            node_name = name(tid)
+            if node_name.startswith(SKELETON_COLLIDER_PREFIXES):
+                return
+            path = prefix + "/" + node_name if prefix else node_name
+            position = transform.get("position") or {}
+            rotation = transform.get("rotation") or {}
+            scale = transform.get("scale") or {}
+            rest = [float(position.get(key, 0.0)) for key in ("X", "Y", "Z")] + \
+                   [float(rotation.get(key, 0.0)) for key in ("X", "Y", "Z", "W")] + \
+                   [float(scale.get(key, 1.0)) for key in ("X", "Y", "Z")]
+            if not all(math.isfinite(value) for value in rest):
+                raise ValueError(f"non-finite skeleton rest pose: {path}")
+            index = len(nodes)
+            nodes.append({"path": path, "parent": parent_index, "rest": rest})
+            for child in sorted(children.get(tid, []), key=name):
+                visit(child, index, depth + 1, path)
+
+        visit(candidate[0], -1, 1, "")
+        skeletons[root] = {
+            "root": "Root",
+            "coordinate_system": "unity-y-up-left-handed",
+            "nodes": nodes,
+        }
+    return skeletons
+
+
 def parse(raw, observations=None):
     graph = Graph(raw)
     meshes = {}
@@ -191,6 +258,9 @@ def parse(raw, observations=None):
     result["summary"] = {"meshes": len(meshes), "renderers": len(renderers),
                          "offline_complete": sum(r["offline_references_complete"] for r in renderers),
                          "runtime_layout_observed": sum(r["runtime_layout"] is not None for r in renderers)}
+    skeletons = extract_skeletons(graph, renderers)
+    if skeletons:
+        result["skeletons"] = skeletons
     return result
 
 

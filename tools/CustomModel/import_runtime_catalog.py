@@ -4,9 +4,12 @@ Does not infer EFMI resource hashes from vertex/index counts or component labels
 Existing reviewed source identities survive only when the native contract matches.
 """
 import argparse
+import base64
 import copy
 import json
+import math
 import re
+import struct
 from pathlib import Path
 
 from runtime_native_probe import read,write
@@ -78,7 +81,89 @@ def source_layout(observed):
     return streams,True
 
 
-def build_role(database,observations,character,name,version,old=None):
+def compact_skeleton(database, skeletons):
+    result = {}
+    for resource, skeleton in sorted(skeletons.items()):
+        nodes = skeleton.get("nodes") or []
+        if not nodes:
+            continue
+        names, parents, raw = [], [], bytearray()
+        for index, node in enumerate(nodes):
+            path = node["path"]
+            parent = node.get("parent", -1)
+            if parent == -1:
+                segment = path
+            else:
+                if not isinstance(parent, int) or not 0 <= parent < index:
+                    raise ValueError(f"invalid skeleton parent: {path}")
+                parent_path = nodes[parent]["path"]
+                if not path.startswith(parent_path + "/"):
+                    raise ValueError(f"skeleton parent is not a path prefix: {path}")
+                segment = path[len(parent_path) + 1:]
+            if not segment or "/" in segment:
+                raise ValueError(f"invalid skeleton node name: {path}")
+            rest = [float(value) for value in node["rest"]]
+            if len(rest) != 10 or not all(math.isfinite(value) for value in rest):
+                raise ValueError(f"invalid skeleton rest pose: {path}")
+            names.append(segment)
+            parents.append(parent if isinstance(parent, int) else -1)
+            raw.extend(struct.pack("<10f", *rest))
+        result[resource] = {
+            "root": skeleton.get("root", "Root"),
+            "coordinate_system": skeleton.get("coordinate_system", "unity-y-up-left-handed"),
+            "names": names,
+            "parents": parents,
+            "rest_poses": {
+                "encoding": "trs-f32-le-v1",
+                "count": len(nodes),
+                "data": base64.b64encode(bytes(raw)).decode("ascii"),
+            },
+        }
+    return result
+
+
+def component_bind_space(database, native_rows, meshes, world, ui, label, skeletons):
+    bind_space = {}
+    for resource in (world, ui):
+        rows = [r for r in native_rows if r["resource_root"] == resource
+                and "/lod0/" in (r.get("path") or "") and r["mesh_name"] == label]
+        if len(rows) != 1:
+            raise ValueError(f"native renderer identity ambiguous for {resource}/{label}")
+        row = rows[0]
+        skeleton = skeletons.get(resource)
+        if not skeleton:
+            raise ValueError(f"missing source skeleton for {resource}")
+        path_index = {node["path"]: index for index, node in enumerate(skeleton["nodes"])}
+        mesh = meshes[row["mesh_id"]]
+        bones, poses = row["bones"], mesh.get("bindposes") or []
+        if len(bones) != len(poses):
+            raise ValueError(f"palette/bindpose count differs for {resource}/{label}")
+        bone_nodes, raw = [], bytearray()
+        for bone, matrix in zip(bones, poses):
+            path = bone.get("path") or ""
+            prefix = resource + "/"
+            relative = path[len(prefix):] if path.startswith(prefix) else ""
+            index = path_index.get(relative)
+            if index is None:
+                raise ValueError(f"skeleton is missing palette bone {path}")
+            if len(matrix) != 16 or not all(math.isfinite(float(v)) for v in matrix):
+                raise ValueError(f"invalid bindpose matrix for {path}")
+            # AnimeStudio stores row-major; Unity/BEM package bindposes are column-major.
+            column_major = [matrix[row_index * 4 + column] for column in range(4) for row_index in range(4)]
+            raw.extend(struct.pack("<16f", *[float(v) for v in column_major]))
+            bone_nodes.append(index)
+        bind_space[resource] = {
+            "bone_nodes": bone_nodes,
+            "bindposes": {
+                "encoding": "matrix4x4-f32-colmajor",
+                "count": len(bone_nodes),
+                "data": base64.b64encode(bytes(raw)).decode("ascii"),
+            },
+        }
+    return bind_space
+
+
+def build_role(database,observations,character,name,version,old=None,*,game=None,revision=None):
     if database['source']['snapshot']['manifest_version']!=version:raise ValueError('offline snapshot differs')
     world,ui=character+'_postmodel',character+'_uimodel'
     native_rows=database['renderers'];meshes=database['meshes']
@@ -143,8 +228,12 @@ def build_role(database,observations,character,name,version,old=None):
             ordered.append(c['mesh_name'])
     ordered+=sorted(set(candidates)-set(ordered))
     if not ordered:raise ValueError('no reusable native components')
+    skeletons=database.get('skeletons') or {}
+    if skeletons:
+        for label,component in candidates.items():
+            component['bind_space']=component_bind_space(database,native_rows,meshes,world,ui,label,skeletons)
     result=dict(schema=1,kind='bem-character-catalog',character_id=character,name=name,platform='windows-x64',
-        profile_id=old['profile_id'] if old else character+'-pc',revision='20260919-sweep1',verified=True,
+        profile_id=old['profile_id'] if old else character+'-pc',revision=revision or '20260919-sweep1',verified=True,
         world_resource=world,ui_resource=ui,source_snapshot={'manifest_version':version},
         components={str(i):candidates[n] for i,n in enumerate(ordered)},
         entries=old.get('entries',{}) if old else {},textures=old.get('textures',{}) if old else {},
@@ -152,6 +241,12 @@ def build_role(database,observations,character,name,version,old=None):
         mapping_status='reviewed-resource-identities' if old and old.get('entries') else 'source-resource-identities-pending',
         excluded_components=excluded,evidence=['CUSTOM_MODEL_RUNTIME_SWEEP_20260919.md'],
         note='Runtime observation plus offline identity join; excluded components stay outside the shared BEM contract. Source resource mappings remain separate.')
+    if game is not None:
+        result['game']=copy.deepcopy(game)
+    elif old and old.get('game') is not None:
+        result['game']=copy.deepcopy(old['game'])
+    if skeletons:
+        result['skeletons']=compact_skeleton(database,skeletons)
     if old and old.get('identity_policy'):
         for field in ('identity_policy','entry_identity_evidence','identity_issues'):
             if field in old:result[field]=copy.deepcopy(old[field])
@@ -166,7 +261,15 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for flag in ('databases','captures','names','output'):p.add_argument('--'+flag,type=Path,required=True)
     p.add_argument('--runs',nargs='+',required=True)
+    p.add_argument('--game-baseline',help='game baseline for a new/updated catalog, e.g. windows-x64=1.7.2,android-arm64=1.7.2,hotfix=1')
+    p.add_argument('--revision',help='catalog revision label for this collection batch')
     a=p.parse_args();version,observations,provenance=load_observations(a.captures,a.runs)
+    game=None
+    if a.game_baseline:
+        import bem_v1 as bem
+        game=bem.parse_game_baseline(a.game_baseline)
+        if isinstance(game.get('hotfix'),str) and game['hotfix'].isdigit():
+            game['hotfix']=int(game['hotfix'])
     names=read(a.names);existing={}
     for path in a.output.glob('*.json'):
         c=read(path)
@@ -174,7 +277,8 @@ def main():
     pending=[];coverage=[]
     for path in sorted(a.databases.glob('chr_*/database.json')):
         character=path.parent.name;old=existing.get(character)
-        catalog=build_role(read(path),observations,character,names.get(character,character),version,old[1] if old else None)
+        catalog=build_role(read(path),observations,character,names.get(character,character),version,old[1] if old else None,
+            game=game,revision=a.revision)
         destination=old[0] if old else a.output/(character+'.json')
         pending.append((destination,catalog))
         coverage.append(dict(character_id=character,name=catalog['name'],components=len(catalog['components']),
@@ -183,7 +287,16 @@ def main():
             observations={root:sum(c['evidence']['observations'][root]['kind']=='direct' for c in catalog['components'].values()) for root in (catalog['world_resource'],catalog['ui_resource'])}))
     # Finish validation before changing the published catalog.
     for path,catalog in pending:write(path,catalog)
-    write(a.output/'coverage.json',dict(schema=1,kind='bem-catalog-coverage',manifest_version=version,runs=provenance,characters=coverage))
+    existing={};runs=[]
+    coverage_path=a.output/'coverage.json'
+    if coverage_path.exists():
+        previous=read(coverage_path)
+        if previous.get('kind')=='bem-catalog-coverage' and previous.get('manifest_version')==version:
+            existing={item['character_id']:item for item in previous.get('characters',[])}
+            runs=[item for item in previous.get('runs',[]) if item.get('run') not in {entry.get('run') for entry in provenance}]
+    merged={**existing,**{item['character_id']:item for item in coverage}}
+    write(coverage_path,dict(schema=1,kind='bem-catalog-coverage',manifest_version=version,
+        runs=runs+provenance,characters=[merged[key] for key in sorted(merged)]))
     print(json.dumps(dict(characters=len(coverage),components=sum(c['components'] for c in coverage),excluded=sum(len(c['excluded']) for c in coverage),unsupported_source_layouts=sum(len(c['unsupported_source_layouts']) for c in coverage))))
 
 
