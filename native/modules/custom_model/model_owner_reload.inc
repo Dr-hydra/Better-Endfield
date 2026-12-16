@@ -1,12 +1,13 @@
 // Experimental hot-switch owner reload.
 //
 // The cached template asset is refreshed in place with the same preparation as
-// the first delivery. Live scene instances are NOT rebound in place: the
-// game's own model lifecycle recreates the main model from the refreshed
-// template, so EntityRenderHelper and its private material cache initialize
-// from a clean state. Only model instances that can be traced to their owner
-// BaseModelComponent take this path; anything else falls back to the existing
-// in-place rebind so the experiment degrades cleanly.
+// the first delivery. Live scene instances are NOT rebound in place: after the
+// template refresh settles, the module asks the game's own model lifecycle to
+// release and reload the owner's main model in two steps on the main update
+// phase (not inside Unity's canvas render callback). The recreated instance
+// then initializes EntityRenderHelper and its material cache from a clean
+// state. Owners that cannot be traced to BaseModelComponent fall back to the
+// existing in-place rebind.
 std::atomic_bool g_owner_reload_runtime{false};
 BE_ResolvedClassV1 g_base_model_component_class{};
 
@@ -36,21 +37,77 @@ bool IsClonedModelInstanceRoot(void* root) {
     return ObjectName(root).find("(Clone)")!=std::string::npos;
 }
 
-// Asks the game to release and reload the owner's main model. The old root is
-// destroyed by the game and a new clone is created from the current template.
-bool ReloadModelOwner(void* root,std::string& outcome) {
-    if (!root || !IsNativeObjectAlive(root) || !IsGameObjectResource(root)) {outcome="root-invalid";return false;}
-    if (!ModelOwnerReloadContractsResolved()) {outcome="contracts-unavailable";return false;}
+struct OwnerReloadTask {
+    StrongReference root,component;
+    std::string resource;
+    uint64_t revision=0,ready_ms=0;
+    unsigned step=0; // 0 = remove old main part; 1 = reload from refreshed template
+    void* Root() const {return root.Get();}
+    void* Component() const {return component.Get();}
+};
+std::vector<std::unique_ptr<OwnerReloadTask>> g_owner_reload_tasks;
+
+void ResetModelOwnerReload() { g_owner_reload_tasks.clear(); }
+
+// Called during the scene scan (render phase): only read-only lookups here.
+bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& reason) {
+    if (!root || !IsNativeObjectAlive(root) || !IsGameObjectResource(root)) {reason="root-invalid";return false;}
+    if (!ModelOwnerReloadContractsResolved()) {reason="contracts-unavailable";return false;}
     void* type_args[]{g_base_model_component_class.type_object};
     void* component=Invoke(Contract("component.get_component_in_parent"),root,type_args);
-    if (!component || !IsNativeObjectAlive(component)) {outcome="model-component-not-found";return false;}
+    if (!component || !IsNativeObjectAlive(component)) {reason="model-component-not-found";return false;}
     // The component's current model must be the scanned root; refuse otherwise.
     if (const auto* get_model=Contract("model.get_model_go"); get_model && get_model->resolved) {
         void* current=Invoke(get_model,component,nullptr);
-        if (current && current!=root) {outcome="owner-model-mismatch";return false;}
+        if (current && current!=root) {reason="owner-model-mismatch";return false;}
     }
-    if (!InvokeVoid(Contract("model.remove_main_part"),component,nullptr)) {outcome="remove-main-part-failed";return false;}
-    if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {outcome="load-main-model-failed";return false;}
-    outcome="reloaded";
+    const auto* instance_id=Contract("object.instance_id");
+    int32_t component_id=0;
+    if (instance_id && instance_id->resolved &&
+        InvokeValue(instance_id,component,nullptr,component_id) && component_id) {
+        for (const auto& task:g_owner_reload_tasks) {
+            int32_t id=0;
+            if (void* existing=task->Component(); existing &&
+                InvokeValue(instance_id,existing,nullptr,id) && id==component_id) {
+                reason="already-queued";return true;
+            }
+        }
+    }
+    auto task=std::make_unique<OwnerReloadTask>();
+    if (!task->root.Set(root) || !task->component.Set(component)) {reason="reference-failed";return false;}
+    task->resource=resource;task->revision=g_model_revision;
+    g_owner_reload_tasks.push_back(std::move(task));
+    reason="queued";
     return true;
+}
+
+// Driven from the PlayerLoop update phase, outside Unity's render callback.
+void PumpOwnerReload() {
+    if (g_owner_reload_tasks.empty()) return;
+    // Template assets are refreshed by the synchronous rebind queue first.
+    if (!g_instance_rebind_queue.empty()) return;
+    const auto now=GetTickCount64();
+    const auto due=std::find_if(g_owner_reload_tasks.begin(),g_owner_reload_tasks.end(),[&](const auto& task) {
+        return task->ready_ms<=now;
+    });
+    if (due==g_owner_reload_tasks.end()) return;
+    auto task=std::move(*due);g_owner_reload_tasks.erase(due);
+    void* component=task->Component();
+    if (!component || !IsNativeObjectAlive(component)) {
+        Log("Hot switch owner reload dropped resource="+task->resource+" reason=component-destroyed");return;
+    }
+    if (task->step==0) {
+        Log("Hot switch owner reload step=remove resource="+task->resource+" root="+ObjectName(task->Root()));
+        if (!InvokeVoid(Contract("model.remove_main_part"),component,nullptr)) {
+            Log("Hot switch owner reload failed step=remove resource="+task->resource);return;
+        }
+        task->step=1;task->ready_ms=GetTickCount64()+80;
+        g_owner_reload_tasks.push_back(std::move(task));
+        return;
+    }
+    Log("Hot switch owner reload step=load resource="+task->resource);
+    if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {
+        Log("Hot switch owner reload failed step=load resource="+task->resource);return;
+    }
+    Log("Hot switch owner reload committed resource="+task->resource+" revision="+std::to_string(task->revision));
 }

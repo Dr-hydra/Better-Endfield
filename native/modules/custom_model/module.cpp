@@ -5107,6 +5107,12 @@ using RetireHooksFn=BE_Result(BE_CALL*)(void*,const char*);
 DeliveryFn g_original_finish=nullptr;
 PumpFn g_original_pump=nullptr;
 RetireHooksFn g_retire_hooks=nullptr;
+// Owner reload experiment (defined in model_owner_reload.inc after the job runtime).
+extern std::atomic_bool g_owner_reload_runtime;
+bool IsClonedModelInstanceRoot(void* root);
+bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& reason);
+void PumpOwnerReload();
+void ResetModelOwnerReload();
 #include "model_skeleton_runtime.inc"
 void RestoreCompletedAnimatedSkeletons() {
     for (auto& record:g_completed) if (record.animated_skeleton)
@@ -5381,8 +5387,8 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     } else Log("Resource commit rejected and original bindings restored: "+name);
     return false;
 }
-#include "model_owner_reload.inc"
 #include "model_job_runtime.inc"
+#include "model_owner_reload.inc"
 // The pre-async delivery transaction: build and commit the template before
 // the game receives it, so every later Instantiate copies the replacement.
 // Used whenever asynchronous registration cannot be shown to be complete.
@@ -5967,6 +5973,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         g_sync_deliveries.store(0);g_model_deliveries_registered.store(0);g_model_deliveries_dropped.store(0);
         g_model_frame_budget=FrameBudget{FrameBudget::Config{32*kLoadingMiB,256*kLoadingMiB,8,2,std::chrono::milliseconds(2)}};
         ResetInstanceRebinds();
+        ResetModelOwnerReload();
 #if defined(__ANDROID__)
         g_android_texture_diagnostics={};
         InitializeAndroidTextureBudget();
@@ -6117,6 +6124,7 @@ void BE_CALL ShutdownResourceModule() {
     g_hot_switch_runtime.store(false);
     g_force_apply_runtime.store(false);
     g_owner_reload_runtime.store(false);
+    ResetModelOwnerReload();
     // Model bindings are intentionally not rolled back on module shutdown.
 }
 const BE_ModuleApiV1 kResourceApi{

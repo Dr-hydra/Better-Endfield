@@ -888,6 +888,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
 
 void __fastcall SkeletonBeforeAnimation() {
     try { TickAnimatedSkeletons(true); } catch (...) { /* Keep the native PlayerLoop running. */ }
+    try { PumpOwnerReload(); } catch (...) { /* Keep the native PlayerLoop running. */ }
     g_original_skeleton_early();
 }
 void __fastcall SkeletonBeforeSkinning() {
