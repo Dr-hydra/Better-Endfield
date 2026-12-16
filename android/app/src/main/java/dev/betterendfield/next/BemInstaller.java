@@ -13,6 +13,7 @@ import java.util.concurrent.Executors;
 final class BemInstaller {
     static final String INDEX = "installed_bem_packages";
     static final String SKIP_VALIDATION = "bem_skip_validation";
+    static final String FORCE_APPLY = "bem_force_apply";
     static final String HOT_SWITCH = "bem_hot_switch";
     static final String CLONE_SUPPORT = "bem_clone_support";
     static final String RELEASE_RETIRED_RESOURCES = "bem_release_retired_resources";

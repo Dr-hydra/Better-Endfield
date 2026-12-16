@@ -215,6 +215,7 @@
     <string name="bem_download_models">Download models</string>
     <string name="bem_hot_switch">Experimental: model hot switch</string>
     <string name="bem_skip_validation">Experimental: skip model validation</string>
+    <string name="bem_force_apply">Experimental: force runtime changes</string>
     <string name="bem_models_title">Get models</string>
     <string name="bem_models_quark">Quark Drive</string>
     <string name="bem_models_baidu">Baidu Drive</string>

@@ -20,7 +20,16 @@ enum class CommitResult { Committed, Restored, RestoreFailed };
 // Include the failing receiver in rollback: an engine setter may mutate and
 // then raise an exception or fail its readback. Always attempt every restoration.
 template<class Binding, class Apply, class Restore>
-CommitResult CommitResource(std::span<Binding> bindings, Apply&& apply, Restore&& restore) {
+CommitResult CommitResource(std::span<Binding> bindings, Apply&& apply, Restore&& restore, bool force_apply = false) {
+    // Force apply: user intent is executed unconditionally. Verification and
+    // application failures are logged by the caller and never rolled back.
+    if (force_apply) {
+        for (auto& binding : bindings) {
+            try { (void)apply(binding); }
+            catch (...) { /* Best effort: keep every binding already applied. */ }
+        }
+        return CommitResult::Committed;
+    }
     size_t attempted = 0;
     try {
         for (;attempted<bindings.size();++attempted) {

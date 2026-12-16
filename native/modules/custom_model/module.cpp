@@ -60,6 +60,7 @@ namespace {
 constexpr char kModuleId[]="betterendfieldnext.custom_model";
 const BE_HostApiV1* g_host=nullptr;
 std::atomic_bool g_hot_switch_runtime{false};
+std::atomic_bool g_force_apply_runtime{false};
 std::atomic_bool g_clone_support_runtime{false};
 std::atomic_bool g_release_retired_resources_runtime{false};
 void WatchModelCloneSource(void* asset);
@@ -1612,7 +1613,8 @@ bool BuildMeshFromComponent(
     while (!payload_strides.empty() && !payload_strides.back()) payload_strides.pop_back();
     if (component.static_mesh && (!component.bones.empty() || !component.bone_names.empty() ||
         std::any_of(component.attributes.begin(),component.attributes.end(),[](const auto& a){return a[0]==12 || a[0]==13;}))) {
-        Log(label+" static Mesh carries a skin contract; refusing."); return false;
+        if (!component.skip_validation) { Log(label+" static Mesh carries a skin contract; refusing."); return false; }
+        Log(label+" Developer mode: static Mesh skin contract ignored.");
     }
 
     void* bindposes = component.static_mesh?nullptr:(prepared_bindposes ? prepared_bindposes : Invoke(
@@ -2461,7 +2463,11 @@ bool CopyMaterials(PreparedBinding& binding,bool skip_validation=false) {
         void* source=ArrayValue(donor,i);
         void* copy=source?NewAsset(g_material_class.class_info):nullptr;
         void* ctor[]{source}; void* slot[]{copy,&i};
-        if (!copy || !InvokeVoid(Contract("material.copy"),copy,ctor) || !MaterialCopyCompatible(source,copy)) return false;
+        if (!copy || !InvokeVoid(Contract("material.copy"),copy,ctor)) return false;
+        if (!MaterialCopyCompatible(source,copy)) {
+            if (!skip_validation) return false;
+            Log("Developer mode: copied material shader differs; continuing.");
+        }
         if (i < static_cast<int>(binding.material_overrides.size()) && !binding.material_overrides[i].empty()) {
             if (!ApplyMaterialOverrides(copy, binding.material_overrides[i], skip_validation)) {
                 if (!skip_validation) return false;
@@ -3044,13 +3050,20 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
         void* copy=NewAsset(g_material_class.class_info); void* ctor[]{material};
         if (!copy) return fail("new-material",i,donor,material);
         if (!InvokeVoid(Contract("material.copy"),copy,ctor)) return fail("copy-constructor",i,donor,material,copy);
-        if (!MaterialCopyCompatible(material,copy)) return fail("copy-shader",i,donor,material,copy);
+        if (!MaterialCopyCompatible(material,copy)) {
+            if (!bem.skip_validation) return fail("copy-shader",i,donor,material,copy);
+            Log("Developer mode: copied material shader differs component="+std::to_string(component.info.component_id)+" draw="+std::to_string(i));
+        }
         if (!SetArrayValue(target.custom_materials,static_cast<int>(i),copy))
             return fail("set-array",i,donor,material,copy);
 #if defined(__ANDROID__)
-        if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy,ModelRuntimeDiagnosticsEnabled())) return fail("android-copy",i,donor,material,copy);
+        if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy,ModelRuntimeDiagnosticsEnabled()) && !bem.skip_validation)
+            return fail("android-copy",i,donor,material,copy);
 #endif
-        if (!ApplyTextureMask(copy,draw.textures,bem,texture_cache)) return fail("texture-mask",i,donor,material,copy);
+        if (!ApplyTextureMask(copy,draw.textures,bem,texture_cache)) {
+            if (!bem.skip_validation) return fail("texture-mask",i,donor,material,copy);
+            Log("Developer mode: texture mask preparation failed component="+std::to_string(component.info.component_id)+" draw="+std::to_string(i));
+        }
         if (i < component.draw_material_overrides.size() && !component.draw_material_overrides[i].empty()) {
             const auto& overrides=component.draw_material_overrides[i];
             if (!ApplyMaterialOverrides(copy, overrides, bem.skip_validation)) {
@@ -3079,8 +3092,11 @@ bool PrepareKeepMaterials(const BemComponent& component,PreparedBinding& target,
             override.material_slot>=static_cast<uint32_t>(ArrayLength(target.custom_materials))) return false;
         void* source=ArrayValue(donor_base,override.material_slot);
         void* copy=ArrayValue(target.custom_materials,override.material_slot);
-        if (!source || !copy || (!bem.skip_validation && ObjectName(source)!=component.keep_material_names[i]) ||
-            !ApplyTextureMask(copy,override.textures,bem,texture_cache)) return false;
+        if (!source || !copy || (!bem.skip_validation && ObjectName(source)!=component.keep_material_names[i])) return false;
+        if (!ApplyTextureMask(copy,override.textures,bem,texture_cache)) {
+            if (!bem.skip_validation) return false;
+            Log("Developer mode: keep material texture mask failed component="+std::to_string(component.info.component_id)+" slot="+std::to_string(override.material_slot));
+        }
     }
     // CopyMaterials applied the authored overrides slot by slot; report them as
     // one line for this component instead of one per material.
@@ -3110,20 +3126,29 @@ bool PrepareRendererMaterialCache(const PreparedBinding& binding,bool inspect_on
 bool ApplyRendererMaterialCache(const PreparedBinding& binding);
 bool RestoreRendererMaterialCache(const PreparedBinding& binding);
 bool ApplyPreparedBinding(PreparedBinding& binding) {
+    const bool force=g_force_apply_runtime.load();
+    const auto keep=[&](bool ok,const char* step) {
+        if (ok) return true;
+        if (!force) return false;
+        Log(std::string("[ForceApply] Binding step failed step=")+step+" receiver="+DescribeBindingObject(binding.renderer));
+        return true;
+    };
 #if defined(__ANDROID__) || defined(_WIN32)
     if (binding.change_shadow) {
         void* mode[]{&binding.custom_shadow}; void* mesh[]{binding.custom_shadow_mesh}; int32_t read=-1;void* read_mesh=nullptr;
-        if (!InvokeVoid(Contract("android.shadow_set"),binding.renderer,mode) ||
-            !InvokeValue(Contract("android.shadow_get"),binding.renderer,nullptr,read) || read!=binding.custom_shadow ||
-            !InvokeVoid(Contract("android.shadow_mesh_set"),binding.renderer,mesh) ||
-            !ReadNullableObject(Contract("android.shadow_mesh_get"),binding.renderer,read_mesh) || read_mesh!=binding.custom_shadow_mesh) return false;
+        const bool mode_set=InvokeVoid(Contract("android.shadow_set"),binding.renderer,mode) &&
+            InvokeValue(Contract("android.shadow_get"),binding.renderer,nullptr,read) && read==binding.custom_shadow;
+        if (!keep(mode_set,"shadow-mode")) return false;
+        const bool mesh_set=InvokeVoid(Contract("android.shadow_mesh_set"),binding.renderer,mesh) &&
+            ReadNullableObject(Contract("android.shadow_mesh_get"),binding.renderer,read_mesh) && read_mesh==binding.custom_shadow_mesh;
+        if (!keep(mesh_set,"shadow-mesh")) return false;
     }
 #endif
-    if (binding.custom_bones && !SetRendererBones(binding.renderer,binding.custom_bones)) return false;
-    if (binding.custom_mesh!=binding.original_mesh && !SetSharedMesh(binding.renderer,binding.custom_mesh)) return false;
-    if (!ApplyRendererMaterials(binding.renderer,binding.custom_materials)) return false;
-    if (!ApplyRendererMaterialCache(binding)) return false;
-    if (!SetVisualPosition(binding.visual_root,binding.visual_custom)) return false;
+    if (binding.custom_bones) { if (!keep(SetRendererBones(binding.renderer,binding.custom_bones),"bones")) return false; }
+    if (binding.custom_mesh!=binding.original_mesh) { if (!keep(SetSharedMesh(binding.renderer,binding.custom_mesh),"shared-mesh")) return false; }
+    if (!keep(ApplyRendererMaterials(binding.renderer,binding.custom_materials),"shared-materials")) return false;
+    if (!keep(ApplyRendererMaterialCache(binding),"material-cache")) return false;
+    if (!keep(SetVisualPosition(binding.visual_root,binding.visual_custom),"visual-position")) return false;
 #if defined(__ANDROID__)
     for (const auto& sibling:binding.sibling_renderers) {
         if (sibling.renderer) {
@@ -3137,8 +3162,10 @@ bool ApplyPreparedBinding(PreparedBinding& binding) {
     }
 #endif
     bool read=false;
-    return SetRendererEnabled(binding.renderer,binding.custom_enabled) &&
+    const bool enabled=SetRendererEnabled(binding.renderer,binding.custom_enabled) &&
         GetRendererEnabled(binding.renderer,read) && read==binding.custom_enabled;
+    if (!keep(enabled,"enabled")) return false;
+    return true;
 }
 bool RestorePreparedBinding(PreparedBinding& binding) {
     // No short-circuit: independently restore every field even if another fails.
@@ -3190,7 +3217,8 @@ bool ValidatePayloadAdapter(const CharacterAdapter& adapter,const BemPocData& be
             component.static_mesh!=adapter.components[component.info.component_id].static_mesh ||
             (!bem.skip_validation && adapter.components[component.info.component_id].indices!=component.info.original_index_count)) return false;
     }
-    for (const auto& texture:bem.textures) if (texture.original_name.empty()) return false;
+    if (!bem.skip_validation)
+        for (const auto& texture:bem.textures) if (texture.original_name.empty()) return false;
     return true;
 }
 thread_local void* g_ready_resource=nullptr;
@@ -4980,7 +5008,7 @@ bool InstallRegistryUpdate(std::string_view text) {
     if (!ParseModRegistry(text,g_registry_root,candidate,error)) { Log("Hot switch configuration rejected; previous selection retained: "+error); return false; }
     if (candidate.hot_switch!=g_registry.hot_switch || candidate.skip_validation!=g_registry.skip_validation ||
         candidate.fast_loading!=g_registry.fast_loading || candidate.clone_support!=g_registry.clone_support ||
-        candidate.release_retired_resources!=g_registry.release_retired_resources) {
+        candidate.release_retired_resources!=g_registry.release_retired_resources || candidate.force_apply!=g_registry.force_apply) {
         Log("Hot switch flags changed; restart the game to apply experimental/validation settings."); return false;
     }
     for (const auto& diagnostic:candidate.diagnostics) if (!diagnostic.starts_with("Developer mode:")) {
@@ -5201,7 +5229,7 @@ bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope
     }
 #endif
     g_completed.reserve(g_completed.size()+2);
-    const auto result=CommitResource<PreparedBinding>(*transaction,ApplyPreparedBinding,RestorePreparedBinding);
+    const auto result=CommitResource<PreparedBinding>(*transaction,ApplyPreparedBinding,RestorePreparedBinding,g_force_apply_runtime.load());
     if (result!=CommitResult::Committed) {
         if (result==CommitResult::RestoreFailed) construction.published=true;
         Log("Hot switch disable failed; previous bindings retained: "+std::string(name)); return false;
@@ -5291,7 +5319,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
 #endif
     // Allocate bookkeeping before publication. The final move cannot allocate.
     g_completed.reserve(g_completed.size()+2);
-    const auto result=CommitResource<PreparedBinding>(*transaction,ApplyPreparedBinding,RestorePreparedBinding);
+    const auto result=CommitResource<PreparedBinding>(*transaction,ApplyPreparedBinding,RestorePreparedBinding,g_force_apply_runtime.load());
     if (result==CommitResult::Committed) {
 #if defined(__ANDROID__)
         if (betterendfieldnext::AndroidMeshRollbackTest()) {
@@ -5786,7 +5814,10 @@ bool ReadRuntimeRegistry() {
     Log(std::string("Model loading mode=")+(g_fast_loading?"fast (render sync every 128MiB)":"low-peak (render sync every 4MiB)"));
     g_last_registry_text=text;
     g_hot_switch_runtime.store(g_registry.hot_switch);
+    g_force_apply_runtime.store(g_registry.force_apply);
     g_clone_support_runtime.store(g_registry.clone_support);
+    if (g_registry.force_apply)
+        Log("Force apply runtime enabled: validation bypassed; failures are not rolled back.");
     g_release_retired_resources_runtime.store(g_registry.release_retired_resources);
     Log(std::string("[RetiredResourceCleanup] enabled=")+(g_registry.release_retired_resources?"1 delayMs=1000":"0"));
     g_model_clone_hooks_requested=g_registry.clone_support;
@@ -6070,6 +6101,7 @@ void BE_CALL ShutdownResourceModule() {
     g_model_assets.clear();g_model_plans.clear();g_model_targets.clear();g_model_file_leases.clear();
     g_cpu_geometry.clear();g_cpu_geometry_bytes=0;g_cpu_geometry_serial=0;
     g_hot_switch_runtime.store(false);
+    g_force_apply_runtime.store(false);
     // Model bindings are intentionally not rolled back on module shutdown.
 }
 const BE_ModuleApiV1 kResourceApi{

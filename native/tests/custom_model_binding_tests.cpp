@@ -379,6 +379,12 @@ void RegistryTests(const std::filesystem::path& path) {
         registry.enabled.size()==1 && registry.enabled[0].skip_validation,"developer option not passed to the package loader");
     unchecked_config.replace(unchecked_config.find("skip_validation=true"),20,"skip_validation=invalid");
     Check(!ParseModRegistry(unchecked_config,path.parent_path(),registry,error),"malformed developer option accepted");
+    std::string force_config=config;
+    force_config.insert(force_config.find('\n')+1,"force_apply=true\n");
+    Check(ParseModRegistry(force_config,path.parent_path(),registry,error) && registry.force_apply && !registry.skip_validation &&
+        registry.enabled.size()==1,"force apply option not parsed");
+    Check(!ParseModRegistry(std::string("[CustomModel]\nforce_apply=invalid\n"),path.parent_path(),registry,error),
+        "malformed force apply option accepted");
     std::string experimental=config;
     experimental.insert(experimental.find('\n')+1,"hot_switch=true\nfast_loading=true\nloading_optimization=false\n");
     Check(ParseModRegistry(experimental,path.parent_path(),registry,error) && registry.hot_switch && registry.fast_loading &&
@@ -402,6 +408,8 @@ void RegistryTests(const std::filesystem::path& path) {
         g_registry.enabled.size()==1,"startup experiment flags changed during hot switch");
     Check(!InstallRegistryUpdate("[CustomModel]\nhot_switch=true\nclone_support=true\n") && g_registry.enabled.size()==1,
         "clone startup flag changed during hot switch");
+    Check(!InstallRegistryUpdate("[CustomModel]\nhot_switch=true\nforce_apply=true\n") && g_registry.enabled.size()==1,
+        "force apply startup flag changed during hot switch");
     Check(InstallRegistryUpdate("[CustomModel]\nhot_switch=true\n") && g_registry.enabled.empty(),
         "explicitly disabling all packages rejected");
     std::string reenabling=default_selection; reenabling.insert(reenabling.find('\n')+1,"hot_switch=true\n");

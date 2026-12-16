@@ -437,6 +437,8 @@ internal static class BemText
         ["开启后需重启游戏。之后切换包、外观、组件或应用滑条，在切换配队或重新打开详情时更新。会增加内存占用。"] = "Restart the game after enabling. Package, appearance, component and applied slider changes then take effect on team changes or character-detail reloads. Uses additional memory.",
         ["加载速度优先"] = "Prioritize loading speed",
         ["实验：关闭模型校验"] = "Experimental: disable model validation",
+        ["实验：强制应用模型修改"] = "Experimental: force runtime changes",
+        ["开启后忽略运行时校验且失败不回滚，用户操作会被尽量执行，可能导致游戏崩溃或模型错乱。重启游戏后生效。"] = "Bypasses runtime validation and skips rollback on failure so requested changes are applied whenever possible. May crash the game or corrupt models. Applies after restarting the game.",
         ["开启后会跳过兼容性和容量校验，可能导致游戏崩溃或模型错乱，风险自行承担。重启游戏后生效。"] = "Skips compatibility and capacity checks and may crash the game or corrupt models. Use at your own risk. Applies after restarting the game.",
         ["尚未导入模型包。已有其他格式？打开转换窗口查看支持范围与缺少的资料。"] = "No model packages imported. Have another format? Open the converter to check supported features and missing requirements.",
         ["体型"] = "Body size",

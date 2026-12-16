@@ -224,6 +224,7 @@ internal sealed class BemPackageService
     public IReadOnlyList<string> Notices => _notices.Select(notice => notice()).ToArray();
     public bool StandaloneLod { get; set; }
     public bool SkipValidation { get; set; }
+    public bool ForceApply { get; set; }
     public bool HotSwitch { get; set; }
     public bool CloneSupport { get; set; }
     public bool ReleaseRetiredResources { get; set; }
@@ -250,6 +251,7 @@ internal sealed class BemPackageService
         settings.TryGetValue("CustomModel", out var common);
         StandaloneLod = common?.GetValueOrDefault("standalone_lod") is "true" or "1";
         SkipValidation = common?.GetValueOrDefault("skip_validation") is "true" or "1";
+        ForceApply = common?.GetValueOrDefault("force_apply") is "true" or "1";
         HotSwitch = common?.GetValueOrDefault("hot_switch") is "true" or "1";
         CloneSupport = common?.GetValueOrDefault("clone_support") is "true" or "1";
         ReleaseRetiredResources = common?.GetValueOrDefault("release_retired_resources") is "true" or "1";
@@ -657,7 +659,7 @@ internal sealed class BemPackageService
     public void Load()
     {
         Packages.Clear(); _notices.Clear(); StandaloneLod = false; SkipValidation = false;
-        HotSwitch = false; FastLoading = false; CloneSupport = false; ReleaseRetiredResources = false;
+        HotSwitch = false; FastLoading = false; CloneSupport = false; ReleaseRetiredResources = false; ForceApply = false;
         var stamp = SettingsStamp();
         var settings = _settings = BemRuntimeSettings.Read(Path.Combine(Root, "runtime.ini"));
         ApplyCommonSettings(settings);
@@ -724,6 +726,7 @@ internal sealed class BemPackageService
         if (!settings.TryGetValue("CustomModel", out var common)) settings["CustomModel"] = common = new(StringComparer.Ordinal);
         common["standalone_lod"] = StandaloneLod ? "true" : "false";
         common["skip_validation"] = SkipValidation ? "true" : "false";
+        common["force_apply"] = ForceApply ? "true" : "false";
         common["hot_switch"] = HotSwitch ? "true" : "false";
         common["clone_support"] = CloneSupport ? "true" : "false";
         common["release_retired_resources"] = ReleaseRetiredResources ? "true" : "false";
@@ -819,6 +822,7 @@ internal sealed class BemPackageService
         var common = advanced["CustomModel"];
         if (Changed("CustomModel", "standalone_lod")) StandaloneLod = common["standalone_lod"] == "true";
         if (Changed("CustomModel", "skip_validation")) SkipValidation = common["skip_validation"] == "true";
+        if (Changed("CustomModel", "force_apply")) ForceApply = common["force_apply"] == "true";
         if (Changed("CustomModel", "hot_switch")) HotSwitch = common["hot_switch"] == "true";
         if (Changed("CustomModel", "clone_support")) CloneSupport = common["clone_support"] == "true";
         if (Changed("CustomModel", "release_retired_resources")) ReleaseRetiredResources = common["release_retired_resources"] == "true";

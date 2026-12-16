@@ -90,8 +90,10 @@ public sealed partial class CustomModelPage : UserControl
         FastLoadingToggle.Header = BemText.Get("加载速度优先");
         SkipValidationToggle.Header = BemText.Get("实验：关闭模型校验");
         SkipValidationHint.Text = BemText.Get("开启后会跳过兼容性和容量校验，可能导致游戏崩溃或模型错乱，风险自行承担。重启游戏后生效。");
+        ForceApplyToggle.Header = BemText.Get("实验：强制应用模型修改");
+        ForceApplyHint.Text = BemText.Get("开启后忽略运行时校验且失败不回滚，用户操作会被尽量执行，可能导致游戏崩溃或模型错乱。重启游戏后生效。");
         EmptyHint.Text = BemText.Get("尚未导入模型包。已有其他格式？打开转换窗口查看支持范围与缺少的资料。");
-        foreach (var toggle in new[] { LodToggle, HotSwitchToggle, CloneSupportToggle, ReleaseRetiredResourcesToggle, FastLoadingToggle, SkipValidationToggle })
+        foreach (var toggle in new[] { LodToggle, HotSwitchToggle, CloneSupportToggle, ReleaseRetiredResourcesToggle, FastLoadingToggle, SkipValidationToggle, ForceApplyToggle })
         {
             toggle.OnContent = BemText.Get("开启");
             toggle.OffContent = BemText.Get("关闭");
@@ -321,6 +323,7 @@ public sealed partial class CustomModelPage : UserControl
         try
         {
             SkipValidationToggle.IsOn = _service.SkipValidation;
+            ForceApplyToggle.IsOn = _service.ForceApply;
             HotSwitchToggle.IsOn = _service.HotSwitch;
             CloneSupportToggle.IsOn = _service.CloneSupport;
             ReleaseRetiredResourcesToggle.IsOn = _service.ReleaseRetiredResources;
@@ -768,6 +771,7 @@ public sealed partial class CustomModelPage : UserControl
             _service.CloneSupport = CloneSupportToggle.IsOn;
             _service.ReleaseRetiredResources = ReleaseRetiredResourcesToggle.IsOn;
             _service.FastLoading = FastLoadingToggle.IsOn;
+            _service.ForceApply = ForceApplyToggle.IsOn;
             await _service.SaveAsync();
             Message(() => BemText.Get("实验设置已保存"), () => BemText.Get("各开关相互独立，默认关闭；重启游戏后生效。"));
         }

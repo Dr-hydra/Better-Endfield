@@ -86,6 +86,9 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
         if(auto i=sections["CustomModel"].find("hot_switch");i!=sections["CustomModel"].end()&&!Boolean(i->second,parsed.hot_switch)) {
             error="hot_switch must be boolean";return false;
         }
+        if(auto i=sections["CustomModel"].find("force_apply");i!=sections["CustomModel"].end()&&!Boolean(i->second,parsed.force_apply)) {
+            error="force_apply must be boolean";return false;
+        }
         if(auto i=sections["CustomModel"].find("clone_support");i!=sections["CustomModel"].end()&&!Boolean(i->second,parsed.clone_support)) {
             error="clone_support must be boolean";return false;
         }
@@ -97,6 +100,7 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
             error="fast_loading must be boolean";return false;
         }
         if(parsed.skip_validation) parsed.diagnostics.push_back("Developer mode: model validation disabled; crashes and incorrect rendering are possible.");
+        if(parsed.force_apply) parsed.diagnostics.push_back("Developer mode: force runtime apply enabled; validation is bypassed and failures are not rolled back.");
         std::map<std::string,std::string> legacyRoles,resourceOwners;
         std::set<std::string> packageIds,conflicts;
 #if defined(__ANDROID__)

@@ -622,10 +622,15 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
             if (!b.custom_materials) return JobFail(job,"world material array clone failed");
             for (int i=0;i<ArrayLength(source);++i) {
                 void* material=ArrayValue(source,i);void* copy=NewAsset(g_material_class.class_info);void* args[]{material};
-                if (!copy || !InvokeVoid(Contract("material.copy"),copy,args) || !MaterialCopyCompatible(material,copy) || !SetArrayValue(b.custom_materials,i,copy))
+                if (!copy || !InvokeVoid(Contract("material.copy"),copy,args) || !SetArrayValue(b.custom_materials,i,copy))
                     return JobFail(job,"world private material copy failed");
+                if (!MaterialCopyCompatible(material,copy)) {
+                    if (!job.mod.skip_validation) return JobFail(job,"world private material copy incompatible");
+                    Log("Developer mode: world private material shader differs; continuing.");
+                }
 #if defined(__ANDROID__)
-                if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy,ModelRuntimeDiagnosticsEnabled())) return JobFail(job,"world material copy audit failed");
+                if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy,ModelRuntimeDiagnosticsEnabled()) && !job.mod.skip_validation)
+                    return JobFail(job,"world material copy audit failed");
 #endif
             }
         }
@@ -638,9 +643,12 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
 #endif
     if (!RememberResource(*job.mod.adapter,job.asset,transaction,completed,job.mod.selection_key,true)) return JobFail(job,"completion record failed");
     if (job.scope.failed) return JobFail(job,"temporary object rooting failed");
-    if (!ModelBindingsUnchanged(transaction)) return JobFail(job,"receiver bindings changed before commit");
+    if (!ModelBindingsUnchanged(transaction)) {
+        if (!g_force_apply_runtime.load()) return JobFail(job,"receiver bindings changed before commit");
+        Log("[ForceApply] Receiver bindings changed before commit; continuing without rollback resource="+job.scope.resource_name);
+    }
     g_completed.reserve(g_completed.size()+2);
-    const auto result=CommitResource<PreparedBinding>(transaction,ApplyPreparedBinding,RestorePreparedBinding);
+    const auto result=CommitResource<PreparedBinding>(transaction,ApplyPreparedBinding,RestorePreparedBinding,g_force_apply_runtime.load());
     if (result!=CommitResult::Committed) {
         if (result==CommitResult::RestoreFailed) {job.scope.published=true;Log("CRITICAL model async rollback failed; bound assets preserved");}
         return JobFail(job,result==CommitResult::RestoreFailed?"commit rollback failed":"renderer commit rejected and restored");

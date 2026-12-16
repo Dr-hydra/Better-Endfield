@@ -232,6 +232,8 @@ final class BemInstallPage {
                 activity.getString(R.string.bem_fast_loading), busy);
         experimentRow(rows, "skip_validation", BemInstaller.SKIP_VALIDATION,
                 activity.getString(R.string.bem_skip_validation), busy);
+        experimentRow(rows, "force_apply", BemInstaller.FORCE_APPLY,
+                activity.getString(R.string.bem_force_apply), busy);
 
         state.submit(rows);
     }

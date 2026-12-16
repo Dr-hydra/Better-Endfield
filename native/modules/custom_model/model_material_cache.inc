@@ -126,48 +126,59 @@ bool MaterialCacheSourceIds(void* materials,std::vector<int32_t>& ids) {
 }
 bool PrepareRendererMaterialCache(const PreparedBinding& binding,bool inspect_only) {
     if (binding.material_cache) return true;
+    const bool force=g_force_apply_runtime.load();
+    const auto refuse=[&](const char* reason) {
+        if (!force) return false;
+        Log(std::string("[ForceApply] Material cache preparation bypassed reason=")+reason+
+            " receiver="+DescribeBindingObject(binding.renderer));
+        return true;
+    };
     auto& api=g_material_cache_api;
     if (!api.helper.type_object && (!g_host || !g_host->resolve_class ||
         g_host->resolve_class(g_host->context,"Gameplay.Beyond.dll","Beyond.Gameplay.View",
             "EntityRenderHelper",&api.helper)!=BE_Result_Ok || !api.helper.type_object)) return true;
     const auto* get_helper=Contract("material_cache.helper");
-    if (!get_helper || !get_helper->resolved) return false;
+    if (!get_helper || !get_helper->resolved) return refuse("helper-contract-unavailable");
     bool inactive=true;void* parameters[]{api.helper.type_object,&inactive};
     void* exception=nullptr;
     void* helper=RootTemporary(g_host->runtime_invoke(g_host->context,get_helper->method_info,
         binding.renderer,parameters,&exception));
-    if (exception) return false;
+    if (exception) return refuse("helper-lookup-exception");
     // Prefabs are normally delivered before a live helper is initialized. Its
     // subsequent _Init observes the already-modified renderer naturally.
     if (!helper) return true;
-    if (!ResolveRendererMaterialCacheApi()) return false;
+    if (!ResolveRendererMaterialCacheApi()) return refuse("cache-contracts-unavailable");
     void* controller=ReadMaterialCacheField(helper,api.helper_controller);
     void* list=ReadMaterialCacheField(controller,api.infos);
     if (!controller || !list) return true;
     bool ok=false;int32_t count=-1;
-    if (!Unbox(InvokeMaterialCacheList(list,"get_Count",nullptr,0,ok),count) || !ok || count<0 || count>4096) return false;
+    if (!Unbox(InvokeMaterialCacheList(list,"get_Count",nullptr,0,ok),count) || !ok || count<0 || count>4096)
+        return refuse("cache-info-list-unreadable");
     void* matched=nullptr;
     int32_t target_id=0;
-    if (!InvokeValue(Contract("object.instance_id"),binding.renderer,nullptr,target_id) || !target_id) return false;
+    if (!InvokeValue(Contract("object.instance_id"),binding.renderer,nullptr,target_id) || !target_id)
+        return refuse("renderer-instance-id-unavailable");
     for (int32_t i=0;i<count;++i) {
         void* args[]{&i};void* info=InvokeMaterialCacheList(list,"get_Item",args,1,ok);
-        if (!ok || !info || g_object_class(info)!=api.info_class.class_info) return false;
+        if (!ok || !info || g_object_class(info)!=api.info_class.class_info) return refuse("cache-info-entry-invalid");
         void* renderer=ReadMaterialCacheField(info,api.renderer);int32_t id=0;
         if (!renderer || !IsNativeObjectAlive(renderer) ||
             !InvokeValue(Contract("object.instance_id"),renderer,nullptr,id) || id!=target_id) continue;
-        if (matched && matched!=info) {Log("[MaterialCacheSync] Ambiguous renderer cache; binding refused");return false;}
+        if (matched && matched!=info) {Log("[MaterialCacheSync] Ambiguous renderer cache; binding refused");return refuse("ambiguous-renderer-cache");}
         matched=info;
     }
     if (!matched) return true; // This helper does not manage the receiver.
     auto snapshot=std::make_shared<RendererMaterialCacheSnapshot>();
     if (!ReadMaterialCacheValue(matched,api.replacing,snapshot->replacing) ||
-        !ReadMaterialCacheValue(matched,api.submeshes,snapshot->submeshes) || snapshot->submeshes<0 || snapshot->submeshes>4096) return false;
+        !ReadMaterialCacheValue(matched,api.submeshes,snapshot->submeshes) || snapshot->submeshes<0 || snapshot->submeshes>4096)
+        return refuse("cache-state-unreadable");
     if (!snapshot->info.Set(matched) ||
         !snapshot->added.Set(ReadMaterialCacheField(controller,api.added)) ||
         !snapshot->source.Set(ReadMaterialCacheField(matched,api.source)) ||
-        !snapshot->replacements.Set(ReadMaterialCacheField(matched,api.replacements))) return false;
-    if (!MaterialCacheSourceIds(snapshot->source.Get(),snapshot->source_ids)) return false;
-    if (snapshot->replacing && !inspect_only && !PrepareRendererMaterialReplacement(controller,*snapshot)) return false;
+        !snapshot->replacements.Set(ReadMaterialCacheField(matched,api.replacements))) return refuse("cache-snapshot-strong-reference-failed");
+    if (!MaterialCacheSourceIds(snapshot->source.Get(),snapshot->source_ids)) return refuse("cache-source-ids-unreadable");
+    if (snapshot->replacing && !inspect_only && !PrepareRendererMaterialReplacement(controller,*snapshot))
+        return refuse("replacement-snapshot-failed");
     binding.material_cache=std::move(snapshot);
     return true;
 }
@@ -211,40 +222,60 @@ void* RendererMaterialIdentityBase(void* renderer,void* actual) {
 }
 bool ApplyRendererMaterialCache(const PreparedBinding& binding) {
     if (!binding.material_cache) return true;
+    const bool force=g_force_apply_runtime.load();
     auto& snapshot=*binding.material_cache;auto& api=g_material_cache_api;
     void* info=snapshot.info.Get();int32_t count=-1,current=-1;uint8_t replacing=0;
     int32_t target_id=0,cached_id=0;std::vector<int32_t> current_ids;
     // Capture immediately before commit, and refuse any changed cache state.
-    if (!info || ReadMaterialCacheField(info,api.source)!=snapshot.source.Get() ||
-        !ReadMaterialCacheValue(info,api.submeshes,current) || current!=snapshot.submeshes ||
-        !ReadMaterialCacheValue(info,api.replacing,replacing) || replacing!=snapshot.replacing ||
-        ReadMaterialCacheField(info,api.replacements)!=snapshot.replacements.Get() ||
-        !MaterialCacheSourceIds(snapshot.source.Get(),current_ids) || current_ids!=snapshot.source_ids ||
-        (binding.copied_donor_materials && !binding.saved_original &&
-            ArrayLength(binding.custom_materials)!=static_cast<int>(snapshot.source_ids.size())) ||
-        !InvokeValue(Contract("object.instance_id"),binding.renderer,nullptr,target_id) || !target_id ||
-        !InvokeValue(Contract("object.instance_id"),ReadMaterialCacheField(info,api.renderer),nullptr,cached_id) ||
-        cached_id!=target_id ||
-        !InvokeValue(Contract("mesh.get_sub_mesh_count"),binding.custom_mesh,nullptr,count) || count<0 || count>4096) {
-        Log("[MaterialCacheSync] Cache state changed or invalid before commit; binding refused renderer="+
-            DescribeBindingObject(binding.renderer));return false;
+    const bool valid=info && ReadMaterialCacheField(info,api.source)==snapshot.source.Get() &&
+        ReadMaterialCacheValue(info,api.submeshes,current) && current==snapshot.submeshes &&
+        ReadMaterialCacheValue(info,api.replacing,replacing) && replacing==snapshot.replacing &&
+        ReadMaterialCacheField(info,api.replacements)==snapshot.replacements.Get() &&
+        MaterialCacheSourceIds(snapshot.source.Get(),current_ids) && current_ids==snapshot.source_ids &&
+        !(binding.copied_donor_materials && !binding.saved_original &&
+            ArrayLength(binding.custom_materials)!=static_cast<int>(snapshot.source_ids.size())) &&
+        InvokeValue(Contract("object.instance_id"),binding.renderer,nullptr,target_id) && target_id &&
+        InvokeValue(Contract("object.instance_id"),ReadMaterialCacheField(info,api.renderer),nullptr,cached_id) &&
+        cached_id==target_id &&
+        InvokeValue(Contract("mesh.get_sub_mesh_count"),binding.custom_mesh,nullptr,count) && count>=0 && count<4096;
+    if (!valid) {
+        if (!force) {
+            Log("[MaterialCacheSync] Cache state changed or invalid before commit; binding refused renderer="+
+                DescribeBindingObject(binding.renderer));return false;
+        }
+        Log("[ForceApply] Material cache state check bypassed renderer="+DescribeBindingObject(binding.renderer));
+        if (!InvokeValue(Contract("mesh.get_sub_mesh_count"),binding.custom_mesh,nullptr,count) || count<0 || count>=4096)
+            count=ArrayLength(binding.custom_materials);
     }
     snapshot.touched=true;
     void* materials=binding.custom_materials;
-    if (!WriteMaterialCacheObject(info,api.source,materials) ||
-        ReadMaterialCacheField(info,api.source)!=materials ||
-        !WriteMaterialCacheInt(info,api.submeshes,count) ||
-        !ReadMaterialCacheValue(info,api.submeshes,current) || current!=count ||
-        !ApplyRendererMaterialReplacement(binding,snapshot) ||
-        !RecomposeRendererMaterialCache(snapshot) ||
-        !MaterialCachePrefixMatches(binding.renderer,snapshot.replacing?ReadMaterialCacheField(info,api.replacements):materials)) {
-        Log("[MaterialCacheSync] Cache commit verification failed; transaction rollback required renderer="+
-            DescribeBindingObject(binding.renderer));return false;
+    bool source_ok=false,submeshes_ok=false,replacement_ok=false,recompose_ok=false,prefix_ok=false;
+    if (info) {
+        source_ok=WriteMaterialCacheObject(info,api.source,materials) &&
+            ReadMaterialCacheField(info,api.source)==materials;
+        submeshes_ok=WriteMaterialCacheInt(info,api.submeshes,count) &&
+            ReadMaterialCacheValue(info,api.submeshes,current) && current==count;
+        replacement_ok=ApplyRendererMaterialReplacement(binding,snapshot);
+        recompose_ok=RecomposeRendererMaterialCache(snapshot);
+        void* expected=snapshot.replacing?ReadMaterialCacheField(info,api.replacements):materials;
+        prefix_ok=recompose_ok && MaterialCachePrefixMatches(binding.renderer,expected);
+    }
+    if (!source_ok || !submeshes_ok || !replacement_ok || !recompose_ok || !prefix_ok) {
+        if (!force) {
+            Log("[MaterialCacheSync] Cache commit verification failed; transaction rollback required renderer="+
+                DescribeBindingObject(binding.renderer));return false;
+        }
+        Log(std::string("[ForceApply] Material cache commit verification bypassed renderer=")+
+            DescribeBindingObject(binding.renderer)+" source="+(source_ok?"ok":"fail")+
+            " submeshes="+(submeshes_ok?"ok":"fail")+" replacement="+(replacement_ok?"ok":"fail")+
+            " recompose="+(recompose_ok?"ok":"fail")+" prefix="+(prefix_ok?"ok":"fail"));
+        return true;
     }
     return true;
 }
 bool RestoreRendererMaterialCache(const PreparedBinding& binding) {
     if (!binding.material_cache || !binding.material_cache->touched) return true;
+    const bool force=g_force_apply_runtime.load();
     auto& snapshot=*binding.material_cache;auto& api=g_material_cache_api;
     void* info=snapshot.info.Get();void* source=snapshot.source.Get();int32_t count=-1;
     // Attempt every independent field restoration even if an earlier write fails.
@@ -253,6 +284,9 @@ bool RestoreRendererMaterialCache(const PreparedBinding& binding) {
         ReadMaterialCacheValue(info,api.submeshes,count) && count==snapshot.submeshes;
     const bool replacement_ok=RestoreRendererMaterialReplacement(snapshot);
     const bool compose_ok=RecomposeRendererMaterialCache(snapshot);
-    if (source_ok && count_ok && replacement_ok && compose_ok) snapshot.touched=false;
-    return source_ok && count_ok && replacement_ok && compose_ok;
+    const bool restored=source_ok && count_ok && replacement_ok && compose_ok;
+    if (restored || force) snapshot.touched=false;
+    if (!restored && force)
+        Log("[ForceApply] Material cache restore failure ignored renderer="+DescribeBindingObject(binding.renderer));
+    return restored || force;
 }

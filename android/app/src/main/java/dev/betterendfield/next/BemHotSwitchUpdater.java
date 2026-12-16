@@ -13,7 +13,7 @@ final class BemHotSwitchUpdater {
     static void start(Context context,Supplier<SharedPreferences> preferences,
             BemInstalledResources.Source source,String initialIndex,
             boolean skipValidation,boolean hotSwitch,boolean fastLoading,boolean cloneSupport,boolean releaseRetiredResources,
-            Consumer<String> log) {
+            boolean forceApply,Consumer<String> log) {
         if(!hotSwitch) return;
         Thread worker=new Thread(()->{
             BemHotSwitchUpdate transaction=new BemHotSwitchUpdate(initialIndex);
@@ -24,7 +24,7 @@ final class BemHotSwitchUpdater {
                         boolean queued=transaction.update(
                             ()->preferences.get().getString(BemInstaller.INDEX,"[]"),
                             index->BemInstalledResources.prepare(context,index,source,log,
-                                skipValidation,true,fastLoading,false,cloneSupport,releaseRetiredResources),
+                                skipValidation,true,fastLoading,false,cloneSupport,releaseRetiredResources,forceApply),
                             configuration->{
                                 if(!NativeCommandBridge.updateCustomModelConfig(configuration)) return false;
                                 BemInstalledResources.configuration=configuration;

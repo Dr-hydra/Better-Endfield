@@ -584,6 +584,45 @@ void MaterialCacheSyncTests() {
         Check(!PrepareRendererMaterialCache(wrong_class) && !wrong_class.material_cache,"cache list item with the wrong runtime class was accepted");
         f.renderer->cache_helper=nullptr;auto prefab=f.Binding(8);Check(PrepareRendererMaterialCache(prefab) && !prefab.material_cache,"uninitialized prefab required a live game cache");
     }
+    // Force apply: user intent is executed even when a runtime check or setter
+    // fails, and failures never trigger rollback.
+    {
+        ConstructionScope scope;CacheTestFixture f;g_force_apply_runtime.store(true);
+        cache_test_corrupt_prefix=1;auto b=f.Binding(19);
+        Check(PrepareRendererMaterialCache(b) && b.material_cache,"force cache prepare failed");
+        Check(ApplyPreparedBinding(b),"force apply rejected a corrupt recomposed prefix");
+        Check(ReadMaterialCacheField(f.info,api.source)==b.custom_materials && b.material_cache->touched,
+            "force apply did not execute cache writes after verification failure");
+        cache_test_corrupt_prefix=0;
+        f.info->cache_source=Array({Make("newer-game-material")});auto stale=f.Binding(8);
+        Check(PrepareRendererMaterialCache(stale) && ApplyRendererMaterialCache(stale),
+            "force apply rejected a stale cache snapshot");
+        Check(ReadMaterialCacheField(f.info,api.source)==stale.custom_materials,
+            "force apply did not write the requested materials through a stale snapshot");
+        g_force_apply_runtime.store(false);
+    }
+    Check(roots==0 && tracked_handles.empty(),"force cache mismatch leaked GC roots");
+    {
+        ConstructionScope scope;CacheTestFixture first,second;std::vector<PreparedBinding> bindings;
+        bindings.push_back(first.Binding(19));bindings.push_back(second.Binding(8));
+        for(auto& binding:bindings)Check(PrepareRendererMaterialCache(binding),"force transaction prepare failed");
+        reject_material_renderer=second.renderer;rejected=false;g_force_apply_runtime.store(true);
+        Check(CommitResource<PreparedBinding>(bindings,ApplyPreparedBinding,RestorePreparedBinding,true)==CommitResult::Committed,
+            "force transaction did not report committed after setter failure");
+        Check(MaterialCachePrefixMatches(first.renderer,bindings[0].custom_materials) &&
+            first.info->cache_source==bindings[0].custom_materials,
+            "force transaction rolled back an earlier binding after a later failure");
+        reject_material_renderer=nullptr;rejected=false;g_force_apply_runtime.store(false);
+    }
+    Check(roots==0 && tracked_handles.empty(),"force transaction leaked GC roots");
+    {
+        ConstructionScope scope;CacheTestFixture f;g_force_apply_runtime.store(true);
+        auto b=f.Binding(19);f.infos->array.push_back(nullptr);
+        Check(PrepareRendererMaterialCache(b) && !b.material_cache,
+            "force apply did not bypass cache preparation failure");
+        g_force_apply_runtime.store(false);
+    }
+    Check(roots==0 && tracked_handles.empty(),"force cache prepare bypass leaked GC roots");
     Check(roots==0 && tracked_handles.empty(),"material cache tests leaked GC roots");
     g_material_cache_api=saved_api;g_host=saved_host;g_weak_new=saved_weak_new;g_weak_target=saved_weak_target;
     g_object_class=saved_object_class;g_game_object_class=saved_game_object_class;
