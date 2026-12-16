@@ -58,8 +58,10 @@ bool IsClonedModelInstanceRoot(void* root) {
 struct OwnerReloadTask {
     StrongReference root,component,entity;
     std::string resource;
-    uint64_t revision=0,ready_ms=0;
-    unsigned step=0; // 0 = remove old main part; 1 = reload from refreshed template
+    uint64_t revision=0,ready_ms=0,wait_started_ms=0;
+    int32_t old_root_id=0;
+    bool waiting_logged=false;
+    unsigned step=0; // 0 = remove old main part; 1 = load; 2 = wait for the new root
     void* Root() const {return root.Get();}
     void* Component() const {return component.Get();}
 };
@@ -101,6 +103,7 @@ bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& r
     }
     auto task=std::make_unique<OwnerReloadTask>();
     if (!task->root.Set(root) || !task->component.Set(component) || !task->entity.Set(entity)) {reason="reference-failed";return false;}
+    if (instance_id && instance_id->resolved) InvokeValue(instance_id,root,nullptr,task->old_root_id);
     task->resource=resource;task->revision=g_model_revision;
     g_owner_reload_tasks.push_back(std::move(task));
     reason="queued";
@@ -141,21 +144,25 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
             } else Log("Hot switch owner reload animation data unavailable resource="+task.resource);
         } else Log("Hot switch owner reload animation contracts unavailable resource="+task.resource);
     }
-    if (new_root && IsNativeObjectAlive(new_root) && new_root!=task.Root()) {
+    if (new_root && IsNativeObjectAlive(new_root)) {
+        const int32_t new_id=ModelInstanceId(new_root);
+        bool registered=false;
         void* template_root=FindOwnerReloadTemplate(task.resource);
         if (template_root) {
             auto lineage=CaptureModelCloneLineage(template_root);
             if (lineage) {
-                RegisterModelDelivery(new_root,template_root,false,{},lineage,ModelInstanceId(template_root));
+                registered=RegisterModelDelivery(new_root,template_root,false,{},lineage,ModelInstanceId(template_root));
                 WatchModelCloneSource(template_root);
             } else {
                 Log("Hot switch owner reload clone lineage unavailable resource="+task.resource);
-                RegisterModelDelivery(new_root,template_root,false);
+                registered=RegisterModelDelivery(new_root,template_root,false);
             }
         } else {
             Log("Hot switch owner reload template not found resource="+task.resource);
-            RegisterModelDelivery(new_root,nullptr,false);
+            registered=RegisterModelDelivery(new_root,nullptr,false);
         }
+        Log("Hot switch owner reload delivery registered="+std::to_string(registered?1:0)+
+            " newRootId="+std::to_string(new_id)+" resource="+task.resource);
     }
 }
 
@@ -175,7 +182,8 @@ void PumpOwnerReload() {
         Log("Hot switch owner reload dropped resource="+task->resource+" reason=component-destroyed");return;
     }
     if (task->step==0) {
-        Log("Hot switch owner reload step=remove resource="+task->resource+" root="+ObjectName(task->Root()));
+        Log("Hot switch owner reload step=remove resource="+task->resource+" root="+ObjectName(task->Root())+
+            " rootId="+std::to_string(task->old_root_id));
         if (!InvokeVoid(Contract("model.remove_main_part"),component,nullptr)) {
             Log("Hot switch owner reload failed step=remove resource="+task->resource);return;
         }
@@ -183,10 +191,36 @@ void PumpOwnerReload() {
         g_owner_reload_tasks.push_back(std::move(task));
         return;
     }
-    Log("Hot switch owner reload step=load resource="+task->resource);
-    if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {
-        Log("Hot switch owner reload failed step=load resource="+task->resource);return;
+    if (task->step==1) {
+        Log("Hot switch owner reload step=load resource="+task->resource);
+        if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {
+            Log("Hot switch owner reload failed step=load resource="+task->resource);return;
+        }
+        task->step=2;task->ready_ms=GetTickCount64()+16;task->wait_started_ms=GetTickCount64();
+        g_owner_reload_tasks.push_back(std::move(task));
+        return;
+    }
+    // Step 2: the game replaces the model root asynchronously; wait for
+    // GetModelGo() to report a different live instance before rebinding.
+    void* new_root=nullptr;
+    if (const auto* get_model=Contract("model.get_model_go"); get_model && get_model->resolved)
+        new_root=Invoke(get_model,component,nullptr);
+    const int32_t new_id=new_root && IsNativeObjectAlive(new_root)?ModelInstanceId(new_root):0;
+    if (!new_root || !IsNativeObjectAlive(new_root) || new_id==task->old_root_id) {
+        if (!task->waiting_logged) {
+            task->waiting_logged=true;
+            Log("Hot switch owner reload waiting for new root resource="+task->resource+
+                " oldRootId="+std::to_string(task->old_root_id)+" currentId="+std::to_string(new_id));
+        }
+        if (GetTickCount64()-task->wait_started_ms>5000) {
+            Log("Hot switch owner reload failed step=wait resource="+task->resource+" timeoutMs=5000");
+            return;
+        }
+        task->ready_ms=GetTickCount64()+16;
+        g_owner_reload_tasks.push_back(std::move(task));
+        return;
     }
     FinishOwnerReload(*task,component);
-    Log("Hot switch owner reload committed resource="+task->resource+" revision="+std::to_string(task->revision));
+    Log("Hot switch owner reload committed resource="+task->resource+" revision="+std::to_string(task->revision)+
+        " oldRootId="+std::to_string(task->old_root_id)+" newRootId="+std::to_string(new_id));
 }
