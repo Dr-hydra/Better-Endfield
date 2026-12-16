@@ -889,6 +889,7 @@ struct PendingInstanceRebind {
     std::string selection_key;
     uint64_t revision=0,next_retry_ms=0;
     unsigned attempts=0;
+    bool owner_reload=false;
     bool Set(void* object) {return root.Set(object);}
     void* Get() const {return root.Get();}
 };
@@ -1122,6 +1123,7 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
         if (!reference->Set(object)) return;
         reference->adapter=&role;reference->adapter_owner=OwnAdapter(role);reference->revision=g_model_revision;
         reference->selection_key=ActiveSelectionKey(role);
+        reference->owner_reload=g_owner_reload_runtime.load() && IsClonedModelInstanceRoot(object);
         queued.insert(id);
         // Keep synchronous rebinds and frame-sliced Jobs mutually exclusive
         // for this role in the revision, including restored templates.
@@ -1258,10 +1260,20 @@ void PumpInstanceRebind(uint64_t frame) {
         else g_instance_scan_retry_ms=GetTickCount64()+1000;
     }
     if (g_instance_rebind_queue.empty()) return;
-    const auto due=std::find_if(g_instance_rebind_queue.begin(),g_instance_rebind_queue.end(),[&](const auto& pending) {
-        return pending->next_retry_ms<=now;
+    // Templates (non owner-reload entries) are refreshed in place first. An
+    // owner reload only runs when no template for any role is still pending,
+    // so the game always recreates instances from the new template.
+    auto due=std::find_if(g_instance_rebind_queue.begin(),g_instance_rebind_queue.end(),[&](const auto& pending) {
+        return !pending->owner_reload && pending->next_retry_ms<=now;
     });
-    if (due==g_instance_rebind_queue.end()) return;
+    if (due==g_instance_rebind_queue.end()) {
+        if (std::any_of(g_instance_rebind_queue.begin(),g_instance_rebind_queue.end(),
+            [](const auto& pending){return !pending->owner_reload;})) return;
+        due=std::find_if(g_instance_rebind_queue.begin(),g_instance_rebind_queue.end(),[&](const auto& pending) {
+            return pending->owner_reload && pending->next_retry_ms<=now;
+        });
+        if (due==g_instance_rebind_queue.end()) return;
+    }
     auto permit=g_model_frame_budget.TryBegin(frame,{0,1,true,false});
     if (!permit) return;
     auto reference=std::move(*due);
@@ -1269,12 +1281,21 @@ void PumpInstanceRebind(uint64_t frame) {
     void* asset=reference->Get();
     if (!asset || !IsNativeObjectAlive(asset)) return;
     const auto name=ObjectName(asset);
-    bool ok=false;
+    bool ok=false,owner_reloaded=false;
     ++reference->attempts;
     struct RebindFlag {RebindFlag(){g_instance_rebind_active=true;}~RebindFlag(){g_instance_rebind_active=false;}} flag;
-    try {ConstructionScope scope;scope.delivery_mode="hot-switch-instance";ok=ProcessResource(asset,scope);}
-    catch (const std::exception& error) {Log(std::string("Hot switch instance rebind failed: ")+error.what());}
-    catch (...) {Log("Hot switch instance rebind failed with a native C++ exception.");}
+    if (reference->owner_reload) {
+        std::string outcome;
+        try {owner_reloaded=ReloadModelOwner(asset,outcome);}
+        catch (...) {outcome="native-exception";}
+        if (owner_reloaded) ok=true;
+        else Log("Hot switch owner reload unavailable resource="+name+" reason="+outcome+"; falling back to in-place rebind");
+    }
+    if (!owner_reloaded) {
+        try {ConstructionScope scope;scope.delivery_mode="hot-switch-instance";ok=ProcessResource(asset,scope);}
+        catch (const std::exception& error) {Log(std::string("Hot switch instance rebind failed: ")+error.what());}
+        catch (...) {Log("Hot switch instance rebind failed with a native C++ exception.");}
+    }
     if (ok) for (auto& target:g_model_targets) if (target.root.Is(asset)) {
         const auto* mod=g_registry.Match(name);
         target.desired=mod?mod->selection_key:std::string{};
@@ -1291,9 +1312,13 @@ void PumpInstanceRebind(uint64_t frame) {
             g_failed_instance_rebinds.push_back(std::move(reference));
         }
     }
-    Log(std::string("Hot switch instance rebind ")+(ok?"committed":"refused")+" resource="+name+
-        " attempt="+std::to_string(attempts)+" revision="+std::to_string(request_revision)+
-        (ok?"":attempts<kInstanceRebindAttempts?" retry=pending":" retry=exhausted; previous bindings retained"));
+    if (owner_reloaded)
+        Log("Hot switch owner reload committed resource="+name+" attempt="+std::to_string(attempts)+
+            " revision="+std::to_string(request_revision));
+    else
+        Log(std::string("Hot switch instance rebind ")+(ok?"committed":"refused")+" resource="+name+
+            " attempt="+std::to_string(attempts)+" revision="+std::to_string(request_revision)+
+            (ok?"":attempts<kInstanceRebindAttempts?" retry=pending":" retry=exhausted; previous bindings retained"));
 }
 #if defined(__ANDROID__)
 bool BindAndroidUiSceneInstance(void* asset,const EnabledMod& mod,std::string& reason) {

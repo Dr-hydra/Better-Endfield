@@ -290,6 +290,10 @@ MethodContract g_methods[]{
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Component",
             "get_transform", nullptr, "UnityEngine.Transform", 0}, true},
     {"game_object.ctor", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject",".ctor",nullptr,"System.Void",0},false},
+    {"component.get_component_in_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Component","GetComponentInParent","System.Type","UnityEngine.Component",1},false},
+    {"model.remove_main_part", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","RemoveMainPart",nullptr,"System.Void",0},false},
+    {"model.load_main_model_sync", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","LoadMainModelSync",nullptr,"System.Void",0},false},
+    {"model.get_model_go", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","GetModelGo",nullptr,"UnityEngine.GameObject",0},false},
     {"transform.set_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","SetParent",
         "UnityEngine.Transform|System.Boolean","System.Void",2},false},
     {"skeleton.get_local_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localRotation",
@@ -5008,7 +5012,8 @@ bool InstallRegistryUpdate(std::string_view text) {
     if (!ParseModRegistry(text,g_registry_root,candidate,error)) { Log("Hot switch configuration rejected; previous selection retained: "+error); return false; }
     if (candidate.hot_switch!=g_registry.hot_switch || candidate.skip_validation!=g_registry.skip_validation ||
         candidate.fast_loading!=g_registry.fast_loading || candidate.clone_support!=g_registry.clone_support ||
-        candidate.release_retired_resources!=g_registry.release_retired_resources || candidate.force_apply!=g_registry.force_apply) {
+        candidate.release_retired_resources!=g_registry.release_retired_resources || candidate.force_apply!=g_registry.force_apply ||
+        candidate.owner_reload!=g_registry.owner_reload) {
         Log("Hot switch flags changed; restart the game to apply experimental/validation settings."); return false;
     }
     for (const auto& diagnostic:candidate.diagnostics) if (!diagnostic.starts_with("Developer mode:")) {
@@ -5376,6 +5381,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     } else Log("Resource commit rejected and original bindings restored: "+name);
     return false;
 }
+#include "model_owner_reload.inc"
 #include "model_job_runtime.inc"
 // The pre-async delivery transaction: build and commit the template before
 // the game receives it, so every later Instantiate copies the replacement.
@@ -5815,9 +5821,12 @@ bool ReadRuntimeRegistry() {
     g_last_registry_text=text;
     g_hot_switch_runtime.store(g_registry.hot_switch);
     g_force_apply_runtime.store(g_registry.force_apply);
+    g_owner_reload_runtime.store(g_registry.owner_reload);
     g_clone_support_runtime.store(g_registry.clone_support);
     if (g_registry.force_apply)
         Log("Force apply runtime enabled: validation bypassed; failures are not rolled back.");
+    if (g_registry.owner_reload)
+        Log("Owner reload runtime enabled: hot switch refreshes templates and recreates live owners.");
     g_release_retired_resources_runtime.store(g_registry.release_retired_resources);
     Log(std::string("[RetiredResourceCleanup] enabled=")+(g_registry.release_retired_resources?"1 delayMs=1000":"0"));
     g_model_clone_hooks_requested=g_registry.clone_support;
@@ -5866,6 +5875,11 @@ bool ResolveRuntimeContracts() {
         !resolve_class("Texture2D",g_texture2d_class) || !resolve_class("Material",g_material_class) ||
         !resolve_class("Vector3",g_vector3_class))) return false;
     if (models) resolve_class("Transform",g_transform_class);
+    if (models) {
+        ResolveModelOwnerReloadClass();
+        if (g_registry.owner_reload)
+            Log(std::string("[OwnerReload] lifecycle available=")+(ModelOwnerReloadContractsResolved()?"1":"0"));
+    }
     if (models) resolve_class("Matrix4x4",g_matrix4x4_class);
     HMODULE game=GetModuleHandleW(L"GameAssembly.dll");
     if (!game) return false;
@@ -6102,6 +6116,7 @@ void BE_CALL ShutdownResourceModule() {
     g_cpu_geometry.clear();g_cpu_geometry_bytes=0;g_cpu_geometry_serial=0;
     g_hot_switch_runtime.store(false);
     g_force_apply_runtime.store(false);
+    g_owner_reload_runtime.store(false);
     // Model bindings are intentionally not rolled back on module shutdown.
 }
 const BE_ModuleApiV1 kResourceApi{

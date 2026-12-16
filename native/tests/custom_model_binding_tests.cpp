@@ -385,6 +385,12 @@ void RegistryTests(const std::filesystem::path& path) {
         registry.enabled.size()==1,"force apply option not parsed");
     Check(!ParseModRegistry(std::string("[CustomModel]\nforce_apply=invalid\n"),path.parent_path(),registry,error),
         "malformed force apply option accepted");
+    std::string reload_config=config;
+    reload_config.insert(reload_config.find('\n')+1,"owner_reload=true\n");
+    Check(ParseModRegistry(reload_config,path.parent_path(),registry,error) && registry.owner_reload && !registry.force_apply,
+        "owner reload option not parsed");
+    Check(!ParseModRegistry(std::string("[CustomModel]\nowner_reload=invalid\n"),path.parent_path(),registry,error),
+        "malformed owner reload option accepted");
     std::string experimental=config;
     experimental.insert(experimental.find('\n')+1,"hot_switch=true\nfast_loading=true\nloading_optimization=false\n");
     Check(ParseModRegistry(experimental,path.parent_path(),registry,error) && registry.hot_switch && registry.fast_loading &&
@@ -410,6 +416,8 @@ void RegistryTests(const std::filesystem::path& path) {
         "clone startup flag changed during hot switch");
     Check(!InstallRegistryUpdate("[CustomModel]\nhot_switch=true\nforce_apply=true\n") && g_registry.enabled.size()==1,
         "force apply startup flag changed during hot switch");
+    Check(!InstallRegistryUpdate("[CustomModel]\nhot_switch=true\nowner_reload=true\n") && g_registry.enabled.size()==1,
+        "owner reload startup flag changed during hot switch");
     Check(InstallRegistryUpdate("[CustomModel]\nhot_switch=true\n") && g_registry.enabled.empty(),
         "explicitly disabling all packages rejected");
     std::string reenabling=default_selection; reenabling.insert(reenabling.find('\n')+1,"hot_switch=true\n");
