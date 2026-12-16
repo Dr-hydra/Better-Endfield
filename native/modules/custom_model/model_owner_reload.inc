@@ -12,6 +12,7 @@ std::atomic_bool g_owner_reload_runtime{false};
 BE_ResolvedClassV1 g_base_model_component_class{};
 BE_ResolvedClassV1 g_object_mono_class{};
 BE_ResolvedFieldV1 g_object_mono_entity_field{};
+BE_ResolvedFieldV1 g_game_instance_model_manager_field{};
 
 bool ModelOwnerReloadContractsResolved() {
     return g_base_model_component_class.class_info && g_base_model_component_class.type_object &&
@@ -46,6 +47,11 @@ void ResolveModelOwnerReloadClass() {
     }
     if (!g_object_mono_class.type_object || !g_object_mono_entity_field.field_info)
         Log("[OwnerReload] ObjectMono/Entity binding unavailable; live instances keep in-place rebind");
+    const BE_FieldDescriptorV1 manager_descriptor{"Gameplay.Beyond.dll","Beyond.Gameplay","GameInstance",
+        "modelManager","Beyond.Gameplay.View.ModelManager"};
+    BE_ResolvedFieldV1 manager_field{};
+    if (g_host->resolve_field && g_host->resolve_field(g_host->context,&manager_descriptor,&manager_field)==BE_Result_Ok &&
+        manager_field.field_info) g_game_instance_model_manager_field=manager_field;
 }
 
 // Scene instances cloned from a prefab carry Unity's "(Clone)" suffix (or the
@@ -166,6 +172,43 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
     }
 }
 
+// Drop the game's pooled instances for this model path before reloading, the
+// same way the game's own model switch does; otherwise the reload can hand
+// back a recycled instance from an earlier generation.
+void DiscardOwnerModelPool(void* component,const std::string& resource) {
+    const auto* get_path=Contract("model.get_model_path");
+    const auto* to_hash=Contract("path_hash.from_string");
+    const auto* get_instance=Contract("game_instance.get_instance");
+    const auto* discard=Contract("model_manager.discard_pool");
+    if (!get_path || !get_path->resolved || !to_hash || !to_hash->resolved ||
+        !discard || !discard->resolved || !g_game_instance_model_manager_field.field_info) {
+        Log("Hot switch owner reload pool discard skipped: contracts unavailable resource="+resource);
+        return;
+    }
+    const std::string path=ManagedString(Invoke(get_path,component,nullptr));
+    if (path.empty()) {Log("Hot switch owner reload pool discard skipped: modelPath unavailable resource="+resource);return;}
+    void* text=NewString(path.c_str());
+    void* hash_args[]{text};
+    void* boxed=Invoke(to_hash,nullptr,hash_args);
+    void* raw=boxed && g_host && g_host->object_unbox?g_host->object_unbox(g_host->context,boxed):nullptr;
+    if (!raw) {Log("Hot switch owner reload pool discard skipped: path hash failed resource="+resource+" path="+path);return;}
+    void* manager=nullptr;
+    if (get_instance && get_instance->resolved) {
+        void* instance=Invoke(get_instance,nullptr,nullptr);
+        if (instance) manager=RootTemporary(g_host->field_get_value_object(g_host->context,
+            g_game_instance_model_manager_field.field_info,instance));
+    }
+    if (!manager) manager=RootTemporary(g_host->field_get_value_object(g_host->context,
+        g_game_instance_model_manager_field.field_info,nullptr));
+    if (!manager || !IsNativeObjectAlive(manager)) {
+        Log("Hot switch owner reload pool discard skipped: ModelManager unavailable resource="+resource);
+        return;
+    }
+    void* args[]{raw};
+    const bool ok=InvokeVoid(discard,manager,args);
+    Log(std::string("Hot switch owner reload pool discard ")+(ok?"ok":"failed")+" resource="+resource+" path="+path);
+}
+
 // Driven from the PlayerLoop update phase, outside Unity's render callback.
 void PumpOwnerReload() {
     if (g_owner_reload_tasks.empty()) return;
@@ -193,6 +236,7 @@ void PumpOwnerReload() {
     }
     if (task->step==1) {
         Log("Hot switch owner reload step=load resource="+task->resource);
+        DiscardOwnerModelPool(component,task->resource);
         if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {
             Log("Hot switch owner reload failed step=load resource="+task->resource);return;
         }
