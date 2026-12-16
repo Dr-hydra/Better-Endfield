@@ -8,7 +8,8 @@
       "nameEn": "Ardelia",
       "source": "/images/characters/chr_0025_ardelia.avif?v=dd6e6716",
       "resourceId": 1000,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0025_ardelia.avif?v=dd6e6716"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0025_ardelia.avif?v=dd6e6716",
+      "sourceSha256": "dd6e67161299b82b3a9122dd614a70742b51d37b7e3985a67ca6339d6ab8aa74"
     },
     {
       "id": "chr_0026_lastrite",
@@ -16,7 +17,8 @@
       "nameEn": "Lastrite",
       "source": "/images/characters/chr_0026_lastrite.avif?v=d3b26357",
       "resourceId": 1001,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0026_lastrite.avif?v=d3b26357"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0026_lastrite.avif?v=d3b26357",
+      "sourceSha256": "d3b26357220da7137b9ab9263bb6f43faf5059905108355bfe5a96a3019f680a"
     },
     {
       "id": "chr_9000_endmin",
@@ -24,7 +26,8 @@
       "nameEn": "Endministrator",
       "source": "/images/characters/chr_9000_endmin-female.avif?v=f4cb383c",
       "resourceId": 1002,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_9000_endmin-female.avif?v=f4cb383c"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_9000_endmin-female.avif?v=f4cb383c",
+      "sourceSha256": "f4cb383cabdcabd3382007b0a4d13f3c5b5f93fa0629227d60bc817234b307f9"
     },
     {
       "id": "chr_0013_aglina",
@@ -32,7 +35,8 @@
       "nameEn": "Gilberta",
       "source": "/images/characters/chr_0013_aglina.avif?v=a0e4d051",
       "resourceId": 1003,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0013_aglina.avif?v=a0e4d051"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0013_aglina.avif?v=a0e4d051",
+      "sourceSha256": "a0e4d0510f8ba86d50916f7c8baa099dd3380dcd225668b103cec0a742d64417"
     },
     {
       "id": "chr_0032_lizhiyan",
@@ -40,7 +44,8 @@
       "nameEn": "Li Zhiyan",
       "source": "/images/characters/chr_0032_lizhiyan.avif?v=d01c817f",
       "resourceId": 1004,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0032_lizhiyan.avif?v=d01c817f"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0032_lizhiyan.avif?v=d01c817f",
+      "sourceSha256": "d01c817f1f4044644de1b4b9fed308bc849595534f3cac2cab01841c6703d43d"
     },
     {
       "id": "chr_0029_pograni",
@@ -48,7 +53,8 @@
       "nameEn": "Pograni",
       "source": "/images/characters/chr_0029_pograni.avif?v=6148866a",
       "resourceId": 1005,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0029_pograni.avif?v=6148866a"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0029_pograni.avif?v=6148866a",
+      "sourceSha256": "6148866af7b9da77bccf803a3e3f05cd49084145feb724395853f77ad36478c2"
     },
     {
       "id": "chr_0033_camille",
@@ -56,7 +62,8 @@
       "nameEn": "Camille",
       "source": "/images/characters/chr_0033_camille.avif?v=141e6c1b",
       "resourceId": 1006,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0033_camille.avif?v=141e6c1b"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0033_camille.avif?v=141e6c1b",
+      "sourceSha256": "141e6c1bf5b32bb26167526ce35bbf91a8413c03d501f9e3d2587becae41a140"
     },
     {
       "id": "chr_0016_laevat",
@@ -64,7 +71,8 @@
       "nameEn": "Laevatain",
       "source": "/images/characters/chr_0016_laevat.avif?v=f6562b9e",
       "resourceId": 1007,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0016_laevat.avif?v=f6562b9e"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0016_laevat.avif?v=f6562b9e",
+      "sourceSha256": "f6562b9ed9fab5985d506132013a6144062dc1a792a5086a363e82f33cc02d31"
     },
     {
       "id": "chr_0035_liino",
@@ -72,7 +80,8 @@
       "nameEn": "Reno",
       "source": "/images/characters/chr_0035_liino.avif?v=173d48a9",
       "resourceId": 1008,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0035_liino.avif?v=173d48a9"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0035_liino.avif?v=173d48a9",
+      "sourceSha256": "173d48a9785a895f759e72ce9846aaf12386f98160615064971577cf55791550"
     },
     {
       "id": "chr_0015_lifeng",
@@ -80,7 +89,8 @@
       "nameEn": "Lifeng",
       "source": "/images/characters/chr_0015_lifeng.avif?v=203123bd",
       "resourceId": 1009,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0015_lifeng.avif?v=203123bd"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0015_lifeng.avif?v=203123bd",
+      "sourceSha256": "203123bd670b821f95796eba360e5e9fb2e4c9d8af09d53685ebbbd2a56ed76c"
     },
     {
       "id": "chr_0028_wulfa",
@@ -88,7 +98,8 @@
       "nameEn": "Wulfa",
       "source": "/images/characters/chr_0028_wulfa.avif?v=19ffc65f",
       "resourceId": 1010,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0028_wulfa.avif?v=19ffc65f"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0028_wulfa.avif?v=19ffc65f",
+      "sourceSha256": "19ffc65fd21c3d416611b63eeb671245c5f25b78120ef07fd8547566d0de09cc"
     },
     {
       "id": "chr_0031_mifu",
@@ -96,185 +107,215 @@
       "nameEn": "Mifu",
       "source": "/images/characters/chr_0031_mifu.avif?v=77df9da0",
       "resourceId": 1011,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0031_mifu.avif?v=77df9da0"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0031_mifu.avif?v=77df9da0",
+      "sourceSha256": "77df9da01aed638727cf97330d59922980cd86e3ba32a25b3a3126ef534c13f1"
     },
     {
-      "id": "chr_0027_tangtang",
-      "name": "汤汤",
-      "nameEn": "Tangtang",
-      "source": "/images/characters/chr_0027_tangtang.avif?v=4f6da06b",
+      "id": "chr_0037_minghe",
+      "name": "明河",
+      "nameEn": "Argent Flow",
+      "source": "/images/characters/chr_0037_minghe.avif?v=6f1306a8",
       "resourceId": 1012,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0027_tangtang.avif?v=4f6da06b"
-    },
-    {
-      "id": "chr_0034_typhoea",
-      "name": "提弗洛斯",
-      "nameEn": "Typhoea",
-      "source": "/images/characters/chr_0034_typhoea.avif?v=2d3847b8",
-      "resourceId": 1013,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0034_typhoea.avif?v=2d3847b8"
-    },
-    {
-      "id": "chr_0017_yvonne",
-      "name": "伊冯",
-      "nameEn": "Yvonne",
-      "source": "/images/characters/chr_0017_yvonne.avif?v=39330d9b",
-      "resourceId": 1014,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0017_yvonne.avif?v=39330d9b"
-    },
-    {
-      "id": "chr_0009_azrila",
-      "name": "余烬",
-      "nameEn": "Ember",
-      "source": "/images/characters/chr_0009_azrila.avif?v=d5df5e5e",
-      "resourceId": 1015,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0009_azrila.avif?v=d5df5e5e"
-    },
-    {
-      "id": "chr_0030_zhuangfy",
-      "name": "庄方宜",
-      "nameEn": "Zhuang Fangyi",
-      "source": "/images/characters/chr_0030_zhuangfy.avif?v=0b039cbf",
-      "resourceId": 1016,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0030_zhuangfy.avif?v=0b039cbf"
-    },
-    {
-      "id": "chr_0024_deepfin",
-      "name": "阿列什",
-      "nameEn": "Alesh",
-      "source": "/images/characters/chr_0024_deepfin.avif?v=8f4188b4",
-      "resourceId": 1017,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0024_deepfin.avif?v=8f4188b4"
-    },
-    {
-      "id": "chr_0012_avywen",
-      "name": "艾维文娜",
-      "nameEn": "艾维文娜",
-      "source": "/images/characters/chr_0012_avywen.avif?v=38ab53fa",
-      "resourceId": 1018,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0012_avywen.avif?v=38ab53fa"
-    },
-    {
-      "id": "chr_0005_chen",
-      "name": "陈千语",
-      "nameEn": "Chen Qianyu",
-      "source": "/images/characters/chr_0005_chen.avif?v=8df192ba",
-      "resourceId": 1019,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0005_chen.avif?v=8df192ba"
-    },
-    {
-      "id": "chr_0018_dapan",
-      "name": "大潘",
-      "nameEn": "Da Pan",
-      "source": "/images/characters/chr_0018_dapan.avif?v=82f7ed49",
-      "resourceId": 1020,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0018_dapan.avif?v=82f7ed49"
-    },
-    {
-      "id": "chr_0007_ikut",
-      "name": "弧光",
-      "nameEn": "Ikut",
-      "source": "/images/characters/chr_0007_ikut.avif?v=54d91c04",
-      "resourceId": 1021,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0007_ikut.avif?v=54d91c04"
-    },
-    {
-      "id": "chr_0006_wolfgd",
-      "name": "狼卫",
-      "nameEn": "Wulfgard",
-      "source": "/images/characters/chr_0006_wolfgd.avif?v=5eab4402",
-      "resourceId": 1022,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0006_wolfgd.avif?v=5eab4402"
-    },
-    {
-      "id": "chr_0004_pelica",
-      "name": "佩丽卡",
-      "nameEn": "Perlica",
-      "source": "/images/characters/chr_0004_pelica.avif?v=97f5337e",
-      "resourceId": 1023,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0004_pelica.avif?v=97f5337e"
-    },
-    {
-      "id": "chr_0038_purrche",
-      "name": "噗切娜",
-      "nameEn": "Purrche",
-      "source": "/images/characters/chr_0038_purrche.avif?v=b6d4f443",
-      "resourceId": 1024,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0038_purrche.avif?v=b6d4f443"
-    },
-    {
-      "id": "chr_0011_seraph",
-      "name": "赛希",
-      "nameEn": "Xaihi",
-      "source": "/images/characters/chr_0011_seraph.avif?v=26d3b3ae",
-      "resourceId": 1025,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0011_seraph.avif?v=26d3b3ae"
-    },
-    {
-      "id": "chr_0014_aurora",
-      "name": "昼雪",
-      "nameEn": "Snowshine",
-      "source": "/images/characters/chr_0014_aurora.avif?v=bb5d6ede",
-      "resourceId": 1026,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0014_aurora.avif?v=bb5d6ede"
-    },
-    {
-      "id": "chr_0021_whiten",
-      "name": "埃特拉",
-      "nameEn": "Aethel",
-      "source": "/images/characters/chr_0021_whiten.avif?v=df9bca90",
-      "resourceId": 1027,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0021_whiten.avif?v=df9bca90"
-    },
-    {
-      "id": "chr_0023_antal",
-      "name": "安塔尔",
-      "nameEn": "Antal",
-      "source": "/images/characters/chr_0023_antal.avif?v=464693d5",
-      "resourceId": 1028,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0023_antal.avif?v=464693d5"
-    },
-    {
-      "id": "chr_0020_meurs",
-      "name": "卡契尔",
-      "nameEn": "Catcher",
-      "source": "/images/characters/chr_0020_meurs.avif?v=5bd7f821",
-      "resourceId": 1029,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0020_meurs.avif?v=5bd7f821"
-    },
-    {
-      "id": "chr_0019_karin",
-      "name": "秋栗",
-      "nameEn": "Karin",
-      "source": "/images/characters/chr_0019_karin.avif?v=d9037276",
-      "resourceId": 1030,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0019_karin.avif?v=d9037276"
-    },
-    {
-      "id": "chr_0022_bounda",
-      "name": "萤石",
-      "nameEn": "Fluorite",
-      "source": "/images/characters/chr_0022_bounda.avif?v=b8672814",
-      "resourceId": 1031,
-      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0022_bounda.avif?v=b8672814"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0037_minghe.avif?v=6f1306a8",
+      "sourceSha256": "6f1306a850c64aae174afeb5d51806a43cb21700fc3455dc02271173c0398285"
     },
     {
       "id": "chr_0036_jsspsi",
       "name": "祀",
       "nameEn": "祀",
       "source": "/images/characters/chr_0036_jsspsi.avif?v=16ce391e",
-      "resourceId": 1032,
+      "resourceId": 1013,
       "sourceUrl": "https://end.canmoe.com/images/characters/chr_0036_jsspsi.avif?v=16ce391e",
       "sourceSha256": "16ce391eaa150b78ce37fc55528af0cb5927b78a62741bcd3f1c64b66afb43cc"
     },
     {
-      "id": "chr_0037_minghe",
-      "name": "明河",
-      "nameEn": "Argent Flow",
-      "source": "icon_chr_0037_minghe.png",
+      "id": "chr_0027_tangtang",
+      "name": "汤汤",
+      "nameEn": "Tangtang",
+      "source": "/images/characters/chr_0027_tangtang.avif?v=4f6da06b",
+      "resourceId": 1014,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0027_tangtang.avif?v=4f6da06b",
+      "sourceSha256": "4f6da06b960ce7957e77e7a1b56f2ab9d48226d6754da87cca6d2d6750c647f0"
+    },
+    {
+      "id": "chr_0034_typhoea",
+      "name": "提弗洛斯",
+      "nameEn": "Typhoea",
+      "source": "/images/characters/chr_0034_typhoea.avif?v=2d3847b8",
+      "resourceId": 1015,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0034_typhoea.avif?v=2d3847b8",
+      "sourceSha256": "2d3847b8d25ecfcf329f3b16a090a322d7e832aad3f52fa3b3631a0e84b662e2"
+    },
+    {
+      "id": "chr_0040_sweetpie",
+      "name": "小刻",
+      "nameEn": "小刻",
+      "source": "/images/characters/chr_0040_sweetpie.avif?v=e0feeb9e",
+      "resourceId": 1016,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0040_sweetpie.avif?v=e0feeb9e",
+      "sourceSha256": "e0feeb9ebba84f7c3f07c8172783b297185f9feb6e0534a247e841c7b8cbdd73"
+    },
+    {
+      "id": "chr_0017_yvonne",
+      "name": "伊冯",
+      "nameEn": "Yvonne",
+      "source": "/images/characters/chr_0017_yvonne.avif?v=39330d9b",
+      "resourceId": 1017,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0017_yvonne.avif?v=39330d9b",
+      "sourceSha256": "39330d9b8db377091e404d8f957af473876cbd3b7cf29f8539cae02bb407c8d2"
+    },
+    {
+      "id": "chr_0009_azrila",
+      "name": "余烬",
+      "nameEn": "Ember",
+      "source": "/images/characters/chr_0009_azrila.avif?v=d5df5e5e",
+      "resourceId": 1018,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0009_azrila.avif?v=d5df5e5e",
+      "sourceSha256": "d5df5e5edd8a11890914caf51dbcebee234c85e245f859df32632a3d37bf2a10"
+    },
+    {
+      "id": "chr_0030_zhuangfy",
+      "name": "庄方宜",
+      "nameEn": "Zhuang Fangyi",
+      "source": "/images/characters/chr_0030_zhuangfy.avif?v=0b039cbf",
+      "resourceId": 1019,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0030_zhuangfy.avif?v=0b039cbf",
+      "sourceSha256": "0b039cbf6023a4676c15704b366653b718178ce6b02b3a05a16f7c52bb8e8cca"
+    },
+    {
+      "id": "chr_0024_deepfin",
+      "name": "阿列什",
+      "nameEn": "Alesh",
+      "source": "/images/characters/chr_0024_deepfin.avif?v=8f4188b4",
+      "resourceId": 1020,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0024_deepfin.avif?v=8f4188b4",
+      "sourceSha256": "8f4188b47c78f5e3e4b005c013534f8c067cc65fc93d7fcf2ff2c87a2d7af648"
+    },
+    {
+      "id": "chr_0012_avywen",
+      "name": "艾维文娜",
+      "nameEn": "艾维文娜",
+      "source": "/images/characters/chr_0012_avywen.avif?v=38ab53fa",
+      "resourceId": 1021,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0012_avywen.avif?v=38ab53fa",
+      "sourceSha256": "38ab53fabe52cc67485048dad1cbc48e8e83424a0f91c9394a2c03f4f0b46efe"
+    },
+    {
+      "id": "chr_0005_chen",
+      "name": "陈千语",
+      "nameEn": "Chen Qianyu",
+      "source": "/images/characters/chr_0005_chen.avif?v=8df192ba",
+      "resourceId": 1022,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0005_chen.avif?v=8df192ba",
+      "sourceSha256": "8df192bab4819a38248556e0a2b86bfa074c825607c8411cf4090120ed17d8cd"
+    },
+    {
+      "id": "chr_0018_dapan",
+      "name": "大潘",
+      "nameEn": "Da Pan",
+      "source": "/images/characters/chr_0018_dapan.avif?v=82f7ed49",
+      "resourceId": 1023,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0018_dapan.avif?v=82f7ed49",
+      "sourceSha256": "82f7ed490b0bbcfccee48583ca33d07b901bd72aff5153e7be4abcbd543e9d17"
+    },
+    {
+      "id": "chr_0007_ikut",
+      "name": "弧光",
+      "nameEn": "Ikut",
+      "source": "/images/characters/chr_0007_ikut.avif?v=54d91c04",
+      "resourceId": 1024,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0007_ikut.avif?v=54d91c04",
+      "sourceSha256": "54d91c04fe1152f4951d5cb387bcaddc67aca0dc5fc1fc8aea83abbc6a2432cb"
+    },
+    {
+      "id": "chr_0006_wolfgd",
+      "name": "狼卫",
+      "nameEn": "Wulfgard",
+      "source": "/images/characters/chr_0006_wolfgd.avif?v=5eab4402",
+      "resourceId": 1025,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0006_wolfgd.avif?v=5eab4402",
+      "sourceSha256": "5eab44022f6fd2db90546aa41122b71ad3fe77d774c5d36cb99925d1aaff8681"
+    },
+    {
+      "id": "chr_0004_pelica",
+      "name": "佩丽卡",
+      "nameEn": "Perlica",
+      "source": "/images/characters/chr_0004_pelica.avif?v=97f5337e",
+      "resourceId": 1026,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0004_pelica.avif?v=97f5337e",
+      "sourceSha256": "97f5337ec4402cbc91121919807ef6a6b6bf82ebe456cff3b35070853031bd54"
+    },
+    {
+      "id": "chr_0038_purrche",
+      "name": "噗切娜",
+      "nameEn": "Purrche",
+      "source": "/images/characters/chr_0038_purrche.avif?v=b6d4f443",
+      "resourceId": 1027,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0038_purrche.avif?v=b6d4f443",
+      "sourceSha256": "b6d4f443a624fae0f596f629bdd7c9439032342f06b1f4c5ac9abe9c508bf409"
+    },
+    {
+      "id": "chr_0011_seraph",
+      "name": "赛希",
+      "nameEn": "Xaihi",
+      "source": "/images/characters/chr_0011_seraph.avif?v=26d3b3ae",
+      "resourceId": 1028,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0011_seraph.avif?v=26d3b3ae",
+      "sourceSha256": "26d3b3ae47a0cf18e792490c54e19abfb83a0735860c2517fdf718ea9cd8b19b"
+    },
+    {
+      "id": "chr_0014_aurora",
+      "name": "昼雪",
+      "nameEn": "Snowshine",
+      "source": "/images/characters/chr_0014_aurora.avif?v=bb5d6ede",
+      "resourceId": 1029,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0014_aurora.avif?v=bb5d6ede",
+      "sourceSha256": "bb5d6ede59242c64808cbbc0e5e8fbabf5e6721c97b2e8fb1027d35906689e3a"
+    },
+    {
+      "id": "chr_0021_whiten",
+      "name": "埃特拉",
+      "nameEn": "Aethel",
+      "source": "/images/characters/chr_0021_whiten.avif?v=df9bca90",
+      "resourceId": 1030,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0021_whiten.avif?v=df9bca90",
+      "sourceSha256": "df9bca9063e961cb334c1ad421e9e6c5c50c45cdbb05dc4d12453e8592342822"
+    },
+    {
+      "id": "chr_0023_antal",
+      "name": "安塔尔",
+      "nameEn": "Antal",
+      "source": "/images/characters/chr_0023_antal.avif?v=464693d5",
+      "resourceId": 1031,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0023_antal.avif?v=464693d5",
+      "sourceSha256": "464693d5a9cc58f4fe542e31630389a80b8f62635aea2e6519e3b609ac3fd055"
+    },
+    {
+      "id": "chr_0020_meurs",
+      "name": "卡契尔",
+      "nameEn": "Catcher",
+      "source": "/images/characters/chr_0020_meurs.avif?v=5bd7f821",
+      "resourceId": 1032,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0020_meurs.avif?v=5bd7f821",
+      "sourceSha256": "5bd7f82158de3ed82e9b8d527ad80ee108a200f5c15ca398b5cc9d68a214bf43"
+    },
+    {
+      "id": "chr_0019_karin",
+      "name": "秋栗",
+      "nameEn": "Karin",
+      "source": "/images/characters/chr_0019_karin.avif?v=d9037276",
       "resourceId": 1033,
-      "sourceUrl": "local:vfs/d21fda285c7bd3c9ec2c65e2.ab/icon_chr_0037_minghe.png",
-      "sourceSha256": "e25577d849a75a4deab794abe9ec5e306ae86c76db5e4d246a76e7f54583bb36"
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0019_karin.avif?v=d9037276",
+      "sourceSha256": "d9037276861b02575e2f5012657d015704690853d3787bcbabb081f517ee78a6"
+    },
+    {
+      "id": "chr_0022_bounda",
+      "name": "萤石",
+      "nameEn": "Fluorite",
+      "source": "/images/characters/chr_0022_bounda.avif?v=b8672814",
+      "resourceId": 1034,
+      "sourceUrl": "https://end.canmoe.com/images/characters/chr_0022_bounda.avif?v=b8672814",
+      "sourceSha256": "b867281406f97e497ac6df8170cbfce47ab68f2b29cd34971c1b58d06fed3275"
     }
   ]
 }

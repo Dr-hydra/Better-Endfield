@@ -1,18 +1,21 @@
 {
-  "generatedAt": "2026-11-25T05:36:22.975815+00:00",
+  "generatedAt": "2026-12-16T12:30:46.255106+00:00",
   "source": "F:\\Better Endfield\\cache\\combat-icons",
   "copied": {
     "skills": 104,
     "items": 353,
     "suits": 19,
-    "characters": 34
+    "characters": 35
   },
   "missing": {
     "skills": [
+      "icon_combo_skill_mimino_01",
       "icon_combo_skill_minghe_01",
       "icon_combo_skill_sweetpie_01",
+      "icon_skill_mimino_01",
       "icon_skill_minghe_01",
       "icon_skill_sweetpie_01",
+      "icon_ultimate_skill_mimino_01",
       "icon_ultimate_skill_minghe_01",
       "icon_ultimate_skill_sweetpie_01"
     ],
@@ -34,6 +37,7 @@
       "item_equip_t4_suit_usp02_hand_06",
       "wpn_lance_0017",
       "wpn_lance_0018",
+      "wpn_pistol_0013",
       "wpn_sword_0025"
     ],
     "suits": []
