@@ -41,6 +41,7 @@ final class VoiceCatalogMaterializer {
     };
     private static final int CATALOG_HEADER_SIZE = 36;
     private static final int CATALOG_ENTRY_SIZE = 24;
+    private static final int CATALOG_VERSION = 3;
     private static final long UINT32_MAX = 0xffff_ffffL;
     private static final int XOR_CONSTANT = 0x9C5A0B29;
     private static final int MULTIPLY_CONSTANT = 81861667;
@@ -358,10 +359,20 @@ final class VoiceCatalogMaterializer {
         File reportFile = new File(output.getPath() + ".json");
         if (!output.isFile() || !reportFile.isFile()) return false;
         try {
+            try (RandomAccessFile catalog = new RandomAccessFile(output, "r")) {
+                byte[] magic = new byte[8];
+                catalog.readFully(magic);
+                if (!Arrays.equals(magic, "BEVCAT01".getBytes(StandardCharsets.US_ASCII)) ||
+                        readU16(catalog) != CATALOG_VERSION ||
+                        readU16(catalog) != routeSet.language) {
+                    return false;
+                }
+            }
             JSONObject report = new JSONObject(new String(
                     readFile(reportFile), StandardCharsets.UTF_8));
-            return report.optInt("schemaVersion") == 1 &&
+            return report.optInt("schemaVersion") == 2 &&
                     "betterendfield-voice-catalog".equals(report.optString("kind")) &&
+                    report.optInt("catalogVersion") == CATALOG_VERSION &&
                     "android".equals(report.optString("platform")) &&
                     routeSet.characterId.equalsIgnoreCase(report.optString("characterId")) &&
                     routeSet.language == report.optInt("language", -1) &&
@@ -376,6 +387,10 @@ final class VoiceCatalogMaterializer {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    private static int readU16(RandomAccessFile input) throws IOException {
+        return input.readUnsignedByte() | (input.readUnsignedByte() << 8);
     }
 
     private static void buildCatalog(
@@ -399,6 +414,10 @@ final class VoiceCatalogMaterializer {
             payloadOffsets.put(target, cursor);
             cursor = Math.addExact(cursor, packageIndex.media.get(target).size);
         }
+        if (cursor > UINT32_MAX) {
+            throw new IOException(Text.of("语音 catalog 超出 32 位偏移范围"));
+        }
+        long durationTableOffset = cursor;
 
         File temporary = new File(output.getPath() + "." +
                 Long.toUnsignedString(System.nanoTime()) + ".tmp");
@@ -407,10 +426,10 @@ final class VoiceCatalogMaterializer {
                  BufferedOutputStream stream = new BufferedOutputStream(rawOutput, 1024 * 1024);
                  RandomAccessFile source = new RandomAccessFile(packageIndex.path, "r")) {
                 stream.write("BEVCAT01".getBytes(StandardCharsets.US_ASCII));
-                writeU16(stream, 1);
+                writeU16(stream, CATALOG_VERSION);
                 writeU16(stream, routeSet.language);
                 writeU32(stream, routeSet.routes.size());
-                writeU32(stream, 0);
+                writeU32(stream, durationTableOffset);
                 writeU64(stream, CATALOG_HEADER_SIZE);
                 writeU64(stream, dataOffset);
                 for (Map.Entry<Long, Long> route : routeSet.routes.entrySet()) {
@@ -419,7 +438,7 @@ final class VoiceCatalogMaterializer {
                     writeU32(stream, route.getValue());
                     writeU64(stream, payloadOffsets.get(route.getValue()));
                     writeU32(stream, media.size);
-                    writeU32(stream, 0);
+                    writeU32(stream, 0xffff_ffffL);
                 }
 
                 for (Long target : targets) {
@@ -435,14 +454,16 @@ final class VoiceCatalogMaterializer {
                     decryptVfs(payload, 0, payload.length, (int) (long) target);
                     stream.write(payload);
                 }
+                writeU32(stream, 0);
                 stream.flush();
                 rawOutput.getFD().sync();
             }
             moveReplace(temporary, output);
 
             JSONObject report = new JSONObject();
-            report.put("schemaVersion", 1);
+            report.put("schemaVersion", 2);
             report.put("kind", "betterendfield-voice-catalog");
+            report.put("catalogVersion", CATALOG_VERSION);
             report.put("platform", "android");
             report.put("characterId", routeSet.characterId);
             report.put("language", routeSet.language);

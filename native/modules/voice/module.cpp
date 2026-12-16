@@ -45,6 +45,8 @@ struct VoiceRule {
 
 struct VoiceConfiguration {
     bool enabled = false;
+    bool custom_replacements = false;
+    bool routing_enabled = false;
     bool diagnostics = true;
     bool replace_narrative = true;
     std::string language_rules;
@@ -77,6 +79,7 @@ struct ResidentCatalog {
     std::string speaker;
     int language = -1;
     bool wildcard = false;
+    bool custom = false;
     std::vector<uint8_t> blob;
     std::vector<CatalogEntry> entries;
     std::unordered_map<std::string, float> duration_by_identity;
@@ -234,7 +237,9 @@ thread_local PendingLipRoute g_pending_lip_route{};
 BE_ResolvedFieldV1 g_voice_context_voice_data{};
 BE_ResolvedFieldV1 g_runtime_voice_data_speaker_channel{};
 
-bool LoadConfiguredCatalogs(const std::vector<VoiceRule>& rules);
+bool LoadConfiguredCatalogs(
+    const std::vector<VoiceRule>& rules,
+    bool custom_replacements);
 bool ApplyCatalog();
 bool UnapplyCatalog();
 bool StopHooks();
@@ -1123,7 +1128,12 @@ int __fastcall HookGetCurrentLanguage(void* method) {
 bool EnsureCatalogForSpeaker(const std::string& speaker) {
     VoiceRule selected;
     const bool matched = SelectRule(speaker, false, selected);
-    if (!matched || selected.language < 0) {
+    bool custom_replacements = false;
+    {
+        std::lock_guard lock(g_configuration_mutex);
+        custom_replacements = g_configuration.custom_replacements;
+    }
+    if ((!matched || selected.language < 0) && !custom_replacements) {
         // An unconfigured speaker must never evict the resident routes for
         // configured characters. FollowGlobal rules also need no media map.
         return true;
@@ -2243,10 +2253,9 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
     const bool entries_in_bounds = header->entry_offset <= blob_size &&
         header->entry_count <=
             (blob_size - header->entry_offset) / sizeof(VoiceCatalogEntryV1);
-    const uint64_t media_limit = header->version >= 2
-        ? static_cast<uint64_t>(header->reserved) : blob_size;
+    const uint64_t media_limit = static_cast<uint64_t>(header->reserved);
     if (std::memcmp(header->magic, "BEVCAT01", 8) != 0 ||
-        (header->version != 1 && header->version != 2 && header->version != 3) ||
+        header->version != 3 ||
         header->language != static_cast<uint16_t>(rule.language) ||
         !entries_in_bounds || header->data_offset > blob_size ||
         media_limit < header->data_offset || media_limit > blob_size) {
@@ -2265,7 +2274,7 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
             entry.data_size > media_limit - entry.data_offset ||
             entry.source_media_id == 0 || entry.target_media_id == 0 ||
             entry.data_size == 0 ||
-            (header->version == 3 && entry.reserved > 3)) {
+            entry.reserved > 3) {
             catalog = {};
             Log("[voice-catalog] catalog media bounds validation failed");
             return false;
@@ -2273,10 +2282,10 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
         catalog.entries.push_back({
             entry.source_media_id, entry.target_media_id,
             entry.data_offset, entry.data_size,
-            header->version == 3 ? static_cast<int>(entry.reserved) : -1
+            static_cast<int>(entry.reserved)
         });
     }
-    if (header->version >= 2) {
+    {
         size_t position = static_cast<size_t>(media_limit);
         auto read_u32 = [&](uint32_t& value) {
             if (position > catalog.blob.size() ||
@@ -2329,7 +2338,120 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
     return !catalog.entries.empty();
 }
 
-bool LoadConfiguredCatalogs(const std::vector<VoiceRule>& rules) {
+bool LoadCustomCatalogFile(
+    const std::filesystem::path& root,
+    ResidentCatalog& catalog) {
+    const std::filesystem::path path = root / "voice.custom.becat";
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    if (!stream) {
+        Log("[voice-catalog] custom catalog file is missing: " + path.string());
+        return false;
+    }
+    const std::streamsize size = stream.tellg();
+    if (size < static_cast<std::streamsize>(sizeof(VoiceCatalogHeaderV1))) {
+        Log("[voice-catalog] custom catalog is truncated");
+        return false;
+    }
+    stream.seekg(0, std::ios::beg);
+    catalog = {};
+    catalog.custom = true;
+    catalog.blob.resize(static_cast<size_t>(size));
+    if (!stream.read(reinterpret_cast<char*>(catalog.blob.data()), size)) {
+        catalog = {};
+        Log("[voice-catalog] custom catalog could not be read");
+        return false;
+    }
+
+    const auto* header = reinterpret_cast<const VoiceCatalogHeaderV1*>(
+        catalog.blob.data());
+    const uint64_t blob_size = catalog.blob.size();
+    const uint64_t duration_offset = header->reserved;
+    const bool entries_in_bounds = header->entry_offset <= blob_size &&
+        header->entry_count <=
+            (blob_size - header->entry_offset) / sizeof(VoiceCatalogEntryV1);
+    if (std::memcmp(header->magic, "BEVCAT01", 8) != 0 ||
+        header->version != 3 || header->language != 0xffff ||
+        !entries_in_bounds || header->data_offset > duration_offset ||
+        duration_offset > blob_size) {
+        catalog = {};
+        Log("[voice-catalog] custom catalog header validation failed");
+        return false;
+    }
+
+    const auto* entries = reinterpret_cast<const VoiceCatalogEntryV1*>(
+        catalog.blob.data() + header->entry_offset);
+    catalog.entries.reserve(header->entry_count);
+    for (uint32_t index = 0; index < header->entry_count; ++index) {
+        const auto& entry = entries[index];
+        if (entry.reserved > 3 || entry.source_media_id == 0 ||
+            entry.target_media_id == 0 || entry.data_size == 0 ||
+            entry.data_offset < header->data_offset ||
+            entry.data_offset > duration_offset ||
+            entry.data_size > duration_offset - entry.data_offset) {
+            catalog = {};
+            Log("[voice-catalog] custom catalog media bounds validation failed");
+            return false;
+        }
+        catalog.entries.push_back({
+            entry.source_media_id, entry.target_media_id,
+            entry.data_offset, entry.data_size,
+            static_cast<int>(entry.reserved)
+        });
+    }
+
+    size_t position = static_cast<size_t>(duration_offset);
+    auto read_u32 = [&](uint32_t& value) {
+        if (position > catalog.blob.size() ||
+            catalog.blob.size() - position < sizeof(value)) {
+            return false;
+        }
+        std::memcpy(&value, catalog.blob.data() + position, sizeof(value));
+        position += sizeof(value);
+        return true;
+    };
+    uint32_t count = 0;
+    if (!read_u32(count) || count > 100000) {
+        catalog = {};
+        Log("[voice-catalog] custom duration table header validation failed");
+        return false;
+    }
+    for (uint32_t index = 0; index < count; ++index) {
+        uint32_t length = 0;
+        if (!read_u32(length) || length == 0 || length > 4096 ||
+            position > catalog.blob.size() ||
+            catalog.blob.size() - position < length + sizeof(float)) {
+            catalog = {};
+            Log("[voice-catalog] custom duration table entry is invalid");
+            return false;
+        }
+        std::string identity(reinterpret_cast<const char*>(
+            catalog.blob.data() + position), length);
+        position += length;
+        float seconds = 0.0f;
+        std::memcpy(&seconds, catalog.blob.data() + position, sizeof(seconds));
+        position += sizeof(seconds);
+        if (!std::isfinite(seconds) || seconds <= 0.0f || seconds > 3600.0f) {
+            catalog = {};
+            Log("[voice-catalog] custom duration is out of range");
+            return false;
+        }
+        catalog.duration_by_identity.insert_or_assign(
+            Normalize(std::move(identity)), seconds);
+    }
+    if (position != catalog.blob.size() || catalog.entries.empty()) {
+        catalog = {};
+        Log("[voice-catalog] custom catalog has invalid trailing data or no routes");
+        return false;
+    }
+    Log("[voice-catalog] custom catalog staged entries=" +
+        std::to_string(catalog.entries.size()) +
+        " durations=" + std::to_string(catalog.duration_by_identity.size()));
+    return true;
+}
+
+bool LoadConfiguredCatalogs(
+    const std::vector<VoiceRule>& rules,
+    bool custom_replacements) {
     if (!g_host || !g_host->copy_catalog_root) {
         Log("[voice-catalog] Host did not provide catalog access");
         return false;
@@ -2360,12 +2482,20 @@ bool LoadConfiguredCatalogs(const std::vector<VoiceRule>& rules) {
         });
 
     std::vector<ResidentCatalog> staged;
-    staged.reserve(active_rules.size());
+    staged.reserve(active_rules.size() + (custom_replacements ? 1 : 0));
     const std::filesystem::path root(root_buffer);
     uint64_t resident_bytes = 0;
     for (const VoiceRule& rule : active_rules) {
         ResidentCatalog catalog;
         if (!LoadCatalogFile(root, rule, catalog)) {
+            return false;
+        }
+        resident_bytes += catalog.blob.size();
+        staged.push_back(std::move(catalog));
+    }
+    if (custom_replacements) {
+        ResidentCatalog catalog;
+        if (!LoadCustomCatalogFile(root, catalog)) {
             return false;
         }
         resident_bytes += catalog.blob.size();
@@ -2383,6 +2513,7 @@ bool LoadConfiguredCatalogs(const std::vector<VoiceRule>& rules) {
         size_t catalog_index = 0;
         size_t entry_index = 0;
         bool wildcard = false;
+        bool custom = false;
     };
     std::unordered_map<uint32_t, Selection> selected;
     for (size_t catalog_index = 0; catalog_index < staged.size();
@@ -2398,15 +2529,27 @@ bool LoadConfiguredCatalogs(const std::vector<VoiceRule>& rules) {
             const auto found = selected.find(entry.source_media_id);
             if (found == selected.end()) {
                 selected.emplace(entry.source_media_id,
-                    Selection{catalog_index, entry_index, catalog.wildcard});
+                    Selection{catalog_index, entry_index, catalog.wildcard,
+                        catalog.custom});
                 continue;
             }
 
             const Selection& previous = found->second;
+            if (catalog.custom && !previous.custom) {
+                found->second = {
+                    catalog_index, entry_index, false, true
+                };
+                continue;
+            }
+            if (previous.custom && !catalog.custom) {
+                continue;
+            }
             const CatalogEntry& previous_entry =
                 staged[previous.catalog_index].entries[previous.entry_index];
             if (previous.wildcard && !catalog.wildcard) {
-                found->second = {catalog_index, entry_index, false};
+                found->second = {
+                    catalog_index, entry_index, false, catalog.custom
+                };
                 continue;
             }
             if (!previous.wildcard && catalog.wildcard) {
@@ -2435,7 +2578,11 @@ bool LoadConfiguredCatalogs(const std::vector<VoiceRule>& rules) {
     std::unordered_map<std::string, float> staged_durations;
     for (const ResidentCatalog& catalog : staged) {
         for (const auto& [identity, seconds] : catalog.duration_by_identity) {
-            staged_durations.try_emplace(identity, seconds);
+            if (catalog.custom) {
+                staged_durations.insert_or_assign(identity, seconds);
+            } else {
+                staged_durations.try_emplace(identity, seconds);
+            }
         }
     }
     g_resident_catalogs = std::move(staged);
@@ -2671,7 +2818,12 @@ bool InstallHooks() {
         std::lock_guard lock(g_configuration_mutex);
         configured_rules = g_configuration.rules;
     }
-    if (configured_rules.empty()) {
+    bool custom_replacements = false;
+    {
+        std::lock_guard lock(g_configuration_mutex);
+        custom_replacements = g_configuration.custom_replacements;
+    }
+    if (configured_rules.empty() && !custom_replacements) {
         if (g_host->release_module_hooks) {
             g_host->release_module_hooks(g_host->context, kModuleId);
         }
@@ -2687,7 +2839,8 @@ bool InstallHooks() {
         // Wwise may not be initialized when the Host configures modules. Keep
         // every configured catalog resident now, but preserve the old proven
         // activation point: the first matching VoicePlayer request.
-        catalog_staged = LoadConfiguredCatalogs(configured_rules);
+        catalog_staged = LoadConfiguredCatalogs(
+            configured_rules, custom_replacements);
         if (!catalog_staged) {
             cleanup_ready = UnapplyCatalog();
         }
@@ -2760,12 +2913,24 @@ bool ParseConfiguration(const char* text, VoiceConfiguration& output,
         const std::string key(Trim(line.substr(0, separator)));
         const std::string_view value = Trim(line.substr(separator + 1));
         bool parsed = false;
-        if (key == "enabled" || key == "voice_router_enabled") {
+        if (key == "enabled") {
             if (!ParseBool(value, parsed)) {
                 error = key + " must be a boolean";
                 return false;
             }
             output.enabled = parsed;
+        } else if (key == "voice_router_enabled") {
+            if (!ParseBool(value, parsed)) {
+                error = key + " must be a boolean";
+                return false;
+            }
+            output.routing_enabled = parsed;
+        } else if (key == "voice_custom_replacements") {
+            if (!ParseBool(value, parsed)) {
+                error = key + " must be a boolean";
+                return false;
+            }
+            output.custom_replacements = parsed;
         } else if (key == "voice_diagnostics") {
             if (!ParseBool(value, parsed)) {
                 error = "voice_diagnostics must be a boolean";
@@ -2819,6 +2984,8 @@ bool ParseConfiguration(const char* text, VoiceConfiguration& output,
         if (separator == std::string::npos) break;
         rules.erase(0, separator + 1);
     }
+    output.enabled = output.enabled &&
+        (output.routing_enabled || output.custom_replacements);
     return true;
 }
 
@@ -2912,7 +3079,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
         Log("[voice-config] rejected configuration: " + error);
         return BE_Result_InvalidArgument;
     }
-    if (next.enabled && next.rules.empty()) {
+    if (next.enabled && next.rules.empty() && !next.custom_replacements) {
         Log("[voice-config] enabled voice routing requires at least one language rule");
         return BE_Result_InvalidArgument;
     }
@@ -2943,7 +3110,8 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
         return InstallHooks() ? BE_Result_Ok : BE_Result_Failed;
     }
     if (state == ModuleState::Active) {
-        if (SameRoutingRules(previous.rules, next.rules)) {
+        if (SameRoutingRules(previous.rules, next.rules) &&
+            previous.custom_replacements == next.custom_replacements) {
             CommitConfiguration(std::move(next));
             return BE_Result_Ok;
         }
@@ -2958,12 +3126,14 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
                     "routes remain registered");
                 return BE_Result_Failed;
             }
-            staged = LoadConfiguredCatalogs(next.rules);
+            staged = LoadConfiguredCatalogs(
+                next.rules, next.custom_replacements);
             if (!staged) {
                 cleanup_ready = UnapplyCatalog();
                 if (cleanup_ready) {
                     old_routes_restored =
-                        LoadConfiguredCatalogs(previous.rules);
+                        LoadConfiguredCatalogs(
+                            previous.rules, previous.custom_replacements);
                 }
             }
         }

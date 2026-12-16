@@ -497,6 +497,55 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </ContentControl>
+
+                                <StackPanel Spacing="12">
+                                    <TextBlock x:Name="VoiceReplacementSectionTitle" Style="{StaticResource SectionTitleStyle}" Text="自定义语音包" />
+                                    <Button
+                                        HorizontalAlignment="Left"
+                                        Click="ImportVoiceReplacementButton_Click"
+                                        Style="{StaticResource AccentButtonStyle}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <SymbolIcon Symbol="OpenFile" />
+                                            <TextBlock x:Name="ImportVoiceReplacementButtonTextBlock" Text="导入 .bevoice" />
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock
+                                        x:Name="VoiceReplacementEmptyTextBlock"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="暂无自定义语音包。" />
+                                    <ListView
+                                        x:Name="VoiceReplacementPacksListView"
+                                        MaxHeight="260"
+                                        SelectionMode="None">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid MinHeight="52" Padding="4,6" ColumnSpacing="12">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                                                        <TextBlock
+                                                            FontWeight="SemiBold"
+                                                            Text="{Binding Name}"
+                                                            TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            FontSize="12"
+                                                            Text="{Binding Version}" />
+                                                    </StackPanel>
+                                                    <Button
+                                                        Grid.Column="1"
+                                                        Click="RemoveVoiceReplacementButton_Click"
+                                                        Tag="{Binding Id}"
+                                                        ToolTipService.ToolTip="移除语音包">
+                                                        <SymbolIcon Symbol="Delete" />
+                                                    </Button>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
                             </StackPanel>
                             </controls:PageContentPanel>
                         </ScrollViewer>

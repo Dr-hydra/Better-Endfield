@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace betterendfieldnext {
@@ -143,6 +144,7 @@ private:
     std::vector<Catalog> catalogs_;
     std::vector<Route> routes_;
     std::vector<VoiceRule> rules_;
+    std::unordered_map<std::string, float> custom_durations_;
     Il2CppRuntime* runtime_ = nullptr;
     HookBroker hook_broker_;
     std::mutex route_mutex_;

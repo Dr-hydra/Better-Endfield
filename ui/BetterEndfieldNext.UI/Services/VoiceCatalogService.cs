@@ -490,7 +490,7 @@ internal static class VoiceCatalogService
             {
                 using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
                 writer.Write("BEVCAT01"u8);
-                writer.Write((ushort)2);
+                writer.Write((ushort)3);
                 writer.Write((ushort)routeSet.Language);
                 writer.Write((uint)routes.Count);
                 writer.Write(durationTableOffset);
@@ -608,6 +608,17 @@ internal static class VoiceCatalogService
             if (!File.Exists(path) || !File.Exists(path + ".json"))
             {
                 return false;
+            }
+            using (var catalog = File.OpenRead(path))
+            using (var reader = new BinaryReader(catalog, Encoding.UTF8, leaveOpen: false))
+            {
+                if (catalog.Length < CatalogHeaderSize ||
+                    !reader.ReadBytes(8).AsSpan().SequenceEqual("BEVCAT01"u8) ||
+                    reader.ReadUInt16() != 3 ||
+                    reader.ReadUInt16() != routeSet.Language)
+                {
+                    return false;
+                }
             }
             CatalogReport? report = JsonSerializer.Deserialize<CatalogReport>(
                 File.ReadAllText(path + ".json"),

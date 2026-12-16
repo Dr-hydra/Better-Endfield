@@ -43,6 +43,13 @@ final class RuntimeBootstrap {
         if (!PREPARED.compareAndSet(false, true)) return;
         Thread worker = new Thread(() -> {
             String poseRoot = "";
+            if (!configs.voice().isEmpty()) {
+                try {
+                    VoiceReplacementPackageService.materialize(context);
+                } catch (Exception error) {
+                    log.accept("custom voice catalog preparation failed: " + error);
+                }
+            }
             if (!configs.voice().isEmpty() || configs.needsActionPoses()) {
                 try {
                     Context module = context.createPackageContext(MODULE_PACKAGE,

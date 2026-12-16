@@ -8,6 +8,7 @@ import java.util.Locale;
 final class ModuleSettings {
     private static final String VOICE_CATALOGS = "voice_catalogs";
     static final String VOICE_RULES = "voice_language_rules";
+    private static final String VOICE_REPLACEMENT_PACKS = "voice_replacement_packs";
     private static final String MODEL_ENABLED = "model_replacement_enabled";
     private static final String MODEL_RUNTIME_ENABLED = "model_runtime_enabled";
     private static final String MODEL_CHARACTER = "model_character";
@@ -868,6 +869,32 @@ final class ModuleSettings {
                 .putString(VOICE_RULES, rules == null ? "" : rules)
                 .remove(VOICE_CATALOGS)
                 .remove("voice_language")
+                .commit();
+    }
+
+    static java.util.List<String> getVoiceReplacementPacks(Context context) {
+        String value = preferences(context).getString(VOICE_REPLACEMENT_PACKS, "");
+        java.util.List<String> result = new java.util.ArrayList<>();
+        if (value == null || value.isEmpty()) return result;
+        for (String id : value.split(";")) {
+            if (!id.isBlank() && !result.contains(id)) result.add(id);
+        }
+        return result;
+    }
+
+    static void addVoiceReplacementPack(Context context, String id) {
+        java.util.List<String> packs = getVoiceReplacementPacks(context);
+        if (!packs.contains(id)) packs.add(id);
+        preferences(context).edit()
+                .putString(VOICE_REPLACEMENT_PACKS, String.join(";", packs))
+                .commit();
+    }
+
+    static void removeVoiceReplacementPack(Context context, String id) {
+        java.util.List<String> packs = getVoiceReplacementPacks(context);
+        packs.removeIf(value -> value.equals(id));
+        preferences(context).edit()
+                .putString(VOICE_REPLACEMENT_PACKS, String.join(";", packs))
                 .commit();
     }
 
