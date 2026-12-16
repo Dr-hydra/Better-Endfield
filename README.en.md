@@ -8,7 +8,7 @@ Better Endfield Next is an open-source modular toolkit for *Arknights: Endfield*
 
 **Third-party modules and first person have moved to [Endfield Mod Loader (E Mod Loader)](https://github.com/Dr-hydra/Endfield-Mod-Loader).** The **0.1.1-dev Windows preview** includes the Windows loader, Android APK and a standalone first-person module. **[Download EML and the first-person module](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest)** · [First-person guide](https://github.com/Dr-hydra/Endfield-Mod-Loader/blob/main/examples/first-person/README.md). Workshop entries on both platforms remain available; BE continues to maintain its general Host, built-in module loading and shared Hook chains. Gameplay and Android device behavior have not been tested.
 
-The current version is **4.3.4**, with standalone BEM Tools / DSH **1.7.5**. Both platforms gain experimental custom voice packs (not yet finished), and character catalogs and resource packs follow the 1.7.2 hotfix. See the [4.3.4 release notes](docs/workspace/releases/4.3.4/RELEASE_4_3_4.md).
+The current version is **4.3.5**, with standalone BEM Tools / DSH **1.7.5**. Model hot switching now recreates live model instances through the game lifecycle, controlled by the single hot switch option on both platforms. See the [4.3.5 release notes](docs/workspace/releases/4.3.5/RELEASE_4_3_5.md).
 
 Next 4.0.x retains its installation identity. Next is an independent installation from 3.x with new internal identifiers and release signing keys. When upgrading from 3.x, uninstall the previous version (including the Windows XInput proxy), reinstall, and configure features again. On Android, enable the new module and select the game scope again. Existing settings are not migrated; BEM/MMD files can be imported manually. The Logo is unchanged. First person is now available as an [independent E Mod Loader module](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest). See [implementation and build notes](docs/workspace/NEXT_IMPLEMENTATION.md).
 
@@ -21,7 +21,7 @@ Supported means an implementation and controls exist; it does not mean every cha
 | --- | --- | --- | --- |
 | Third-party models (BEM) | Supported | Supported | Same standard package; import/update, multiple installed packages, per-character activation, appearance and component options |
 | BEM 1.4 resources and forms | Supported (3.5.2) | Supported (3.5.2) | Explicit resource targets, static meshes and LOD/platform declarations; weapons and ultimate-form resources, with 1.0–1.3 compatibility |
-| Model hot switching | Experimental | Experimental | Enable before game startup; selections apply on normal game resource reloads |
+| Model hot switching | Experimental | Experimental | Switch packages and rebuild live instances at runtime; at least one model package must be enabled at game startup |
 | Model loading optimization | Experimental | Experimental | Fewer decode copies and reuse of equivalent textures within one build; no quality reduction |
 | Title-screen models, animation and colors | Supported | Supported | Character/action selection, stage speeds, scale, turning, looping and crossfades |
 | Per-character voice languages | Supported | Supported | Chinese, English, Japanese and Korean, with optional story voice and lip-sync routing |
