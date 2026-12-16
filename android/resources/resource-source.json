@@ -2,22 +2,24 @@
   "schemaVersion": 1,
   "kind": "betterendfield-android-resource-source",
   "platform": "Android",
-  "updatedAtUtc": "2026-11-25T05:20:00+00:00",
+  "updatedAtUtc": "2026-12-16T12:15:01.812721+00:00",
   "provenance": {
     "gameVersion": "1.7.2",
-    "source": "rooted adb; current VFS"
+    "source": "rooted adb; current VFS",
+    "batch": "2026-12-16-client-hotfix"
   },
   "device": {
     "package": "com.hypergryph.endfield",
-    "versionName": "1.7.2"
+    "versionName": "1.7.2",
+    "serial": "192.168.100.107:46613"
   },
   "counts": {
-    "manifestAssets": 369902,
-    "manifestBundles": 270041,
-    "audioDialogRows": 36064,
+    "manifestAssets": 369924,
+    "manifestBundles": 270063,
+    "audioDialogRows": 36247,
     "prefabInfoCount": 39
   },
-  "inputSnapshot": "inputs/1.7.2/Android/input-snapshot.json",
-  "pckSnapshot": "inputs/1.7.2/Android/pck-snapshot.json",
+  "inputSnapshot": "inputs/1.7.2/Android-hotfix-20261216/input-snapshot.json",
+  "pckSnapshot": "inputs/1.7.2/Android-hotfix-20261216/pck-snapshot.json",
   "coverage": "37 playable models; current four-language voice indexes; no streamed audio payloads distributed"
 }
