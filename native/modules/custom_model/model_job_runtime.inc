@@ -1138,7 +1138,10 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
             Log("Hot switch template Job replaced by synchronous rebind resource="+name);
             return true;
         });
-        if (g_owner_reload_runtime.load() && IsClonedModelInstanceRoot(object)) {
+        // UI models are loaded asynchronously through UIModelLoader and keep the
+        // proven in-place rebind path; owner reload covers Entity-owned world models.
+        if (g_owner_reload_runtime.load() && IsClonedModelInstanceRoot(object) &&
+            base.find("_uimodel")==std::string_view::npos) {
             std::string reason;
             if (QueueModelOwnerReload(object,std::string(base),reason)) {
                 // The old clone is about to be removed by the game; never queue
