@@ -5,7 +5,7 @@
   "name": "米米诺",
   "platform": "windows-x64",
   "profile_id": "chr_0039_mimino-pc",
-  "revision": "20261216-1.7.2-hf1-native-sweep1",
+  "revision": "20261216-1.7.2-hf1-skeleton1",
   "verified": true,
   "world_resource": "chr_0039_mimino_postmodel",
   "ui_resource": "chr_0039_mimino_uimodel",

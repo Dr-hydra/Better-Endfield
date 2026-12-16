@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract current playable characters once; emit BC7 and ASTC preview archives."""
+"""Extract current playable characters once; emit BC7 (and optional ASTC) preview archives."""
 import argparse
 import importlib.util
 import json
@@ -28,7 +28,7 @@ def main():
     ap.add_argument('--manifest',type=Path,required=True)
     ap.add_argument('--prefabs',type=Path,required=True)
     ap.add_argument('--output',type=Path,required=True)
-    ap.add_argument('--astcenc',type=Path,required=True)
+    ap.add_argument('--astcenc',type=Path,help='ASTC encoder for Android preview archives; omit to build Windows BC7 only')
     ap.add_argument('--character',action='append',help='Limit a diagnostic run; omit for every playable character')
     ap.add_argument('--exclude-character',action='append',default=[],help='Drop a variant the current game no longer uses (repeatable)')
     ap.add_argument('--scope',choices=['head','character'],default='character')
@@ -86,14 +86,20 @@ def main():
                 marker.write_text(json.dumps(snapshot,ensure_ascii=False,indent=2),encoding='utf-8')
                 run([reader,source,graph,'--preview-assets',payloads],folder/'reader.log')
             pc=dest/(char+'-head-pc-2048.zip');mobile=dest/(char+'-head-android-2048.zip')
-            if not (pc.exists() and mobile.exists() and (dest/'size-report.json').exists()):
+            variants=['pc-2048']+(['android-2048'] if args.astcenc else [])
+            if not (pc.exists() and (not args.astcenc or mobile.exists()) and (dest/'size-report.json').exists()):
                 if dest.exists():
                     import shutil
                     shutil.rmtree(dest)
-                run([sys.executable,'-X','utf8',REPO/'tools/CustomModel/build_native_head_preview.py',
+                command=[sys.executable,'-X','utf8',REPO/'tools/CustomModel/build_native_head_preview.py',
                     '--graph',graph,'--payloads',payloads,'--character',char,'--output',dest,
-                    '--astcenc',args.astcenc,'--scope',args.scope,'--variants','pc-2048','android-2048'],folder/'pack.log')
-            report['completed'].append(dict(character=char,windows=str(pc),android=str(mobile)))
+                    '--scope',args.scope,'--variants',*variants]
+                if args.astcenc:
+                    command[command.index('--scope'):command.index('--scope')]=['--astcenc',str(args.astcenc)]
+                run(command,folder/'pack.log')
+            entry=dict(character=char,windows=str(pc))
+            if args.astcenc:entry['android']=str(mobile)
+            report['completed'].append(entry)
             print('OK '+char,flush=True)
         except Exception as error:
             report['failures'].append(dict(character=char,error=str(error)))
