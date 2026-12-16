@@ -4,7 +4,7 @@
   "character_id": "chr_0015_lifeng",
   "profile_id": "chr_0015_lifeng-pc",
   "platform": "windows-x64",
-  "catalog_revision": "20260920-identities1",
+  "catalog_revision": "20261216-1.7.2-hf1-runtime1",
   "revision": "20261216-1.7.2-hf1-skeleton1",
   "game": {
     "windows-x64": "1.7.2",

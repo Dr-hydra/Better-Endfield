@@ -61,6 +61,12 @@
         15156,
         18612
       ]
+    },
+    {
+      "run": "1-7-2-hf1-catalog-diff",
+      "process_ids": [
+        15868
+      ]
     }
   ],
   "characters": [
@@ -259,9 +265,11 @@
       "components": 10,
       "mapping_status": "offline-resource-identities",
       "excluded": [],
-      "unsupported_source_layouts": [],
+      "unsupported_source_layouts": [
+        "S_actor_lifeng_eyebrow_01_lod0"
+      ],
       "observations": {
-        "chr_0015_lifeng_postmodel": 0,
+        "chr_0015_lifeng_postmodel": 10,
         "chr_0015_lifeng_uimodel": 10
       },
       "source_entries": 10,
@@ -490,7 +498,7 @@
       ],
       "observations": {
         "chr_0026_lastrite_postmodel": 13,
-        "chr_0026_lastrite_uimodel": 0
+        "chr_0026_lastrite_uimodel": 13
       },
       "source_entries": 13,
       "source_textures": 42,

@@ -5,12 +5,7 @@
   "name": "别礼",
   "platform": "windows-x64",
   "profile_id": "chr_0026_lastrite-pc",
-  "revision": "20260920-identities1",
-  "game": {
-    "windows-x64": "1.5.3",
-    "android-arm64": "1.5.3",
-    "hotfix": 0
-  },
+  "revision": "20261216-1.7.2-hf1-runtime1",
   "verified": true,
   "world_resource": "chr_0026_lastrite_postmodel",
   "ui_resource": "chr_0026_lastrite_uimodel",
@@ -198,18 +193,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:-7361425094908071203",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_body_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:-315259507813858580",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_body_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_body_01_lod0"
           }
         }
       }
@@ -342,18 +338,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:6707463287539413725",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_brow_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:-9074662438210780436",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_brow_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_brow_01_lod0"
           }
         }
       }
@@ -510,8 +507,8 @@
         "Bip001_L_Finger2",
         "Bip001_L_Finger01",
         "Bip001_L_Finger02",
-        "Bip001_R_Finger3",
         "Bip001_R_Finger4",
+        "Bip001_R_Finger3",
         "Bip001_R_Finger1",
         "Bip001_R_Finger2",
         "Bip001_R_Finger01",
@@ -675,18 +672,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:2043744048758108893",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_cloth_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:1810941263629697772",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_01_lod0"
           }
         }
       }
@@ -886,18 +884,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:2928372026643952349",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_cloth_02_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:3645571589444780780",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_02_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_02_lod0"
           }
         }
       }
@@ -1073,18 +1072,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:2000178103576670941",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_cloth_03_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:4460377285945246444",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_03_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_03_lod0"
           }
         }
       }
@@ -1387,18 +1387,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:9039352578154607325",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_cloth_04_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:7345571257262523116",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_04_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_04_lod0"
           }
         }
       }
@@ -1564,18 +1565,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:-7151674801460628771",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_cloth_05_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:-3904258720444071188",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_05_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_cloth_05_lod0"
           }
         }
       }
@@ -1734,18 +1736,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:-7018971030852554019",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_eyeshadow_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:6674806962859066092",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_eyeshadow_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_eyeshadow_01_lod0"
           }
         }
       }
@@ -1984,18 +1987,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:-6647433982060219683",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_face_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:4988783462441075436",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_face_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_face_01_lod0"
           }
         }
       }
@@ -2272,18 +2276,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:-5502969764812311843",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_hair_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:3381366457675399916",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_hair_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_hair_01_lod0"
           }
         }
       }
@@ -2420,18 +2425,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:-7907416981752925475",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_hairshadow_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:-8587278046672665876",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_hairshadow_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_hairshadow_01_lod0"
           }
         }
       }
@@ -2563,18 +2569,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:-4462667900939423011",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_iris_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:-633567050584309012",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_iris_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_iris_01_lod0"
           }
         }
       }
@@ -2748,18 +2755,19 @@
         "observations": {
           "chr_0026_lastrite_postmodel": {
             "kind": "direct",
-            "run": "characters-20260919-205128-125595",
-            "file": "characters-20260919-205128-125595.34160.14406906.jsonl",
-            "process_id": 34160,
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-a5d1a44f16126d85577bac2f8d636e10:6799131783782904541",
             "path": "chr_0026_lastrite_postmodel/Mesh_all/lod0/S_actor_lastrite_skill_01_lod0"
           },
           "chr_0026_lastrite_uimodel": {
-            "kind": "equivalent-reuse",
-            "from_resource": "chr_0026_lastrite_postmodel",
+            "kind": "direct",
+            "run": "1-7-2-hf1-catalog-diff",
+            "file": "1-7-2-hf1-catalog-diff.15868.4874343.jsonl",
+            "process_id": 15868,
             "renderer_id": "cab-e52ff0740b0ceece29c6ccd79d882c77:-332133641515973908",
-            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_skill_01_lod0",
-            "reason": "identical Mesh identity, relative bone paths/order and materials"
+            "path": "chr_0026_lastrite_uimodel/Mesh_all/lod0/S_actor_lastrite_skill_01_lod0"
           }
         }
       }
@@ -4024,6 +4032,12 @@
     "CUSTOM_MODEL_RUNTIME_SWEEP_20260919.md"
   ],
   "note": "Native sweep plus offline identity join. EFMI identities recomputed from original game buffers and texture descriptors; custom source logic remains separate.",
+  "game": {
+    "windows-x64": "1.7.2",
+    "android-arm64": "1.7.2",
+    "hotfix": 1
+  },
+  "identity_policy": "efmi-dx11-region-texture0-fullchain-v1",
   "entry_identity_evidence": {
     "0": {
       "mesh_id": "cab-5db5993822a1376e16e6eaa857cebd82:-1228923606672402416",
@@ -4130,6 +4144,5 @@
       "source_hash": "ac94c73a"
     }
   },
-  "identity_issues": [],
-  "identity_policy": "efmi-dx11-region-texture0-fullchain-v1"
+  "identity_issues": []
 }
