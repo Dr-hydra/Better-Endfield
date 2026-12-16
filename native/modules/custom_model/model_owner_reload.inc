@@ -64,6 +64,7 @@ void LogOwnerReloadApiState() {
         " pathHashCreate="+resolved("path_hash.create")+
         " instance="+resolved("game_instance.get_instance")+
         " discardPool="+resolved("model_manager.discard_pool")+
+        " discardPoolUnload="+resolved("model_manager.discard_pool_unload")+
         " managerField="+(g_game_instance_model_manager_field.field_info?"1":"0"));
 }
 
@@ -194,6 +195,9 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
     const auto* create_hash=Contract("path_hash.create");
     const auto* get_instance=Contract("game_instance.get_instance");
     const auto* discard=Contract("model_manager.discard_pool");
+    const auto* discard_unload=Contract("model_manager.discard_pool_unload");
+    const bool has_discard=discard && discard->resolved;
+    const bool has_discard_unload=discard_unload && discard_unload->resolved;
     std::string path;
     if (get_path && get_path->resolved) path=ManagedString(Invoke(get_path,component,nullptr));
     if (path.empty()) path=resource;
@@ -201,8 +205,9 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
         Log("Hot switch owner reload pool discard skipped: path hash contracts unavailable resource="+resource);
         return;
     }
-    if (!discard || !discard->resolved || !g_game_instance_model_manager_field.field_info) {
-        Log(std::string("Hot switch owner reload pool discard skipped: discard=")+((discard&&discard->resolved)?"1":"0")+
+    if ((!has_discard && !has_discard_unload) || !g_game_instance_model_manager_field.field_info) {
+        Log(std::string("Hot switch owner reload pool discard skipped: discard=")+(has_discard?"1":"0")+
+            " discardUnload="+(has_discard_unload?"1":"0")+
             " managerField="+(g_game_instance_model_manager_field.field_info?"1":"0")+" resource="+resource);
         return;
     }
@@ -224,9 +229,19 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
         Log("Hot switch owner reload pool discard skipped: ModelManager unavailable resource="+resource);
         return;
     }
-    void* args[]{raw};
-    const bool ok=InvokeVoid(discard,manager,args);
-    Log(std::string("Hot switch owner reload pool discard ")+(ok?"ok":"failed")+" resource="+resource+" path="+path);
+    bool ok=false;
+    const char* signature="1arg";
+    if (has_discard) {
+        void* args[]{raw};
+        ok=InvokeVoid(discard,manager,args);
+    } else {
+        unsigned char unload_immediately=0;
+        void* args[]{raw,&unload_immediately};
+        ok=InvokeVoid(discard_unload,manager,args);
+        signature="2arg";
+    }
+    Log(std::string("Hot switch owner reload pool discard ")+(ok?"ok":"failed")+" signature="+signature+
+        " resource="+resource+" path="+path);
 }
 
 // Driven from the PlayerLoop update phase, outside Unity's render callback.

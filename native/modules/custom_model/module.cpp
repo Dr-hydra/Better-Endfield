@@ -303,6 +303,7 @@ MethodContract g_methods[]{
     {"path_hash.create", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","CreateStringPathHash","System.String","Beyond.Resource.StringPathHash",1},false},
     {"game_instance.get_instance", {"Gameplay.Beyond.dll","Beyond.Gameplay","GameInstance","get_instance",nullptr,"Beyond.Gameplay.GameInstance",0},false},
     {"model_manager.discard_pool", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash","System.Void",1},false},
+    {"model_manager.discard_pool_unload", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash|System.Boolean","System.Void",2},false},
     {"transform.set_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","SetParent",
         "UnityEngine.Transform|System.Boolean","System.Void",2},false},
     {"skeleton.get_local_rotation", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_localRotation",
