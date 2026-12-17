@@ -2798,7 +2798,10 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
             std::make_shared<BemSkeletonResource>(*skeleton),targetTransforms,sourceTransforms,optionalNativePaths);
         if (!animatedSkeleton) return false;
     }
-    if(hasOffsets) BindModelPropOffsets(asset,animatedSkeleton,resourceId,offsets->second,sourceTransforms);
+    if (hasOffsets || animated) {
+        const BemPropOffsets empty;
+        BindModelPropOffsets(asset,animatedSkeleton,resourceId,hasOffsets?offsets->second:empty,sourceTransforms);
+    }
     if(g_construction)
         g_construction->skeletons.emplace(asset,ConstructionScope::PreparedSkeleton{
             std::move(targetTransforms),std::move(animatedSkeleton)});

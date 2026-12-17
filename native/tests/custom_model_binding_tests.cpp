@@ -1950,6 +1950,27 @@ void SkeletonTwoBoneTests() {
     uniform[8]=uniform[9]=2.f;
     Check(MapSkeletonPose(source,bone,uniform,mapped) && mapped[7]==2.f && mapped[8]==2.f && mapped[9]==2.f,
         "leaf socket did not retain positive uniform scale");
+    Matrix4x4Raw inverse{},socket{};
+    inverse.m[1]=-1.f;
+    inverse.m[4]=inverse.m[10]=inverse.m[15]=1.f;
+    inverse.m[13]=2.f;
+    socket.m[12]=2.18f;
+    socket.m[13]=0.04f;
+    const auto delta=GripTranslation(inverse,socket);
+    Check(std::abs(delta[0]-0.04f)<1e-5f && std::abs(delta[1]+0.18f)<1e-5f,
+        "grip translation did not use the restored socket frame");
+    socket.m[12]=2.f;
+    for (float distance:{0.f,0.00001f,0.30f,0.5f,std::numeric_limits<float>::quiet_NaN()}) {
+        socket.m[13]=distance;
+        Check(GripTranslation(inverse,socket)==std::array<float,3>{},"unsafe grip translation accepted");
+    }
+    BemPropOffset rule{};
+    rule.anchor_path="Root/Bip001_L_Hand/wpn_L_slot_1";
+    Check(EarlyWeaponOffset(rule),"left weapon slot missed");
+    rule.anchor_path="Root/Bag";
+    Check(!EarlyWeaponOffset(rule),"unrelated prop treated as weapon");
+    rule.prop_name="wpn_pistol_0013";
+    Check(EarlyWeaponOffset(rule),"named weapon missed");
     std::cout<<"PASS BEM 1.6 two-bone IK, reach, collinearity, weighting and retarget modes\n";
 }
 

@@ -39,11 +39,15 @@ struct AnimatedSkeleton {
         Pose input{}, output{};
         bool applied_position=false, applied_rotation=false;
         bool reported=false;
+        Matrix4x4Raw mapped_anchor{};
+        bool weapon=false,mapped_valid=false;
     };
     std::optional<Offhand> offhand, right_grip;
     std::shared_ptr<const BemSkeletonResource> description;
     std::shared_ptr<const BemPropOffsets> prop_offsets;
     std::string prop_resource_id;
+    size_t declared_prop_count=0;
+    bool has_weapon_offsets=false;
     std::vector<PropWrite> prop_writes;
     std::vector<Source> sources;
     std::unordered_set<std::string> optional_native_paths;
@@ -753,6 +757,7 @@ bool g_skeleton_valid_order=false;
 bool g_skeleton_clone_hooks=false;
 bool InstallSkeletonCloneHooks();
 
+
 void TickAnimatedSkeletons(bool beforeAnimation) {
     if ((!g_enabled.load() && !g_stopping.load()) || g_pump_thread.load()!=GetCurrentThreadId()) return;
     std::unique_lock lock(g_state_mutex,std::try_to_lock);
@@ -774,7 +779,10 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         void* root=skeleton?record.root.Get():nullptr;
         if (!root) continue;
         if (beforeAnimation || g_stopping.load()) {
+            const bool early=beforeAnimation && !g_stopping.load() && skeleton->has_weapon_offsets;
+            if (early) CaptureMappedGrips(*skeleton);
             RestoreAnimatedPose(*skeleton);
+            if (early) ApplyModelPropOffsets(root,*skeleton,true);
             continue;
         }
         if (!skeleton->description) {
