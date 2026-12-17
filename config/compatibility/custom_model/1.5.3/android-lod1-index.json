@@ -1,6 +1,2302 @@
 {
   "schema_version": 1,
   "characters": {
+    "chr_0002_endminm": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_endminm_body_01_lod1": {
+          "mesh": "S_actor_endminm_body_01_lod1",
+          "vertices": 3604,
+          "indices": 17022
+        },
+        "Mesh_all/lod1/S_actor_endminm_cloth_01_lod1": {
+          "mesh": "S_actor_endminm_cloth_01_lod1",
+          "vertices": 8675,
+          "indices": 27255
+        },
+        "Mesh_all/lod1/S_actor_endminm_cloth_02_lod1": {
+          "mesh": "S_actor_endminm_cloth_02_lod1",
+          "vertices": 5574,
+          "indices": 17052
+        },
+        "Mesh_all/lod1/S_actor_endminm_cloth_03_lod1": {
+          "mesh": "S_actor_endminm_cloth_03_lod1",
+          "vertices": 832,
+          "indices": 2028
+        },
+        "Mesh_all/lod1/S_actor_endminm_cloth_04_lod1": {
+          "mesh": "S_actor_endminm_cloth_04_lod1",
+          "vertices": 5684,
+          "indices": 13344
+        },
+        "Mesh_all/lod1/S_actor_endminm_cloth_05_lod1": {
+          "mesh": "S_actor_endminm_cloth_05_lod1",
+          "vertices": 31,
+          "indices": 51
+        },
+        "Mesh_all/lod1/S_actor_endminm_eyebrow_01_lod1": {
+          "mesh": "S_actor_endminm_eyebrow_01_lod1",
+          "vertices": 478,
+          "indices": 1608
+        },
+        "Mesh_all/lod1/S_actor_endminm_eyeshadow_01_lod1": {
+          "mesh": "S_actor_endminm_eyeshadow_01_lod1",
+          "vertices": 86,
+          "indices": 114
+        },
+        "Mesh_all/lod1/S_actor_endminm_face_01_lod1": {
+          "mesh": "S_actor_endminm_face_01_lod1",
+          "vertices": 1933,
+          "indices": 9786
+        },
+        "Mesh_all/lod1/S_actor_endminm_hair_01_lod1": {
+          "mesh": "S_actor_endminm_hair_01_lod1",
+          "vertices": 5843,
+          "indices": 20247
+        },
+        "Mesh_all/lod1/S_actor_endminm_iris_01_lod1": {
+          "mesh": "S_actor_endminm_iris_01_lod1",
+          "vertices": 238,
+          "indices": 1128
+        },
+        "Mesh_all/lod1/S_actor_endminm_vfxpart_01_lod1": {
+          "mesh": "S_actor_endminm_vfxpart_01_lod1",
+          "vertices": 104,
+          "indices": 450
+        }
+      }
+    },
+    "chr_0005_chen": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_chen_body_01_lod1": {
+          "mesh": "S_actor_chen_body_01_lod1",
+          "vertices": 508,
+          "indices": 1932
+        },
+        "Mesh_all/lod1/S_actor_chen_cloth_01_lod1": {
+          "mesh": "S_actor_chen_cloth_01_lod1",
+          "vertices": 10035,
+          "indices": 34362
+        },
+        "Mesh_all/lod1/S_actor_chen_cloth_02_lod1": {
+          "mesh": "S_actor_chen_cloth_02_lod1",
+          "vertices": 1965,
+          "indices": 7140
+        },
+        "Mesh_all/lod1/S_actor_chen_cloth_03_lod1": {
+          "mesh": "S_actor_chen_cloth_03_lod1",
+          "vertices": 1521,
+          "indices": 5001
+        },
+        "Mesh_all/lod1/S_actor_chen_eyebrow_01_lod1": {
+          "mesh": "S_actor_chen_eyebrow_01_lod1",
+          "vertices": 396,
+          "indices": 1242
+        },
+        "Mesh_all/lod1/S_actor_chen_eyeshadow_01_lod1": {
+          "mesh": "S_actor_chen_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_chen_face_01_lod1": {
+          "mesh": "S_actor_chen_face_01_lod1",
+          "vertices": 1701,
+          "indices": 8460
+        },
+        "Mesh_all/lod1/S_actor_chen_hair_01_lod1": {
+          "mesh": "S_actor_chen_hair_01_lod1",
+          "vertices": 9632,
+          "indices": 37392
+        },
+        "Mesh_all/lod1/S_actor_chen_hs_01_lod1": {
+          "mesh": "S_actor_chen_hs_01_lod1",
+          "vertices": 183,
+          "indices": 525
+        },
+        "Mesh_all/lod1/S_actor_chen_iris_01_lod1": {
+          "mesh": "S_actor_chen_iris_01_lod1",
+          "vertices": 208,
+          "indices": 888
+        }
+      }
+    },
+    "chr_0006_wolfgd": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_wolfgd_body_01_lod1": {
+          "mesh": "S_actor_wolfgd_body_01_lod1",
+          "vertices": 522,
+          "indices": 2571
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_cloth_01_lod1": {
+          "mesh": "S_actor_wolfgd_cloth_01_lod1",
+          "vertices": 10833,
+          "indices": 32775
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_cloth_02_lod1": {
+          "mesh": "S_actor_wolfgd_cloth_02_lod1",
+          "vertices": 10279,
+          "indices": 33708
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_cloth_03_lod1": {
+          "mesh": "S_actor_wolfgd_cloth_03_lod1",
+          "vertices": 752,
+          "indices": 1854
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_cloth_04_lod1": {
+          "mesh": "S_actor_wolfgd_cloth_04_lod1",
+          "vertices": 3380,
+          "indices": 8853
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_cloth_05_lod1": {
+          "mesh": "S_actor_wolfgd_cloth_05_lod1",
+          "vertices": 222,
+          "indices": 528
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_eyebrow_01_lod1": {
+          "mesh": "S_actor_wolfgd_eyebrow_01_lod1",
+          "vertices": 301,
+          "indices": 666
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_eyeshadow_01_lod1": {
+          "mesh": "S_actor_wolfgd_eyeshadow_01_lod1",
+          "vertices": 26,
+          "indices": 54
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_face_01_lod1": {
+          "mesh": "S_actor_wolfgd_face_01_lod1",
+          "vertices": 2093,
+          "indices": 10308
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_furcard_01_lod1": {
+          "mesh": "S_actor_wolfgd_furcard_01_lod1",
+          "vertices": 3362,
+          "indices": 8565
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_furcard_02_lod1": {
+          "mesh": "S_actor_wolfgd_furcard_02_lod1",
+          "vertices": 325,
+          "indices": 1356
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_hair_01_lod1": {
+          "mesh": "S_actor_wolfgd_hair_01_lod1",
+          "vertices": 4849,
+          "indices": 16014
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_hair_02_lod1": {
+          "mesh": "S_actor_wolfgd_hair_02_lod1",
+          "vertices": 493,
+          "indices": 1224
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_hs_01_lod1": {
+          "mesh": "S_actor_wolfgd_hs_01_lod1",
+          "vertices": 91,
+          "indices": 258
+        },
+        "Mesh_all/lod1/S_actor_wolfgd_iris_01_lod1": {
+          "mesh": "S_actor_wolfgd_iris_01_lod1",
+          "vertices": 124,
+          "indices": 504
+        }
+      }
+    },
+    "chr_0007_ikut": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_ikut_body_01_lod1": {
+          "mesh": "S_actor_ikut_body_01_lod1",
+          "vertices": 1252,
+          "indices": 5553
+        },
+        "Mesh_all/lod1/S_actor_ikut_cloth_01_lod1": {
+          "mesh": "S_actor_ikut_cloth_01_lod1",
+          "vertices": 10261,
+          "indices": 33312
+        },
+        "Mesh_all/lod1/S_actor_ikut_cloth_03_lod1": {
+          "mesh": "S_actor_ikut_cloth_03_lod1",
+          "vertices": 45,
+          "indices": 117
+        },
+        "Mesh_all/lod1/S_actor_ikut_eyebrow_01_lod1": {
+          "mesh": "S_actor_ikut_eyebrow_01_lod1",
+          "vertices": 443,
+          "indices": 1476
+        },
+        "Mesh_all/lod1/S_actor_ikut_eyeshadow_01_lod1": {
+          "mesh": "S_actor_ikut_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_ikut_face_01_lod1": {
+          "mesh": "S_actor_ikut_face_01_lod1",
+          "vertices": 1680,
+          "indices": 8376
+        },
+        "Mesh_all/lod1/S_actor_ikut_hair_01_lod1": {
+          "mesh": "S_actor_ikut_hair_01_lod1",
+          "vertices": 14586,
+          "indices": 47643
+        },
+        "Mesh_all/lod1/S_actor_ikut_hairshadow_01_lod1": {
+          "mesh": "S_actor_ikut_hairshadow_01_lod1",
+          "vertices": 65,
+          "indices": 270
+        },
+        "Mesh_all/lod1/S_actor_ikut_iris_01_lod1": {
+          "mesh": "S_actor_ikut_iris_01_lod1",
+          "vertices": 246,
+          "indices": 1152
+        }
+      }
+    },
+    "chr_0009_azrila": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_azrila_body_01_lod1": {
+          "mesh": "S_actor_azrila_body_01_lod1",
+          "vertices": 694,
+          "indices": 3132
+        },
+        "Mesh_all/lod1/S_actor_azrila_cloth_01_lod1": {
+          "mesh": "S_actor_azrila_cloth_01_lod1",
+          "vertices": 23783,
+          "indices": 57693
+        },
+        "Mesh_all/lod1/S_actor_azrila_cloth_02_lod1": {
+          "mesh": "S_actor_azrila_cloth_02_lod1",
+          "vertices": 270,
+          "indices": 840
+        },
+        "Mesh_all/lod1/S_actor_azrila_cloth_03_lod1": {
+          "mesh": "S_actor_azrila_cloth_03_lod1",
+          "vertices": 320,
+          "indices": 1368
+        },
+        "Mesh_all/lod1/S_actor_azrila_cloth_04_lod1": {
+          "mesh": "S_actor_azrila_cloth_04_lod1",
+          "vertices": 4979,
+          "indices": 18642
+        },
+        "Mesh_all/lod1/S_actor_azrila_eyeShadow_01_lod1": {
+          "mesh": "S_actor_azrila_eyeShadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_azrila_eyebrow_01_lod1": {
+          "mesh": "S_actor_azrila_eyebrow_01_lod1",
+          "vertices": 412,
+          "indices": 1434
+        },
+        "Mesh_all/lod1/S_actor_azrila_face_01_lod1": {
+          "mesh": "S_actor_azrila_face_01_lod1",
+          "vertices": 1652,
+          "indices": 8502
+        },
+        "Mesh_all/lod1/S_actor_azrila_hair_01_lod1": {
+          "mesh": "S_actor_azrila_hair_01_lod1",
+          "vertices": 8564,
+          "indices": 32481
+        },
+        "Mesh_all/lod1/S_actor_azrila_hairshadow_01_lod1": {
+          "mesh": "S_actor_azrila_hairshadow_01_lod1",
+          "vertices": 101,
+          "indices": 267
+        },
+        "Mesh_all/lod1/S_actor_azrila_iris_01_lod1": {
+          "mesh": "S_actor_azrila_iris_01_lod1",
+          "vertices": 210,
+          "indices": 948
+        },
+        "Mesh_all/lod1/S_actor_azrila_vfxpart_01_lod1": {
+          "mesh": "S_actor_azrila_vfxpart_01_lod1",
+          "vertices": 84,
+          "indices": 198
+        }
+      }
+    },
+    "chr_0011_seraph": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_seraph_body_01_lod1": {
+          "mesh": "S_actor_seraph_body_01_lod1",
+          "vertices": 1717,
+          "indices": 8235
+        },
+        "Mesh_all/lod1/S_actor_seraph_cloth_01_lod1": {
+          "mesh": "S_actor_seraph_cloth_01_lod1",
+          "vertices": 16807,
+          "indices": 54216
+        },
+        "Mesh_all/lod1/S_actor_seraph_cloth_02_lod1": {
+          "mesh": "S_actor_seraph_cloth_02_lod1",
+          "vertices": 557,
+          "indices": 1545
+        },
+        "Mesh_all/lod1/S_actor_seraph_cloth_03_lod1": {
+          "mesh": "S_actor_seraph_cloth_03_lod1",
+          "vertices": 874,
+          "indices": 4290
+        },
+        "Mesh_all/lod1/S_actor_seraph_cloth_04_lod1": {
+          "mesh": "S_actor_seraph_cloth_04_lod1",
+          "vertices": 323,
+          "indices": 885
+        },
+        "Mesh_all/lod1/S_actor_seraph_cloth_05_lod1": {
+          "mesh": "S_actor_seraph_cloth_05_lod1",
+          "vertices": 2015,
+          "indices": 5697
+        },
+        "Mesh_all/lod1/S_actor_seraph_cloth_06_lod1": {
+          "mesh": "S_actor_seraph_cloth_06_lod1",
+          "vertices": 814,
+          "indices": 1836
+        },
+        "Mesh_all/lod1/S_actor_seraph_eyebrow_01_lod1": {
+          "mesh": "S_actor_seraph_eyebrow_01_lod1",
+          "vertices": 446,
+          "indices": 1422
+        },
+        "Mesh_all/lod1/S_actor_seraph_eyeshadow_01_lod1": {
+          "mesh": "S_actor_seraph_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_seraph_face_01_lod1": {
+          "mesh": "S_actor_seraph_face_01_lod1",
+          "vertices": 1706,
+          "indices": 8274
+        },
+        "Mesh_all/lod1/S_actor_seraph_hair_01_lod1": {
+          "mesh": "S_actor_seraph_hair_01_lod1",
+          "vertices": 4595,
+          "indices": 16203
+        },
+        "Mesh_all/lod1/S_actor_seraph_hairshadow_01_lod1": {
+          "mesh": "S_actor_seraph_hairshadow_01_lod1",
+          "vertices": 194,
+          "indices": 630
+        },
+        "Mesh_all/lod1/S_actor_seraph_iris_01_lod1": {
+          "mesh": "S_actor_seraph_iris_01_lod1",
+          "vertices": 210,
+          "indices": 972
+        }
+      }
+    },
+    "chr_0012_avywen": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_avywen_body_01_lod1": {
+          "mesh": "S_actor_avywen_body_01_lod1",
+          "vertices": 872,
+          "indices": 4554
+        },
+        "Mesh_all/lod1/S_actor_avywen_cloth_01_lod1": {
+          "mesh": "S_actor_avywen_cloth_01_lod1",
+          "vertices": 17548,
+          "indices": 56931
+        },
+        "Mesh_all/lod1/S_actor_avywen_eyebrow_01_lod1": {
+          "mesh": "S_actor_avywen_eyebrow_01_lod1",
+          "vertices": 622,
+          "indices": 1926
+        },
+        "Mesh_all/lod1/S_actor_avywen_eyeshadow_01_lod1": {
+          "mesh": "S_actor_avywen_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_avywen_face_01_lod1": {
+          "mesh": "S_actor_avywen_face_01_lod1",
+          "vertices": 1944,
+          "indices": 9714
+        },
+        "Mesh_all/lod1/S_actor_avywen_hair_01_lod1": {
+          "mesh": "S_actor_avywen_hair_01_lod1",
+          "vertices": 5308,
+          "indices": 19668
+        },
+        "Mesh_all/lod1/S_actor_avywen_hairshadow_01_lod1": {
+          "mesh": "S_actor_avywen_hairshadow_01_lod1",
+          "vertices": 206,
+          "indices": 753
+        },
+        "Mesh_all/lod1/S_actor_avywen_iris_01_lod1": {
+          "mesh": "S_actor_avywen_iris_01_lod1",
+          "vertices": 252,
+          "indices": 1146
+        }
+      }
+    },
+    "chr_0013_aglina": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_aglina_body_01_lod1": {
+          "mesh": "S_actor_aglina_body_01_lod1",
+          "vertices": 658,
+          "indices": 3081
+        },
+        "Mesh_all/lod1/S_actor_aglina_cloth_01_lod1": {
+          "mesh": "S_actor_aglina_cloth_01_lod1",
+          "vertices": 15534,
+          "indices": 51567
+        },
+        "Mesh_all/lod1/S_actor_aglina_eyebrow_01_lod1": {
+          "mesh": "S_actor_aglina_eyebrow_01_lod1",
+          "vertices": 354,
+          "indices": 1092
+        },
+        "Mesh_all/lod1/S_actor_aglina_eyeshadow_01_lod1": {
+          "mesh": "S_actor_aglina_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_aglina_face_01_lod1": {
+          "mesh": "S_actor_aglina_face_01_lod1",
+          "vertices": 1691,
+          "indices": 8016
+        },
+        "Mesh_all/lod1/S_actor_aglina_hair_01_lod1": {
+          "mesh": "S_actor_aglina_hair_01_lod1",
+          "vertices": 7129,
+          "indices": 28863
+        },
+        "Mesh_all/lod1/S_actor_aglina_hair_02_lod1": {
+          "mesh": "S_actor_aglina_hair_02_lod1",
+          "vertices": 1296,
+          "indices": 3945
+        },
+        "Mesh_all/lod1/S_actor_aglina_hairshadow_01_lod1": {
+          "mesh": "S_actor_aglina_hairshadow_01_lod1",
+          "vertices": 202,
+          "indices": 639
+        },
+        "Mesh_all/lod1/S_actor_aglina_iris_01_lod1": {
+          "mesh": "S_actor_aglina_iris_01_lod1",
+          "vertices": 302,
+          "indices": 1452
+        },
+        "Mesh_all/lod1/S_actor_aglina_vfxpart_01_lod1": {
+          "mesh": "S_actor_aglina_vfxpart_01_lod1",
+          "vertices": 300,
+          "indices": 1050
+        }
+      }
+    },
+    "chr_0014_aurora": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_aurora_body_01_lod1": {
+          "mesh": "S_actor_aurora_body_01_lod1",
+          "vertices": 851,
+          "indices": 3939
+        },
+        "Mesh_all/lod1/S_actor_aurora_cloth_01_lod1": {
+          "mesh": "S_actor_aurora_cloth_01_lod1",
+          "vertices": 12837,
+          "indices": 43830
+        },
+        "Mesh_all/lod1/S_actor_aurora_cloth_02_lod1": {
+          "mesh": "S_actor_aurora_cloth_02_lod1",
+          "vertices": 12953,
+          "indices": 36441
+        },
+        "Mesh_all/lod1/S_actor_aurora_cloth_03_lod1": {
+          "mesh": "S_actor_aurora_cloth_03_lod1",
+          "vertices": 682,
+          "indices": 2418
+        },
+        "Mesh_all/lod1/S_actor_aurora_cloth_04_lod1": {
+          "mesh": "S_actor_aurora_cloth_04_lod1",
+          "vertices": 396,
+          "indices": 1128
+        },
+        "Mesh_all/lod1/S_actor_aurora_eyebrow_01_lod1": {
+          "mesh": "S_actor_aurora_eyebrow_01_lod1",
+          "vertices": 1516,
+          "indices": 2088
+        },
+        "Mesh_all/lod1/S_actor_aurora_eyeshadow_01_lod1": {
+          "mesh": "S_actor_aurora_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_aurora_face_01_lod1": {
+          "mesh": "S_actor_aurora_face_01_lod1",
+          "vertices": 1849,
+          "indices": 9012
+        },
+        "Mesh_all/lod1/S_actor_aurora_fur_01_lod1": {
+          "mesh": "S_actor_aurora_fur_01_lod1_8",
+          "vertices": 1472,
+          "indices": 7344
+        },
+        "Mesh_all/lod1/S_actor_aurora_hair_01_lod1": {
+          "mesh": "S_actor_aurora_hair_01_lod1",
+          "vertices": 5157,
+          "indices": 18654
+        },
+        "Mesh_all/lod1/S_actor_aurora_hs_01_lod1": {
+          "mesh": "S_actor_aurora_hs_01_lod1",
+          "vertices": 189,
+          "indices": 546
+        },
+        "Mesh_all/lod1/S_actor_aurora_iris_01_lod1": {
+          "mesh": "S_actor_aurora_iris_01_lod1",
+          "vertices": 296,
+          "indices": 1224
+        }
+      }
+    },
+    "chr_0015_lifeng": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_lifeng_body_01_lod1": {
+          "mesh": "S_actor_lifeng_body_01_lod1",
+          "vertices": 1088,
+          "indices": 4716
+        },
+        "Mesh_all/lod1/S_actor_lifeng_cloth_01_lod1": {
+          "mesh": "S_actor_lifeng_cloth_01_lod1",
+          "vertices": 7888,
+          "indices": 25266
+        },
+        "Mesh_all/lod1/S_actor_lifeng_cloth_02_lod1": {
+          "mesh": "S_actor_lifeng_cloth_02_lod1",
+          "vertices": 19772,
+          "indices": 49692
+        },
+        "Mesh_all/lod1/S_actor_lifeng_cloth_03_lod1": {
+          "mesh": "S_actor_lifeng_cloth_03_lod1",
+          "vertices": 50,
+          "indices": 216
+        },
+        "Mesh_all/lod1/S_actor_lifeng_eyebrow_01_lod1": {
+          "mesh": "S_actor_lifeng_eyebrow_01_lod1",
+          "vertices": 632,
+          "indices": 1908
+        },
+        "Mesh_all/lod1/S_actor_lifeng_eyeshadow_01_lod1": {
+          "mesh": "S_actor_lifeng_eyeshadow_01_lod1",
+          "vertices": 44,
+          "indices": 120
+        },
+        "Mesh_all/lod1/S_actor_lifeng_face_01_lod1": {
+          "mesh": "S_actor_lifeng_face_01_lod1",
+          "vertices": 2360,
+          "indices": 12072
+        },
+        "Mesh_all/lod1/S_actor_lifeng_hair_01_lod1": {
+          "mesh": "S_actor_lifeng_hair_01_lod1",
+          "vertices": 7275,
+          "indices": 23919
+        },
+        "Mesh_all/lod1/S_actor_lifeng_hairshadow_01_lod1": {
+          "mesh": "S_actor_lifeng_hairshadow_01_lod1",
+          "vertices": 117,
+          "indices": 327
+        },
+        "Mesh_all/lod1/S_actor_lifeng_iris_01_lod1": {
+          "mesh": "S_actor_lifeng_iris_01_lod1",
+          "vertices": 164,
+          "indices": 768
+        },
+        "Mesh_all/lod1/S_actor_lifeng_vfxpart_01_lod1": {
+          "mesh": "S_actor_lifeng_vfxpart_01_lod1",
+          "vertices": 1197,
+          "indices": 4074
+        }
+      }
+    },
+    "chr_0016_laevat": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_laevat_body_01_lod1": {
+          "mesh": "S_actor_laevat_body_01_lod1",
+          "vertices": 1440,
+          "indices": 6537
+        },
+        "Mesh_all/lod1/S_actor_laevat_cloth_01_lod1": {
+          "mesh": "S_actor_laevat_cloth_01_lod1",
+          "vertices": 11736,
+          "indices": 37839
+        },
+        "Mesh_all/lod1/S_actor_laevat_cloth_02_lod1": {
+          "mesh": "S_actor_laevat_cloth_02_lod1",
+          "vertices": 5001,
+          "indices": 16953
+        },
+        "Mesh_all/lod1/S_actor_laevat_cloth_03_lod1": {
+          "mesh": "S_actor_laevat_cloth_03_lod1",
+          "vertices": 810,
+          "indices": 3582
+        },
+        "Mesh_all/lod1/S_actor_laevat_cloth_04_lod1": {
+          "mesh": "S_actor_laevat_cloth_04_lod1",
+          "vertices": 2403,
+          "indices": 4500
+        },
+        "Mesh_all/lod1/S_actor_laevat_cloth_05_lod1": {
+          "mesh": "S_actor_laevat_cloth_05_lod1",
+          "vertices": 1740,
+          "indices": 6876
+        },
+        "Mesh_all/lod1/S_actor_laevat_eyebrow_01_lod1": {
+          "mesh": "S_actor_laevat_eyebrow_01_lod1",
+          "vertices": 578,
+          "indices": 1878
+        },
+        "Mesh_all/lod1/S_actor_laevat_eyeshadow_01_lod1": {
+          "mesh": "S_actor_laevat_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_laevat_face_01_lod1": {
+          "mesh": "S_actor_laevat_face_01_lod1",
+          "vertices": 1792,
+          "indices": 8718
+        },
+        "Mesh_all/lod1/S_actor_laevat_hair_01_lod1": {
+          "mesh": "S_actor_laevat_hair_01_lod1",
+          "vertices": 7807,
+          "indices": 29655
+        },
+        "Mesh_all/lod1/S_actor_laevat_hairshadow_01_lod1": {
+          "mesh": "S_actor_laevat_hairshadow_01_lod1",
+          "vertices": 137,
+          "indices": 387
+        },
+        "Mesh_all/lod1/S_actor_laevat_iris_01_lod1": {
+          "mesh": "S_actor_laevat_iris_01_lod1",
+          "vertices": 210,
+          "indices": 948
+        },
+        "Mesh_all/lod1/S_actor_laevat_vfxpart_01_lod1": {
+          "mesh": "S_actor_laevat_vfxpart_01_lod1",
+          "vertices": 314,
+          "indices": 888
+        }
+      }
+    },
+    "chr_0017_yvonne": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_yvonne_body_01_lod1": {
+          "mesh": "S_actor_yvonne_body_01_lod1",
+          "vertices": 984,
+          "indices": 4560
+        },
+        "Mesh_all/lod1/S_actor_yvonne_brow_01_lod1": {
+          "mesh": "S_actor_yvonne_brow_01_lod1",
+          "vertices": 636,
+          "indices": 2226
+        },
+        "Mesh_all/lod1/S_actor_yvonne_cloth_01_lod1": {
+          "mesh": "S_actor_yvonne_cloth_01_lod1",
+          "vertices": 17641,
+          "indices": 48711
+        },
+        "Mesh_all/lod1/S_actor_yvonne_cloth_02_lod1": {
+          "mesh": "S_actor_yvonne_cloth_02_lod1",
+          "vertices": 2304,
+          "indices": 6957
+        },
+        "Mesh_all/lod1/S_actor_yvonne_cloth_03_lod1": {
+          "mesh": "S_actor_yvonne_cloth_03_lod1",
+          "vertices": 580,
+          "indices": 2514
+        },
+        "Mesh_all/lod1/S_actor_yvonne_cloth_04_lod1": {
+          "mesh": "S_actor_yvonne_cloth_04_lod1",
+          "vertices": 830,
+          "indices": 3750
+        },
+        "Mesh_all/lod1/S_actor_yvonne_eyeshadow_01_lod1": {
+          "mesh": "S_actor_yvonne_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_yvonne_face_01_lod1": {
+          "mesh": "S_actor_yvonne_face_01_lod1",
+          "vertices": 1753,
+          "indices": 8322
+        },
+        "Mesh_all/lod1/S_actor_yvonne_hair_01_lod1": {
+          "mesh": "S_actor_yvonne_hair_01_lod1",
+          "vertices": 11457,
+          "indices": 40482
+        },
+        "Mesh_all/lod1/S_actor_yvonne_hairshadow_01_lod1": {
+          "mesh": "S_actor_yvonne_hairshadow_01_lod1",
+          "vertices": 273,
+          "indices": 1044
+        },
+        "Mesh_all/lod1/S_actor_yvonne_iris_01_lod1": {
+          "mesh": "S_actor_yvonne_iris_01_lod1",
+          "vertices": 308,
+          "indices": 1572
+        },
+        "Mesh_all/lod1/S_actor_yvonne_vfxpart_01_lod1": {
+          "mesh": "S_actor_yvonne_vfxpart_01_lod1",
+          "vertices": 1176,
+          "indices": 3762
+        }
+      }
+    },
+    "chr_0019_karin": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_karin_body_01_lod1": {
+          "mesh": "S_actor_karin_body_01_lod1",
+          "vertices": 2228,
+          "indices": 9486
+        },
+        "Mesh_all/lod1/S_actor_karin_brow_01_lod1": {
+          "mesh": "S_actor_karin_brow_01_lod1",
+          "vertices": 398,
+          "indices": 1356
+        },
+        "Mesh_all/lod1/S_actor_karin_cloth_01_lod1": {
+          "mesh": "S_actor_karin_cloth_01_lod1",
+          "vertices": 22932,
+          "indices": 68469
+        },
+        "Mesh_all/lod1/S_actor_karin_cloth_02_lod1": {
+          "mesh": "S_actor_karin_cloth_02_lod1",
+          "vertices": 110,
+          "indices": 315
+        },
+        "Mesh_all/lod1/S_actor_karin_eyeshadow_01_lod1": {
+          "mesh": "S_actor_karin_eyeshadow_01_lod1",
+          "vertices": 40,
+          "indices": 108
+        },
+        "Mesh_all/lod1/S_actor_karin_face_01_lod1": {
+          "mesh": "S_actor_karin_face_01_lod1",
+          "vertices": 1999,
+          "indices": 9858
+        },
+        "Mesh_all/lod1/S_actor_karin_fur_01_lod1": {
+          "mesh": "S_actor_karin_fur_01_lod1_8",
+          "vertices": 2648,
+          "indices": 14160
+        },
+        "Mesh_all/lod1/S_actor_karin_hair_01_lod1": {
+          "mesh": "S_actor_karin_hair_01_lod1",
+          "vertices": 7767,
+          "indices": 29394
+        },
+        "Mesh_all/lod1/S_actor_karin_hairshadow_01_lod1": {
+          "mesh": "S_actor_karin_hairshadow_01_lod1",
+          "vertices": 94,
+          "indices": 198
+        },
+        "Mesh_all/lod1/S_actor_karin_iris_01_lod1": {
+          "mesh": "S_actor_karin_iris_01_lod1",
+          "vertices": 190,
+          "indices": 840
+        }
+      }
+    },
+    "chr_0020_meurs": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_meurs_body_01_lod1": {
+          "mesh": "S_actor_meurs_body_01_lod1",
+          "vertices": 2703,
+          "indices": 11862
+        },
+        "Mesh_all/lod1/S_actor_meurs_cloth_01_lod1": {
+          "mesh": "S_actor_meurs_cloth_01_lod1",
+          "vertices": 15384,
+          "indices": 47640
+        },
+        "Mesh_all/lod1/S_actor_meurs_cloth_02_lod1": {
+          "mesh": "S_actor_meurs_cloth_02_lod1",
+          "vertices": 9278,
+          "indices": 22446
+        },
+        "Mesh_all/lod1/S_actor_meurs_cloth_03_lod1": {
+          "mesh": "S_actor_meurs_cloth_03_lod1",
+          "vertices": 60,
+          "indices": 132
+        },
+        "Mesh_all/lod1/S_actor_meurs_cloth_04_lod1": {
+          "mesh": "S_actor_meurs_cloth_04_lod1",
+          "vertices": 66,
+          "indices": 150
+        },
+        "Mesh_all/lod1/S_actor_meurs_eyebrow_01_lod1": {
+          "mesh": "S_actor_meurs_eyebrow_01_lod1",
+          "vertices": 708,
+          "indices": 906
+        },
+        "Mesh_all/lod1/S_actor_meurs_eyeshadow_01_lod1": {
+          "mesh": "S_actor_meurs_eyeshadow_01_lod1",
+          "vertices": 64,
+          "indices": 84
+        },
+        "Mesh_all/lod1/S_actor_meurs_face_01_lod1": {
+          "mesh": "S_actor_meurs_face_01_lod1",
+          "vertices": 2066,
+          "indices": 9792
+        },
+        "Mesh_all/lod1/S_actor_meurs_hair_01_lod1": {
+          "mesh": "S_actor_meurs_hair_01_lod1",
+          "vertices": 6161,
+          "indices": 19734
+        },
+        "Mesh_all/lod1/S_actor_meurs_hair_02_lod1": {
+          "mesh": "S_actor_meurs_hair_02_lod1",
+          "vertices": 1649,
+          "indices": 5520
+        },
+        "Mesh_all/lod1/S_actor_meurs_hairshadow_01_lod1": {
+          "mesh": "S_actor_meurs_hairshadow_01_lod1",
+          "vertices": 172,
+          "indices": 396
+        },
+        "Mesh_all/lod1/S_actor_meurs_iris_01_lod1": {
+          "mesh": "S_actor_meurs_iris_01_lod1",
+          "vertices": 128,
+          "indices": 522
+        }
+      }
+    },
+    "chr_0021_whiten": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_whiten_body_01_lod1": {
+          "mesh": "S_actor_whiten_body_01_lod1",
+          "vertices": 2690,
+          "indices": 11979
+        },
+        "Mesh_all/lod1/S_actor_whiten_cloth_01_lod1": {
+          "mesh": "S_actor_whiten_cloth_01_lod1",
+          "vertices": 23450,
+          "indices": 71076
+        },
+        "Mesh_all/lod1/S_actor_whiten_cloth_02_lod1": {
+          "mesh": "S_actor_whiten_cloth_02_lod1",
+          "vertices": 169,
+          "indices": 411
+        },
+        "Mesh_all/lod1/S_actor_whiten_eyebrow_01_lod1": {
+          "mesh": "S_actor_whiten_eyebrow_01_lod1",
+          "vertices": 502,
+          "indices": 1692
+        },
+        "Mesh_all/lod1/S_actor_whiten_eyeshadow_01_lod1": {
+          "mesh": "S_actor_whiten_eyeshadow_01_lod1",
+          "vertices": 44,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_whiten_face_01_lod1": {
+          "mesh": "S_actor_whiten_face_01_lod1",
+          "vertices": 2217,
+          "indices": 11370
+        },
+        "Mesh_all/lod1/S_actor_whiten_fur_01_lod1": {
+          "mesh": "S_actor_whiten_fur_01_lod1_8",
+          "vertices": 2008,
+          "indices": 8760
+        },
+        "Mesh_all/lod1/S_actor_whiten_hair_01_lod1": {
+          "mesh": "S_actor_whiten_hair_01_lod1",
+          "vertices": 5661,
+          "indices": 20676
+        },
+        "Mesh_all/lod1/S_actor_whiten_hairshadow_01_lod1": {
+          "mesh": "S_actor_whiten_hairshadow_01_lod1",
+          "vertices": 127,
+          "indices": 423
+        },
+        "Mesh_all/lod1/S_actor_whiten_iris_01_lod1": {
+          "mesh": "S_actor_whiten_iris_01_lod1",
+          "vertices": 262,
+          "indices": 1128
+        }
+      }
+    },
+    "chr_0022_bounda": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_bounda_body_01_lod1": {
+          "mesh": "S_actor_bounda_body_01_lod1",
+          "vertices": 2608,
+          "indices": 11706
+        },
+        "Mesh_all/lod1/S_actor_bounda_brow_01_lod1": {
+          "mesh": "S_actor_bounda_brow_01_lod1",
+          "vertices": 489,
+          "indices": 1596
+        },
+        "Mesh_all/lod1/S_actor_bounda_cloth_01_lod1": {
+          "mesh": "S_actor_bounda_cloth_01_lod1",
+          "vertices": 18424,
+          "indices": 61299
+        },
+        "Mesh_all/lod1/S_actor_bounda_cloth_02_lod1": {
+          "mesh": "S_actor_bounda_cloth_02_lod1",
+          "vertices": 6639,
+          "indices": 18372
+        },
+        "Mesh_all/lod1/S_actor_bounda_cloth_04_lod1": {
+          "mesh": "S_actor_bounda_cloth_04_lod1",
+          "vertices": 70,
+          "indices": 186
+        },
+        "Mesh_all/lod1/S_actor_bounda_cloth_05_lod1": {
+          "mesh": "S_actor_bounda_cloth_05_lod1",
+          "vertices": 20,
+          "indices": 48
+        },
+        "Mesh_all/lod1/S_actor_bounda_clothshadowless_01_lod1": {
+          "mesh": "S_actor_bounda_clothshadowless_01_lod1",
+          "vertices": 220,
+          "indices": 1008
+        },
+        "Mesh_all/lod1/S_actor_bounda_eyeshadow_01_lod1": {
+          "mesh": "S_actor_bounda_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_bounda_face_01_lod1": {
+          "mesh": "S_actor_bounda_face_01_lod1",
+          "vertices": 1892,
+          "indices": 9762
+        },
+        "Mesh_all/lod1/S_actor_bounda_hair_01_lod1": {
+          "mesh": "S_actor_bounda_hair_01_lod1",
+          "vertices": 3883,
+          "indices": 13692
+        },
+        "Mesh_all/lod1/S_actor_bounda_hairshadow_01_lod1": {
+          "mesh": "S_actor_bounda_hairshadow_01_lod1",
+          "vertices": 211,
+          "indices": 714
+        },
+        "Mesh_all/lod1/S_actor_bounda_iris_01_lod1": {
+          "mesh": "S_actor_bounda_iris_01_lod1",
+          "vertices": 232,
+          "indices": 1098
+        }
+      }
+    },
+    "chr_0023_antal": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_antal_body_01_lod1": {
+          "mesh": "S_actor_antal_body_01_lod1",
+          "vertices": 1498,
+          "indices": 5778
+        },
+        "Mesh_all/lod1/S_actor_antal_cloth_01_lod1": {
+          "mesh": "S_actor_antal_cloth_01_lod1",
+          "vertices": 20328,
+          "indices": 72645
+        },
+        "Mesh_all/lod1/S_actor_antal_cloth_02_lod1": {
+          "mesh": "S_actor_antal_cloth_02_lod1",
+          "vertices": 11193,
+          "indices": 30135
+        },
+        "Mesh_all/lod1/S_actor_antal_eyelid_01_lod1": {
+          "mesh": "S_actor_antal_eyelid_01_lod1",
+          "vertices": 196,
+          "indices": 624
+        },
+        "Mesh_all/lod1/S_actor_antal_face_01_lod1": {
+          "mesh": "S_actor_antal_face_01_lod1",
+          "vertices": 1877,
+          "indices": 6786
+        },
+        "Mesh_all/lod1/S_actor_antal_face_02_lod1": {
+          "mesh": "S_actor_antal_face_02_lod1",
+          "vertices": 695,
+          "indices": 2544
+        },
+        "Mesh_all/lod1/S_actor_antal_iris_01_lod1": {
+          "mesh": "S_actor_antal_iris_01_lod1",
+          "vertices": 226,
+          "indices": 1248
+        }
+      }
+    },
+    "chr_0024_deepfin": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_deepfin_body_01_lod1": {
+          "mesh": "S_actor_deepfin_body_01_lod1",
+          "vertices": 386,
+          "indices": 1776
+        },
+        "Mesh_all/lod1/S_actor_deepfin_brow_01_lod1": {
+          "mesh": "S_actor_deepfin_brow_01_lod1",
+          "vertices": 458,
+          "indices": 1320
+        },
+        "Mesh_all/lod1/S_actor_deepfin_cloth_01_lod1": {
+          "mesh": "S_actor_deepfin_cloth_01_lod1",
+          "vertices": 20736,
+          "indices": 70572
+        },
+        "Mesh_all/lod1/S_actor_deepfin_eyeshadow_01_lod1": {
+          "mesh": "S_actor_deepfin_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_deepfin_face_01_lod1": {
+          "mesh": "S_actor_deepfin_face_01_lod1",
+          "vertices": 2382,
+          "indices": 12210
+        },
+        "Mesh_all/lod1/S_actor_deepfin_fur_01_lod1": {
+          "mesh": "S_actor_deepfin_fur_01_lod1_8",
+          "vertices": 1952,
+          "indices": 8640
+        },
+        "Mesh_all/lod1/S_actor_deepfin_gouweicao_01_lod1": {
+          "mesh": "S_actor_deepfin_gouweicao_01_lod1",
+          "vertices": 461,
+          "indices": 1224
+        },
+        "Mesh_all/lod1/S_actor_deepfin_hair_01_lod1": {
+          "mesh": "S_actor_deepfin_hair_01_lod1",
+          "vertices": 5961,
+          "indices": 18987
+        },
+        "Mesh_all/lod1/S_actor_deepfin_hairshadow_01_lod1": {
+          "mesh": "S_actor_deepfin_hairshadow_01_lod1",
+          "vertices": 132,
+          "indices": 435
+        },
+        "Mesh_all/lod1/S_actor_deepfin_iris_01_lod1": {
+          "mesh": "S_actor_deepfin_iris_01_lod1",
+          "vertices": 180,
+          "indices": 816
+        }
+      }
+    },
+    "chr_0025_ardelia": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_ardelia_body_01_lod1": {
+          "mesh": "S_actor_ardelia_body_01_lod1",
+          "vertices": 1793,
+          "indices": 7596
+        },
+        "Mesh_all/lod1/S_actor_ardelia_brow_01_lod1": {
+          "mesh": "S_actor_ardelia_brow_01_lod1",
+          "vertices": 822,
+          "indices": 2598
+        },
+        "Mesh_all/lod1/S_actor_ardelia_cloth_01_lod1": {
+          "mesh": "S_actor_ardelia_cloth_01_lod1",
+          "vertices": 6856,
+          "indices": 24768
+        },
+        "Mesh_all/lod1/S_actor_ardelia_cloth_02_lod1": {
+          "mesh": "S_actor_ardelia_cloth_02_lod1",
+          "vertices": 14889,
+          "indices": 43773
+        },
+        "Mesh_all/lod1/S_actor_ardelia_cloth_03_lod1": {
+          "mesh": "S_actor_ardelia_cloth_03_lod1",
+          "vertices": 1294,
+          "indices": 4797
+        },
+        "Mesh_all/lod1/S_actor_ardelia_cloth_05_lod1": {
+          "mesh": "S_actor_ardelia_cloth_05_lod1",
+          "vertices": 372,
+          "indices": 1860
+        },
+        "Mesh_all/lod1/S_actor_ardelia_cloth_06_lod1": {
+          "mesh": "S_actor_ardelia_cloth_06_lod1",
+          "vertices": 349,
+          "indices": 1779
+        },
+        "Mesh_all/lod1/S_actor_ardelia_eyeshadow_01_lod1": {
+          "mesh": "S_actor_ardelia_eyeshadow_01_lod1",
+          "vertices": 40,
+          "indices": 108
+        },
+        "Mesh_all/lod1/S_actor_ardelia_face_01_lod1": {
+          "mesh": "S_actor_ardelia_face_01_lod1",
+          "vertices": 1804,
+          "indices": 9282
+        },
+        "Mesh_all/lod1/S_actor_ardelia_fur_01_lod1": {
+          "mesh": "S_actor_ardelia_fur_01_lod1",
+          "vertices": 192,
+          "indices": 1026
+        },
+        "Mesh_all/lod1/S_actor_ardelia_hair_01_lod1": {
+          "mesh": "S_actor_ardelia_hair_01_lod1",
+          "vertices": 5887,
+          "indices": 20451
+        },
+        "Mesh_all/lod1/S_actor_ardelia_hair_02_lod1": {
+          "mesh": "S_actor_ardelia_hair_02_lod1",
+          "vertices": 360,
+          "indices": 540
+        },
+        "Mesh_all/lod1/S_actor_ardelia_hairshadow_01_lod1": {
+          "mesh": "S_actor_ardelia_hairshadow_01_lod1",
+          "vertices": 149,
+          "indices": 393
+        },
+        "Mesh_all/lod1/S_actor_ardelia_iris_01_lod1": {
+          "mesh": "S_actor_ardelia_iris_01_lod1",
+          "vertices": 244,
+          "indices": 996
+        },
+        "Mesh_all/lod1/S_actor_ardelia_vfxpart_01_lod1": {
+          "mesh": "S_actor_ardelia_vfxpart_01_lod1",
+          "vertices": 120,
+          "indices": 348
+        }
+      }
+    },
+    "chr_0026_lastrite": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_lastrite_body_01_lod1": {
+          "mesh": "S_actor_lastrite_body_01_lod1",
+          "vertices": 469,
+          "indices": 1911
+        },
+        "Mesh_all/lod1/S_actor_lastrite_brow_01_lod1": {
+          "mesh": "S_actor_lastrite_brow_01_lod1",
+          "vertices": 859,
+          "indices": 2748
+        },
+        "Mesh_all/lod1/S_actor_lastrite_cloth_01_lod1": {
+          "mesh": "S_actor_lastrite_cloth_01_lod1",
+          "vertices": 16499,
+          "indices": 41892
+        },
+        "Mesh_all/lod1/S_actor_lastrite_cloth_02_lod1": {
+          "mesh": "S_actor_lastrite_cloth_02_lod1",
+          "vertices": 278,
+          "indices": 1098
+        },
+        "Mesh_all/lod1/S_actor_lastrite_cloth_03_lod1": {
+          "mesh": "S_actor_lastrite_cloth_03_lod1",
+          "vertices": 235,
+          "indices": 909
+        },
+        "Mesh_all/lod1/S_actor_lastrite_cloth_04_lod1": {
+          "mesh": "S_actor_lastrite_cloth_04_lod1",
+          "vertices": 6959,
+          "indices": 23694
+        },
+        "Mesh_all/lod1/S_actor_lastrite_cloth_05_lod1": {
+          "mesh": "S_actor_lastrite_cloth_05_lod1",
+          "vertices": 110,
+          "indices": 342
+        },
+        "Mesh_all/lod1/S_actor_lastrite_eyeshadow_01_lod1": {
+          "mesh": "S_actor_lastrite_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_lastrite_face_01_lod1": {
+          "mesh": "S_actor_lastrite_face_01_lod1",
+          "vertices": 2057,
+          "indices": 10482
+        },
+        "Mesh_all/lod1/S_actor_lastrite_hair_01_lod1": {
+          "mesh": "S_actor_lastrite_hair_01_lod1",
+          "vertices": 6542,
+          "indices": 23448
+        },
+        "Mesh_all/lod1/S_actor_lastrite_hairshadow_01_lod1": {
+          "mesh": "S_actor_lastrite_hairshadow_01_lod1",
+          "vertices": 111,
+          "indices": 321
+        },
+        "Mesh_all/lod1/S_actor_lastrite_iris_01_lod1": {
+          "mesh": "S_actor_lastrite_iris_01_lod1",
+          "vertices": 204,
+          "indices": 870
+        },
+        "Mesh_all/lod1/S_actor_lastrite_skill_01_lod1": {
+          "mesh": "S_actor_lastrite_skill_01_lod1",
+          "vertices": 7421,
+          "indices": 14730
+        },
+        "Mesh_all/lod1/S_actor_lastrite_vfxpart_01_lod1": {
+          "mesh": "S_actor_lastrite_vfxpart_01_lod1",
+          "vertices": 435,
+          "indices": 1743
+        }
+      }
+    },
+    "chr_0027_tangtang": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_tangtang_body_01_lod1": {
+          "mesh": "S_actor_tangtang_body_01_lod1",
+          "vertices": 3329,
+          "indices": 14973
+        },
+        "Mesh_all/lod1/S_actor_tangtang_cloth_01_lod1": {
+          "mesh": "S_actor_tangtang_cloth_01_lod1",
+          "vertices": 14911,
+          "indices": 48435
+        },
+        "Mesh_all/lod1/S_actor_tangtang_cloth_02_lod1": {
+          "mesh": "S_actor_tangtang_cloth_02_lod1",
+          "vertices": 3905,
+          "indices": 12267
+        },
+        "Mesh_all/lod1/S_actor_tangtang_cloth_03_lod1": {
+          "mesh": "S_actor_tangtang_cloth_03_lod1",
+          "vertices": 1295,
+          "indices": 5577
+        },
+        "Mesh_all/lod1/S_actor_tangtang_cloth_04_lod1": {
+          "mesh": "S_actor_tangtang_cloth_04_lod1",
+          "vertices": 1586,
+          "indices": 6483
+        },
+        "Mesh_all/lod1/S_actor_tangtang_eyebrow_01_lod1": {
+          "mesh": "S_actor_tangtang_eyebrow_01_lod1",
+          "vertices": 616,
+          "indices": 2148
+        },
+        "Mesh_all/lod1/S_actor_tangtang_eyeshadow_01_lod1": {
+          "mesh": "S_actor_tangtang_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_tangtang_face_01_lod1": {
+          "mesh": "S_actor_tangtang_face_01_lod1",
+          "vertices": 2167,
+          "indices": 11214
+        },
+        "Mesh_all/lod1/S_actor_tangtang_fur_01_lod1": {
+          "mesh": "S_actor_tangtang_fur_01_lod1_8",
+          "vertices": 2224,
+          "indices": 10464
+        },
+        "Mesh_all/lod1/S_actor_tangtang_hair_01_lod1": {
+          "mesh": "S_actor_tangtang_hair_01_lod1",
+          "vertices": 4819,
+          "indices": 16173
+        },
+        "Mesh_all/lod1/S_actor_tangtang_hairshadow_01_lod1": {
+          "mesh": "S_actor_tangtang_hairshadow_01_lod1",
+          "vertices": 52,
+          "indices": 147
+        },
+        "Mesh_all/lod1/S_actor_tangtang_iris_01_lod1": {
+          "mesh": "S_actor_tangtang_iris_01_lod1",
+          "vertices": 130,
+          "indices": 585
+        },
+        "Mesh_all/lod1/S_actor_tangtang_iris_02_lod1": {
+          "mesh": "S_actor_tangtang_iris_02_lod1",
+          "vertices": 130,
+          "indices": 585
+        },
+        "Mesh_all/lod1/S_actor_tangtang_vfxpart_01_lod1": {
+          "mesh": "S_actor_tangtang_vfxpart_01_lod1",
+          "vertices": 566,
+          "indices": 1248
+        },
+        "Mesh_all/lod1/S_actor_tangtang_vfxpart_02_lod1": {
+          "mesh": "S_actor_tangtang_vfxpart_02_lod1",
+          "vertices": 80,
+          "indices": 120
+        }
+      }
+    },
+    "chr_0028_wulfa": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_wulfa_body_01_lod1": {
+          "mesh": "S_actor_wulfa_body_01_lod1",
+          "vertices": 2400,
+          "indices": 9804
+        },
+        "Mesh_all/lod1/S_actor_wulfa_cloth_01_lod1": {
+          "mesh": "S_actor_wulfa_cloth_01_lod1",
+          "vertices": 5999,
+          "indices": 19899
+        },
+        "Mesh_all/lod1/S_actor_wulfa_cloth_02_lod1": {
+          "mesh": "S_actor_wulfa_cloth_02_lod1",
+          "vertices": 11887,
+          "indices": 33846
+        },
+        "Mesh_all/lod1/S_actor_wulfa_cloth_03_lod1": {
+          "mesh": "S_actor_wulfa_cloth_03_lod1",
+          "vertices": 182,
+          "indices": 516
+        },
+        "Mesh_all/lod1/S_actor_wulfa_cloth_04_lod1": {
+          "mesh": "S_actor_wulfa_cloth_04_lod1",
+          "vertices": 4074,
+          "indices": 6060
+        },
+        "Mesh_all/lod1/S_actor_wulfa_cloth_05_lod1": {
+          "mesh": "S_actor_wulfa_cloth_05_lod1",
+          "vertices": 4848,
+          "indices": 11520
+        },
+        "Mesh_all/lod1/S_actor_wulfa_cloth_06_lod1": {
+          "mesh": "S_actor_wulfa_cloth_06_lod1",
+          "vertices": 862,
+          "indices": 2280
+        },
+        "Mesh_all/lod1/S_actor_wulfa_cloth_07_lod1": {
+          "mesh": "S_actor_wulfa_cloth_07_lod1",
+          "vertices": 490,
+          "indices": 1710
+        },
+        "Mesh_all/lod1/S_actor_wulfa_eyebrow_01_lod1": {
+          "mesh": "S_actor_wulfa_eyebrow_01_lod1",
+          "vertices": 408,
+          "indices": 1356
+        },
+        "Mesh_all/lod1/S_actor_wulfa_eyeshadow_01_lod1": {
+          "mesh": "S_actor_wulfa_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_wulfa_face_01_lod1": {
+          "mesh": "S_actor_wulfa_face_01_lod1",
+          "vertices": 2353,
+          "indices": 10590
+        },
+        "Mesh_all/lod1/S_actor_wulfa_hair_01_lod1": {
+          "mesh": "S_actor_wulfa_hair_01_lod1",
+          "vertices": 4338,
+          "indices": 15099
+        },
+        "Mesh_all/lod1/S_actor_wulfa_hair_02_lod1": {
+          "mesh": "S_actor_wulfa_hair_02_lod1",
+          "vertices": 1743,
+          "indices": 5850
+        },
+        "Mesh_all/lod1/S_actor_wulfa_hairshadow_01_lod1": {
+          "mesh": "S_actor_wulfa_hairshadow_01_lod1",
+          "vertices": 131,
+          "indices": 402
+        },
+        "Mesh_all/lod1/S_actor_wulfa_iris_01_lod1": {
+          "mesh": "S_actor_wulfa_iris_01_lod1",
+          "vertices": 192,
+          "indices": 840
+        },
+        "Mesh_all/lod1/S_actor_wulfa_vfxpart_01_lod1": {
+          "mesh": "S_actor_wulfa_vfxpart_01_lod1",
+          "vertices": 415,
+          "indices": 1305
+        }
+      }
+    },
+    "chr_0029_pograni": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_pograni_body_01_lod1": {
+          "mesh": "S_actor_pograni_body_01_lod1",
+          "vertices": 209,
+          "indices": 966
+        },
+        "Mesh_all/lod1/S_actor_pograni_cloth_01_lod1": {
+          "mesh": "S_actor_pograni_cloth_01_lod1",
+          "vertices": 13753,
+          "indices": 44139
+        },
+        "Mesh_all/lod1/S_actor_pograni_cloth_02_lod1": {
+          "mesh": "S_actor_pograni_cloth_02_lod1",
+          "vertices": 221,
+          "indices": 831
+        },
+        "Mesh_all/lod1/S_actor_pograni_cloth_03_lod1": {
+          "mesh": "S_actor_pograni_cloth_03_lod1",
+          "vertices": 9067,
+          "indices": 26439
+        },
+        "Mesh_all/lod1/S_actor_pograni_cloth_04_lod1": {
+          "mesh": "S_actor_pograni_cloth_04_lod1",
+          "vertices": 24,
+          "indices": 84
+        },
+        "Mesh_all/lod1/S_actor_pograni_cloth_05_lod1": {
+          "mesh": "S_actor_pograni_cloth_05_lod1",
+          "vertices": 2105,
+          "indices": 3735
+        },
+        "Mesh_all/lod1/S_actor_pograni_eyebrow_01_lod1": {
+          "mesh": "S_actor_pograni_eyebrow_01_lod1",
+          "vertices": 576,
+          "indices": 1926
+        },
+        "Mesh_all/lod1/S_actor_pograni_eyeshadow_01_lod1": {
+          "mesh": "S_actor_pograni_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_pograni_face_01_lod1": {
+          "mesh": "S_actor_pograni_face_01_lod1",
+          "vertices": 2246,
+          "indices": 11346
+        },
+        "Mesh_all/lod1/S_actor_pograni_hair_01_lod1": {
+          "mesh": "S_actor_pograni_hair_01_lod1",
+          "vertices": 7252,
+          "indices": 24030
+        },
+        "Mesh_all/lod1/S_actor_pograni_hair_02_lod1": {
+          "mesh": "S_actor_pograni_hair_02_lod1",
+          "vertices": 1108,
+          "indices": 3408
+        },
+        "Mesh_all/lod1/S_actor_pograni_hairshadow_01_lod1": {
+          "mesh": "S_actor_pograni_hairshadow_01_lod1",
+          "vertices": 211,
+          "indices": 462
+        },
+        "Mesh_all/lod1/S_actor_pograni_iris_01_lod1": {
+          "mesh": "S_actor_pograni_iris_01_lod1",
+          "vertices": 186,
+          "indices": 876
+        },
+        "Mesh_all/lod1/S_actor_pograni_vfxpart_01_lod1": {
+          "mesh": "S_actor_pograni_vfxpart_01_lod1",
+          "vertices": 460,
+          "indices": 714
+        },
+        "Mesh_all/lod1/S_wpn_misc_0033_01_lod1": {
+          "mesh": "S_wpn_misc_0033_01_lod1",
+          "vertices": 4673,
+          "indices": 12582
+        },
+        "Mesh_all/lod1/S_wpn_misc_0033_02_lod1": {
+          "mesh": "S_wpn_misc_0033_02_lod1",
+          "vertices": 930,
+          "indices": 1956
+        },
+        "Mesh_all/lod1/S_wpn_misc_0033_03_lod1": {
+          "mesh": "S_wpn_misc_0033_03_lod1",
+          "vertices": 2571,
+          "indices": 5037
+        },
+        "Mesh_all/lod1/S_wpn_misc_0033_04_lod1": {
+          "mesh": "S_wpn_misc_0033_04_lod1",
+          "vertices": 57,
+          "indices": 186
+        }
+      }
+    },
+    "chr_0030_zhuangfy": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_zhuangfy_body_01_lod1": {
+          "mesh": "S_actor_zhuangfy_body_01_lod1",
+          "vertices": 782,
+          "indices": 3822
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_cloth_01_lod1": {
+          "mesh": "S_actor_zhuangfy_cloth_01_lod1",
+          "vertices": 21689,
+          "indices": 67080
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_cloth_02_lod1": {
+          "mesh": "S_actor_zhuangfy_cloth_02_lod1",
+          "vertices": 2507,
+          "indices": 7221
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_eyebrow_01_lod1": {
+          "mesh": "S_actor_zhuangfy_eyebrow_01_lod1",
+          "vertices": 918,
+          "indices": 3234
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_eyeshadow_01_lod1": {
+          "mesh": "S_actor_zhuangfy_eyeshadow_01_lod1",
+          "vertices": 44,
+          "indices": 120
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_face_01_lod1": {
+          "mesh": "S_actor_zhuangfy_face_01_lod1",
+          "vertices": 2255,
+          "indices": 11538
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_hair_01_lod1": {
+          "mesh": "S_actor_zhuangfy_hair_01_lod1",
+          "vertices": 7469,
+          "indices": 25521
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_hairshadow_01_lod1": {
+          "mesh": "S_actor_zhuangfy_hairshadow_01_lod1",
+          "vertices": 147,
+          "indices": 432
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_iris_01_lod1": {
+          "mesh": "S_actor_zhuangfy_iris_01_lod1",
+          "vertices": 218,
+          "indices": 1032
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_vfxpart_01_lod1": {
+          "mesh": "S_actor_zhuangfy_vfxpart_01_lod1",
+          "vertices": 567,
+          "indices": 1383
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_vfxpart_02_lod1": {
+          "mesh": "S_actor_zhuangfy_vfxpart_02_lod1",
+          "vertices": 104,
+          "indices": 240
+        },
+        "Mesh_all/lod1/S_actor_zhuangfy_vfxpart_03_lod1": {
+          "mesh": "S_actor_zhuangfy_vfxpart_03_lod1",
+          "vertices": 1933,
+          "indices": 6750
+        }
+      }
+    },
+    "chr_0031_mifu": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_mifu_body_01_lod1": {
+          "mesh": "S_actor_mifu_body_01_lod1",
+          "vertices": 1985,
+          "indices": 8058
+        },
+        "Mesh_all/lod1/S_actor_mifu_cloth_01_lod1": {
+          "mesh": "S_actor_mifu_cloth_01_lod1",
+          "vertices": 10723,
+          "indices": 34380
+        },
+        "Mesh_all/lod1/S_actor_mifu_cloth_02_lod1": {
+          "mesh": "S_actor_mifu_cloth_02_lod1",
+          "vertices": 19826,
+          "indices": 41484
+        },
+        "Mesh_all/lod1/S_actor_mifu_cloth_03_lod1": {
+          "mesh": "S_actor_mifu_cloth_03_lod1",
+          "vertices": 96,
+          "indices": 345
+        },
+        "Mesh_all/lod1/S_actor_mifu_eyebrow_01_lod1": {
+          "mesh": "S_actor_mifu_eyebrow_01_lod1",
+          "vertices": 534,
+          "indices": 1740
+        },
+        "Mesh_all/lod1/S_actor_mifu_eyeshadow_01_lod1": {
+          "mesh": "S_actor_mifu_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_mifu_face_01_lod1": {
+          "mesh": "S_actor_mifu_face_01_lod1",
+          "vertices": 2100,
+          "indices": 10485
+        },
+        "Mesh_all/lod1/S_actor_mifu_hair_01_lod1": {
+          "mesh": "S_actor_mifu_hair_01_lod1",
+          "vertices": 5026,
+          "indices": 16446
+        },
+        "Mesh_all/lod1/S_actor_mifu_hair_02_lod1": {
+          "mesh": "S_actor_mifu_hair_02_lod1",
+          "vertices": 1922,
+          "indices": 5100
+        },
+        "Mesh_all/lod1/S_actor_mifu_hairshadow_01_lod1": {
+          "mesh": "S_actor_mifu_hairshadow_01_lod1",
+          "vertices": 90,
+          "indices": 249
+        },
+        "Mesh_all/lod1/S_actor_mifu_iris_01_lod1": {
+          "mesh": "S_actor_mifu_iris_01_lod1",
+          "vertices": 202,
+          "indices": 864
+        },
+        "Mesh_all/lod1/S_actor_mifu_vfxpart_01_lod1": {
+          "mesh": "S_actor_mifu_vfxpart_01_lod1",
+          "vertices": 156,
+          "indices": 288
+        },
+        "Mesh_all/lod1/S_actor_mifu_vfxpart_02_lod1": {
+          "mesh": "S_actor_mifu_vfxpart_02_lod1",
+          "vertices": 167,
+          "indices": 249
+        },
+        "Mesh_all/lod1/S_actor_mifu_vfxpart_03_lod1": {
+          "mesh": "S_actor_mifu_vfxpart_03_lod1",
+          "vertices": 630,
+          "indices": 2580
+        },
+        "Mesh_all/lod1/S_actor_mifu_vfxpart_04_lod1": {
+          "mesh": "S_actor_mifu_vfxpart_04_lod1",
+          "vertices": 248,
+          "indices": 912
+        }
+      }
+    },
+    "chr_0032_lizhiyan": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_lizhiyan_body_01_lod1": {
+          "mesh": "S_actor_lizhiyan_body_01_lod1",
+          "vertices": 612,
+          "indices": 2784
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_cloth_01_lod1": {
+          "mesh": "S_actor_lizhiyan_cloth_01_lod1",
+          "vertices": 11042,
+          "indices": 28062
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_cloth_02_lod1": {
+          "mesh": "S_actor_lizhiyan_cloth_02_lod1",
+          "vertices": 10841,
+          "indices": 32601
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_cloth_03_lod1": {
+          "mesh": "S_actor_lizhiyan_cloth_03_lod1",
+          "vertices": 696,
+          "indices": 2448
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_cloth_04_lod1": {
+          "mesh": "S_actor_lizhiyan_cloth_04_lod1",
+          "vertices": 83,
+          "indices": 132
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_cloth_05_lod1": {
+          "mesh": "S_actor_lizhiyan_cloth_05_lod1",
+          "vertices": 1758,
+          "indices": 4017
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_cloth_06_lod1": {
+          "mesh": "S_actor_lizhiyan_cloth_06_lod1",
+          "vertices": 36,
+          "indices": 60
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_eyebrow_01_lod1": {
+          "mesh": "S_actor_lizhiyan_eyebrow_01_lod1",
+          "vertices": 538,
+          "indices": 1698
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_eyeshadow_01_lod1": {
+          "mesh": "S_actor_lizhiyan_eyeshadow_01_lod1",
+          "vertices": 40,
+          "indices": 108
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_face_01_lod1": {
+          "mesh": "S_actor_lizhiyan_face_01_lod1",
+          "vertices": 1860,
+          "indices": 9576
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_hair_01_lod1": {
+          "mesh": "S_actor_lizhiyan_hair_01_lod1",
+          "vertices": 10346,
+          "indices": 37089
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_hairshadow_01_lod1": {
+          "mesh": "S_actor_lizhiyan_hairshadow_01_lod1",
+          "vertices": 246,
+          "indices": 696
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_iris_01_lod1": {
+          "mesh": "S_actor_lizhiyan_iris_01_lod1",
+          "vertices": 180,
+          "indices": 732
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_vfxpart_01_lod1": {
+          "mesh": "S_actor_lizhiyan_vfxpart_01_lod1",
+          "vertices": 135,
+          "indices": 543
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_vfxpart_02_lod1": {
+          "mesh": "S_actor_lizhiyan_vfxpart_02_lod1",
+          "vertices": 141,
+          "indices": 693
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_vfxpart_03_lod1": {
+          "mesh": "S_actor_lizhiyan_vfxpart_03_lod1",
+          "vertices": 125,
+          "indices": 558
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_vfxpart_04_lod1": {
+          "mesh": "S_actor_lizhiyan_vfxpart_04_lod1",
+          "vertices": 303,
+          "indices": 999
+        },
+        "Mesh_all/lod1/S_actor_lizhiyan_vfxpart_05_lod1": {
+          "mesh": "S_actor_lizhiyan_vfxpart_05_lod1",
+          "vertices": 744,
+          "indices": 1440
+        }
+      }
+    },
+    "chr_0033_camille": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_camille_body_01_lod1": {
+          "mesh": "S_actor_camille_body_01_lod1",
+          "vertices": 206,
+          "indices": 825
+        },
+        "Mesh_all/lod1/S_actor_camille_brow_01_lod1": {
+          "mesh": "S_actor_camille_brow_01_lod1",
+          "vertices": 622,
+          "indices": 2136
+        },
+        "Mesh_all/lod1/S_actor_camille_cloth_01_lod1": {
+          "mesh": "S_actor_camille_cloth_01_lod1",
+          "vertices": 12299,
+          "indices": 37749
+        },
+        "Mesh_all/lod1/S_actor_camille_cloth_02_lod1": {
+          "mesh": "S_actor_camille_cloth_02_lod1",
+          "vertices": 1837,
+          "indices": 6360
+        },
+        "Mesh_all/lod1/S_actor_camille_cloth_03_lod1": {
+          "mesh": "S_actor_camille_cloth_03_lod1",
+          "vertices": 7135,
+          "indices": 24051
+        },
+        "Mesh_all/lod1/S_actor_camille_cloth_04_lod1": {
+          "mesh": "S_actor_camille_cloth_04_lod1",
+          "vertices": 1452,
+          "indices": 2832
+        },
+        "Mesh_all/lod1/S_actor_camille_cloth_05_lod1": {
+          "mesh": "S_actor_camille_cloth_05_lod1",
+          "vertices": 5251,
+          "indices": 10650
+        },
+        "Mesh_all/lod1/S_actor_camille_cloth_06_lod1": {
+          "mesh": "S_actor_camille_cloth_06_lod1",
+          "vertices": 363,
+          "indices": 1344
+        },
+        "Mesh_all/lod1/S_actor_camille_cloth_07_lod1": {
+          "mesh": "S_actor_camille_cloth_07_lod1",
+          "vertices": 60,
+          "indices": 150
+        },
+        "Mesh_all/lod1/S_actor_camille_eyeshadow_01_lod1": {
+          "mesh": "S_actor_camille_eyeshadow_01_lod1",
+          "vertices": 50,
+          "indices": 138
+        },
+        "Mesh_all/lod1/S_actor_camille_face_01_lod1": {
+          "mesh": "S_actor_camille_face_01_lod1",
+          "vertices": 2361,
+          "indices": 11004
+        },
+        "Mesh_all/lod1/S_actor_camille_hair_01_lod1": {
+          "mesh": "S_actor_camille_hair_01_lod1",
+          "vertices": 6520,
+          "indices": 21246
+        },
+        "Mesh_all/lod1/S_actor_camille_hairshadow_01_lod1": {
+          "mesh": "S_actor_camille_hairshadow_01_lod1",
+          "vertices": 210,
+          "indices": 570
+        },
+        "Mesh_all/lod1/S_actor_camille_iris_01_lod1": {
+          "mesh": "S_actor_camille_iris_01_lod1",
+          "vertices": 186,
+          "indices": 876
+        },
+        "Mesh_all/lod1/S_actor_camille_skill_01_lod1": {
+          "mesh": "S_actor_camille_skill_01_lod1",
+          "vertices": 894,
+          "indices": 2208
+        },
+        "Mesh_all/lod1/S_actor_camille_vfxpart_01_lod1": {
+          "mesh": "S_actor_camille_vfxpart_01_lod1",
+          "vertices": 65,
+          "indices": 198
+        },
+        "Mesh_all/lod1/S_actor_camille_vfxpart_02_lod1": {
+          "mesh": "S_actor_camille_vfxpart_02_lod1",
+          "vertices": 362,
+          "indices": 1344
+        },
+        "Mesh_all/lod1/S_actor_camille_vfxpart_03_lod1": {
+          "mesh": "S_actor_camille_vfxpart_03_lod1",
+          "vertices": 376,
+          "indices": 1659
+        },
+        "Mesh_all/lod1/S_actor_camille_vfxpart_04_lod1": {
+          "mesh": "S_actor_camille_vfxpart_04_lod1",
+          "vertices": 755,
+          "indices": 2061
+        }
+      }
+    },
+    "chr_0034_typhoea": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_Typhoea_vfxpart_01_lod1": {
+          "mesh": "S_actor_Typhoea_vfxpart_01_lod1",
+          "vertices": 2913,
+          "indices": 8961
+        },
+        "Mesh_all/lod1/S_actor_Typhoea_vfxpart_02_lod1": {
+          "mesh": "S_actor_Typhoea_vfxpart_02_lod1",
+          "vertices": 78,
+          "indices": 330
+        },
+        "Mesh_all/lod1/S_actor_Typhoea_vfxpart_03_lod1": {
+          "mesh": "S_actor_Typhoea_vfxpart_03_lod1",
+          "vertices": 104,
+          "indices": 504
+        },
+        "Mesh_all/lod1/S_actor_typhoea_body_01_lod1": {
+          "mesh": "S_actor_typhoea_body_01_lod1",
+          "vertices": 494,
+          "indices": 1956
+        },
+        "Mesh_all/lod1/S_actor_typhoea_brow_01_lod1": {
+          "mesh": "S_actor_typhoea_brow_01_lod1",
+          "vertices": 638,
+          "indices": 1986
+        },
+        "Mesh_all/lod1/S_actor_typhoea_cloth_01_lod1": {
+          "mesh": "S_actor_typhoea_cloth_01_lod1",
+          "vertices": 10965,
+          "indices": 39003
+        },
+        "Mesh_all/lod1/S_actor_typhoea_cloth_02_lod1": {
+          "mesh": "S_actor_typhoea_cloth_02_lod1",
+          "vertices": 6124,
+          "indices": 19197
+        },
+        "Mesh_all/lod1/S_actor_typhoea_cloth_03_lod1": {
+          "mesh": "S_actor_typhoea_cloth_03_lod1",
+          "vertices": 79,
+          "indices": 168
+        },
+        "Mesh_all/lod1/S_actor_typhoea_cloth_04_lod1": {
+          "mesh": "S_actor_typhoea_cloth_04_lod1",
+          "vertices": 2913,
+          "indices": 8961
+        },
+        "Mesh_all/lod1/S_actor_typhoea_cloth_05_lod1": {
+          "mesh": "S_actor_typhoea_cloth_05_lod1",
+          "vertices": 634,
+          "indices": 3366
+        },
+        "Mesh_all/lod1/S_actor_typhoea_cloth_06_lod1": {
+          "mesh": "S_actor_typhoea_cloth_06_lod1",
+          "vertices": 2593,
+          "indices": 7134
+        },
+        "Mesh_all/lod1/S_actor_typhoea_cloth_07_lod1": {
+          "mesh": "S_actor_typhoea_cloth_07_lod1",
+          "vertices": 112,
+          "indices": 504
+        },
+        "Mesh_all/lod1/S_actor_typhoea_eyeshadow_01_lod1": {
+          "mesh": "S_actor_typhoea_eyeshadow_01_lod1",
+          "vertices": 40,
+          "indices": 108
+        },
+        "Mesh_all/lod1/S_actor_typhoea_face_01_lod1": {
+          "mesh": "S_actor_typhoea_face_01_lod1",
+          "vertices": 2109,
+          "indices": 10686
+        },
+        "Mesh_all/lod1/S_actor_typhoea_hair_01_lod1": {
+          "mesh": "S_actor_typhoea_hair_01_lod1",
+          "vertices": 7123,
+          "indices": 25686
+        },
+        "Mesh_all/lod1/S_actor_typhoea_hairshadow_01_lod1": {
+          "mesh": "S_actor_typhoea_hairshadow_01_lod1",
+          "vertices": 130,
+          "indices": 330
+        },
+        "Mesh_all/lod1/S_actor_typhoea_iris_01_lod1": {
+          "mesh": "S_actor_typhoea_iris_01_lod1",
+          "vertices": 162,
+          "indices": 618
+        }
+      }
+    },
+    "chr_0035_liino": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_liino_body_01_lod1": {
+          "mesh": "S_actor_liino_body_01_lod1",
+          "vertices": 1730,
+          "indices": 7470
+        },
+        "Mesh_all/lod1/S_actor_liino_brow_01_lod1": {
+          "mesh": "S_actor_liino_brow_01_lod1",
+          "vertices": 772,
+          "indices": 2778
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_01_lod1": {
+          "mesh": "S_actor_liino_cloth_01_lod1",
+          "vertices": 8069,
+          "indices": 23658
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_02_lod1": {
+          "mesh": "S_actor_liino_cloth_02_lod1",
+          "vertices": 406,
+          "indices": 1992
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_03_lod1": {
+          "mesh": "S_actor_liino_cloth_03_lod1",
+          "vertices": 2554,
+          "indices": 9264
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_04_lod1": {
+          "mesh": "S_actor_liino_cloth_04_lod1",
+          "vertices": 208,
+          "indices": 816
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_05_lod1": {
+          "mesh": "S_actor_liino_cloth_05_lod1",
+          "vertices": 140,
+          "indices": 504
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_06_lod1": {
+          "mesh": "S_actor_liino_cloth_06_lod1",
+          "vertices": 5652,
+          "indices": 24570
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_07_lod1": {
+          "mesh": "S_actor_liino_cloth_07_lod1",
+          "vertices": 2735,
+          "indices": 10875
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_08_lod1": {
+          "mesh": "S_actor_liino_cloth_08_lod1",
+          "vertices": 661,
+          "indices": 2178
+        },
+        "Mesh_all/lod1/S_actor_liino_cloth_09_lod1": {
+          "mesh": "S_actor_liino_cloth_09_lod1",
+          "vertices": 55,
+          "indices": 150
+        },
+        "Mesh_all/lod1/S_actor_liino_eyeshadow_01_lod1": {
+          "mesh": "S_actor_liino_eyeshadow_01_lod1",
+          "vertices": 40,
+          "indices": 108
+        },
+        "Mesh_all/lod1/S_actor_liino_face_01_lod1": {
+          "mesh": "S_actor_liino_face_01_lod1",
+          "vertices": 2123,
+          "indices": 10638
+        },
+        "Mesh_all/lod1/S_actor_liino_hair_01_lod1": {
+          "mesh": "S_actor_liino_hair_01_lod1",
+          "vertices": 6918,
+          "indices": 23460
+        },
+        "Mesh_all/lod1/S_actor_liino_hairshadow_01_lod1": {
+          "mesh": "S_actor_liino_hairshadow_01_lod1",
+          "vertices": 114,
+          "indices": 381
+        },
+        "Mesh_all/lod1/S_actor_liino_iris_01_lod1": {
+          "mesh": "S_actor_liino_iris_01_lod1",
+          "vertices": 252,
+          "indices": 1146
+        },
+        "Mesh_all/lod1/S_actor_liino_skill_01_lod1": {
+          "mesh": "S_actor_liino_skill_01_lod1",
+          "vertices": 7594,
+          "indices": 22008
+        },
+        "Mesh_all/lod1/S_actor_liino_skill_02_lod1": {
+          "mesh": "S_actor_liino_skill_02_lod1",
+          "vertices": 6232,
+          "indices": 19209
+        },
+        "Mesh_all/lod1/S_actor_liino_vfxpart_01_lod1": {
+          "mesh": "S_actor_liino_vfxpart_01_lod1",
+          "vertices": 45,
+          "indices": 129
+        },
+        "Mesh_all/lod1/S_actor_liino_vfxpart_02_lod1": {
+          "mesh": "S_actor_liino_vfxpart_02_lod1",
+          "vertices": 242,
+          "indices": 633
+        },
+        "Mesh_all/lod1/S_actor_liino_vfxpart_03_lod1": {
+          "mesh": "S_actor_liino_vfxpart_03_lod1",
+          "vertices": 251,
+          "indices": 1077
+        },
+        "Mesh_all/lod1/S_actor_liino_vfxpart_04_lod1": {
+          "mesh": "S_actor_liino_vfxpart_04_lod1",
+          "vertices": 85,
+          "indices": 282
+        },
+        "Mesh_all/lod1/S_actor_liino_vfxpart_05_lod1": {
+          "mesh": "S_actor_liino_vfxpart_05_lod1",
+          "vertices": 114,
+          "indices": 468
+        }
+      }
+    },
+    "chr_0036_jsspsi": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_jsspsi_body_01_lod1": {
+          "mesh": "S_actor_jsspsi_body_01_lod1",
+          "vertices": 3954,
+          "indices": 18840
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_brow_01_lod1": {
+          "mesh": "S_actor_jsspsi_brow_01_lod1",
+          "vertices": 3044,
+          "indices": 4212
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_01_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_01_lod1",
+          "vertices": 16199,
+          "indices": 46884
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_02_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_02_lod1",
+          "vertices": 2633,
+          "indices": 6954
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_03_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_03_lod1",
+          "vertices": 371,
+          "indices": 1461
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_04_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_04_lod1",
+          "vertices": 112,
+          "indices": 276
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_05_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_05_lod1",
+          "vertices": 482,
+          "indices": 1632
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_06_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_06_lod1",
+          "vertices": 654,
+          "indices": 2280
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_07_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_07_lod1",
+          "vertices": 502,
+          "indices": 1866
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_08_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_08_lod1",
+          "vertices": 248,
+          "indices": 864
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_cloth_09_lod1": {
+          "mesh": "S_actor_jsspsi_cloth_09_lod1",
+          "vertices": 116,
+          "indices": 408
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_eyeshadow_01_lod1": {
+          "mesh": "S_actor_jsspsi_eyeshadow_01_lod1",
+          "vertices": 38,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_face_01_lod1": {
+          "mesh": "S_actor_jsspsi_face_01_lod1",
+          "vertices": 2596,
+          "indices": 12876
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_hair_01_lod1": {
+          "mesh": "S_actor_jsspsi_hair_01_lod1",
+          "vertices": 8714,
+          "indices": 27582
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_hairshadow_01_lod1": {
+          "mesh": "S_actor_jsspsi_hairshadow_01_lod1",
+          "vertices": 211,
+          "indices": 639
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_iris_01_lod1": {
+          "mesh": "S_actor_jsspsi_iris_01_lod1",
+          "vertices": 302,
+          "indices": 1464
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_vfxpart_01_lod1": {
+          "mesh": "S_actor_jsspsi_vfxpart_01_lod1",
+          "vertices": 654,
+          "indices": 2280
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_vfxpart_02_lod1": {
+          "mesh": "S_actor_jsspsi_vfxpart_02_lod1",
+          "vertices": 116,
+          "indices": 408
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_vfxpart_03_lod1": {
+          "mesh": "S_actor_jsspsi_vfxpart_03_lod1",
+          "vertices": 482,
+          "indices": 1632
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_vfxpart_04_lod1": {
+          "mesh": "S_actor_jsspsi_vfxpart_04_lod1",
+          "vertices": 248,
+          "indices": 864
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_vfxpart_05_lod1": {
+          "mesh": "S_actor_jsspsi_vfxpart_05_lod1",
+          "vertices": 290,
+          "indices": 912
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_vfxpart_06_lod1": {
+          "mesh": "S_actor_jsspsi_vfxpart_06_lod1",
+          "vertices": 164,
+          "indices": 600
+        },
+        "Mesh_all/lod1/S_actor_jsspsi_vfxpart_07_lod1": {
+          "mesh": "S_actor_jsspsi_vfxpart_07_lod1",
+          "vertices": 481,
+          "indices": 1536
+        }
+      }
+    },
+    "chr_0037_minghe": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_minghe_body_01_lod1": {
+          "mesh": "S_actor_minghe_body_01_lod1",
+          "vertices": 1361,
+          "indices": 5856
+        },
+        "Mesh_all/lod1/S_actor_minghe_body_02_lod1": {
+          "mesh": "S_actor_minghe_body_02_lod1",
+          "vertices": 45,
+          "indices": 162
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_01_lod1": {
+          "mesh": "S_actor_minghe_cloth_01_lod1",
+          "vertices": 5731,
+          "indices": 14142
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_02_lod1": {
+          "mesh": "S_actor_minghe_cloth_02_lod1",
+          "vertices": 9945,
+          "indices": 27312
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_03_lod1": {
+          "mesh": "S_actor_minghe_cloth_03_lod1",
+          "vertices": 952,
+          "indices": 3201
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_04_lod1": {
+          "mesh": "S_actor_minghe_cloth_04_lod1",
+          "vertices": 360,
+          "indices": 660
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_05_lod1": {
+          "mesh": "S_actor_minghe_cloth_05_lod1",
+          "vertices": 681,
+          "indices": 2646
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_06_lod1": {
+          "mesh": "S_actor_minghe_cloth_06_lod1",
+          "vertices": 1179,
+          "indices": 4434
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_08_lod1": {
+          "mesh": "S_actor_minghe_cloth_08_lod1",
+          "vertices": 1100,
+          "indices": 2766
+        },
+        "Mesh_all/lod1/S_actor_minghe_cloth_09_lod1": {
+          "mesh": "S_actor_minghe_cloth_09_lod1",
+          "vertices": 9534,
+          "indices": 21627
+        },
+        "Mesh_all/lod1/S_actor_minghe_eyebrow_01_lod1": {
+          "mesh": "S_actor_minghe_eyebrow_01_lod1",
+          "vertices": 1512,
+          "indices": 2070
+        },
+        "Mesh_all/lod1/S_actor_minghe_eyeshadow_01_lod1": {
+          "mesh": "S_actor_minghe_eyeshadow_01_lod1",
+          "vertices": 42,
+          "indices": 114
+        },
+        "Mesh_all/lod1/S_actor_minghe_face_01_lod1": {
+          "mesh": "S_actor_minghe_face_01_lod1",
+          "vertices": 2500,
+          "indices": 11661
+        },
+        "Mesh_all/lod1/S_actor_minghe_fur_01_lod1": {
+          "mesh": "S_actor_minghe_fur_01_lod1_11",
+          "vertices": 1716,
+          "indices": 9042
+        },
+        "Mesh_all/lod1/S_actor_minghe_hair_01_lod1": {
+          "mesh": "S_actor_minghe_hair_01_lod1",
+          "vertices": 7031,
+          "indices": 21354
+        },
+        "Mesh_all/lod1/S_actor_minghe_hairshadow_01_lod1": {
+          "mesh": "S_actor_minghe_hairshadow_01_lod1",
+          "vertices": 149,
+          "indices": 369
+        },
+        "Mesh_all/lod1/S_actor_minghe_iris_01_lod1": {
+          "mesh": "S_actor_minghe_iris_01_lod1",
+          "vertices": 172,
+          "indices": 810
+        },
+        "Mesh_all/lod1/S_actor_minghe_vfxpart_01_lod1": {
+          "mesh": "S_actor_minghe_vfxpart_01_lod1",
+          "vertices": 1465,
+          "indices": 4797
+        },
+        "Mesh_all/lod1/S_actor_minghe_vfxpart_02_lod1": {
+          "mesh": "S_actor_minghe_vfxpart_02_lod1",
+          "vertices": 1303,
+          "indices": 1362
+        }
+      }
+    },
     "chr_0038_purrche": {
       "source": "android-prefab",
       "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
@@ -116,11 +2412,168 @@
           "indices": 120
         }
       }
+    },
+    "chr_0039_mimino": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_mimino_body_01_lod1": {
+          "mesh": "S_actor_mimino_body_01_lod1",
+          "vertices": 268,
+          "indices": 1158
+        },
+        "Mesh_all/lod1/S_actor_mimino_brow_01_lod1": {
+          "mesh": "S_actor_mimino_brow_01_lod1",
+          "vertices": 1180,
+          "indices": 3240
+        },
+        "Mesh_all/lod1/S_actor_mimino_cloth_01_lod1": {
+          "mesh": "S_actor_mimino_cloth_01_lod1",
+          "vertices": 12154,
+          "indices": 38580
+        },
+        "Mesh_all/lod1/S_actor_mimino_cloth_02_lod1": {
+          "mesh": "S_actor_mimino_cloth_02_lod1",
+          "vertices": 2332,
+          "indices": 4728
+        },
+        "Mesh_all/lod1/S_actor_mimino_cloth_03_lod1": {
+          "mesh": "S_actor_mimino_cloth_03_lod1",
+          "vertices": 238,
+          "indices": 666
+        },
+        "Mesh_all/lod1/S_actor_mimino_eyeshadow_01_lod1": {
+          "mesh": "S_actor_mimino_eyeshadow_01_lod1",
+          "vertices": 56,
+          "indices": 198
+        },
+        "Mesh_all/lod1/S_actor_mimino_face_01_lod1": {
+          "mesh": "S_actor_mimino_face_01_lod1",
+          "vertices": 1943,
+          "indices": 9852
+        },
+        "Mesh_all/lod1/S_actor_mimino_fur_01_lod1": {
+          "mesh": "S_actor_mimino_fur_01_lod1_8",
+          "vertices": 1504,
+          "indices": 8304
+        },
+        "Mesh_all/lod1/S_actor_mimino_fur_02_lod1": {
+          "mesh": "S_actor_mimino_fur_02_lod1_8",
+          "vertices": 976,
+          "indices": 4608
+        },
+        "Mesh_all/lod1/S_actor_mimino_hair_01_lod1": {
+          "mesh": "S_actor_mimino_hair_01_lod1",
+          "vertices": 5888,
+          "indices": 19722
+        },
+        "Mesh_all/lod1/S_actor_mimino_hairshadow_01_lod1": {
+          "mesh": "S_actor_mimino_hairshadow_01_lod1",
+          "vertices": 139,
+          "indices": 405
+        },
+        "Mesh_all/lod1/S_actor_mimino_iris_01_lod1": {
+          "mesh": "S_actor_mimino_iris_01_lod1",
+          "vertices": 186,
+          "indices": 756
+        }
+      }
+    },
+    "chr_0040_sweetpie": {
+      "source": "android-prefab",
+      "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
+      "renderers": {
+        "Mesh_all/lod1/S_actor_sweetpie_body_01_lod1": {
+          "mesh": "S_actor_sweetpie_body_01_lod1",
+          "vertices": 2253,
+          "indices": 9603
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_cloth_01_lod1": {
+          "mesh": "S_actor_sweetpie_cloth_01_lod1",
+          "vertices": 17827,
+          "indices": 47391
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_cloth_02_lod1": {
+          "mesh": "S_actor_sweetpie_cloth_02_lod1",
+          "vertices": 144,
+          "indices": 552
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_cloth_03_lod1": {
+          "mesh": "S_actor_sweetpie_cloth_03_lod1",
+          "vertices": 11464,
+          "indices": 22278
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_cloth_04_lod1": {
+          "mesh": "S_actor_sweetpie_cloth_04_lod1",
+          "vertices": 58,
+          "indices": 102
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_eyebrow_01_lod1": {
+          "mesh": "S_actor_sweetpie_eyebrow_01_lod1",
+          "vertices": 1124,
+          "indices": 1512
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_eyeshadow_01_lod1": {
+          "mesh": "S_actor_sweetpie_eyeshadow_01_lod1",
+          "vertices": 36,
+          "indices": 96
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_face_01_lod1": {
+          "mesh": "S_actor_sweetpie_face_01_lod1",
+          "vertices": 2122,
+          "indices": 10728
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_hair_01_lod1": {
+          "mesh": "S_actor_sweetpie_hair_01_lod1",
+          "vertices": 5750,
+          "indices": 21186
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_hair_02_lod1": {
+          "mesh": "S_actor_sweetpie_hair_02_lod1",
+          "vertices": 1513,
+          "indices": 4881
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_hairshadow_01_lod1": {
+          "mesh": "S_actor_sweetpie_hairshadow_01_lod1",
+          "vertices": 63,
+          "indices": 135
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_iris_01_lod1": {
+          "mesh": "S_actor_sweetpie_iris_01_lod1",
+          "vertices": 300,
+          "indices": 1452
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_vfxpart_01_lod1": {
+          "mesh": "S_actor_sweetpie_vfxpart_01_lod1",
+          "vertices": 640,
+          "indices": 2073
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_vfxpart_02_lod1": {
+          "mesh": "S_actor_sweetpie_vfxpart_02_lod1",
+          "vertices": 700,
+          "indices": 1446
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_vfxpart_03_lod1": {
+          "mesh": "S_actor_sweetpie_vfxpart_03_lod1",
+          "vertices": 84,
+          "indices": 306
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_vfxpart_04_lod1": {
+          "mesh": "S_actor_sweetpie_vfxpart_04_lod1",
+          "vertices": 513,
+          "indices": 978
+        },
+        "Mesh_all/lod1/S_actor_sweetpie_vfxpart_05_lod1": {
+          "mesh": "S_actor_sweetpie_vfxpart_05_lod1",
+          "vertices": 962,
+          "indices": 3240
+        }
+      }
     }
   },
   "platform": "Android",
   "snapshot": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
-  "manifest": "inputs/1.5.3/Android/resource-sources/20261001-wireless-192.168.31.12-36477/current-inputs/Bundles/Android/manifest.json",
+  "manifest": "inputs/1.7.2/Android-hotfix-20261216/Bundles/Android/manifest.json",
   "manifest_version": "2954fa80-23c1-1579-2b22-4ecfd6d70418",
   "note": "Per-character renderer evidence extracted from the Android prefab. Rebuild only the characters that are reported broken; others stay as-is."
 }
