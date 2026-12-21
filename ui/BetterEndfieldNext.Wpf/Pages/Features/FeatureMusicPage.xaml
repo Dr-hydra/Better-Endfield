@@ -1,0 +1,80 @@
+<Grid x:Class="FeatureMusicPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
+    <!-- 分区层级对齐 WinUI3 版 MusicPageScrollViewer：OmniMix 后端 / 替换范围 / 缓冲与回退。 -->
+    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+
+        <TextBlock Text="OmniMix 音乐集成" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+
+        <local:MyCard Title="音乐替换" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <local:MyCheckBox x:Name="ReplacementToggle" Text="启用音乐替换" />
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="OmniMix 后端" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="MusicRowLabel" />
+                        <ColumnDefinition Width="1*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="OmniMixPlayer.Backend.exe" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <local:MyTextBox x:Name="BackendPathBox" Grid.Column="1" Height="32" IsReadOnly="True" />
+                    <local:MyButton x:Name="BrowseButton" Grid.Column="2" Text="浏览" Height="32" MinWidth="64"
+                                    Padding="12,0,12,0" Margin="8,0,0,0" />
+                </Grid>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="RegistrationStatus" FontWeight="SemiBold" TextWrapping="Wrap"
+                                   Text="尚未注册 OmniMix 后端" />
+                        <TextBlock x:Name="ClientIdText" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource ColorBrushGray3}" Text="客户端标识将在注册时生成。" />
+                    </StackPanel>
+                    <local:MyButton x:Name="UnregisterButton" Grid.Column="1" Text="解除注册" Height="32"
+                                    MinWidth="88" Padding="12,0,12,0" VerticalAlignment="Center" />
+                </Grid>
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="替换范围" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <local:MyCheckBox x:Name="LoginMusicToggle" Text="登录场景" Margin="0,0,0,10" />
+                <local:MyCheckBox x:Name="MetaMusicToggle" Text="主界面与基地" Margin="0,0,0,10" />
+                <local:MyCheckBox x:Name="GameplayMusicToggle" Text="游戏内场景" />
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="缓冲与回退" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="MusicRowLabel" />
+                        <ColumnDefinition Width="1*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="OmniMix 目标延迟 (秒)" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <local:MyTextBox x:Name="LatencyBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
+                                     MinWidth="120" />
+                </Grid>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="MusicRowLabel" />
+                        <ColumnDefinition Width="1*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="本地预缓冲 (毫秒)" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <local:MyTextBox x:Name="PrebufferBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
+                                     MinWidth="120" />
+                </Grid>
+                <local:MyCheckBox x:Name="FallbackToggle" Text="故障时恢复原游戏音乐" Margin="0,0,0,10" />
+                <local:MyCheckBox x:Name="DiagnosticsToggle" Text="详细诊断日志" />
+            </StackPanel>
+        </local:MyCard>
+
+    </StackPanel>
+</Grid>

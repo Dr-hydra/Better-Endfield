@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>BetterEndfieldNext.Host</AssemblyName>
+    <RootNamespace>BetterEndfieldNext.Host</RootNamespace>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile Condition="'$(Configuration)' == 'Release'">true</PublishSingleFile>
+    <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Release' and '$(SelfContained)' == 'true'">true</PublishReadyToRun>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BetterEndfieldNext.Core\BetterEndfieldNext.Core.csproj" />
+    <Using Include="BetterEndfieldNext.Core.Rpc" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,108 @@
+Imports System.Text.Json
+Imports BetterEndfieldNext.Core.Rpc
+
+Friend NotInheritable Class DesktopRpc
+    Friend Shared ReadOnly JsonOptions As New JsonSerializerOptions(JsonSerializerDefaults.Web)
+    Private ReadOnly Lifetime As New CancellationTokenSource()
+    Private ReadOnly ConnectGate As New SemaphoreSlim(1)
+    Private Client As NamedPipeRpcClient
+
+    Friend ReadOnly Property Connected As Boolean
+        Get
+            Return Client IsNot Nothing
+        End Get
+    End Property
+
+    Friend ReadOnly Property Closing As Boolean
+        Get
+            Return Lifetime.IsCancellationRequested
+        End Get
+    End Property
+
+    Friend Async Function ConnectAsync() As Task
+        Await ConnectGate.WaitAsync(Lifetime.Token)
+        Try
+            If Connected Then Return
+            Dim host = If(Environment.GetEnvironmentVariable("BE_RPC_HOST_PATH"),
+                          Path.Combine(AppContext.BaseDirectory, "BetterEndfieldNext.Host.exe"))
+            If File.Exists(host) Then
+                Dim start As New ProcessStartInfo(host, "--shared") With {.CreateNoWindow = True}
+                Dim rootFile = Path.Combine(AppContext.BaseDirectory, "preview-install-root.txt")
+                If Not start.Environment.ContainsKey("BE_HUD_INSTALL_ROOT") AndAlso File.Exists(rootFile) Then
+                    start.Environment("BE_HUD_INSTALL_ROOT") = File.ReadAllText(rootFile).Trim()
+                End If
+                Using startedHost = Process.Start(start)
+                End Using
+            End If
+            Client = Await NamedPipeRpcClient.ConnectAsync(NamedPipeRpcClient.SharedPipeName(), Lifetime.Token)
+        Finally
+            ConnectGate.Release()
+        End Try
+    End Function
+
+    Friend Function CallAsync(method As String, Optional arguments As Object = Nothing) As Task(Of JsonElement)
+        If Client Is Nothing Then Throw New InvalidOperationException("RPC 尚未连接。")
+        Dim payload As JsonElement? = Nothing
+        If arguments IsNot Nothing Then payload = JsonSerializer.SerializeToElement(arguments, JsonOptions)
+        Return Client.CallAsync(method, payload, Lifetime.Token)
+    End Function
+
+    Friend Function PatchAsync(key As String, value As Object) As Task(Of JsonElement)
+        Return CallAsync("config.patch", New With {.key = key, .value = value})
+    End Function
+
+    ''' <summary>
+    ''' 执行一次后端操作；失败时弹出提示而不抛异常。
+    ''' <para>
+    ''' <paramref name="control"/> 只用于**提交期间临时禁用**该控件防重复点击，结束时无条件恢复成
+    ''' <c>True</c>。所以**不要**把它传给会被 <c>SyncEnabledState</c> 之类逻辑管理可用性的控件
+    ''' ——那样 <c>Finally</c> 会覆盖掉正确状态（父开关关掉时子控件本该保持禁用）。
+    ''' 页面级可用性一律自己管。
+    ''' </para>
+    ''' </summary>
+    Friend Async Function RunAsync(operation As Func(Of Task), Optional control As UIElement = Nothing) As Task
+        If Closing OrElse (control IsNot Nothing AndAlso Not control.IsEnabled) Then Return
+        If control IsNot Nothing Then control.IsEnabled = False
+        Try
+            Await operation()
+        Catch ex As OperationCanceledException When Closing
+        Catch ex As Exception
+            Hint(ex.Message, HintType.Red)
+        Finally
+            If control IsNot Nothing Then control.IsEnabled = True
+        End Try
+    End Function
+
+    Friend Sub Close()
+        Lifetime.Cancel()
+        Dim connectedClient = Client
+        Client = Nothing
+        If connectedClient IsNot Nothing Then
+            Dim disposal = connectedClient.DisposeAsync().AsTask()
+            disposal.ContinueWith(Sub(fault) Trace.TraceError(fault.Exception.ToString()),
+                                  TaskContinuationOptions.OnlyOnFaulted)
+        End If
+    End Sub
+
+    Friend Shared Function IsAppearanceFile(path As String) As Boolean
+        Dim extension = IO.Path.GetExtension(path)
+        Return String.Equals(extension, ".bem", StringComparison.OrdinalIgnoreCase) OrElse
+               String.Equals(extension, ".zip", StringComparison.OrdinalIgnoreCase)
+    End Function
+
+    Friend Shared Function Field(value As JsonElement, key As String) As JsonElement
+        Dim result As JsonElement
+        If value.ValueKind = JsonValueKind.Object Then value.TryGetProperty(key, result)
+        Return result
+    End Function
+
+    Friend Shared Function ValueText(value As JsonElement, key As String) As String
+        Return Field(value, key).ToString()
+    End Function
+
+    Friend Shared Function Items(value As JsonElement, Optional key As String = Nothing) As IEnumerable(Of JsonElement)
+        If key IsNot Nothing Then value = Field(value, key)
+        If value.ValueKind <> JsonValueKind.Array Then Return Array.Empty(Of JsonElement)()
+        Return value.EnumerateArray().ToArray()
+    End Function
+End Class

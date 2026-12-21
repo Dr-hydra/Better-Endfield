@@ -1,0 +1,57 @@
+<Grid x:Class="FeatureDisplayPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
+    <!-- 分区层级对齐 WinUI3 版 DisplayPageScrollViewer：显示适配器 / 组件部署 / 使用须知。 -->
+    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+
+        <TextBlock Text="显示增强" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+
+        <local:MyHint x:Name="WarningHint" IsWarn="True" HasBorder="True" CanClose="False"
+                      Text="启用会向 Endfield.exe 所在目录写入 OptiScaler 组件（含 dxgi.dll）与归属记录，不会覆盖未知同名文件。客户端带有内核级反作弊，向游戏目录写入文件比运行时注入更容易被静态扫描发现，是否使用请自行判断。"
+                      Margin="0,0,0,15" />
+
+        <local:MyCard Title="显示适配器" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <TextBlock x:Name="GpuText" TextWrapping="Wrap" Margin="0,0,0,12"
+                           Foreground="{DynamicResource ColorBrushGray3}" Text="正在检测。" />
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="DisplayRowLabel" />
+                        <ColumnDefinition Width="1*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="超分后端" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <local:MyComboBox x:Name="BackendCombo" Grid.Column="1" Height="32"
+                                      HorizontalAlignment="Left" MinWidth="240" />
+                </Grid>
+                <local:MyCheckBox x:Name="SpoofingToggle" Text="GPU 欺骗" Margin="0,0,0,10" />
+                <local:MyCheckBox x:Name="DiagnosticsToggle" Text="诊断日志（写入 OptiScaler 日志到游戏目录）" />
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="组件部署" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <local:MyHint x:Name="StatusHint" HasBorder="True" CanClose="False" Theme="Blue"
+                              Text="正在检查部署状态。" Margin="0,0,0,12" />
+                <WrapPanel>
+                    <local:MyButton x:Name="InstallButton" Text="部署或更新" ColorType="Highlight"
+                                    Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                    <local:MyButton x:Name="ApplyButton" Text="应用配置"
+                                    Height="34" MinWidth="110" Padding="14,0,14,0" Margin="0,0,10,8" />
+                    <local:MyButton x:Name="UninstallButton" Text="从游戏目录卸载"
+                                    Height="34" MinWidth="140" Padding="14,0,14,0" Margin="0,0,10,8" />
+                </WrapPanel>
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="使用须知" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ColorBrushGray3}"
+                           Text="OptiScaler 覆盖层由 Insert 键呼出，与战斗数据模块的 F11/F12 不冲突。帧生成不会启用：客户端已有原生 DLSS 帧生成。FSR4 在客户端的 DX11 与 Vulkan 后端下都经 DX12 interop 运行，会额外承担一层同步开销。" />
+                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ColorBrushGray3}" Margin="0,8,0,0"
+                           Text="OptiScaler 为 GPL-3.0 授权的独立开源项目，不随本软件分发，需自行放入软件目录下的 payloads/optiscaler。" />
+            </StackPanel>
+        </local:MyCard>
+
+    </StackPanel>
+</Grid>

@@ -45,7 +45,12 @@ internal static class GameResourceStore
     // External resource packs belong beside the installed executable.
     internal static string ResolveRoot(string? processPath, string assemblyDirectory) =>
         Path.Combine(Path.GetDirectoryName(processPath) ?? assemblyDirectory, "resources");
-    public static string Root => ResolveRoot(Environment.ProcessPath, AppContext.BaseDirectory);
+    public static string Root =>
+#if HUD_CORE
+        Environment.GetEnvironmentVariable("BE_HUD_INSTALL_ROOT") is { Length: > 0 } root
+            ? Path.Combine(Path.GetFullPath(root), "resources") :
+#endif
+        ResolveRoot(Environment.ProcessPath, AppContext.BaseDirectory);
     public static Snapshot? Resolve(string type, string? resourceRoot = null)
     {
         string baseRoot = resourceRoot ?? Root;

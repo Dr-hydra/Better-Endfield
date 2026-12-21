@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64;AnyCPU</Platforms>
+    <RootNamespace>BetterEndfieldNext.Core</RootNamespace>
+    <AssemblyName>BetterEndfieldNext.Core</AssemblyName>
+    <DefineConstants>$(DefineConstants);HUD_CORE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BetterEndfieldNext.Host" />
+    <InternalsVisibleTo Include="BemTools" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Reuse all WinUI-free Models from BetterEndfieldNext.UI without duplicating source files -->
+    <Compile Include="..\BetterEndfieldNext.UI\Models\*.cs"
+             Exclude="..\BetterEndfieldNext.UI\Models\GachaViewModels.cs"
+             Link="LinkedModels\%(Filename)%(Extension)" />
+
+    <!-- Reuse all WinUI-free Services from BetterEndfieldNext.UI -->
+    <Compile Include="..\BetterEndfieldNext.UI\Services\*.cs"
+             Exclude="..\BetterEndfieldNext.UI\Services\GachaIconService.cs;..\BetterEndfieldNext.UI\Services\WindowPlacementService.cs"
+             Link="LinkedServices\%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

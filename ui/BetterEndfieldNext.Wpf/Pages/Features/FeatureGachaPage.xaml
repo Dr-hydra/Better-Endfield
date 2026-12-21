@@ -1,0 +1,48 @@
+<Grid x:Class="FeatureGachaPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
+    <!-- 分区层级对齐 WinUI3 版 Views/GachaPage：操作栏 / 启用开关 / 分类汇总 / 分类切换 / 卡池明细。 -->
+    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+
+        <TextBlock Text="寻访查询" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+                   Margin="2,0,0,4" Foreground="{DynamicResource ColorBrush1}" />
+        <TextBlock x:Name="StatusText" TextWrapping="Wrap" FontSize="13" Margin="2,0,0,14"
+                   Foreground="{DynamicResource ColorBrushGray3}" Text="等待连接游戏" />
+
+        <local:MyCard Title="寻访模块" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <local:MyCheckBox x:Name="EnabledToggle" Text="启用寻访模块（开启后允许从游戏同步记录）"
+                                  Margin="0,0,0,12" />
+                <WrapPanel>
+                    <local:MyButton x:Name="ImportButton" Text="导入 JSON" Height="34" MinWidth="110"
+                                    Padding="14,0,14,0" Margin="0,0,10,8" />
+                    <local:MyButton x:Name="ExportButton" Text="导出 JSON" Height="34" MinWidth="110"
+                                    Padding="14,0,14,0" Margin="0,0,10,8" />
+                    <local:MyButton x:Name="WebButton" Text="上传云端" Height="34" MinWidth="110"
+                                    Padding="14,0,14,0" Margin="0,0,10,8" />
+                    <local:MyButton x:Name="SyncButton" Text="同步" ColorType="Highlight" Height="34" MinWidth="84"
+                                    Padding="14,0,14,0" Margin="0,0,10,8" />
+                </WrapPanel>
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="分类汇总" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <TextBlock x:Name="SummaryEmptyHint" TextWrapping="Wrap" Visibility="Collapsed"
+                           Foreground="{DynamicResource ColorBrushGray3}" Text="尚无寻访记录。" />
+                <WrapPanel x:Name="SummaryPanel" />
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="卡池明细" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <!-- 六个分类切换按钮由 code-behind 按固定顺序生成。 -->
+                <WrapPanel x:Name="CategoryPanel" Margin="0,0,0,12" />
+                <TextBlock x:Name="PoolsEmptyHint" TextWrapping="Wrap" Visibility="Collapsed"
+                           Foreground="{DynamicResource ColorBrushGray3}" Text="该分类下没有卡池记录。" />
+                <StackPanel x:Name="PoolsPanel" />
+            </StackPanel>
+        </local:MyCard>
+
+    </StackPanel>
+</Grid>

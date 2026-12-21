@@ -1,0 +1,9 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <!--
+      中文是源码内的硬编码原文（XAML 与 schema 下发的 label 都是中文），
+      因此本文件只需要 Loc.* 显式键；Loc.Source.* 原文映射表仅英文资源需要。
+      当前尚无中文专属显式键。
+    -->
+</ResourceDictionary>

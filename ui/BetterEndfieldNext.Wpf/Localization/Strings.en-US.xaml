@@ -1,0 +1,12 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <!--
+      英文资源表。键约定（见 Localization/LocalizationManager.vb）：
+        Loc.<Key>            代码里用 Tr("Key") / TrFormat("Key", ...) 显式取的文案
+        Loc.Source.<中文原文>  TrSource() 的原文映射，用于自动翻译整棵视觉树与后端 schema 文案
+        Loc.Prefix.<中文前缀>  原文以该前缀开头时先替换前缀再递归翻译剩余部分
+        Loc.Pattern.<名称>     TranslateStructuredSource() 的带数字整句模板
+      当前为空：英文翻译表在界面文案定稿后补齐。
+    -->
+</ResourceDictionary>

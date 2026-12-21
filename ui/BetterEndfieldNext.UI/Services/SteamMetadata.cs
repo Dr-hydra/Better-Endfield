@@ -44,7 +44,7 @@ internal sealed class SteamMetadata
         string.IsNullOrEmpty(Executable) ? "executable" : "",
         string.IsNullOrEmpty(BuildId) ? "build_id" : "",
         Depots is null || Depots.Count == 0 ? "depots" : ""
-    }.Where(field => field.Length > 0).ToArray();
+    }.Where(name => name.Length > 0).ToArray();
 
     public void Validate()
     {

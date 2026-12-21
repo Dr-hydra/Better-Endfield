@@ -1,0 +1,35 @@
+<local:MyPageLeft x:Class="DesktopSidebar" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" AnimatedControl="PanAnimated" Width="228">
+    <Grid x:Name="PanAnimated">
+        <local:MyScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid Margin="17,18,17,12">
+                <StackPanel x:Name="AppearanceMenu" Visibility="Collapsed">
+                    <local:MyListItem Title="模型包" Tag="packages" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
+                    <local:MyListItem Title="外观设置" Tag="model-settings" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="获取模型" Tag="sources" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                </StackPanel>
+                <!-- 分区与 SettingsPage 的五个 SectionXxx 一一对应；个性化三项已合并成一页。 -->
+                <StackPanel x:Name="SettingsMenu" Visibility="Collapsed">
+                    <local:MyListItem Title="运行路径" Tag="paths" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
+                    <local:MyListItem Title="加载方式" Tag="loader" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="Steam 集成" Tag="steam" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="桌面快捷方式" Tag="shortcuts" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="个性化" Tag="personalization" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                </StackPanel>
+                <StackPanel x:Name="AboutMenu" Visibility="Collapsed">
+                    <local:MyListItem Title="关于项目" Tag="project" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
+                    <local:MyListItem Title="支持项目" Tag="support" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                </StackPanel>
+                <!-- 分区与相机增强页的五个 MyCard 一一对应。 -->
+                <StackPanel x:Name="CameraMenu" Visibility="Collapsed">
+                    <local:MyListItem Title="镜头画面" Tag="visual" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
+                    <local:MyListItem Title="角色描边" Tag="outline" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="自由视角" Tag="free" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="运镜与镜头导入" Tag="motion" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="MMD 播放与作品库" Tag="mmd" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                </StackPanel>
+            </Grid>
+        </local:MyScrollViewer>
+    </Grid>
+</local:MyPageLeft>

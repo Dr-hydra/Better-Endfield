@@ -1,0 +1,99 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>BetterEndfieldNext.Wpf</RootNamespace>
+    <AssemblyName>BetterEndfieldNext.Wpf</AssemblyName>
+    <MyType>Custom</MyType>
+    <StartupObject>BetterEndfieldNext.Wpf.Application</StartupObject>
+    <ApplicationIcon>Images\icon.ico</ApplicationIcon>
+    <Configurations>Debug;Release</Configurations>
+    <OptionExplicit>On</OptionExplicit>
+    <OptionCompare>Binary</OptionCompare>
+    <OptionStrict>Off</OptionStrict>
+    <OptionInfer>On</OptionInfer>
+    <!-- 不能关闭 GenerateAssemblyInfo：SDK 靠它生成 [SupportedOSPlatform]，
+         否则引用 BetterEndfieldNext.Core（windows10.0.17763.0）与 WinForms 的调用点会全量报 CA1416。 -->
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultItems>true</EnableDefaultItems>
+    <!-- 41999/420xx：上游 VB 写法；CA2022：MyBitmap 里上游的 Stream.Read 返回值未检查。 -->
+    <NoWarn>41999;42016;42017;42018;42019;42020;42021;42022;42032;42036;42314;CA2022</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
+    <Optimize>true</Optimize>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ApplicationDefinition Include="Application.xaml" />
+    <!-- MySliderDot 在上游就是排除项：MySlider 自带内联实现。 -->
+    <Compile Remove="Controls\MySliderDot.xaml.vb" />
+    <Page Remove="Controls\MySliderDot.xaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Import Include="System" />
+    <Import Include="System.Collections" />
+    <Import Include="System.Collections.Generic" />
+    <Import Include="System.Collections.Concurrent" />
+    <Import Include="System.ComponentModel" />
+    <Import Include="System.Diagnostics" />
+    <Import Include="System.Globalization" />
+    <Import Include="System.IO" />
+    <Import Include="System.IO.Compression" />
+    <Import Include="System.Linq" />
+    <Import Include="System.Net" />
+    <Import Include="System.Net.Http" />
+    <Import Include="System.Text" />
+    <Import Include="System.Text.Json" />
+    <Import Include="System.Text.RegularExpressions" />
+    <Import Include="System.Threading" />
+    <Import Include="System.Threading.Tasks" />
+    <Import Include="System.Windows" />
+    <Import Include="System.Windows.Controls" />
+    <Import Include="System.Windows.Data" />
+    <Import Include="System.Windows.Documents" />
+    <Import Include="System.Windows.Input" />
+    <Import Include="System.Windows.Media" />
+    <Import Include="System.Windows.Media.Animation" />
+    <Import Include="System.Windows.Media.Effects" />
+    <Import Include="System.Windows.Media.Imaging" />
+    <Import Include="Microsoft.Win32" />
+    <Import Include="BetterEndfieldNext.UiCore" />
+    <Import Include="BetterEndfieldNext.UiCore.Extensions" />
+    <Import Include="BetterEndfieldNext.UiCore.Wpf" />
+    <Import Include="BetterEndfieldNext.UiCore.Wpf.Extensions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BetterEndfieldNext.UiCore\Shared\BetterEndfieldNext.UiCore.csproj" AdditionalProperties="TreatWarningsAsErrors=false" />
+    <ProjectReference Include="..\BetterEndfieldNext.UiCore\Wpf\BetterEndfieldNext.UiCore.Wpf.csproj" AdditionalProperties="TreatWarningsAsErrors=false" />
+    <ProjectReference Include="..\BetterEndfieldNext.Core\BetterEndfieldNext.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 战斗数据网页分析与 BEM 模型预览都在进程内 WebView2 里跑。 -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3967.48" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- BEM 预览器的本地 web 资源，与 WinUI3 版共用同一份（Android 也复用）。 -->
+    <EmbeddedResource Include="..\..\resources\bem-preview\*" Exclude="..\..\resources\bem-preview\*.zip">
+      <LogicalName>BetterEndfieldNext.BemPreview.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Images\**\*" />
+    <Resource Include="Resources\Font.ttf" />
+  </ItemGroup>
+
+</Project>

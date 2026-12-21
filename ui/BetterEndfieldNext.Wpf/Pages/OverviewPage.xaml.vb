@@ -1,0 +1,112 @@
+Imports System.Text.Json
+Imports BetterEndfieldNext.Core.Schema
+
+''' <summary>
+''' 总览：游戏状态 + 已启用 / 未启用功能卡片，点击跳到对应页面。
+''' 旧实现只有一张「已启用功能」列表，游戏路径与启动方式没有任何展示。
+''' </summary>
+Partial Public Class OverviewPage
+    Inherits MyPageRight
+
+    Private ReadOnly Backend As DesktopRpc
+    Private ReadOnly Navigate As Func(Of String, Task)
+
+    Friend Sub New(backend As DesktopRpc, navigate As Func(Of String, Task))
+        Me.Backend = backend
+        Me.Navigate = navigate
+        InitializeComponent()
+    End Sub
+
+    Friend Async Function LoadAsync(snapshot As AppBootstrapDto) As Task
+        BuildGameStatus(snapshot)
+        Await BuildFeaturesAsync(snapshot)
+    End Function
+
+    Private Sub BuildGameStatus(snapshot As AppBootstrapDto)
+        GameStatus.Children.Clear()
+        Dim path = If(String.IsNullOrWhiteSpace(snapshot.GameExecutablePath), "尚未设置", snapshot.GameExecutablePath)
+        GameStatus.Children.Add(New BeRow("游戏路径", ValueText(path)))
+        GameStatus.Children.Add(New BeRow("启动方式", ValueText(LoaderLabel(snapshot.LoaderMode))))
+        GameStatus.Children.Add(New BeRow("界面语言", ValueText(
+            If(String.IsNullOrWhiteSpace(snapshot.Language), "自动", snapshot.Language))))
+        GameStatus.Children.Add(New BeRow("版本", ValueText(snapshot.Version)))
+    End Sub
+
+    Private Async Function BuildFeaturesAsync(snapshot As AppBootstrapDto) As Task
+        ActiveFeatures.Children.Clear()
+        InactiveFeatures.Children.Clear()
+
+        Dim packages = 0
+        Try
+            Dim library = Await Backend.CallAsync("model.listPackages")
+            packages = DesktopRpc.Items(library, "packages").
+                Count(Function(item) DesktopRpc.Field(item, "enabled").ValueKind = JsonValueKind.True)
+        Catch ex As OperationCanceledException When Backend.Closing
+            Return
+        End Try
+
+        For Each feature In snapshot.ActiveFeatures.Where(Function(item) item.Enabled)
+            ActiveFeatures.Children.Add(BuildFeatureItem(feature.Title, feature.Summary, feature.ModuleId, feature.Pill))
+        Next
+        If packages > 0 Then
+            ActiveFeatures.Children.Add(BuildFeatureItem($"角色外观（{packages} 个包已启用）", "管理 BEM 模型包与外观设置", "appearance", Nothing))
+        End If
+        If ActiveFeatures.Children.Count = 0 Then
+            ActiveFeatures.Children.Add(New TextBlock With {
+                .Text = "暂无启用的功能。到「增强功能」里打开需要的模块即可。",
+                .TextWrapping = TextWrapping.Wrap,
+                .Foreground = New MyColor("#8a8a8a")
+            })
+        End If
+
+        For Each feature In snapshot.ActiveFeatures.Where(Function(item) Not item.Enabled)
+            InactiveFeatures.Children.Add(BuildFeatureItem(feature.Title, feature.Summary, feature.ModuleId, feature.Pill))
+        Next
+        If InactiveFeatures.Children.Count = 0 Then
+            InactiveFeatures.Children.Add(New TextBlock With {
+                .Text = "所有功能都已启用。",
+                .TextWrapping = TextWrapping.Wrap,
+                .Foreground = New MyColor("#8a8a8a")
+            })
+        End If
+    End Function
+
+    Private Function BuildFeatureItem(title As String, summary As String, route As String, pill As String) As FrameworkElement
+        Dim item As New MyListItem With {
+            .Title = title,
+            .Info = If(summary, ""),
+            .Height = 46,
+            .Type = MyListItem.CheckType.Clickable,
+            .IsScaleAnimationEnabled = False
+        }
+        AddHandler item.Click, Async Sub(sender, args) Await Navigate(route)
+        If String.IsNullOrWhiteSpace(pill) Then Return item
+
+        Dim host As New Grid
+        host.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1, GridUnitType.Star)})
+        host.ColumnDefinitions.Add(New ColumnDefinition With {.Width = GridLength.Auto})
+        Dim badge As New BePill With {.Text = pill, .Margin = New Thickness(8, 0, 0, 0)}
+        Grid.SetColumn(badge, 1)
+        host.Children.Add(item)
+        host.Children.Add(badge)
+        Return host
+    End Function
+
+    Private Shared Function ValueText(text As String) As FrameworkElement
+        Dim block As New TextBlock With {
+            .Text = text,
+            .TextWrapping = TextWrapping.Wrap,
+            .VerticalAlignment = VerticalAlignment.Center
+        }
+        Return block
+    End Function
+
+    Private Shared Function LoaderLabel(mode As String) As String
+        Select Case mode
+            Case "injector" : Return "内置注入器"
+            Case "xinput" : Return "XInput 自启动"
+            Case "none" : Return "不注入"
+            Case Else : Return If(String.IsNullOrWhiteSpace(mode), "未知", mode)
+        End Select
+    End Function
+End Class

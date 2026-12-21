@@ -1,0 +1,91 @@
+<local:MyPageRight x:Class="AppearancePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
+    <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+
+            <!-- 模型包 -->
+            <StackPanel x:Name="SectionPackages">
+                <local:MyCard Title="角色与武器 · BEM" Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <TextBlock Text="支持 BEM 1.0–1.6 模型包，管理角色、武器和技能形态。资源目标不重叠的模型包可以同时启用。"
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}" />
+                        <TextBlock Text="把 .bem 或 .zip 直接拖到窗口任意位置即可导入；ZIP 内含多个包时会逐个导入。"
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}" Margin="0,6,0,0" />
+                        <WrapPanel Margin="0,14,0,0">
+                            <local:MyButton x:Name="ImportButton" Text="导入 BEM / ZIP" ColorType="Highlight"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="RefreshButton" Text="刷新"
+                                            Height="34" MinWidth="76" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="FolderButton" Text="打开模型文件夹"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="DisableAllButton" Text="关闭全部模型"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="BackfillButton" Text="补全版本信息"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="ComposeButton" Text="组合已安装包"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="CreatorButton" Text="打开创作者工具终端"
+                                            Height="34" MinWidth="140" Padding="14,0,14,0" Margin="0,0,10,8" />
+                        </WrapPanel>
+                        <local:MyHint x:Name="ImportStatus" Visibility="Collapsed" HasBorder="True"
+                                      Theme="Blue" Margin="0,6,0,0" />
+                    </StackPanel>
+                </local:MyCard>
+
+                <local:MyCard Title="模型包" Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="AppearanceRowLabel" />
+                                <ColumnDefinition Width="1*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="按角色筛选" VerticalAlignment="Center" Margin="0,0,16,0" />
+                            <local:MyComboBox x:Name="CharacterFilter" Grid.Column="1" Height="32" HorizontalAlignment="Left"
+                                              MinWidth="220" />
+                        </Grid>
+                        <StackPanel x:Name="Packages" />
+                        <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Visibility="Collapsed"
+                                   Foreground="{DynamicResource ColorBrushGray3}"
+                                   Text="尚未导入模型包。已有其他格式？可以用 BEM 创作者工具转换后再导入。" />
+                    </StackPanel>
+                </local:MyCard>
+            </StackPanel>
+
+            <!-- 外观设置 -->
+            <StackPanel x:Name="SectionSettings" Visibility="Collapsed">
+                <local:MyCard Title="外观设置" Margin="0,0,0,15">
+                    <StackPanel x:Name="SettingsPanel" Margin="20,40,20,18" />
+                </local:MyCard>
+            </StackPanel>
+
+            <!-- 获取模型 -->
+            <StackPanel x:Name="SectionSources" Visibility="Collapsed">
+                <local:MyCard Title="获取模型" Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <TextBlock Text="模型包由社区作者制作并发布，BEM 本身不托管模型资源。"
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}" />
+                        <WrapPanel Margin="0,14,0,0">
+                            <local:MyButton x:Name="SourceDiscord" Text="作者 Discord" Height="34" MinWidth="120"
+                                            Padding="14,0,14,0" Margin="0,0,10,8" ColorType="Highlight"
+                                            Tag="https://discord.gg/F49akXaxy8" />
+                            <local:MyButton x:Name="SourceWorkshop" Text="创意工坊" Height="34" MinWidth="120"
+                                            Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <!-- 网盘入口暂时隐藏：模型包统一改由 Discord 与创意工坊分发。 -->
+                            <local:MyButton x:Name="SourceQuark" Text="夸克网盘" Height="34" MinWidth="110"
+                                            Padding="14,0,14,0" Margin="0,0,10,8" Visibility="Collapsed"
+                                            Tag="https://pan.quark.cn/s/97a9ca8f9bf2" />
+                            <local:MyButton x:Name="SourceBaidu" Text="百度网盘" Height="34" MinWidth="110"
+                                            Padding="14,0,14,0" Margin="0,0,10,8" Visibility="Collapsed"
+                                            Tag="https://pan.baidu.com/s/5ekaAiiLmZKXHZ7pHH0W-Vw" />
+                            <local:MyButton x:Name="SourceKatfile" Text="Katfile 网盘" Height="34" MinWidth="110"
+                                            Padding="14,0,14,0" Margin="0,0,10,8" Visibility="Collapsed"
+                                            Tag="https://katfile.biz/users/hydra405/" />
+                        </WrapPanel>
+                    </StackPanel>
+                </local:MyCard>
+            </StackPanel>
+
+        </StackPanel>
+    </local:MyScrollViewer>
+</local:MyPageRight>

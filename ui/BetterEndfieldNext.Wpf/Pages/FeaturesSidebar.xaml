@@ -1,0 +1,23 @@
+<local:MyPageLeft x:Class="FeaturesSidebar" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" AnimatedControl="PanAnimated" Width="228">
+    <Grid x:Name="PanAnimated">
+        <local:MyScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <!-- 顺序与 WinUI3 版 NavigationView.MenuItems 一致；角色外观已独立成第二栏，Steam 集成归设置页。
+                 相机增强体量最大（5 分区 + 4 描边槽位 + 21 快捷键），已拆成顶级标签页。 -->
+            <StackPanel x:Name="ModuleList" Margin="17,18,17,12">
+                <local:MyListItem Title="开屏" Tag="model" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
+                <local:MyListItem Title="配音语言" Tag="voice" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="音乐集成" Tag="music" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="战斗数据" Tag="combat" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="界面增强" Tag="ui" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="动作模块" Tag="actions" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="会客室媒体屏" Tag="media-screen" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="显示增强" Tag="display" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="寻访查询" Tag="gacha" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="管理员外观" Tag="weapon-appearance" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                <local:MyListItem Title="创意工坊" Tag="workshop" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+            </StackPanel>
+        </local:MyScrollViewer>
+    </Grid>
+</local:MyPageLeft>

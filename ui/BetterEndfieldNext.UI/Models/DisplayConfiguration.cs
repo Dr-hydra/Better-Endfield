@@ -56,6 +56,44 @@ internal sealed class DisplayConfiguration
         _ => UpscalerBackend.Disabled
     };
 
+    /// <summary>
+    /// 按 GPU 架构给出可选后端（与 WinUI3 的 <c>BuildBackendOptions</c> 一致）。
+    /// 始终包含 Disabled；NVIDIA 不提供替代后端（客户端原生 DLSS 已是最优路径）；
+    /// 未知架构给全部，由用户自行判断。
+    /// </summary>
+    public static UpscalerBackend[] BackendsFor(GpuArchitecture architecture)
+    {
+        var options = new List<UpscalerBackend> { UpscalerBackend.Disabled };
+        switch (architecture)
+        {
+            case GpuArchitecture.AmdRdna4:
+                options.Add(UpscalerBackend.Fsr31);
+                options.Add(UpscalerBackend.Fsr4Fp8);
+                break;
+            case GpuArchitecture.AmdRdna3:
+            case GpuArchitecture.AmdRdna2:
+                options.Add(UpscalerBackend.Fsr31);
+                options.Add(UpscalerBackend.Fsr4Int8);
+                break;
+            case GpuArchitecture.AmdRdna1:
+            case GpuArchitecture.AmdPreRdna:
+                options.Add(UpscalerBackend.Fsr31);
+                break;
+            case GpuArchitecture.IntelArc:
+                options.Add(UpscalerBackend.XeSS);
+                break;
+            case GpuArchitecture.Nvidia:
+                break;
+            default:
+                options.Add(UpscalerBackend.Fsr31);
+                options.Add(UpscalerBackend.Fsr4Int8);
+                options.Add(UpscalerBackend.Fsr4Fp8);
+                options.Add(UpscalerBackend.XeSS);
+                break;
+        }
+        return [.. options];
+    }
+
     public static string DescribeBackend(UpscalerBackend backend) => backend switch
     {
         UpscalerBackend.Fsr4Fp8 => "FSR 4（FP8，硬件加速）",

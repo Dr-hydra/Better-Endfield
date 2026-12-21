@@ -1,4 +1,6 @@
+#if !HUD_CORE
 using Microsoft.UI.Xaml.Media;
+#endif
 using BetterEndfieldNext.UI.Services;
 
 namespace BetterEndfieldNext.UI.Models;
@@ -93,7 +95,9 @@ internal static class CombatNumberFormatter
 
 internal sealed class CombatDamageSegment
 {
+#if !HUD_CORE
     public required Brush Brush { get; init; }
+#endif
 
     public double Width { get; init; }
 
@@ -106,7 +110,9 @@ internal sealed class CombatCharacterDamage
 
     public required string DisplayName { get; init; }
 
+#if !HUD_CORE
     public ImageSource? AvatarSource { get; init; }
+#endif
 
     public double Damage { get; init; }
 
@@ -200,7 +206,9 @@ internal sealed class CombatLegendItem
 {
     public required string Label { get; init; }
 
+#if !HUD_CORE
     public required Brush Brush { get; init; }
+#endif
 }
 
 internal sealed class CombatSemanticAuditItem

@@ -1,0 +1,108 @@
+<local:MyPageRight x:Class="AboutPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
+    <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <!-- 分区结构对齐 WinUI3 版 AboutPageScrollViewer：头部 / 软件更新 / 项目 / 作者与交流 / 免责声明。 -->
+        <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+
+            <StackPanel x:Name="SectionProject">
+                <TextBlock Text="关于" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+                           Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+
+                <!-- 头部：图标 + 标题 + 版本 -->
+                <local:MyCard Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="64" Height="64" CornerRadius="8" VerticalAlignment="Center">
+                                <Image Source="/Images/gilberta.png" Stretch="UniformToFill" />
+                            </Border>
+                            <StackPanel Margin="16,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Better Endfield Next" FontSize="22" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource ColorBrush3}" />
+                                <TextBlock x:Name="VersionText" FontFamily="Consolas" FontSize="13" Margin="0,4,0,0"
+                                           Foreground="{DynamicResource ColorBrushGray3}" />
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel x:Name="ProjectFacts" Margin="0,14,0,0" />
+                    </StackPanel>
+                </local:MyCard>
+
+                <!-- 软件更新 -->
+                <local:MyCard Title="软件更新" Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <local:MyCheckBox x:Name="AutoCheckUpdates" Text="启动时自动检查更新" Margin="0,0,0,10" />
+                        <WrapPanel>
+                            <local:MyButton x:Name="CheckUpdates" Text="检查更新" ColorType="Highlight"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="OpenReleases" Text="打开下载页"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8"
+                                            Visibility="Collapsed" />
+                        </WrapPanel>
+                        <local:MyHint x:Name="UpdateStatus" Visibility="Collapsed" HasBorder="True"
+                                      Theme="Blue" Margin="0,6,0,0" />
+                    </StackPanel>
+                </local:MyCard>
+
+                <!-- 项目：资源动作 + 仓库 / 全部版本 / 许可 -->
+                <local:MyCard Title="项目" Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <StackPanel x:Name="ResourceFacts" Margin="0,0,0,12" />
+                        <WrapPanel>
+                            <local:MyButton x:Name="UpdateResources" Text="更新基础资源"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="PreviewResources" Text="下载预览资源"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="ImportResources" Text="导入资源包 / 回退"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="ResumeResources" Text="恢复资源自动更新"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="CancelResources" Text="取消下载" ColorType="Red"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8"
+                                            IsEnabled="False" />
+                        </WrapPanel>
+                        <local:MyHint x:Name="ResourceStatus" Visibility="Collapsed" HasBorder="True"
+                                      Theme="Blue" Margin="0,6,0,0" />
+                        <WrapPanel Margin="0,10,0,0">
+                            <local:MyButton x:Name="OpenRepository" Text="GitHub 仓库"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="OpenAllReleases" Text="全部版本"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                            <local:MyButton x:Name="OpenLicense" Text="GNU AGPL v3.0 开源许可"
+                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
+                        </WrapPanel>
+                    </StackPanel>
+                </local:MyCard>
+
+                <!-- 作者与交流 -->
+                <local:MyCard Title="作者与交流" Margin="0,0,0,15">
+                    <StackPanel x:Name="ContactRows" Margin="20,40,20,18" />
+                </local:MyCard>
+
+                <!-- 风险与免责声明 -->
+                <local:MyCard Title="风险与免责声明" Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <local:MyButton x:Name="ViewDisclaimer" Text="查看完整说明" Height="34" MinWidth="120"
+                                        Padding="14,0,14,0" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </local:MyCard>
+            </StackPanel>
+
+            <StackPanel x:Name="SectionSupport" Visibility="Collapsed">
+                <TextBlock Text="给作者充一点token" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+                           Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+                <local:MyCard Title="微信赞赏" Margin="0,0,0,15">
+                    <StackPanel Margin="20,40,20,18">
+                        <Image Source="/Images/wechat-appreciation.png" Width="360"
+                               HorizontalAlignment="Left" Stretch="Uniform" />
+                        <local:MyButton x:Name="SaveAppreciation" Text="保存赞赏码" Height="34" MinWidth="120"
+                                        Padding="14,0,14,0" HorizontalAlignment="Left" Margin="0,12,0,0" />
+                    </StackPanel>
+                </local:MyCard>
+                <local:MyCard Title="其他渠道" Margin="0,0,0,15">
+                    <StackPanel x:Name="SponsorLinks" Margin="20,40,20,18" />
+                </local:MyCard>
+            </StackPanel>
+
+        </StackPanel>
+    </local:MyScrollViewer>
+</local:MyPageRight>

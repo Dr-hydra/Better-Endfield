@@ -1,9 +1,11 @@
 using System.Reflection;
 using System.Text.Json;
 using BetterEndfieldNext.UI.Models;
+#if !HUD_CORE
 using Microsoft.UI;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+#endif
 
 namespace BetterEndfieldNext.UI.Services;
 
@@ -36,6 +38,7 @@ internal static class CombatHistoryService
     }
 
     private const double RankingBarWidth = 360.0;
+#if !HUD_CORE
     private static readonly Dictionary<string, ImageSource?> AvatarCache =
         new(StringComparer.OrdinalIgnoreCase);
     private static readonly SolidColorBrush[] CategoryBrushes = CombatSkillCategories.Colors
@@ -51,6 +54,7 @@ internal static class CombatHistoryService
         new(ParseColor("#57D99B")), new(ParseColor("#FF8BD4")),
         new(ParseColor("#78A7FF")), new(ParseColor("#D7DFEB"))
     ];
+#endif
 
     public static IReadOnlyList<CombatSessionRecord> Load(
         string directory, bool useRdps = false)
@@ -76,11 +80,13 @@ internal static class CombatHistoryService
         return records.OrderByDescending(record => record.StartedAt).ToArray();
     }
 
+#if !HUD_CORE
     public static Brush CategoryBrush(int category, bool rdps = false)
     {
         SolidColorBrush[] brushes = rdps ? RdpsBrushes : CategoryBrushes;
         return brushes[Math.Clamp(category, 0, brushes.Length - 1)];
     }
+#endif
 
     public static string CategoryName(int category, bool rdps = false)
     {
@@ -88,10 +94,12 @@ internal static class CombatHistoryService
         return names[Math.Clamp(category, 0, names.Length - 1)];
     }
 
+#if !HUD_CORE
     public static Brush CharacterBrush(int index) =>
         CharacterBrushes[Math.Abs(index) % CharacterBrushes.Length];
+#endif
 
-    private static CombatSessionRecord Parse(string path, bool useRdps)
+    internal static CombatSessionRecord Parse(string path, bool useRdps)
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
         JsonElement root = document.RootElement;
@@ -286,7 +294,9 @@ internal static class CombatHistoryService
                 DisplayName = id == "<unknown>"
                     ? (LocalizationService.Instance.IsChinese ? "未知来源" : "Unknown Source")
                     : PresetOptions.GetCharacterName(id),
+#if !HUD_CORE
                 AvatarSource = LoadAvatar(id),
+#endif
                 Damage = value.Damage,
                 Hits = value.Hits,
                 CriticalHits = value.CriticalHits,
@@ -489,7 +499,9 @@ internal static class CombatHistoryService
                 DisplayName = id == "<unknown>"
                     ? (LocalizationService.Instance.IsChinese ? "未知来源" : "Unknown Source")
                     : PresetOptions.GetCharacterName(id),
+#if !HUD_CORE
                 AvatarSource = LoadAvatar(id),
+#endif
                 Damage = characterDamage,
                 Hits = (ulong)Math.Max(0, Integer(value, "hits")),
                 CriticalHits = (ulong)Math.Max(0, Integer(value, "criticalHits")),
@@ -623,7 +635,9 @@ internal static class CombatHistoryService
             {
                 segments.Add(new CombatDamageSegment
                 {
+#if !HUD_CORE
                     Brush = new SolidColorBrush(ColorHelper.FromArgb(255, 148, 158, 177)),
+#endif
                     Width = RankingBarWidth * character.Damage / maximum,
                     ToolTip = $"未分类：{CombatNumberFormatter.Format(character.Damage)}"
                 });
@@ -636,7 +650,9 @@ internal static class CombatHistoryService
                     if (amount <= 0) continue;
                     segments.Add(new CombatDamageSegment
                     {
+#if !HUD_CORE
                         Brush = CategoryBrush(category, useRdps),
+#endif
                         Width = RankingBarWidth * character.Damage / maximum * amount / typedTotal,
                         ToolTip = $"{CategoryName(category, useRdps)}：{CombatNumberFormatter.Format(amount)}"
                     });
@@ -646,6 +662,7 @@ internal static class CombatHistoryService
         }
     }
 
+#if !HUD_CORE
     internal static ImageSource? LoadAvatar(string id)
     {
         if (AvatarCache.TryGetValue(id, out ImageSource? cached)) return cached;
@@ -667,6 +684,7 @@ internal static class CombatHistoryService
         AvatarCache[id] = bitmap;
         return bitmap;
     }
+#endif
 
     private static string NormalizeCharacterId(string value)
     {
@@ -754,9 +772,11 @@ internal static class CombatHistoryService
             ? value.GetArrayLength()
             : 0;
 
+#if !HUD_CORE
     private static Windows.UI.Color ParseColor(string value) => ColorHelper.FromArgb(
         255,
         Convert.ToByte(value.Substring(1, 2), 16),
         Convert.ToByte(value.Substring(3, 2), 16),
         Convert.ToByte(value.Substring(5, 2), 16));
+#endif
 }

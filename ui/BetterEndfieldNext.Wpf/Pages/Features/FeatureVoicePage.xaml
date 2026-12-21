@@ -1,0 +1,50 @@
+<Grid x:Class="FeatureVoicePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
+    <!-- 分区层级对齐 WinUI3 版 VoicePageScrollViewer：启用开关 / 设置角色语言 / 已配置角色。 -->
+    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+
+        <TextBlock Text="配音语言" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+
+        <local:MyCard Title="按角色配音" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <local:MyCheckBox x:Name="RouterToggle" Text="启用按角色配音" Margin="0,0,0,10" />
+                <local:MyCheckBox x:Name="NarrativeToggle" Text="替换剧情语音与口型" />
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="设置角色语言" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="VoiceRowLabel" />
+                        <ColumnDefinition Width="1*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="角色" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <local:MyComboBox x:Name="CharacterCombo" Grid.Column="1" Height="32"
+                                      HorizontalAlignment="Left" MinWidth="240" />
+                </Grid>
+                <TextBlock Text="配音语言" Margin="0,0,0,8" />
+                <WrapPanel x:Name="LanguagePanel" Margin="0,0,0,14">
+                    <local:MyRadioBox x:Name="LangChinese" Text="中文" Tag="Chinese" Margin="0,0,18,8" />
+                    <local:MyRadioBox x:Name="LangEnglish" Text="English" Tag="English" Margin="0,0,18,8" />
+                    <local:MyRadioBox x:Name="LangJapanese" Text="日本語" Tag="Japanese" Margin="0,0,18,8" />
+                    <local:MyRadioBox x:Name="LangKorean" Text="한국어" Tag="Korean" Margin="0,0,18,8" />
+                    <local:MyRadioBox x:Name="LangFollow" Text="跟随游戏" Tag="FollowGlobal" Margin="0,0,18,8" />
+                </WrapPanel>
+                <local:MyButton x:Name="AddRuleButton" Text="添加或更新规则" ColorType="Highlight"
+                                Height="34" MinWidth="140" Padding="14,0,14,0" HorizontalAlignment="Left" />
+            </StackPanel>
+        </local:MyCard>
+
+        <local:MyCard Title="已配置角色" CanSwap="True" Margin="0,0,0,15">
+            <StackPanel Margin="20,40,20,18">
+                <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Foreground="{DynamicResource ColorBrushGray3}"
+                           Text="尚未配置角色，将全部跟随游戏全局语言。" />
+                <StackPanel x:Name="RulesPanel" />
+            </StackPanel>
+        </local:MyCard>
+
+    </StackPanel>
+</Grid>

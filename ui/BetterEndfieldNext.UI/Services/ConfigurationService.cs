@@ -18,7 +18,12 @@ internal static class ConfigurationService
     private static readonly SemaphoreSlim NativeConfigurationWriteLock = new(1, 1);
     private static readonly SemaphoreSlim AppSettingsWriteLock = new(1, 1);
 
-    public static string SettingsDirectory { get; } = Path.Combine(
+    public static string SettingsDirectory { get; } =
+#if HUD_CORE
+        Environment.GetEnvironmentVariable("BE_HUD_SETTINGS_ROOT") is { Length: > 0 } settingsRoot
+            ? Path.GetFullPath(settingsRoot) :
+#endif
+        Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "BetterEndfieldNext");
 
@@ -346,7 +351,14 @@ internal static class ConfigurationService
     /// <summary>
     /// 从管理器所在目录定位安装根目录（包含 runtime、modules 和 loaders）。找不到时返回 null。
     /// </summary>
-    internal static string? TryGetInstallRoot() => TryResolveInstallRoot(LauncherDirectory);
+    internal static string? TryGetInstallRoot()
+    {
+#if HUD_CORE
+        if (Environment.GetEnvironmentVariable("BE_HUD_INSTALL_ROOT") is { Length: > 0 } root)
+            return TryResolveInstallRoot(Path.GetFullPath(root));
+#endif
+        return TryResolveInstallRoot(LauncherDirectory);
+    }
 
     // IncludeAllContentForSelfExtract makes AppContext.BaseDirectory the temporary
     // bundle extraction directory; the install lives beside the launcher EXE.

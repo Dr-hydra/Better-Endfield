@@ -48,6 +48,9 @@ internal sealed class BemComposeService : IDisposable
         return MaterializeAsync("draft", plan, defaults, Path.Combine(_scratch, "preview-" + Guid.NewGuid().ToString("N")), token);
     }
 
+    internal Task<JsonObject> PreviewAsync(JsonObject plan, JsonObject defaults, string output, CancellationToken token)
+        => MaterializeAsync("draft", plan, defaults, output, token);
+
     internal static string ExplainFailure(string message)
     {
         if (message.Contains("COMPOSE_BODY:", StringComparison.Ordinal))

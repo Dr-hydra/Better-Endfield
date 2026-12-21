@@ -1,0 +1,8 @@
+<local:MyPageRight x:Class="FeaturePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
+    <!-- 模块页是纯内容面板（不自带滚动），整块「增强功能」共用这一个滚动容器。 -->
+    <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid x:Name="Host" />
+    </local:MyScrollViewer>
+</local:MyPageRight>

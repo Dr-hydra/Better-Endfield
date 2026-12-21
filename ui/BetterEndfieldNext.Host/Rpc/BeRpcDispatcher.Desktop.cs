@@ -1,0 +1,1015 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BetterEndfieldNext.Core.Serialization;
+using BetterEndfieldNext.UI.Models;
+using BetterEndfieldNext.UI.Services;
+
+namespace BetterEndfieldNext.Host.Rpc;
+
+public sealed partial class BeRpcDispatcher
+{
+    private static readonly JsonSerializerOptions DesktopJson = new(JsonSerializerDefaults.Web);
+    private readonly SemaphoreSlim _libraryGate = new(1, 1);
+    private readonly SemaphoreSlim _resourceGate = new(1, 1);
+    private readonly object _resourceUpdateLock = new();
+    private CancellationTokenSource? _resourceUpdate;
+    private static readonly HttpClient SteamHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
+
+    internal async Task RunMediaCaptureAsync(CancellationToken ct)
+    {
+        using var service = new MediaCaptureService();
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        try
+        {
+            do
+            {
+                await _configurationGate.WaitAsync(ct);
+                try
+                {
+                    var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+                    service.Configure(mod.MediaScreen);
+                }
+                catch (IOException error) { Trace.TraceWarning(error.Message); }
+                catch (UnauthorizedAccessException error) { Trace.TraceWarning(error.Message); }
+                finally { _configurationGate.Release(); }
+            }
+            while (await timer.WaitForNextTickAsync(ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private static JsonElement GetCapabilities() => DesktopResult(new
+    {
+        protocolVersion = 1,
+        multipleClients = true,
+        configurationSnapshot = true,
+        explicitOutlineSlot = true
+    });
+
+    private async Task<JsonElement> DispatchDesktopAsync(RpcRequest request, RpcSession session, CancellationToken ct)
+    {
+        JsonElement? parameters = request.Params;
+        switch (request.Method)
+        {
+            case "deployment.getStatus":
+                await _configurationGate.WaitAsync(ct);
+                try
+                {
+                    var app = await ConfigurationService.LoadAppSettingsAsync();
+                    return DesktopResult(new
+                    {
+                        xinput = await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath),
+                        optiScaler = await OptiScalerDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath)
+                    });
+                }
+                finally { _configurationGate.Release(); }
+            case "game.getStatus":
+                return DesktopResult(new { running = IsGameRunning() });
+            case "game.launch":
+                return await LaunchGameAsync(ct);
+            case "game.createShortcut":
+                var shortcut = await ConfigurationService.LoadAppSettingsAsync();
+                return DesktopResult(new { path = ShortcutService.CreateGameShortcut(shortcut.LoaderMode, _injectorPath,
+                    LauncherPath, shortcut.GameExecutablePath, shortcut.GameLaunchArguments,
+                    shortcut.OfficialLauncherPath, shortcut.BypassOfficialLauncher) });
+            case "actions.listPresets":
+                return DesktopResult(PresetOptions.Characters);
+            case "actions.selectPreset":
+                return await SelectActionPresetAsync(parameters, ct);
+            case "paths.discover":
+                var paths = await ConfigurationService.LoadAppSettingsAsync();
+                return DesktopResult(await RuntimePathDiscoveryService.DiscoverAsync(
+                    paths.GameExecutablePath, paths.OfficialLauncherPath));
+            case "paths.info":
+                //设置页「运行路径」分区要展示的只读信息：注入器、当前配置文件、日志，
+                //以及官方启动器历史（WinUI3 用下拉 + 浏览添加 + 从列表移除）。
+                var info = await ConfigurationService.LoadAppSettingsAsync();
+                string configPath = ConfigurationService.GetNativeConfigurationPath(_injectorPath);
+                return DesktopResult(new
+                {
+                    injectorPath = _injectorPath,
+                    configurationPath = configPath,
+                    configurationDirectory = Path.GetDirectoryName(configPath) ?? "",
+                    logPath = ConfigurationService.GetLogPath(_injectorPath),
+                    officialLauncherPath = info.OfficialLauncherPath,
+                    officialLauncherHistory = info.OfficialLauncherHistory
+                });
+            case "voice.listCharacters":
+            {
+                // 配音规则要按 speakerChannel 写，GUI 需要「角色 id → speaker 别名 → 显示名」对照。
+                // PresetOptions / GameResourceStore 都是 internal，GUI 引不到，所以由 Host 投影出来。
+                var characters = PresetOptions.CharacterNamesZh
+                    .Select(entry => new
+                    {
+                        id = entry.Key,
+                        speaker = VoiceSpeakerAlias(entry.Key),
+                        displayName = PresetOptions.GetCharacterName(entry.Key)
+                    })
+                    .OrderBy(entry => entry.displayName, StringComparer.CurrentCulture)
+                    .ToArray();
+                return DesktopResult(new { characters });
+            }
+            case "voice.prepareCatalog":
+                await _configurationGate.WaitAsync(ct);
+                try
+                {
+                    var app = await ConfigurationService.LoadAppSettingsAsync();
+                    var requests = RequiredParameter(parameters, "requests").Deserialize<VoiceCatalogRequest[]>(DesktopJson)
+                        ?? throw new ArgumentException("缺少配音目录请求。");
+                    var catalog = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, requests, ct);
+                    await VoiceCatalogService.CommitAsync(catalog, ct);
+                    return DesktopResult(catalog);
+                }
+                finally { _configurationGate.Release(); }
+            case "updates.check":
+                return DesktopResult(await UpdateService.CheckAsync(ct));
+            case "resources.getStatus":
+                return DesktopResult(new
+                {
+                    root = GameResourceStore.Root,
+                    coreVersion = GameResourceStore.Resolve("core")?.Version,
+                    // 预览器要靠 preview 资源才能出图；界面需要知道它到底装没装。
+                    previewVersion = GameResourceStore.Resolve("preview")?.Version,
+                    previewRoot = GameResourceStore.Resolve("preview")?.Root
+                });
+            case "resources.cancelUpdate":
+                lock (_resourceUpdateLock)
+                {
+                    _resourceUpdate?.Cancel();
+                    return DesktopResult(new { cancelled = _resourceUpdate is not null });
+                }
+            case "resources.import":
+            case "resources.update":
+                await _resourceGate.WaitAsync(ct);
+                try
+                {
+                    string version = request.Method == "resources.import"
+                        ? await DistributionService.ImportAsync(RequiredText(parameters, "path"), ct)
+                        : await UpdateResourcesAsync(parameters, ct);
+                    return DesktopResult(new { result = version });
+                }
+                finally { _resourceGate.Release(); }
+            case "omnimix.getStatus":
+                return DesktopResult(await OmniMixRegistrationService.QueryAsync());
+            case "omnimix.register":
+            case "omnimix.unregister":
+                await _configurationGate.WaitAsync(ct);
+                try
+                {
+                    var registration = request.Method == "omnimix.register"
+                        ? await OmniMixRegistrationService.RegisterAsync(RequiredText(parameters, "backendPath"))
+                        : await OmniMixRegistrationService.UnregisterAsync();
+                    var app = await ConfigurationService.LoadAppSettingsAsync();
+                    var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+                    mod.OmniMixBackendExe = registration.BackendExe;
+                    mod.OmniMixClientId = registration.ClientId;
+                    if (!registration.Registered) mod.MusicReplacementEnabled = false;
+                    await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
+                    EmitConfigChanged("mod.OmniMixBackendExe");
+                    return DesktopResult(registration);
+                }
+                finally { _configurationGate.Release(); }
+            case "steam.getStatus":
+            case "steam.fetchMetadata":
+            case "steam.importMetadata":
+            case "steam.previewAcf":
+            case "steam.previewReplacement":
+            case "steam.confirmReplacement":
+            case "steam.apply":
+            case "steam.launch":
+            case "steam.syncAdministrator":
+            case "steam.restoreAdministrator":
+            case "steam.restore":
+            case "steam.copyLaunchCommand":
+                return await HandleSteamAsync(request.Method, parameters, session, ct);
+            case "gacha.import":
+                return await ImportGachaAsync(RequiredText(parameters, "path"), ct);
+            case "gacha.export":
+                return DesktopResult(new { path = await ExportGachaAsync(ct) });
+            case "mmd.list":
+                return JsonSerializer.SerializeToElement(MmdLibraryService.List(), BeJsonContext.Default.IReadOnlyListMmdWork);
+            case "mmd.import":
+            case "mmd.setAudioOffset":
+            case "mmd.remove":
+                return await UpdateMmdLibraryAsync(request.Method, parameters, ct);
+            case "mediaScreen.listWindows":
+            {
+                // WinUI3 的 RefreshWindows：枚举可见且有标题的顶层窗口，排除自己进程。
+                var windows = new List<object>();
+                EnumWindows((handle, _) =>
+                {
+                    if (!IsWindowVisible(handle)) return true;
+                    var title = new System.Text.StringBuilder(512);
+                    GetWindowText(handle, title, title.Capacity);
+                    GetWindowThreadProcessId(handle, out uint pid);
+                    if (pid != (uint)Environment.ProcessId && title.Length > 0)
+                    {
+                        windows.Add(new
+                        {
+                            handle = unchecked((ulong)handle.ToInt64()),
+                            pid,
+                            title = title.ToString()
+                        });
+                    }
+                    return true;
+                }, 0);
+                return DesktopResult(new { windows = windows.OrderBy(item => ((dynamic)item).title).ToArray() });
+            }
+            case "display.detectGpu":            {
+                // WinUI3 的 DisplayGpuTextBlock + BuildBackendOptions：后端下拉按 GPU 架构过滤，
+                // N 卡只留 Disabled（客户端原生 DLSS 已是最优），未知架构给全部。
+                var gpu = GpuDetectionService.Detect();
+                return DesktopResult(new
+                {
+                    vendor = gpu.Vendor.ToString(),
+                    architecture = gpu.Architecture.ToString(),
+                    description = gpu.Description,
+                    architectureLabel = DescribeGpuArchitecture(gpu.Architecture),
+                    suggestedBackend = DisplayConfiguration.SuggestBackend(gpu).ToString()
+                });
+            }
+            case "combat.list":
+            {
+                // WinUI3 的历史统计要按日期范围与最多四个队伍角色筛选（ApplyCombatFilters），
+                // 所以每条记录必须带上 startedAt 与参战角色；只给 id + 时间不够筛。
+                var records = CombatHistoryService.Load(CombatDirectory);
+                return DesktopResult(records.Select(record => new
+                {
+                    id = record.FileName,
+                    path = record.Path,
+                    startedAt = record.StartedAt,
+                    durationSeconds = record.DurationSeconds,
+                    totalDamage = record.TotalDamage,
+                    dps = record.Dps,
+                    usesRdps = record.UsesRdps,
+                    characters = record.Characters.Select(character => new
+                    {
+                        id = character.Id,
+                        displayName = character.DisplayName
+                    }).ToArray()
+                }).ToArray());
+            }
+            case "combat.get":
+                string record = GetCombatRecordPath(parameters);
+                using (var document = JsonDocument.Parse(await File.ReadAllTextAsync(record, ct)))
+                    return document.RootElement.Clone();
+            case "combat.analyze":
+                return DesktopResult(CombatHistoryService.Parse(GetCombatRecordPath(parameters), OptionalFlag(parameters, "useRdps")));
+            case "assets.getIcon":
+                string asset = RequiredText(parameters, "id");
+                if (asset.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '_' && character != '-'))
+                    throw new ArgumentException("无效的图标编号。");
+                return DesktopResult(new { pngBase64 = LoadGachaIcon(asset) });
+            case "combat.remove":
+                File.Delete(GetCombatRecordPath(parameters));
+                return DesktopResult(new { ok = true });
+            case "combat.openFolder":
+                // WinUI3 的 OpenCombatRecordsFolderButton：建目录后交给 shell 打开。
+                Directory.CreateDirectory(CombatDirectory);
+                return DesktopResult(new { path = CombatDirectory });
+            case "model.listPackages":
+            case "model.importPackage":
+            case "model.setPackageEnabled":
+            case "model.setAppearance":
+            case "model.setOptions":
+            case "model.setParameter":
+            case "model.setDriverHotkey":
+            case "model.setSetting":
+            case "model.backfillBaselines":
+            case "model.removePackage":
+            case "model.disableAll":
+                return await ManageModelPackagesAsync(request.Method, parameters, ct);
+            case "model.planComposition":
+            case "model.buildComposition":
+            case "model.previewComposition":
+                using (var composer = new BemComposeService(ConfigurationService.ResolveInstallRoot(_injectorPath)))
+                {
+                    JsonObject ObjectParameter(string key) => JsonNode.Parse(RequiredParameter(parameters, key).GetRawText()) as JsonObject
+                        ?? throw new ArgumentException($"Invalid RPC parameter: {key}");
+                    var result = request.Method switch
+                    {
+                        "model.planComposition" => await composer.PlanAsync(ObjectParameter("request"), ct),
+                        "model.previewComposition" => await composer.PreviewAsync(ObjectParameter("plan"),
+                            ObjectParameter("choices"), RequiredText(parameters, "outputDirectory"), ct),
+                        _ => await composer.BuildAsync(ObjectParameter("plan"), ObjectParameter("choices"),
+                            RequiredText(parameters, "outputDirectory"), ct)
+                    };
+                    return DesktopResult(result);
+                }
+            case "model.planCompositionFromPackages":
+                return await PlanCompositionFromPackagesAsync(parameters, ct);
+            case "model.previewPackage":
+                return await PreviewPackageAsync(parameters, ct);
+            case "model.savePreview":
+                return await SavePreviewAsync(parameters, ct);
+            case "model.readPackageFile":
+                return ReadPackageFile(parameters);
+            case "model.explainComposeFailure":
+                return DesktopResult(new { message = BemComposeService.ExplainFailure(RequiredText(parameters, "message")) });
+            case "model.inspectPackage":
+            case "model.convertPackage":
+            case "model.packProject":
+            case "model.unpackPackage":
+            case "model.bundlePackages":
+                return await RunModelToolAsync(request.Method, parameters, ct);
+            default:
+                throw new KeyNotFoundException($"Unknown RPC method: {request.Method}");
+        }
+    }
+
+    private async Task<string> UpdateResourcesAsync(JsonElement? parameters, CancellationToken ct)
+    {
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_resourceUpdateLock) _resourceUpdate = operation;
+        try
+        {
+            return await DistributionService.UpdateResourcesAsync(OptionalFlag(parameters, "includePreview"),
+                OptionalFlag(parameters, "resumeAutomatic"), operation.Token);
+        }
+        finally
+        {
+            lock (_resourceUpdateLock) _resourceUpdate = null;
+        }
+    }
+
+    private async Task<JsonElement> RunModelToolAsync(string method, JsonElement? parameters, CancellationToken ct)
+    {
+        string command = method switch
+        {
+            "model.inspectPackage" => "inspect",
+            "model.convertPackage" => "convert",
+            "model.packProject" => "pack",
+            "model.unpackPackage" => "unpack",
+            "model.bundlePackages" => "bundle",
+            _ => throw new KeyNotFoundException(method)
+        };
+        var arguments = new List<string> { command };
+        if (command == "bundle")
+        {
+            var paths = RequiredParameter(parameters, "paths").Deserialize<string[]>(DesktopJson);
+            if (paths is not { Length: > 0 }) throw new ArgumentException("至少需要一个外观包。");
+            arguments.AddRange(paths.Select(path => Path.GetFullPath(path)));
+        }
+        else
+        {
+            arguments.Add(Path.GetFullPath(RequiredText(parameters, "path")));
+        }
+        if (command != "inspect")
+            arguments.AddRange(["-o", Path.GetFullPath(RequiredText(parameters, "outputPath"))]);
+        if (command == "convert" && parameters?.TryGetProperty("recipePath", out var _) == true)
+            arguments.AddRange(["--recipe", Path.GetFullPath(RequiredText(parameters, "recipePath"))]);
+
+        string report = await BemToolService.RunAsync(ConfigurationService.ResolveInstallRoot(_injectorPath), arguments, ct);
+        return DesktopResult(new { report });
+    }
+
+    private async Task<JsonElement> LaunchGameAsync(CancellationToken ct)
+    {
+        await _configurationGate.WaitAsync(ct);
+        try
+        {
+            if (IsGameRunning()) throw new InvalidOperationException("游戏已经在运行。");
+            var app = await ConfigurationService.LoadAppSettingsAsync();
+            var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+            if (app.LoaderMode.Equals("none", StringComparison.OrdinalIgnoreCase) && mod.RequiresInjection())
+                throw new InvalidOperationException("当前配置需要选择加载方式。");
+            var startInfo = GameLaunchService.CreateStartInfo(app.LoaderMode, _injectorPath, LauncherPath,
+                app.GameExecutablePath, app.GameLaunchArguments, app.OfficialLauncherPath,
+                bypassOfficialLauncher: app.BypassOfficialLauncher);
+            await GameLaunchService.EnsureLoaderReadyAsync(app.LoaderMode, app.GameExecutablePath, async () =>
+                (await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath)).State
+                    == XInputDeploymentState.Installed);
+            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动游戏。");
+            return DesktopResult(new { pid = process.Id });
+        }
+        finally { _configurationGate.Release(); }
+    }
+
+    private string LauncherPath => Path.Combine(Path.GetDirectoryName(_injectorPath)!,
+        Path.GetFileName(RuntimePathDiscoveryService.BundledLauncherPath));
+
+    private static bool IsGameRunning()
+    {
+        var processes = Process.GetProcessesByName("Endfield");
+        foreach (var process in processes) process.Dispose();
+        return processes.Length != 0;
+    }
+
+    private async Task<JsonElement> SelectActionPresetAsync(JsonElement? parameters, CancellationToken ct)
+    {
+        string characterId = RequiredText(parameters, "characterId");
+        string actionId = RequiredText(parameters, "actionId");
+        var character = PresetOptions.Characters.FirstOrDefault(item => item.Id == characterId)
+            ?? throw new ArgumentException("角色动作预设不存在。");
+        var action = character.Actions.FirstOrDefault(item => item.Id == actionId)
+            ?? throw new ArgumentException("动作不存在。");
+        await _configurationGate.WaitAsync(ct);
+        try
+        {
+            var app = await ConfigurationService.LoadAppSettingsAsync();
+            var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+            mod.Character = character.Id;
+            mod.FinalAction = action.Id;
+            mod.ModelPath = character.Model.Path;
+            mod.ModelPathHash = character.Model.PathHash;
+            mod.ModelBundleHash = character.Model.BundleHash;
+            mod.SitLoopPath = character.SitLoop.Path;
+            mod.SitLoopPathHash = character.SitLoop.PathHash;
+            mod.SitLoopLabel = character.SitLoop.DisplayName;
+            mod.SitSpecialPath = character.SitSpecial.Path;
+            mod.SitSpecialPathHash = character.SitSpecial.PathHash;
+            mod.SitSpecialLabel = character.SitSpecial.DisplayName;
+            mod.SitToWalkPath = character.SitToWalk.Path;
+            mod.SitToWalkPathHash = character.SitToWalk.PathHash;
+            mod.SitToWalkLabel = character.SitToWalk.DisplayName;
+            mod.FinalPath = action.Path;
+            mod.FinalPathHash = action.PathHash;
+            mod.FinalLabel = action.Id;
+            mod.FinalNativeLoop = action.NativeLoop;
+            await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
+            EmitConfigChanged("mod.Character");
+            return DesktopResult(new { characterId, actionId });
+        }
+        finally { _configurationGate.Release(); }
+    }
+
+    private async Task<JsonElement> HandleSteamAsync(string method, JsonElement? parameters, RpcSession session, CancellationToken ct)
+    {
+        await _configurationGate.WaitAsync(ct);
+        try
+        {
+            var app = await ConfigurationService.LoadAppSettingsAsync();
+            string steamPath = string.IsNullOrWhiteSpace(app.SteamIntegration.SteamExecutablePath)
+                ? SteamEnvironment.DiscoverExecutable() : app.SteamIntegration.SteamExecutablePath;
+            string stateDirectory = Path.Combine(ConfigurationService.SettingsDirectory, "steam");
+            var service = new SteamIntegrationService(stateDirectory, SteamHttp, SteamEnvironment.IsRunning, IsGameRunning,
+                ConfigurationService.TryGetInstallRoot());
+            var options = new SteamLaunchOptionsService(stateDirectory, SteamEnvironment.IsRunning, SteamEnvironment.ActiveAccountId);
+            var compatibility = new SteamCompatibilityService(Path.Combine(stateDirectory, "administrator.json"),
+                new SteamRegistryCompatibilityStore(), SteamEnvironment.IsRunning);
+
+            SteamMetadata Metadata() => (service.ReadCache()
+                ?? throw new InvalidOperationException("请先获取 Steam 元数据。")).Metadata;
+            string LaunchCommand() => SteamIntegrationService.GenerateLaunchCommand(
+                GameLaunchService.SelectHelperPath(app.LoaderMode, _injectorPath, LauncherPath),
+                app.GameExecutablePath, app.GameLaunchArguments);
+
+            switch (method)
+            {
+                case "steam.getStatus":
+                    return DesktopResult(new
+                    {
+                        steamPath,
+                        running = SteamEnvironment.IsRunning(),
+                        libraries = SteamEnvironment.DiscoverLibraries(steamPath),
+                        receipt = service.ReadReceipt(),
+                        cache = service.ReadCache()
+                    });
+                case "steam.fetchMetadata":
+                    var metadata = await service.FetchLatestAsync(ct);
+                    await service.CacheAsync(metadata, ct);
+                    return DesktopResult(metadata);
+                case "steam.importMetadata":
+                {
+                    //与 WinUI3 的 Import_Click 等价：读本地 JSON → 解析 → 校验 → 写缓存。
+                    string path = RequiredText(parameters, "path");
+                    if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new SteamIntegrationException("invalid_metadata");
+                    var imported = SteamMetadata.Parse(await File.ReadAllTextAsync(path, ct));
+                    imported.Validate();
+                    await service.CacheAsync(imported, ct);
+                    return DesktopResult(imported);
+                }
+                case "steam.copyLaunchCommand":
+                    //备用手段：把当前加载方式拼出的启动命令给用户，让他在 Steam 游戏属性里手动粘贴。
+                    return DesktopResult(new { command = LaunchCommand() });
+                case "steam.previewAcf":
+                    return DesktopResult(new { acf = SteamIntegrationService.GenerateAcf(Metadata()) });
+                case "steam.previewReplacement":
+                    session.SteamReplacement = null;
+                    session.SteamReplacement = service.PrepareReplacement(RequiredText(parameters, "libraryPath"),
+                        app.GameExecutablePath, Metadata(), SteamEnvironment.DiscoverLibraries(steamPath));
+                    return DesktopResult(session.SteamReplacement);
+                case "steam.confirmReplacement":
+                    var plan = session.SteamReplacement ?? throw new ArgumentException("请先预览 Steam 替换内容。");
+                    session.SteamReplacement = null;
+                    if (!string.Equals(app.GameExecutablePath, plan.GamePath, StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("游戏路径已更改，请重新预览 Steam 替换内容。");
+                    string replacementCommand = LaunchCommand();
+                    options.ValidateCanConfigure(steamPath, replacementCommand);
+                    await service.ReplaceAsync(plan, ct);
+                    options.EnsureConfigured(steamPath, replacementCommand);
+                    app.SteamIntegration.LibraryPath = plan.Library;
+                    await ConfigurationService.SaveAppSettingsAsync(app);
+                    EmitConfigChanged("app.SteamIntegration.LibraryPath");
+                    break;
+                case "steam.apply":
+                    string library = RequiredText(parameters, "libraryPath");
+                    string command = LaunchCommand();
+                    options.ValidateCanConfigure(steamPath, command);
+                    await service.ApplyAsync(library, app.GameExecutablePath, Metadata(),
+                        SteamEnvironment.DiscoverLibraries(steamPath), ct);
+                    options.EnsureConfigured(steamPath, command);
+                    app.SteamIntegration.LibraryPath = library;
+                    await ConfigurationService.SaveAppSettingsAsync(app);
+                    EmitConfigChanged("app.SteamIntegration.LibraryPath");
+                    break;
+                case "steam.launch":
+                    if (IsGameRunning()) throw new InvalidOperationException("游戏已经在运行。");
+                    if (service.ReadReceipt() is not { Pending: false })
+                        throw new InvalidOperationException("请先完成 Steam 配置。");
+                    var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+                    if (app.LoaderMode.Equals("none", StringComparison.OrdinalIgnoreCase) && mod.RequiresInjection())
+                        throw new InvalidOperationException("当前配置需要选择加载方式。");
+                    await GameLaunchService.EnsureLoaderReadyAsync(app.LoaderMode, app.GameExecutablePath, async () =>
+                        (await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath)).State
+                            == XInputDeploymentState.Installed);
+                    options.EnsureConfigured(steamPath, LaunchCommand());
+                    SteamEnvironment.Launch(steamPath, app.SteamIntegration.LaunchAsAdministrator, game: true);
+                    break;
+                case "steam.syncAdministrator":
+                    compatibility.Apply(steamPath, RequiredParameter(parameters, "enabled").GetBoolean());
+                    break;
+                case "steam.restoreAdministrator":
+                    compatibility.Restore();
+                    break;
+                case "steam.restore":
+                    options.Restore();
+                    await service.RestoreAsync(ct);
+                    break;
+            }
+            return DesktopResult(new { ok = true });
+        }
+        finally { _configurationGate.Release(); }
+    }
+
+    private async Task<JsonElement> ImportGachaAsync(string path, CancellationToken ct)
+    {
+        await _gachaGate.WaitAsync(ct);
+        try
+        {
+            var imported = await _gachaStore.ImportAsync(path);
+            var records = (await _gachaStore.LoadAsync()).Concat(imported.Records.Where(record => !string.IsNullOrWhiteSpace(record.SeqId)))
+                .DistinctBy(record => record.SeqId).ToArray();
+            var pools = (await _gachaStore.LoadPoolInfosAsync()).Values.Concat(imported.Pools)
+                .Where(pool => !string.IsNullOrWhiteSpace(pool.PoolId))
+                .GroupBy(pool => pool.PoolId, StringComparer.Ordinal).Select(group => group.Last());
+            await _gachaStore.SavePoolInfosAsync(pools);
+            await _gachaStore.SaveAsync(records);
+            return DesktopResult(new { totalCount = records.Length });
+        }
+        finally { _gachaGate.Release(); }
+    }
+
+    private async Task<string> ExportGachaAsync(CancellationToken ct)
+    {
+        await _gachaGate.WaitAsync(ct);
+        try
+        {
+            return await _gachaStore.ExportAsync(await _gachaStore.LoadAsync(),
+                (await _gachaStore.LoadPoolInfosAsync()).Values);
+        }
+        finally { _gachaGate.Release(); }
+    }
+
+    private async Task<JsonElement> UpdateMmdLibraryAsync(string method, JsonElement? parameters, CancellationToken ct)
+    {
+        await _libraryGate.WaitAsync(ct);
+        try
+        {
+            if (method == "mmd.import")
+            {
+                string OptionalText(string key) => parameters?.TryGetProperty(key, out var field) == true
+                    ? field.GetString() ?? "" : "";
+                string[] OptionalPaths(string key) => parameters?.TryGetProperty(key, out var field) == true
+                    ? field.Deserialize<string[]>(DesktopJson) ?? [] : [];
+                double offset = parameters?.TryGetProperty("audioOffset", out var field) == true ? field.GetDouble() : 0;
+                return DesktopResult(await MmdLibraryService.ImportAsync(new MmdImportRequest(
+                    RequiredText(parameters, "name"), OptionalText("motionPath"), OptionalText("cameraPath"),
+                    OptionalText("facePath"), OptionalText("musicPath"), offset,
+                    OptionalPaths("extraMotionPaths"), OptionalPaths("extraFacePaths"))));
+            }
+
+            string folder = RequiredText(parameters, "folder");
+            var work = MmdLibraryService.List().FirstOrDefault(item => item.Folder.Equals(folder, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException("MMD 作品不存在。");
+            if (method == "mmd.setAudioOffset")
+                MmdLibraryService.UpdateOffset(work, RequiredParameter(parameters, "audioOffset").GetDouble());
+            else
+                MmdLibraryService.Delete(work);
+            return DesktopResult(new { ok = true });
+        }
+        finally { _libraryGate.Release(); }
+    }
+
+    private async Task<JsonElement> ManageModelPackagesAsync(string method, JsonElement? parameters, CancellationToken ct)
+    {
+        await _libraryGate.WaitAsync(ct);
+        try
+        {
+            var service = new BemPackageService();
+            string? installRoot = ConfigurationService.TryGetInstallRoot();
+            service.UseInstallRoot(installRoot);
+            service.Load();
+            switch (method)
+            {
+                case "model.listPackages":
+                    return DesktopResult(new
+                    {
+                        // BemPackage is internal to the linked UI services, so the GUI can only read JSON.
+                        // effectiveOptions / availableParameters are server-side logic (AvailableWhen
+                        // conditions are evaluated against the current selection); without them a
+                        // headless client cannot tell which option groups and sliders apply right now.
+                        packages = service.Packages.Select(package => new
+                        {
+                            package.Id,
+                            package.Name,
+                            package.Author,
+                            package.Version,
+                            package.Revision,
+                            package.Character,
+                            package.TargetKind,
+                            package.TargetKey,
+                            package.FormatMinor,
+                            package.Size,
+                            package.Enabled,
+                            package.IsComposable,
+                            package.DefaultAppearance,
+                            package.SelectedAppearance,
+                            package.Appearances,
+                            package.OptionGroups,
+                            package.Parameters,
+                            package.Drivers,
+                            package.SelectedOptions,
+                            package.SelectedParameters,
+                            package.DriverHotkeys,
+                            package.GameBaseline,
+                            package.SupportsCurrentPlatform,
+                            effectiveOptions = package.EffectiveOptions(),
+                            availableParameters = package.Parameters
+                                .Where(parameter => package.ParameterAvailable(parameter))
+                                .Select(parameter => parameter.Id)
+                                .ToArray()
+                        }).ToArray(),
+                        notices = service.Notices,
+                        directory = service.PackageDirectory,
+                        settings = new
+                        {
+                            service.StandaloneLod, service.SkipValidation, service.HotSwitch, service.CloneSupport,
+                            service.ReleaseRetiredResources, service.FastLoading, service.ModelOverlayEnabled,
+                            service.ModelOverlayVisible, service.ModelOverlayHotkey
+                        }
+                    });
+                case "model.importPackage":
+                    var path = RequiredText(parameters, "path");
+                    var root = installRoot ?? ConfigurationService.ResolveInstallRoot(_injectorPath);
+                    if (Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using var bundle = await service.PrepareBundleAsync(path, root, ct);
+                        var issues = new List<string>(bundle.Issues);
+                        int count = 0;
+                        foreach (var package in bundle.Packages)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            try
+                            {
+                                await service.ImportAsync(package.File, root, ct);
+                                count++;
+                                issues.AddRange(service.Notices);
+                            }
+                            catch (Exception error) when (error is not OperationCanceledException)
+                            {
+                                issues.Add($"{package.Name}：{error.Message}");
+                            }
+                        }
+                        return DesktopResult(new { ok = count > 0, count, issues });
+                    }
+                    await service.ImportAsync(path, root, ct);
+                    return DesktopResult(new { ok = true, count = 1, issues = service.Notices });
+                case "model.disableAll":
+                    await service.DisableAllAsync();
+                    break;
+                case "model.setSetting":
+                    var setting = RequiredText(parameters, "key");
+                    var value = RequiredParameter(parameters, "value");
+                    switch (setting)
+                    {
+                        case "standaloneLod": service.StandaloneLod = value.GetBoolean(); break;
+                        case "skipValidation": service.SkipValidation = value.GetBoolean(); break;
+                        case "hotSwitch": service.HotSwitch = value.GetBoolean(); break;
+                        case "cloneSupport": service.CloneSupport = value.GetBoolean(); break;
+                        case "releaseRetiredResources": service.ReleaseRetiredResources = value.GetBoolean(); break;
+                        case "fastLoading": service.FastLoading = value.GetBoolean(); break;
+                        case "modelOverlayEnabled": service.ModelOverlayEnabled = value.GetBoolean(); break;
+                        case "modelOverlayVisible": service.ModelOverlayVisible = value.GetBoolean(); break;
+                        case "modelOverlayHotkey": service.ModelOverlayHotkey = ParseHotkey(value); break;
+                        default: throw new ArgumentException("不支持的外观配置。");
+                    }
+                    await service.SaveAsync();
+                    break;
+                case "model.backfillBaselines":
+                    return DesktopResult(await service.BackfillGameBaselinesAsync(
+                        installRoot ?? ConfigurationService.ResolveInstallRoot(_injectorPath), ct));
+                default:
+                    await UpdateModelPackageAsync(service, method, parameters);
+                    break;
+            }
+            return DesktopResult(new { ok = true });
+        }
+        finally { _libraryGate.Release(); }
+    }
+
+    private static async Task UpdateModelPackageAsync(BemPackageService service, string method, JsonElement? parameters)
+    {
+        string id = RequiredText(parameters, "id");
+        var package = service.Packages.SingleOrDefault(item => item.Id == id)
+            ?? throw new ArgumentException("外观包不存在。");
+        switch (method)
+        {
+            case "model.setPackageEnabled":
+                await service.SetEnabledAsync(package, RequiredParameter(parameters, "enabled").GetBoolean());
+                return;
+            case "model.removePackage":
+                await service.RemoveAsync(package);
+                return;
+            case "model.setAppearance":
+                string appearance = RequiredText(parameters, "appearanceId");
+                if (package.IsComposable || !package.Appearances.Any(item => item.Id == appearance))
+                    throw new ArgumentException("外观不存在。");
+                package.SelectedAppearance = appearance;
+                break;
+            case "model.setOptions":
+                var choices = RequiredParameter(parameters, "choices").Deserialize<Dictionary<string, string>>(DesktopJson)
+                    ?? throw new ArgumentException("缺少外观选项。");
+                if (!package.IsComposable || choices.Any(pair => !package.OptionGroups.Any(group =>
+                    group.Id == pair.Key && group.Choices.Any(choice => choice.Id == pair.Value))))
+                    throw new ArgumentException("外观选项不存在。");
+                foreach (var choice in choices) package.SelectedOptions[choice.Key] = choice.Value;
+                if (!package.OptionsValid()) throw new ArgumentException("外观选项组合无效。");
+                break;
+            case "model.setParameter":
+                string parameterId = RequiredText(parameters, "parameterId");
+                uint tick = RequiredParameter(parameters, "value").GetUInt32();
+                var parameter = package.Parameters.SingleOrDefault(item => item.Id == parameterId);
+                if (parameter is null || !package.ParameterAvailable(parameter) || !parameter.Accepts(tick))
+                    throw new ArgumentException("外观参数无效。");
+                package.SelectedParameters[parameterId] = tick;
+                break;
+            case "model.setDriverHotkey":
+                string driverId = RequiredText(parameters, "driverId");
+                if (!package.Drivers.Any(item => item.Id == driverId)) throw new ArgumentException("外观驱动不存在。");
+                string hotkey = ParseHotkey(RequiredParameter(parameters, "hotkey"));
+                if (package.DriverHotkeyClash(driverId, hotkey) is not null)
+                    throw new ArgumentException("快捷键已被其他外观驱动使用。");
+                package.DriverHotkeys[driverId] = hotkey == "NONE" ? "" : hotkey;
+                break;
+        }
+        await service.SaveAsync();
+    }
+
+    /// <summary>
+    /// 由已安装包 id 直接组组合请求。源包的选项/参数编码（<c>EncodedOptions</c> / <c>EncodedParameters</c>）
+    /// 与包文件路径都是 internal 成员，客户端拿不到，只能在服务端拼。
+    /// </summary>
+    private async Task<JsonElement> PlanCompositionFromPackagesAsync(JsonElement? parameters, CancellationToken ct)
+    {
+        var ids = RequiredParameter(parameters, "packageIds").Deserialize<string[]>(DesktopJson);
+        if (ids is not { Length: >= 2 }) throw new ArgumentException("请选择至少两个来源包。");
+
+        var service = new BemPackageService();
+        service.UseInstallRoot(ConfigurationService.ResolveInstallRoot(_injectorPath));
+        var sources = new JsonArray();
+        foreach (string id in ids)
+        {
+            var package = service.Packages.SingleOrDefault(item => item.Id == id)
+                ?? throw new ArgumentException("外观包不存在。");
+            sources.Add(new JsonObject
+            {
+                ["path"] = package.File,
+                ["selection"] = package.IsComposable ? package.EncodedOptions() : package.SelectedAppearance,
+                ["parameters"] = package.EncodedParameters()
+            });
+        }
+
+        var request = new JsonObject
+        {
+            ["schema"] = 1,
+            ["platform"] = "windows-x64",
+            ["project_id"] = "compose." + Guid.NewGuid().ToString("N"),
+            ["name"] = OptionalText(parameters, "name") ?? "组合外观",
+            ["author"] = OptionalText(parameters, "author") ?? "BEM Composer",
+            ["sources"] = sources
+        };
+        using var composer = new BemComposeService(ConfigurationService.ResolveInstallRoot(_injectorPath));
+        return DesktopResult(await composer.PlanAsync(request, ct));
+    }
+
+    /// <summary>
+    /// 跑一次 <c>BetterEndfieldNext.BemCompose.exe preview</c>，把场景数据写进调用方给的目录。
+    /// 预览页面自己通过虚拟主机映射读这些文件，所以目录必须落在客户端能访问的地方。
+    /// </summary>
+    private async Task<JsonElement> PreviewPackageAsync(JsonElement? parameters, CancellationToken ct)
+    {
+        string installRoot = ConfigurationService.ResolveInstallRoot(_injectorPath);
+        string outputDirectory = Path.GetFullPath(RequiredText(parameters, "outputDirectory"));
+        string resource = RequiredText(parameters, "resource");
+        string gpu = RequiredText(parameters, "gpu");
+
+        var service = new BemPackageService();
+        service.UseInstallRoot(installRoot);
+        BemPackage package;
+        if (parameters?.TryGetProperty("packageId", out var idField) == true &&
+            idField.ValueKind == JsonValueKind.String && idField.GetString() is { Length: > 0 } packageId)
+        {
+            package = service.Packages.SingleOrDefault(item => item.Id == packageId)
+                ?? throw new ArgumentException("外观包不存在。");
+        }
+        else
+        {
+            // 组合草稿是刚生成的 .bem，不在包库里，只能按路径读元数据。
+            package = BemPackageService.ReadMetadata(Path.GetFullPath(RequiredText(parameters, "path")));
+        }
+
+        string selection = OptionalText(parameters, "options")
+            ?? (package.IsComposable ? package.EncodedOptions() : package.SelectedAppearance);
+        string parameterValues = OptionalText(parameters, "parameters") ?? package.RememberedParameters();
+
+        // 预览页面从 capabilities 里取原生资源目录；这个只有服务端知道。
+        var capabilities = JsonNode.Parse(gpu) as JsonObject
+            ?? throw new ArgumentException("Invalid RPC parameter: gpu");
+        capabilities["nativeAssets"] = GameResourceStore.Resolve("preview")?.Root ?? "";
+        capabilities["desktop"] = true;
+
+        var startInfo = new ProcessStartInfo(ResolveComposeExecutable(installRoot))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8
+        };
+        foreach (string value in new[]
+                 {
+                     "preview", "--package", package.File, "--output-dir", outputDirectory,
+                     "--options", selection, "--parameters", parameterValues,
+                     "--resource", resource, "--gpu", capabilities.ToJsonString()
+                 })
+        {
+            startInfo.ArgumentList.Add(value);
+        }
+
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动预览工具。");
+        string output = await process.StandardOutput.ReadToEndAsync(ct);
+        string errors = await process.StandardError.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct);
+
+        using var report = JsonDocument.Parse(string.IsNullOrWhiteSpace(output) ? "{}" : output);
+        bool success = process.ExitCode == 0 &&
+                       report.RootElement.TryGetProperty("success", out var ok) && ok.GetBoolean();
+        if (!success)
+        {
+            string error = report.RootElement.TryGetProperty("error", out var failure) &&
+                           failure.GetString() is { Length: > 0 } message
+                ? message
+                : (string.IsNullOrWhiteSpace(errors) ? "预览工具执行失败。" : errors);
+            throw new InvalidDataException(error);
+        }
+
+        string scene = Path.Combine(outputDirectory, "scene.json");
+        if (!File.Exists(scene)) throw new InvalidDataException("预览工具没有产出场景描述。");
+        using var sceneDocument = JsonDocument.Parse(await File.ReadAllTextAsync(scene, ct));
+        return DesktopResult(new
+        {
+            selection = sceneDocument.RootElement.TryGetProperty("selection", out var sceneSelection)
+                ? sceneSelection.GetString() ?? "" : "",
+            parameters = sceneDocument.RootElement.TryGetProperty("parameters", out var sceneParameters)
+                ? sceneParameters.GetString() ?? "" : "",
+            packagePath = package.File
+        });
+    }
+
+    private async Task<JsonElement> SavePreviewAsync(JsonElement? parameters, CancellationToken ct)
+    {
+        var service = new BemPackageService();
+        service.UseInstallRoot(ConfigurationService.ResolveInstallRoot(_injectorPath));
+        var package = service.Packages.SingleOrDefault(item => item.Id == RequiredText(parameters, "packageId"))
+            ?? throw new ArgumentException("外观包不存在。");
+        await service.SavePreviewAsync(package,
+            RequiredParameter(parameters, "selection").GetString() ?? "",
+            RequiredParameter(parameters, "parameters").GetString() ?? "");
+        return DesktopResult(new { ok = true });
+    }
+
+    /// <summary>读一个 .bem 文件的元数据（组合预览产物、拖进来的草稿都走这里）。</summary>
+    private static JsonElement ReadPackageFile(JsonElement? parameters)
+    {
+        var package = BemPackageService.ReadMetadata(Path.GetFullPath(RequiredText(parameters, "path")));
+        return DesktopResult(new
+        {
+            package.Id,
+            package.Name,
+            package.Author,
+            package.Version,
+            package.FormatMinor,
+            package.TargetKind,
+            package.TargetKey,
+            package.IsComposable,
+            package.File,
+            optionGroupIds = package.OptionGroups.Select(group => group.Id).ToArray(),
+            optionGroups = package.OptionGroups.Select(group => new
+            {
+                group.Id,
+                group.Name,
+                group.Default,
+                relatedComponents = group.RelatedComponents
+            }).ToArray()
+        });
+    }
+
+    private static string ResolveComposeExecutable(string installRoot)
+    {
+        foreach (string root in new[] { installRoot, AppContext.BaseDirectory, Path.GetDirectoryName(Environment.ProcessPath) ?? "" }
+                 .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            string file = Path.Combine(root, "tools", "BemCompose", "BetterEndfieldNext.BemCompose.exe");
+            if (File.Exists(file)) return file;
+        }
+        throw new FileNotFoundException("缺少模型预览工具（tools/BemCompose/BetterEndfieldNext.BemCompose.exe），请使用完整 PC 构建。");
+    }
+
+    private static string CombatDirectory => Path.Combine(ConfigurationService.SettingsDirectory, "combat-sessions");
+
+    private static string GetCombatRecordPath(JsonElement? parameters)
+    {
+        string id = RequiredText(parameters, "id");
+        if (id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            !id.StartsWith("combat-", StringComparison.OrdinalIgnoreCase) ||
+            !id.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("无效的战斗记录编号。");
+        string path = Path.Combine(CombatDirectory, id);
+        if (!File.Exists(path)) throw new ArgumentException("战斗记录不存在。");
+        return path;
+    }
+
+    private static JsonElement RequiredParameter(JsonElement? parameters, string key) =>
+        parameters is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(key, out var field)
+            ? field : throw new ArgumentException($"Missing RPC parameter: {key}");
+
+    private static bool OptionalFlag(JsonElement? parameters, string key) =>
+        parameters is { ValueKind: JsonValueKind.Object } value &&
+        value.TryGetProperty(key, out var field) && field.GetBoolean();
+
+    private static string RequiredText(JsonElement? parameters, string key) =>
+        RequiredParameter(parameters, key) is { ValueKind: JsonValueKind.String } field &&
+        field.GetString() is { Length: > 0 } value ? value : throw new ArgumentException($"Invalid RPC parameter: {key}");
+
+    private static string? OptionalText(JsonElement? parameters, string key) =>
+        parameters is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(key, out var field) &&
+        field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+
+    private static JsonElement DesktopResult<T>(T result) => JsonSerializer.SerializeToElement(result, DesktopJson);
+
+    /// <summary>与 WinUI3 的 <c>DescribeArchitecture</c> 一致。</summary>
+    private static string DescribeGpuArchitecture(GpuArchitecture architecture) => architecture switch
+    {
+        GpuArchitecture.AmdRdna4 => "RDNA4",
+        GpuArchitecture.AmdRdna3 => "RDNA3",
+        GpuArchitecture.AmdRdna2 => "RDNA2",
+        GpuArchitecture.AmdRdna1 => "RDNA1",
+        GpuArchitecture.AmdPreRdna => "RDNA 之前",
+        GpuArchitecture.IntelArc => "Intel Arc",
+        GpuArchitecture.Nvidia => "NVIDIA",
+        _ => "未知"
+    };
+
+    private delegate bool EnumWindowsCallback(nint handle, nint state);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsCallback callback, nint state);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint handle);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(nint handle, System.Text.StringBuilder text, int count);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint handle, out uint process);
+
+    /// <summary>与 WinUI3 的 <c>GetCharacterSpeakerAlias</c> 一致：<c>chr_0036_jsspsi</c> → <c>jsspsi</c>。</summary>
+    private static string VoiceSpeakerAlias(string characterId)
+    {
+        if (characterId.StartsWith("chr_", StringComparison.OrdinalIgnoreCase))
+        {
+            int separator = characterId.IndexOf('_', 4);
+            if (separator >= 0 && separator + 1 < characterId.Length)
+            {
+                return characterId[(separator + 1)..];
+            }
+        }
+        return characterId;
+    }
+}
