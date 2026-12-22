@@ -51,6 +51,16 @@ Friend NotInheritable Class DesktopRpc
         Return CallAsync("config.patch", New With {.key = key, .value = value})
     End Function
 
+    ' 版本查询可能等待网络超时，单独连接以免阻塞主窗口保存配置。
+    Friend Async Function CheckStartupUpdatesAsync() As Task(Of JsonElement)
+        Dim background = Await NamedPipeRpcClient.ConnectAsync(NamedPipeRpcClient.SharedPipeName(), Lifetime.Token)
+        Try
+            Return Await background.CallAsync("updates.check", Nothing, Lifetime.Token)
+        Finally
+            ReleaseConnection(background)
+        End Try
+    End Function
+
     ''' <summary>
     ''' 执行一次后端操作；失败时弹出提示而不抛异常。
     ''' <para>
@@ -77,11 +87,12 @@ Friend NotInheritable Class DesktopRpc
         Lifetime.Cancel()
         Dim connectedClient = Client
         Client = Nothing
-        If connectedClient IsNot Nothing Then
-            Dim disposal = connectedClient.DisposeAsync().AsTask()
-            disposal.ContinueWith(Sub(fault) Trace.TraceError(fault.Exception.ToString()),
-                                  TaskContinuationOptions.OnlyOnFaulted)
-        End If
+        If connectedClient IsNot Nothing Then ReleaseConnection(connectedClient)
+    End Sub
+
+    Private Shared Sub ReleaseConnection(connection As NamedPipeRpcClient)
+        connection.DisposeAsync().AsTask().ContinueWith(Sub(fault) Trace.TraceError(fault.Exception.ToString()),
+                                                       TaskContinuationOptions.OnlyOnFaulted)
     End Sub
 
     Friend Shared Function IsAppearanceFile(path As String) As Boolean

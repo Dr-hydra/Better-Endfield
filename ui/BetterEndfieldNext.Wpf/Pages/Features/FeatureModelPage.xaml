@@ -2,27 +2,27 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
     <!-- 分区层级对齐 WinUI3 版 ModelPageScrollViewer：界面视觉 / 角色与动作 / 播放速度 / 连续循环。 -->
-    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
-        <TextBlock Text="开屏" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+        <TextBlock Text="开屏" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
                    Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
 
-        <local:MyCard Title="界面视觉" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="界面视觉" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="LogoThemeToggle" Text="自定义 Logo 与色带主题色" Margin="0,0,0,12" />
                 <!-- 调色器构造函数需要初始色，由 code-behind 挂载到这里。 -->
                 <StackPanel x:Name="ColorPickerHost" HorizontalAlignment="Left" MaxWidth="360" />
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="角色替换" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="角色替换" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="ReplacementToggle" Text="启用角色替换" />
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="角色与动作" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="角色与动作" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
@@ -43,9 +43,9 @@
                 </Grid>
                 <TextBlock x:Name="ActionDurationText" TextWrapping="Wrap" FontWeight="SemiBold" />
                 <TextBlock x:Name="ActionDescriptionText" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0"
-                           Foreground="{DynamicResource ColorBrushGray3}" />
+                           Foreground="{DynamicResource UiSecondaryForeground}" />
                 <TextBlock x:Name="PresetDetailsText" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,12"
-                           Foreground="{DynamicResource ColorBrushGray3}" />
+                           Foreground="{DynamicResource UiSecondaryForeground}" />
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
@@ -85,8 +85,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="播放速度" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="播放速度" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
@@ -126,8 +126,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="连续循环" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="连续循环" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="FinalLoopToggle" Text="原生循环" Margin="0,0,0,10" />
                 <local:MyCheckBox x:Name="ForceLoopToggle" Text="强制循环" Margin="0,0,0,10" />
                 <local:MyCheckBox x:Name="CrossfadeToggle" Text="双 Playable 交叉混合" Margin="0,0,0,10" />

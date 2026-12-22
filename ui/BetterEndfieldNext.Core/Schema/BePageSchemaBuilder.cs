@@ -24,14 +24,16 @@ internal static class BePageSchemaBuilder
         }
 
         Add("camera", "相机增强",
-            mod.DisableDitherEnabled || mod.FreeCameraEnabled || mod.FreeCameraExtras.CharacterOutlineEnabled || mod.FreeCameraExtras.MmdEnabled,
+            mod.DisableDitherEnabled || mod.FreeCameraEnabled || mod.PauseGameInFreeCamera || mod.FreeCameraExtras.RequiresCameraModule,
             BuildCameraSummary(mod), "实时");
         Add("display", "显示增强", display.Enabled, $"后端: {display.Backend}", "需重启");
         Add("ui", "界面增强", mod.MobileUiEnabled || mod.HideUidEnabled || mod.HideHudEnabled,
             $"{(mod.MobileUiEnabled ? "移动端UI " : "")}{(mod.HideUidEnabled ? "隐藏UID " : "")}{(mod.HideHudEnabled ? "隐藏HUD" : "")}".Trim(), "实时");
-        Add("voice", "配音语言", mod.VoiceRouterEnabled, mod.ReplaceNarrativeVoice ? "含剧情配音路由" : "角色配音路由", "需重启");
+        Add("voice", "配音语言", mod.VoiceRouterEnabled || mod.VoiceCustomReplacementsEnabled,
+            !mod.VoiceRouterEnabled ? "自定义语音包" : mod.ReplaceNarrativeVoice ? "含剧情配音路由" : "角色配音路由", "需重启");
         Add("music", "音乐集成", mod.MusicReplacementEnabled, "OmniMix 音频替换已启用", "需重启");
-        Add("combat", "战斗数据", mod.CombatStatsEnabled, mod.CombatOverlayEnabled ? "记录 + 悬浮窗" : "仅后台记录", "实时");
+        Add("combat", "战斗数据", mod.CombatStatsEnabled || mod.HideDamageNumbers,
+            !mod.CombatStatsEnabled ? "隐藏伤害数字" : mod.CombatOverlayEnabled ? "记录 + 悬浮窗" : "仅后台记录", "实时");
         Add("actions", "动作模块",
             mod.ContinuousSpecialDashAglinaEnabled || mod.ContinuousSpecialDashLiinoEnabled || mod.ContinuousSpecialDashJsspsiEnabled,
             "冲刺持续增强已激活", "实时");
@@ -49,6 +51,8 @@ internal static class BePageSchemaBuilder
         if (mod.DisableDitherEnabled) parts.Add("反虚化");
         if (mod.FreeCameraExtras.CharacterOutlineEnabled) parts.Add("描边");
         if (mod.FreeCameraEnabled) parts.Add("自由视角");
+        if (mod.PauseGameInFreeCamera) parts.Add("暂停世界");
+        if (mod.FreeCameraExtras.GlobalFovEnabled) parts.Add("全局视野");
         if (mod.FreeCameraExtras.MmdEnabled) parts.Add("MMD");
         return parts.Count > 0 ? string.Join(" · ", parts) : "未激活子项";
     }

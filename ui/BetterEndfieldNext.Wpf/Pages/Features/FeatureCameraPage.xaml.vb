@@ -1,3 +1,4 @@
+Imports BetterEndfieldNext.UI.Services
 Imports System.Globalization
 Imports System.IO
 Imports System.Text.Json
@@ -16,13 +17,13 @@ Partial Public Class FeatureCameraPage
 
     ''' <summary>运镜类型：值对齐 host 的 <c>MotionPreset</c>，文案对齐 WinUI3 的下拉项。</summary>
     Private Shared ReadOnly MotionPresets As (Name As String, Value As String)() = {
-        ("环绕角色", "orbit"), ("推拉变焦（希区柯克）", "dolly"), ("升降（看向角色）", "crane"), ("横向平移", "truck")}
+        ("环绕角色", "orbit"), ("推拉变焦（希区柯克）", "dolly_zoom"), ("升降（看向角色）", "crane"), ("横向平移", "truck")}
 
     ''' <summary>衣物物理：值对齐 host 的 <c>VmdClothMode</c>，文案对齐 WinUI3 的下拉项。</summary>
     Private Shared ReadOnly ClothModes As (Name As String, Value As String)() = {
         ("稳定（推荐）：完整模拟，不被原动作拉回", "stable"),
-        ("游戏原样：不做处理", "native"),
-        ("冻结：关闭模拟，衣物随身体硬动", "frozen")}
+        ("游戏原样：不做处理", "game"),
+        ("冻结：关闭模拟，衣物随身体硬动", "freeze")}
 
     ''' <summary>MMD 快捷键清单：(标题, 配置键, 默认值)。顺序与 WinUI3 的网格一致。</summary>
     Private Shared ReadOnly MmdHotkeys As (Title As String, Key As String, Fallback As String)() = {
@@ -53,6 +54,7 @@ Partial Public Class FeatureCameraPage
     Private ReadOnly SlotControls As New List(Of OutlineSlot)
     Private ReadOnly Works As New List(Of JsonElement)
     Private Loading As Boolean
+    Private SavedCameraFile As String = ""
 
     ''' <summary>单个描边槽位的控件组；槽位号在 patch 时作为 <c>slot</c> 参数传给 Host。</summary>
     Private NotInheritable Class OutlineSlot
@@ -76,13 +78,16 @@ Partial Public Class FeatureCameraPage
         BindToggles()
         BindNumbers()
         BindHotkeys()
+        BindChoice(MotionPresetCombo, "mod.FreeCameraExtras.MotionPreset")
+        BindChoice(MmdClothCombo, "mod.FreeCameraExtras.VmdClothMode")
+        AddHandler VmdCameraFileBox.LostKeyboardFocus, Async Sub(sender, e) Await CommitCameraFileAsync()
         AddHandler VmdBrowseButton.Click, Async Sub(sender, e) Await BrowseVmdCameraAsync()
         AddHandler MmdImportButton.Click, Async Sub(sender, e) Await ImportWorkAsync()
         AddHandler MmdSetDefaultButton.Click, Async Sub(sender, e) Await SetDefaultWorkAsync()
         AddHandler MmdOffsetButton.Click, Async Sub(sender, e) Await SetAudioOffsetAsync()
         AddHandler MmdDeleteButton.Click, Async Sub(sender, e) Await DeleteWorkAsync()
         AddHandler MmdOpenFolderButton.Click, Async Sub(sender, e) Await OpenLibraryFolderAsync()
-        AddHandler MmdRefreshButton.Click, Async Sub(sender, e) Await LoadWorksAsync()
+        AddHandler MmdRefreshButton.Click, Async Sub(sender, e) Await Backend.RunAsync(AddressOf LoadWorksAsync)
     End Sub
 
 #Region "控件构建"
@@ -97,7 +102,8 @@ Partial Public Class FeatureCameraPage
             slot.Intensity = New MyTextBox With {.Height = 32, .HorizontalAlignment = HorizontalAlignment.Left, .MinWidth = 120}
             slot.Opacity = New MyTextBox With {.Height = 32, .HorizontalAlignment = HorizontalAlignment.Left, .MinWidth = 120}
 
-            Dim body As New StackPanel With {.Margin = New Thickness(20, 40, 20, 18)}
+            Dim body As New StackPanel
+            body.SetResourceReference(FrameworkElement.MarginProperty, "UiCardContentMargin")
             body.Children.Add(slot.Enabled)
             body.Children.Add(New BeRow("颜色（RRGGBB）", slot.Color))
             body.Children.Add(New BeRow("描边粗细", slot.Width))
@@ -122,10 +128,10 @@ Partial Public Class FeatureCameraPage
         Next
         For index = 0 To MmdHotkeys.Length - 1
             Dim entry = MmdHotkeys(index)
-            Dim box As New MyTextBox With {.Height = 32, .MaxLength = 16, .Margin = New Thickness(0, 0, 10, 10)}
+            Dim box As New MyTextBox With {.Height = 32, .Margin = New Thickness(0, 0, 10, 10)}
             Dim cell As New StackPanel With {.Margin = New Thickness(0, 0, 10, 10)}
             Dim label As New TextBlock With {.Text = entry.Title, .FontSize = 12, .Margin = New Thickness(0, 0, 0, 4)}
-            label.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrushGray3")
+            label.SetResourceReference(TextBlock.ForegroundProperty, "UiSecondaryForeground")
             cell.Children.Add(label)
             cell.Children.Add(box)
             Grid.SetColumn(cell, index Mod 3)
@@ -180,7 +186,7 @@ Partial Public Class FeatureCameraPage
         BindNumber(FieldOfViewBox, "mod.FreeCameraFieldOfView", 20.0, 120.0)
         BindNumber(GlobalFieldOfViewBox, "mod.FreeCameraExtras.GlobalFieldOfView", 5.0, 150.0)
         BindNumber(MouseSensitivityBox, "mod.FreeCameraExtras.MouseSensitivity", 0.01, 2.0)
-        BindNumber(SmoothingBox, "mod.FreeCameraExtras.Smoothing", 0.0, 95.0)
+        BindNumber(SmoothingBox, "mod.FreeCameraExtras.Smoothing", 0.0, 95.0, scale:=100)
         BindNumber(MotionSpeedBox, "mod.FreeCameraExtras.MotionSpeed", -20.0, 20.0)
         BindNumber(OrbitSpeedBox, "mod.FreeCameraExtras.OrbitSpeed", -180.0, 180.0)
         BindNumber(MotionDurationBox, "mod.FreeCameraExtras.MotionDuration", 0.0, 600.0)
@@ -188,18 +194,18 @@ Partial Public Class FeatureCameraPage
         BindNumber(KeyframeSegmentBox, "mod.FreeCameraExtras.KeyframeSegmentSeconds", 0.2, 60.0)
         BindNumber(VmdScaleBox, "mod.FreeCameraExtras.VmdCameraScale", 0.001, 10.0)
         BindNumber(VmdFovBiasBox, "mod.FreeCameraExtras.VmdCameraFovBias", -60.0, 60.0)
-        BindNumber(MmdMotionScaleBox, "mod.FreeCameraExtras.VmdMotionScale", 0.0, 500.0)
-        BindNumber(MmdMusicGainBox, "mod.FreeCameraExtras.MmdMusicGain", 0.0, 200.0)
+        BindNumber(MmdMotionScaleBox, "mod.FreeCameraExtras.VmdMotionScale", 0.0, 500.0, scale:=100)
+        BindNumber(MmdMusicGainBox, "mod.FreeCameraExtras.MmdMusicGain", 0.0, 200.0, scale:=100)
         BindNumber(MmdSeekBox, "mod.FreeCameraExtras.MmdSeekSeconds", 0.5, 60.0)
         For Each slot In SlotControls
             BindNumber(slot.Width, "mod.FreeCameraExtras.CharacterOutlineSlots[active].Width", 0.0, 1.0, slot.Index)
             BindNumber(slot.Intensity, "mod.FreeCameraExtras.CharacterOutlineSlots[active].Intensity", 1.0, 100.0, slot.Index)
-            BindNumber(slot.Opacity, "mod.FreeCameraExtras.CharacterOutlineSlots[active].Opacity", 0.0, 100.0, slot.Index)
+            BindNumber(slot.Opacity, "mod.FreeCameraExtras.CharacterOutlineSlots[active].Opacity", 0.0, 100.0, slot.Index, scale:=100)
         Next
     End Sub
 
-    Private Sub BindNumber(box As MyTextBox, key As String, minimum As Double, maximum As Double, Optional slot As Integer = -1)
-        AddHandler box.LostKeyboardFocus, Async Sub(sender, e) Await CommitNumberAsync(box, key, minimum, maximum, slot)
+    Private Sub BindNumber(box As MyTextBox, key As String, minimum As Double, maximum As Double, Optional slot As Integer = -1, Optional scale As Double = 1)
+        AddHandler box.LostKeyboardFocus, Async Sub(sender, e) Await CommitNumberAsync(box, key, minimum, maximum, slot, scale)
     End Sub
 
     Private Sub BindHotkeys()
@@ -255,14 +261,15 @@ Partial Public Class FeatureCameraPage
             MouseLookToggle.SetChecked(IsTrue(extras, "mouseLook"), False)
             MouseInvertYToggle.SetChecked(IsTrue(extras, "mouseInvertY"), False)
             MouseSensitivityBox.Text = NumberText(extras, "mouseSensitivity")
-            SmoothingBox.Text = NumberText(extras, "smoothing")
+            SmoothingBox.Text = NumberText(extras, "smoothing", 100)
             MotionSpeedBox.Text = NumberText(extras, "motionSpeed")
             OrbitSpeedBox.Text = NumberText(extras, "orbitSpeed")
             MotionDurationBox.Text = NumberText(extras, "motionDuration")
             MotionTargetHeightBox.Text = NumberText(extras, "motionTargetHeight")
             KeyframeSegmentBox.Text = NumberText(extras, "keyframeSegmentSeconds")
             KeyframeLoopToggle.SetChecked(IsTrue(extras, "keyframeLoop"), False)
-            VmdCameraFileBox.Text = DesktopRpc.ValueText(extras, "vmdCameraFile")
+            SavedCameraFile = DesktopRpc.ValueText(extras, "vmdCameraFile")
+            VmdCameraFileBox.Text = SavedCameraFile
             VmdScaleBox.Text = NumberText(extras, "vmdCameraScale")
             VmdFovBiasBox.Text = NumberText(extras, "vmdCameraFovBias")
             VmdLoopToggle.SetChecked(IsTrue(extras, "vmdCameraLoop"), False)
@@ -277,8 +284,8 @@ Partial Public Class FeatureCameraPage
             MmdLoopToggle.SetChecked(IsTrue(extras, "mmdLoop"), False)
             MmdPerActorAnchorToggle.SetChecked(IsTrue(extras, "vmdPerActorAnchor"), False)
             MmdSquadFollowToggle.SetChecked(IsTrue(extras, "vmdSquadFollow"), False)
-            MmdMotionScaleBox.Text = NumberText(extras, "vmdMotionScale")
-            MmdMusicGainBox.Text = NumberText(extras, "mmdMusicGain")
+            MmdMotionScaleBox.Text = NumberText(extras, "vmdMotionScale", 100)
+            MmdMusicGainBox.Text = NumberText(extras, "mmdMusicGain", 100)
             MmdSeekBox.Text = NumberText(extras, "mmdSeekSeconds")
 
             SelectByTag(MotionPresetCombo, DesktopRpc.ValueText(extras, "motionPreset"))
@@ -311,7 +318,7 @@ Partial Public Class FeatureCameraPage
             slot.Color.Text = DesktopRpc.ValueText(source, "color")
             slot.Width.Text = NumberText(source, "width")
             slot.Intensity.Text = NumberText(source, "intensity")
-            slot.Opacity.Text = NumberText(source, "opacity")
+            slot.Opacity.Text = NumberText(source, "opacity", 100)
         Next
     End Sub
 
@@ -326,25 +333,27 @@ Partial Public Class FeatureCameraPage
                 .Tag = DesktopRpc.ValueText(work, "folder")
             })
         Next
+        Dim defaultWork = DesktopRpc.Field(DesktopRpc.Field(Await Backend.CallAsync("config.get"), "mod"), "freeCameraExtras")
+        Dim folder = DesktopRpc.ValueText(defaultWork, "mmdWork")
         If Works.Count > 0 Then
+            If String.IsNullOrEmpty(previous) Then previous = folder
             Dim match = MmdWorkCombo.Items.Cast(Of MyComboBoxItem)().FirstOrDefault(Function(item) Equals(item.Tag, previous))
             MmdWorkCombo.SelectedValue = If(match IsNot Nothing, match.Tag,
                 DirectCast(MmdWorkCombo.Items(0), MyComboBoxItem).Tag)
         End If
-        Dim defaultWork = DesktopRpc.Field(DesktopRpc.Field(Await Backend.CallAsync("config.get"), "mod"), "freeCameraExtras")
-        Dim folder = DesktopRpc.ValueText(defaultWork, "mmdWork")
         MmdDefaultWorkText.Text = If(folder.Length > 0, $"默认作品：{folder}", "尚未设置默认作品。")
-        MmdLibraryPathText.Text = "作品库目录：<安装目录>\\mmd"
+        Dim paths = Await Backend.CallAsync("paths.info")
+        MmdLibraryPathText.Text = "作品库目录：" & DesktopRpc.ValueText(paths, "mmdLibraryRoot")
     End Function
 
     Private Shared Function IsTrue(section As JsonElement, key As String) As Boolean
         Return DesktopRpc.Field(section, key).ValueKind = JsonValueKind.True
     End Function
 
-    Private Shared Function NumberText(section As JsonElement, key As String) As String
+    Private Shared Function NumberText(section As JsonElement, key As String, Optional scale As Double = 1) As String
         Dim value = DesktopRpc.Field(section, key)
         If value.ValueKind <> JsonValueKind.Number Then Return ""
-        Return value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture)
+        Return (value.GetDouble() * scale).ToString("0.###", CultureInfo.InvariantCulture)
     End Function
 
     Private Shared Sub SelectByTag(combo As MyComboBox, tag As String)
@@ -415,6 +424,29 @@ Partial Public Class FeatureCameraPage
 
 #Region "提交"
 
+    Private Sub BindChoice(combo As MyComboBox, key As String)
+        AddHandler combo.SelectionChanged, Async Sub(sender, e)
+            Dim selected = TryCast(combo.SelectedValue, String)
+            If Loading OrElse selected Is Nothing Then Return
+            Dim previous = If(e.RemovedItems.Count > 0, e.RemovedItems(0), Nothing)
+            Await Backend.RunAsync(Async Function()
+                Try
+                    Await Backend.PatchAsync(key, selected)
+                Catch
+                    If Equals(combo.SelectedValue, selected) Then
+                        Loading = True
+                        Try
+                            combo.SelectedItem = previous
+                        Finally
+                            Loading = False
+                        End Try
+                    End If
+                    Throw
+                End Try
+            End Function)
+        End Sub
+    End Sub
+
     ''' <summary>带槽位的 patch 要显式传 <c>slot</c>，否则 Host 会用会话里上次选的槽位。</summary>
     Private Function PatchSlotAsync(key As String, value As Object, slot As Integer) As Task(Of JsonElement)
         If slot < 0 Then Return Backend.PatchAsync(key, value)
@@ -436,18 +468,18 @@ Partial Public Class FeatureCameraPage
         End Function)
     End Function
 
-    Private Async Function CommitNumberAsync(box As MyTextBox, key As String, minimum As Double, maximum As Double, slot As Integer) As Task
+    Private Async Function CommitNumberAsync(box As MyTextBox, key As String, minimum As Double, maximum As Double, slot As Integer, scale As Double) As Task
         If Loading Then Return
         Dim parsed As Double
         If Not Double.TryParse(box.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, parsed) OrElse
-           parsed < minimum OrElse parsed > maximum Then
+           Not Double.IsFinite(parsed) OrElse parsed < minimum OrElse parsed > maximum Then
             Hint($"请输入 {minimum} 到 {maximum} 之间的数值。", HintType.Red)
             Await ReloadSafelyAsync()
             Return
         End If
         box.Text = parsed.ToString("0.###", CultureInfo.InvariantCulture)
         Await Backend.RunAsync(Async Function()
-            Await PatchSlotAsync(key, parsed, slot)
+            Await PatchSlotAsync(key, parsed / scale, slot)
         End Function)
     End Function
 
@@ -469,7 +501,7 @@ Partial Public Class FeatureCameraPage
     Private Async Function CommitHotkeyAsync(box As MyTextBox, key As String) As Task
         If Loading Then Return
         Dim normalized As String = ""
-        If Not TryNormalizeHotkey(box.Text, normalized) Then
+        If Not HotkeyService.TryNormalize(box.Text, normalized) Then
             Hint("快捷键无效：请输入单个字母、数字、F1-F24 或 Ctrl/Alt/Shift/Win 组合。", HintType.Red)
             Await ReloadSafelyAsync()
             Return
@@ -480,40 +512,6 @@ Partial Public Class FeatureCameraPage
         End Function)
     End Function
 
-    ''' <summary>与 <c>HotkeyService.TryNormalize</c> 同一套规则。</summary>
-    Private Shared Function TryNormalizeHotkey(value As String, ByRef normalized As String) As Boolean
-        normalized = If(value, "").Trim().Replace(" ", "").ToUpperInvariant()
-        If normalized = "+" Then normalized = "PLUS"
-        If normalized.EndsWith("++", StringComparison.Ordinal) Then normalized = normalized.Substring(0, normalized.Length - 1) & "PLUS"
-        If normalized = "NONE" OrElse normalized = "OFF" OrElse normalized = "DISABLED" Then
-            normalized = "NONE"
-            Return True
-        End If
-        Dim parts = normalized.Split("+"c, StringSplitOptions.RemoveEmptyEntries)
-        If parts.Length = 0 Then Return False
-        For index = 0 To parts.Length - 2
-            If parts(index) <> "CTRL" AndAlso parts(index) <> "ALT" AndAlso parts(index) <> "SHIFT" AndAlso parts(index) <> "WIN" Then Return False
-        Next
-        Dim key = parts(parts.Length - 1)
-        If key = "\" OrElse key = "、" OrElse key = "OEM_5" Then key = "BACKSLASH"
-        If key = "MINUS" OrElse key = "OEM_MINUS" Then key = "-"
-        If key = "OEMPLUS" OrElse key = "OEM_PLUS" OrElse key = "=" Then key = "PLUS"
-        If key = "NUMPAD_MINUS" OrElse key = "NUMPADSUBTRACT" Then key = "SUBTRACT"
-        If key = "NUMPAD_PLUS" OrElse key = "NUMPADADD" Then key = "ADD"
-        parts(parts.Length - 1) = key
-        normalized = String.Join("+", parts)
-        If key.Length = 1 AndAlso (Char.IsAsciiLetterOrDigit(key(0)) OrElse key = "-") Then Return True
-        Select Case key
-            Case "ENTER", "NUMPAD_ENTER", "SPACE", "TAB", "ESC", "BACKSLASH", "PLUS", "ADD",
-                 "SUBTRACT", "MULTIPLY", "DIVIDE", "DECIMAL", "UP", "DOWN", "LEFT", "RIGHT"
-                Return True
-        End Select
-        If key.StartsWith("NUMPAD", StringComparison.Ordinal) AndAlso key.Length = 7 AndAlso
-           key(key.Length - 1) >= "0"c AndAlso key(key.Length - 1) <= "9"c Then Return True
-        Dim number As Integer
-        Return key.StartsWith("F"c) AndAlso Integer.TryParse(key.Substring(1), number) AndAlso number >= 1 AndAlso number <= 24
-    End Function
-
     Private Async Function BrowseVmdCameraAsync() As Task
         Dim picker As New OpenFileDialog With {
             .Filter = "VMD 镜头 (*.vmd)|*.vmd|所有文件 (*.*)|*.*",
@@ -521,12 +519,20 @@ Partial Public Class FeatureCameraPage
         }
         If Not picker.ShowDialog().GetValueOrDefault() Then Return
         VmdCameraFileBox.Text = picker.FileName
-        Await CommitTextAsync(VmdCameraFileBox, "mod.FreeCameraExtras.VmdCameraFile")
+        Await CommitCameraFileAsync()
     End Function
 
-    Private Async Function CommitTextAsync(box As MyTextBox, key As String) As Task
+    Private Async Function CommitCameraFileAsync() As Task
+        Dim path = VmdCameraFileBox.Text.Trim()
+        If Loading OrElse path = SavedCameraFile Then Return
         Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync(key, box.Text.Trim())
+            Try
+                Await Backend.PatchAsync("mod.FreeCameraExtras.VmdCameraFile", path)
+                SavedCameraFile = path
+            Catch
+                If VmdCameraFileBox.Text.Trim() = path Then VmdCameraFileBox.Text = SavedCameraFile
+                Throw
+            End Try
         End Function)
     End Function
 

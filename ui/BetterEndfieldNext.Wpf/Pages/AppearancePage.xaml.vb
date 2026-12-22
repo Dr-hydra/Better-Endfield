@@ -4,9 +4,7 @@ Imports System.Text.Json
 ''' <summary>
 ''' 角色外观专页：BEM 包管理、外观设置、获取模型。
 ''' <para>
-''' 旧实现只有「包名 + 启用开关 + 8 个设置开关」，缺了 WinUI3 <c>CustomModelPage</c> 的外观选择、
-''' 组件选项、参数滑条、桌面快捷键、角色筛选、关闭全部、补全版本信息、打开目录与下载入口。
-''' 这里按后端 <c>model.*</c> RPC 补齐；预览 / 转换 / 组合三个独立 WinUI3 窗口尚未移植。
+''' 包管理与外观设置使用 <c>model.*</c> RPC。预览和组合各有独立窗口，转换操作从创作者工具终端进入。
 ''' </para>
 ''' </summary>
 Partial Public Class AppearancePage
@@ -62,6 +60,8 @@ Partial Public Class AppearancePage
         SettingsPanel.Children.Add(ToggleSetting(preferences, "fastLoading", "加载速度优先", Nothing))
         SettingsPanel.Children.Add(ToggleSetting(preferences, "skipValidation", "实验：关闭模型校验",
             "开启后会跳过兼容性和容量校验，可能导致游戏崩溃或模型错乱，风险自行承担。重启游戏后生效。"))
+        SettingsPanel.Children.Add(ToggleSetting(preferences, "forceApply", "实验：强制应用模型修改",
+            "开启后忽略运行时校验且失败不回滚，可能导致游戏崩溃或模型错乱。重启游戏后生效。"))
         SettingsPanel.Children.Add(ToggleSetting(preferences, "modelOverlayEnabled", "模型悬浮窗", Nothing))
         SettingsPanel.Children.Add(ToggleSetting(preferences, "modelOverlayVisible", "进入游戏时显示", Nothing))
 
@@ -83,7 +83,14 @@ Partial Public Class AppearancePage
             Dim desired = box.Checked
             Await CommitSettingAsync(key, desired, Sub() box.SetChecked(Not desired, False), box)
         End Sub
-        Return New BeRow("", box)
+        Dim row As New BeRow("", box)
+        If String.IsNullOrEmpty(hint) Then Return row
+        Dim panel As New StackPanel()
+        panel.Children.Add(row)
+        panel.Children.Add(New TextBlock With {
+            .Text = hint, .TextWrapping = TextWrapping.Wrap, .Margin = New Thickness(0, 0, 0, 12)
+        })
+        Return panel
     End Function
 
     Private Async Function CommitSettingAsync(key As String, value As Object, revert As Action, control As UIElement) As Task

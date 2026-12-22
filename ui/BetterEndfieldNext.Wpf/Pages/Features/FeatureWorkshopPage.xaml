@@ -2,13 +2,13 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
     <!-- 分区层级对齐 WinUI3 版 Views/WorkshopPage：直连 / 域名。两个地址都是固定常量。 -->
-    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
-        <TextBlock Text="创意工坊" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+        <TextBlock Text="创意工坊" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
                    Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
 
-        <local:MyCard Title="直连" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="直连" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyTextBox x:Name="DirectUrlBox" Height="32" IsReadOnly="True" Margin="0,0,0,12" />
                 <WrapPanel>
                     <local:MyButton x:Name="DirectOpenButton" Text="打开" ColorType="Highlight"
@@ -19,8 +19,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="域名" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="域名" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyTextBox x:Name="DomainUrlBox" Height="32" IsReadOnly="True" Margin="0,0,0,12" />
                 <WrapPanel>
                     <local:MyButton x:Name="DomainOpenButton" Text="打开" ColorType="Highlight"

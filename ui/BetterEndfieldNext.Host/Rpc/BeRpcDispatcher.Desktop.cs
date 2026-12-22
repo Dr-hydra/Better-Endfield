@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using BetterEndfieldNext.Core.Serialization;
 using BetterEndfieldNext.UI.Models;
 using BetterEndfieldNext.UI.Services;
@@ -10,7 +11,14 @@ namespace BetterEndfieldNext.Host.Rpc;
 
 public sealed partial class BeRpcDispatcher
 {
-    private static readonly JsonSerializerOptions DesktopJson = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions DesktopJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters =
+        {
+            new JsonStringEnumConverter<OptiScalerDeploymentState>(),
+            new JsonStringEnumConverter<XInputDeploymentState>()
+        }
+    };
     private readonly SemaphoreSlim _libraryGate = new(1, 1);
     private readonly SemaphoreSlim _resourceGate = new(1, 1);
     private readonly object _resourceUpdateLock = new();
@@ -92,6 +100,7 @@ public sealed partial class BeRpcDispatcher
                     injectorPath = _injectorPath,
                     configurationPath = configPath,
                     configurationDirectory = Path.GetDirectoryName(configPath) ?? "",
+                    mmdLibraryRoot = MmdLibraryService.LibraryRoot,
                     logPath = ConfigurationService.GetLogPath(_injectorPath),
                     officialLauncherPath = info.OfficialLauncherPath,
                     officialLauncherHistory = info.OfficialLauncherHistory
@@ -101,16 +110,23 @@ public sealed partial class BeRpcDispatcher
                 // 配音规则要按 speakerChannel 写，GUI 需要「角色 id → speaker 别名 → 显示名」对照。
                 // PresetOptions / GameResourceStore 都是 internal，GUI 引不到，所以由 Host 投影出来。
                 var characters = PresetOptions.CharacterNamesZh
+                    .OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
                     .Select(entry => new
                     {
                         id = entry.Key,
                         speaker = VoiceSpeakerAlias(entry.Key),
                         displayName = PresetOptions.GetCharacterName(entry.Key)
                     })
+                    .DistinctBy(entry => entry.speaker, StringComparer.OrdinalIgnoreCase)
                     .OrderBy(entry => entry.displayName, StringComparer.CurrentCulture)
+                    .Append(new { id = "", speaker = "*", displayName = "其他角色（默认规则）" })
                     .ToArray();
                 return DesktopResult(new { characters });
             }
+            case "voice.listPacks":
+            case "voice.importPack":
+            case "voice.removePack":
+                return await ManageVoicePacksAsync(request.Method, parameters, ct);
             case "voice.prepareCatalog":
                 await _configurationGate.WaitAsync(ct);
                 try
@@ -428,8 +444,17 @@ public sealed partial class BeRpcDispatcher
             mod.FinalPathHash = action.PathHash;
             mod.FinalLabel = action.Id;
             mod.FinalNativeLoop = action.NativeLoop;
+            if (parameters?.TryGetProperty("enableReplacement", out var enable) == true && enable.GetBoolean())
+                mod.ModelReplacementEnabled = true;
+            if (parameters?.TryGetProperty("resetLoop", out var reset) == true && reset.GetBoolean())
+            {
+                mod.FinalLoop = action.NativeLoop;
+                mod.ForceLoop = false;
+                mod.UseCrossfade = false;
+            }
             await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
             EmitConfigChanged("mod.Character");
+            EmitModuleStateChanged(app, mod, await ConfigurationService.LoadDisplayConfigurationAsync());
             return DesktopResult(new { characterId, actionId });
         }
         finally { _configurationGate.Release(); }
@@ -585,10 +610,12 @@ public sealed partial class BeRpcDispatcher
                 string[] OptionalPaths(string key) => parameters?.TryGetProperty(key, out var field) == true
                     ? field.Deserialize<string[]>(DesktopJson) ?? [] : [];
                 double offset = parameters?.TryGetProperty("audioOffset", out var field) == true ? field.GetDouble() : 0;
-                return DesktopResult(await MmdLibraryService.ImportAsync(new MmdImportRequest(
-                    RequiredText(parameters, "name"), OptionalText("motionPath"), OptionalText("cameraPath"),
+                var imported = await MmdLibraryService.ImportAsync(new MmdImportRequest(
+                    OptionalText("name"), OptionalText("motionPath"), OptionalText("cameraPath"),
                     OptionalText("facePath"), OptionalText("musicPath"), offset,
-                    OptionalPaths("extraMotionPaths"), OptionalPaths("extraFacePaths"))));
+                    OptionalPaths("extraMotionPaths"), OptionalPaths("extraFacePaths")));
+                await UpdateDefaultWorkAsync("", imported.Folder);
+                return DesktopResult(imported);
             }
 
             string folder = RequiredText(parameters, "folder");
@@ -597,10 +624,30 @@ public sealed partial class BeRpcDispatcher
             if (method == "mmd.setAudioOffset")
                 MmdLibraryService.UpdateOffset(work, RequiredParameter(parameters, "audioOffset").GetDouble());
             else
+            {
                 MmdLibraryService.Delete(work);
+                await UpdateDefaultWorkAsync(work.Folder, "");
+            }
             return DesktopResult(new { ok = true });
         }
         finally { _libraryGate.Release(); }
+    }
+
+    private async Task UpdateDefaultWorkAsync(string expected, string replacement)
+    {
+        await _configurationGate.WaitAsync();
+        try
+        {
+            var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+            if (!string.Equals(mod.FreeCameraExtras.MmdWork, expected, StringComparison.OrdinalIgnoreCase)) return;
+            mod.FreeCameraExtras.MmdWork = replacement;
+            await ConfigurationService.SaveCameraEnhancementConfigurationAsync(
+                mod.FreeCameraEnabled, mod.DisableDitherEnabled, mod.PauseGameInFreeCamera,
+                mod.FreeCameraToggleHotkey, mod.WorldPauseToggleHotkey, mod.FreeCameraMovementSpeed,
+                mod.FreeCameraFieldOfView, mod.FreeCameraExtras);
+            EmitConfigChanged("mod.FreeCameraExtras.MmdWork");
+        }
+        finally { _configurationGate.Release(); }
     }
 
     private async Task<JsonElement> ManageModelPackagesAsync(string method, JsonElement? parameters, CancellationToken ct)
@@ -656,7 +703,7 @@ public sealed partial class BeRpcDispatcher
                         directory = service.PackageDirectory,
                         settings = new
                         {
-                            service.StandaloneLod, service.SkipValidation, service.HotSwitch, service.CloneSupport,
+                            service.StandaloneLod, service.SkipValidation, service.ForceApply, service.HotSwitch, service.CloneSupport,
                             service.ReleaseRetiredResources, service.FastLoading, service.ModelOverlayEnabled,
                             service.ModelOverlayVisible, service.ModelOverlayHotkey
                         }
@@ -696,6 +743,7 @@ public sealed partial class BeRpcDispatcher
                     switch (setting)
                     {
                         case "standaloneLod": service.StandaloneLod = value.GetBoolean(); break;
+                        case "forceApply": service.ForceApply = value.GetBoolean(); break;
                         case "skipValidation": service.SkipValidation = value.GetBoolean(); break;
                         case "hotSwitch": service.HotSwitch = value.GetBoolean(); break;
                         case "cloneSupport": service.CloneSupport = value.GetBoolean(); break;
@@ -1000,6 +1048,77 @@ public sealed partial class BeRpcDispatcher
     private static extern uint GetWindowThreadProcessId(nint handle, out uint process);
 
     /// <summary>与 WinUI3 的 <c>GetCharacterSpeakerAlias</c> 一致：<c>chr_0036_jsspsi</c> → <c>jsspsi</c>。</summary>
+    private async Task<JsonElement> ManageVoicePacksAsync(string method, JsonElement? parameters, CancellationToken ct)
+    {
+        await _configurationGate.WaitAsync(ct);
+        try
+        {
+            if (method != "voice.listPacks")
+            {
+                var app = await ConfigurationService.LoadAppSettingsAsync();
+                var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+                ConfigurationService.ResolveInstallRoot(_injectorPath, app.LoaderMode);
+                bool catalogChanged = false;
+                async Task SaveAsync()
+                {
+                    await VoiceReplacementPackageService.PrepareAsync(ct);
+                    catalogChanged = true;
+                    bool enabled = VoiceReplacementPackageService.HasInstalledPackages();
+                    if (enabled == mod.VoiceCustomReplacementsEnabled) return;
+                    mod.VoiceCustomReplacementsEnabled = enabled;
+                    await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
+                }
+                try
+                {
+                    if (method == "voice.importPack")
+                        await VoiceReplacementPackageService.ImportAsync(RequiredText(parameters, "path"), ct, SaveAsync);
+                    else
+                    {
+                        string id = RequiredText(parameters, "id");
+                        if (!VoiceReplacementPackageService.List().Any(pack => pack.Id == id))
+                            throw new ArgumentException("找不到已安装的语音包。");
+                        await VoiceReplacementPackageService.RemoveAsync(id, ct, SaveAsync);
+                    }
+                }
+                catch when (catalogChanged)
+                {
+                    // Import/remove has restored the previous folders after a failed configuration write.
+                    await VoiceReplacementPackageService.PrepareAsync();
+                    throw;
+                }
+                EmitConfigChanged("mod.VoiceCustomReplacementsEnabled");
+                EmitModuleStateChanged(app, mod, await ConfigurationService.LoadDisplayConfigurationAsync());
+            }
+            return DesktopResult(new { packs = VoiceReplacementPackageService.List() });
+        }
+        finally { _configurationGate.Release(); }
+    }
+
+    private static IEnumerable<VoiceCatalogRequest> VoiceRequests(ModConfiguration mod)
+    {
+        if (!mod.VoiceRouterEnabled) yield break;
+        foreach (string rule in mod.VoiceLanguageRules.Split(['\r', '\n', ',', ';'],
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int separator = rule.IndexOfAny([':', '=']);
+            if (separator <= 0) throw new ArgumentException($"配音规则格式错误：{rule}");
+            string speaker = rule[..separator].Trim();
+            string language = rule[(separator + 1)..].Trim();
+            language = language.ToUpperInvariant() switch
+            {
+                "CN" or "ZH" => "Chinese", "EN" => "English", "JP" or "JA" => "Japanese",
+                "KO" or "KR" => "Korean", "GLOBAL" or "DEFAULT" => "FollowGlobal", _ => language
+            };
+            if (language.Equals("FollowGlobal", StringComparison.OrdinalIgnoreCase)) continue;
+            string? id = speaker == "*" ? null : PresetOptions.CharacterNamesZh.Keys
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(key => key.Equals(speaker, StringComparison.OrdinalIgnoreCase) ||
+                    VoiceSpeakerAlias(key).Equals(speaker, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException($"角色“{speaker}”不在当前语音映射清单中。");
+            yield return new VoiceCatalogRequest(speaker, id, language);
+        }
+    }
+
     private static string VoiceSpeakerAlias(string characterId)
     {
         if (characterId.StartsWith("chr_", StringComparison.OrdinalIgnoreCase))

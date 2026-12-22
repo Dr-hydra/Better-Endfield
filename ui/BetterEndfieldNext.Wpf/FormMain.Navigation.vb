@@ -25,7 +25,25 @@ Public Partial Class FormMain
         AddHandler RefreshTimer.Tick, AddressOf RefreshGameStatus
         Await ConnectBackendAsync()
         RefreshTimer.Start()
+        If Backend.Connected Then Await CheckStartupUpdatesAsync()
     End Sub
+
+    Private Async Function CheckStartupUpdatesAsync() As Task
+        Try
+            Dim config = Await Backend.CallAsync("config.get")
+            If DesktopRpc.Field(DesktopRpc.Field(config, "app"), "autoCheckUpdates").ValueKind <> JsonValueKind.True Then Return
+            Await Task.WhenAll(CheckVersionAsync(), Backend.CallAsync("resources.update"))
+        Catch ex As Exception
+            If Not Backend.Closing Then Trace.TraceWarning(ex.Message)
+        End Try
+    End Function
+
+    Private Async Function CheckVersionAsync() As Task
+        Dim result = Await Backend.CheckStartupUpdatesAsync()
+        If Not Backend.Closing AndAlso DesktopRpc.Field(result, "isUpdateAvailable").ValueKind = JsonValueKind.True Then
+            Hint("发现新版本 " & DesktopRpc.ValueText(result, "latestVersion") & "，可在「关于」中查看。", HintType.Green)
+        End If
+    End Function
 
     Private Async Function ConnectBackendAsync() As Task
         Try

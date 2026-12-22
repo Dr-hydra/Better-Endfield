@@ -2,16 +2,16 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
     <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+        <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
             <!-- 模型包 -->
             <StackPanel x:Name="SectionPackages">
                 <local:MyCard Title="角色与武器 · BEM" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <TextBlock Text="支持 BEM 1.0–1.6 模型包，管理角色、武器和技能形态。资源目标不重叠的模型包可以同时启用。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}" />
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}" />
                         <TextBlock Text="把 .bem 或 .zip 直接拖到窗口任意位置即可导入；ZIP 内含多个包时会逐个导入。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}" Margin="0,6,0,0" />
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,6,0,0" />
                         <WrapPanel Margin="0,14,0,0">
                             <local:MyButton x:Name="ImportButton" Text="导入 BEM / ZIP" ColorType="Highlight"
                                             Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
@@ -34,7 +34,7 @@
                 </local:MyCard>
 
                 <local:MyCard Title="模型包" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="AppearanceRowLabel" />
@@ -46,7 +46,7 @@
                         </Grid>
                         <StackPanel x:Name="Packages" />
                         <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Visibility="Collapsed"
-                                   Foreground="{DynamicResource ColorBrushGray3}"
+                                   Foreground="{DynamicResource UiSecondaryForeground}"
                                    Text="尚未导入模型包。已有其他格式？可以用 BEM 创作者工具转换后再导入。" />
                     </StackPanel>
                 </local:MyCard>
@@ -55,16 +55,16 @@
             <!-- 外观设置 -->
             <StackPanel x:Name="SectionSettings" Visibility="Collapsed">
                 <local:MyCard Title="外观设置" Margin="0,0,0,15">
-                    <StackPanel x:Name="SettingsPanel" Margin="20,40,20,18" />
+                    <StackPanel x:Name="SettingsPanel" Margin="{DynamicResource UiCardContentMargin}" />
                 </local:MyCard>
             </StackPanel>
 
             <!-- 获取模型 -->
             <StackPanel x:Name="SectionSources" Visibility="Collapsed">
                 <local:MyCard Title="获取模型" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <TextBlock Text="模型包由社区作者制作并发布，BEM 本身不托管模型资源。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}" />
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}" />
                         <WrapPanel Margin="0,14,0,0">
                             <local:MyButton x:Name="SourceDiscord" Text="作者 Discord" Height="34" MinWidth="120"
                                             Padding="14,0,14,0" Margin="0,0,10,8" ColorType="Highlight"

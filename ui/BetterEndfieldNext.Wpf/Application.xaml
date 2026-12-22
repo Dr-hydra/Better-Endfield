@@ -10,6 +10,9 @@
     ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/BetterEndfieldNext.Wpf;component/Themes/Default.xaml" />
+            </ResourceDictionary.MergedDictionaries>
 
             <!-- Converter -->
             <corewpf:AdditionConverter x:Key="AdditionConverter"/>
@@ -120,10 +123,10 @@
             <!-- TextBlock -->
             <Style TargetType="TextBlock">
                 <Setter Property="OverridesDefaultStyle" Value="True" />
-                <Setter Property="FontSize" Value="13" />
+                <Setter Property="FontSize" Value="{DynamicResource UiBodySize}" />
                 <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}" />
                 <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-                <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+                <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
             </Style>
             <Style TargetType="TextBlock" x:Key="BasedOnTextBlock">
                 <Setter Property="OverridesDefaultStyle" Value="True" />

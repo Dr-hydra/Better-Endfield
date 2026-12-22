@@ -262,7 +262,7 @@
                     AnimationTime = 200
                 End If
             Else
-                ForeColorName = "ColorBrushGray5"
+                ForeColorName = "UiDisabledForeground"
                 BackColorName = "ColorBrushGray6"
                 AnimationTime = 200
             End If

@@ -5,7 +5,7 @@ Imports System.Text.Json
 ''' 开屏：登录场景的视觉效果、角色模型与四阶段动画。
 ''' <para>
 ''' 分区层级与字段对齐 WinUI3 版 <c>ModelPageScrollViewer</c>。角色与动作目录走
-''' <c>actions.listPresets</c>（Host 直接投影 <c>PresetOptions.Characters</c>），其余全部走
+''' <c>actions.listPresets</c>，选定预设走 <c>actions.selectPreset</c>，其余走
 ''' <c>config.patch</c>。
 ''' </para>
 ''' </summary>
@@ -189,13 +189,13 @@ Partial Public Class FeatureModelPage
         Dim character = SelectedCharacter()
         Dim defaultId = If(character.ValueKind = JsonValueKind.Object,
             DesktopRpc.ValueText(character, "defaultActionId"), "")
-        BuildActionCombo(defaultId)
-        SyncEnabledState()
-        Dim actionId = TryCast(ActionCombo.SelectedValue, String)
-        If actionId IsNot Nothing Then
-            Await PatchQuietlyAsync("mod.Character", TryCast(CharacterCombo.SelectedValue, String))
-            Await PatchQuietlyAsync("mod.FinalAction", actionId)
-        End If
+        Loading = True
+        Try
+            BuildActionCombo(defaultId)
+        Finally
+            Loading = False
+        End Try
+        Await OnActionChangedAsync()
     End Function
 
     ''' <summary>换动作时把循环开关复位成该动作的原生设定（对齐 WinUI3 的 <c>FinalActionComboBox_SelectionChanged</c>）。</summary>
@@ -207,15 +207,24 @@ Partial Public Class FeatureModelPage
         End If
         ShowActionMetadata(action)
         If Loading Then Return
-        Dim nativeLoop = DesktopRpc.Field(action, "nativeLoop").ValueKind = JsonValueKind.True
-        FinalLoopToggle.SetChecked(nativeLoop, False)
-        ForceLoopToggle.SetChecked(False, False)
-        CrossfadeToggle.SetChecked(False, False)
-        SyncEnabledState()
-        Await PatchQuietlyAsync("mod.FinalAction", DesktopRpc.ValueText(action, "id"))
-        Await PatchQuietlyAsync("mod.FinalLoop", nativeLoop)
-        Await PatchQuietlyAsync("mod.ForceLoop", False)
-        Await PatchQuietlyAsync("mod.UseCrossfade", False)
+        Dim saved As Boolean = False
+        Await Backend.RunAsync(Async Function()
+            Await SelectPresetAsync(False)
+            saved = True
+            FinalLoopToggle.SetChecked(DesktopRpc.Field(action, "nativeLoop").ValueKind = JsonValueKind.True, False)
+            ForceLoopToggle.SetChecked(False, False)
+            CrossfadeToggle.SetChecked(False, False)
+            SyncEnabledState()
+        End Function, Me)
+        If Not saved AndAlso Not Backend.Closing Then Await Backend.RunAsync(AddressOf LoadAsync)
+    End Function
+
+    Private Async Function SelectPresetAsync(enable As Boolean) As Task
+        Await Backend.CallAsync("actions.selectPreset", New With {
+            .characterId = TryCast(CharacterCombo.SelectedValue, String),
+            .actionId = TryCast(ActionCombo.SelectedValue, String),
+            .enableReplacement = enable, .resetLoop = Not enable
+        })
     End Function
 
     Private Async Function PatchQuietlyAsync(key As String, value As Object) As Task
@@ -258,7 +267,11 @@ Partial Public Class FeatureModelPage
         Dim desired = box.Checked
         Await Backend.RunAsync(Async Function()
             Try
-                Await Backend.PatchAsync(key, desired)
+                If key = "mod.ModelReplacementEnabled" AndAlso desired AndAlso ActionCombo.SelectedValue IsNot Nothing Then
+                    Await SelectPresetAsync(True)
+                Else
+                    Await Backend.PatchAsync(key, desired)
+                End If
             Catch
                 box.SetChecked(Not desired, False)
                 SyncEnabledState()

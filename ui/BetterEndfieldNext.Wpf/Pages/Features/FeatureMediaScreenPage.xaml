@@ -2,13 +2,13 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
     <!-- 分区层级对齐 WinUI3 版 Views/MediaScreenPage：启用与投屏 / 来源 / 播放 / 输出 / 快捷键 / 高级。 -->
-    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
-        <TextBlock Text="会客室媒体屏" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+        <TextBlock Text="会客室媒体屏" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
                    Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
 
-        <local:MyCard Title="启用与投屏" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="启用与投屏" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="EnabledToggle" Text="启用媒体屏" Margin="0,0,0,10" />
                 <local:MyCheckBox x:Name="WallScreenToggle" Text="大屏投屏（墙面轮播屏）" Margin="0,0,0,10" />
                 <local:MyCheckBox x:Name="DeskScreenToggle" Text="小屏投屏（桌面电脑）" Margin="0,0,0,12" />
@@ -24,8 +24,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="来源" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="来源" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Grid Margin="0,0,0,12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="MediaRowLabel" />
@@ -71,8 +71,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="播放" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="播放" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Grid x:Name="IntervalRow" Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="MediaRowLabel" />
@@ -96,8 +96,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="输出" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="输出" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="MediaRowLabel" />
@@ -148,15 +148,15 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="快捷键" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="快捷键" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="MediaRowLabel" />
                         <ColumnDefinition Width="1*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="启停快捷键" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="HotkeyBox" Grid.Column="1" Height="32" MaxLength="16"
+                    <local:MyTextBox x:Name="HotkeyBox" Grid.Column="1" Height="32"
                                      HorizontalAlignment="Left" MinWidth="140" />
                 </Grid>
                 <Grid x:Name="PauseHotkeyRow" Margin="0,0,0,10">
@@ -165,7 +165,7 @@
                         <ColumnDefinition Width="1*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="视频暂停／继续快捷键" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="PauseHotkeyBox" Grid.Column="1" Height="32" MaxLength="16"
+                    <local:MyTextBox x:Name="PauseHotkeyBox" Grid.Column="1" Height="32"
                                      HorizontalAlignment="Left" MinWidth="140" />
                 </Grid>
                 <Grid x:Name="ControlHotkeyRow">
@@ -174,14 +174,14 @@
                         <ColumnDefinition Width="1*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="窗口操控快捷键" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="ControlHotkeyBox" Grid.Column="1" Height="32" MaxLength="16"
+                    <local:MyTextBox x:Name="ControlHotkeyBox" Grid.Column="1" Height="32"
                                      HorizontalAlignment="Left" MinWidth="140" />
                 </Grid>
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="高级设置" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="高级设置" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="MediaRowLabel" />

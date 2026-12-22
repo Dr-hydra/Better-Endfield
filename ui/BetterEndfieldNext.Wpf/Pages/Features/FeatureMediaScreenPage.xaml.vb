@@ -1,3 +1,4 @@
+Imports BetterEndfieldNext.UI.Services
 Imports System.Globalization
 Imports System.Text.Json
 Imports Microsoft.Win32
@@ -350,7 +351,7 @@ Partial Public Class FeatureMediaScreenPage
     Private Async Function CommitHotkeyAsync(box As MyTextBox, key As String) As Task
         If Loading Then Return
         Dim normalized As String = ""
-        If Not TryNormalizeHotkey(box.Text, normalized) Then
+        If Not HotkeyService.TryNormalize(box.Text, normalized) Then
             Hint("快捷键无效。", HintType.Red)
             Await ReloadSafelyAsync()
             Return
@@ -368,40 +369,6 @@ Partial Public Class FeatureMediaScreenPage
         Await Backend.RunAsync(Async Function()
             Await Backend.PatchAsync(key, normalized)
         End Function)
-    End Function
-
-    ''' <summary>与 <c>HotkeyService.TryNormalize</c> 同一套规则。</summary>
-    Private Shared Function TryNormalizeHotkey(value As String, ByRef normalized As String) As Boolean
-        normalized = If(value, "").Trim().Replace(" ", "").ToUpperInvariant()
-        If normalized = "+" Then normalized = "PLUS"
-        If normalized.EndsWith("++", StringComparison.Ordinal) Then normalized = normalized.Substring(0, normalized.Length - 1) & "PLUS"
-        If normalized = "NONE" OrElse normalized = "OFF" OrElse normalized = "DISABLED" Then
-            normalized = "NONE"
-            Return True
-        End If
-        Dim parts = normalized.Split("+"c, StringSplitOptions.RemoveEmptyEntries)
-        If parts.Length = 0 Then Return False
-        For index = 0 To parts.Length - 2
-            If parts(index) <> "CTRL" AndAlso parts(index) <> "ALT" AndAlso parts(index) <> "SHIFT" AndAlso parts(index) <> "WIN" Then Return False
-        Next
-        Dim key = parts(parts.Length - 1)
-        If key = "\" OrElse key = "、" OrElse key = "OEM_5" Then key = "BACKSLASH"
-        If key = "MINUS" OrElse key = "OEM_MINUS" Then key = "-"
-        If key = "OEMPLUS" OrElse key = "OEM_PLUS" OrElse key = "=" Then key = "PLUS"
-        If key = "NUMPAD_MINUS" OrElse key = "NUMPADSUBTRACT" Then key = "SUBTRACT"
-        If key = "NUMPAD_PLUS" OrElse key = "NUMPADADD" Then key = "ADD"
-        parts(parts.Length - 1) = key
-        normalized = String.Join("+", parts)
-        If key.Length = 1 AndAlso (Char.IsAsciiLetterOrDigit(key(0)) OrElse key = "-") Then Return True
-        Select Case key
-            Case "ENTER", "NUMPAD_ENTER", "SPACE", "TAB", "ESC", "BACKSLASH", "PLUS", "ADD",
-                 "SUBTRACT", "MULTIPLY", "DIVIDE", "DECIMAL", "UP", "DOWN", "LEFT", "RIGHT"
-                Return True
-        End Select
-        If key.StartsWith("NUMPAD", StringComparison.Ordinal) AndAlso key.Length = 7 AndAlso
-           key(key.Length - 1) >= "0"c AndAlso key(key.Length - 1) <= "9"c Then Return True
-        Dim number As Integer
-        Return key.StartsWith("F"c) AndAlso Integer.TryParse(key.Substring(1), number) AndAlso number >= 1 AndAlso number <= 24
     End Function
 
     ''' <summary>校验失败后回读后端值；RPC 未连接时静默跳过，不抛未捕获异常。</summary>

@@ -50,6 +50,12 @@ Partial Public Class FeatureVoicePage
         AddHandler NarrativeToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.ReplaceNarrativeVoice", NarrativeToggle)
         AddHandler CharacterCombo.SelectionChanged, Sub(sender, e) SyncLanguageFromRule()
         AddHandler AddRuleButton.Click, Async Sub(sender, e) Await AddRuleAsync()
+        AddHandler ImportPackButton.Click, Async Sub(sender, e)
+            Dim picker As New Microsoft.Win32.OpenFileDialog With {.Filter = "自定义语音包 (*.bevoice)|*.bevoice"}
+            If picker.ShowDialog(Window.GetWindow(Me)) = True Then
+                Await UpdatePacksAsync("voice.importPack", New With {.path = picker.FileName})
+            End If
+        End Sub
     End Sub
 
     Friend Async Function LoadAsync() As Task
@@ -62,10 +68,30 @@ Partial Public Class FeatureVoicePage
             Await LoadCharactersAsync()
             ParseRules(DesktopRpc.ValueText(modSection, "voiceLanguageRules"))
             BuildRules()
+            ShowPacks(Await Backend.CallAsync("voice.listPacks"))
         Finally
             Loading = False
             SyncEnabledState()
         End Try
+    End Function
+
+    Private Sub ShowPacks(result As JsonElement)
+        PackRows.Children.Clear()
+        For Each pack In DesktopRpc.Items(result, "packs")
+            Dim id = DesktopRpc.ValueText(pack, "id")
+            Dim label = DesktopRpc.ValueText(pack, "name") & "  " & DesktopRpc.ValueText(pack, "version")
+            Dim remove As New MyButton With {.Text = "移除", .Height = 30, .MinWidth = 64, .HorizontalAlignment = HorizontalAlignment.Right}
+            AddHandler remove.Click, Async Sub(sender, e) Await UpdatePacksAsync("voice.removePack", New With {.id = id})
+            PackRows.Children.Add(New BeRow(label, remove))
+        Next
+        EmptyPacks.Visibility = If(PackRows.Children.Count = 0, Visibility.Visible, Visibility.Collapsed)
+    End Sub
+
+    Private Async Function UpdatePacksAsync(method As String, args As Object) As Task
+        Await Backend.RunAsync(Async Function()
+            ShowPacks(Await Backend.CallAsync(method, args))
+            Hint(If(method = "voice.importPack", "语音包已导入。", "语音包已移除。"), HintType.Green)
+        End Function, PackSection)
     End Function
 
     Private Async Function LoadCharactersAsync() As Task
@@ -212,22 +238,27 @@ Partial Public Class FeatureVoicePage
             Hint("请先选择角色与配音语言。", HintType.Red)
             Return
         End If
-        Upsert(speaker, language)
-        BuildRules()
-        Await CommitRulesAsync()
-        Hint($"{ResolveName(speaker)} 将使用 {DisplayOf(language)}。", HintType.Green)
+        Await CommitRulesAsync(speaker, language)
     End Function
 
     Private Async Function RemoveRuleAsync(speaker As String) As Task
-        Rules.RemoveAll(Function(rule) String.Equals(rule.Speaker, speaker, StringComparison.OrdinalIgnoreCase))
-        BuildRules()
-        Await CommitRulesAsync()
+        Await CommitRulesAsync(speaker, Nothing)
     End Function
 
-    Private Async Function CommitRulesAsync() As Task
-        Dim serialized = String.Join(vbCrLf, Rules.Select(Function(rule) $"{rule.Speaker}={rule.Language}"))
+    Private Async Function CommitRulesAsync(speaker As String, language As String) As Task
         Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync("mod.VoiceLanguageRules", serialized)
-        End Function)
+            Dim entries = Rules.Where(Function(rule) Not String.Equals(rule.Speaker, speaker, StringComparison.OrdinalIgnoreCase)).
+                Select(Function(rule) $"{rule.Speaker}={rule.Language}").ToList()
+            If language IsNot Nothing Then entries.Add($"{speaker}={language}")
+            Await Backend.PatchAsync("mod.VoiceLanguageRules", String.Join(vbCrLf, entries))
+            If language Is Nothing Then
+                Rules.RemoveAll(Function(rule) String.Equals(rule.Speaker, speaker, StringComparison.OrdinalIgnoreCase))
+            Else
+                Upsert(speaker, language)
+                Hint($"{ResolveName(speaker)} 将使用 {DisplayOf(language)}。", HintType.Green)
+            End If
+            BuildRules()
+            SyncLanguageFromRule()
+        End Function, Me)
     End Function
 End Class

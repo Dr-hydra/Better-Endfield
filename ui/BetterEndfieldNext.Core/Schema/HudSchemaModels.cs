@@ -72,7 +72,7 @@ public sealed class OverviewJumpCardDto
 
 public sealed class AppBootstrapDto
 {
-    public string Version { get; init; } = "5.0.0-hud-preview";
+    public string Version { get; init; } = BetterEndfieldNext.UI.Services.UpdateService.CurrentVersion;
     public string GameExecutablePath { get; init; } = "";
     public bool GamePathValid { get; init; }
     public string LoaderMode { get; init; } = "injector";

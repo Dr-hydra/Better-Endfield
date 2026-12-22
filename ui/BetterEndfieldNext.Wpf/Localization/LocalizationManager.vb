@@ -30,7 +30,13 @@ Public Module LocalizationManager
         Dim UiCulture As New CultureInfo(_CurrentLanguage)
         CultureInfo.DefaultThreadCurrentUICulture = UiCulture
         Thread.CurrentThread.CurrentUICulture = UiCulture
-        LoadResourceDictionary(_CurrentLanguage)
+        Try
+            LoadResourceDictionary(_CurrentLanguage)
+        Catch ex As IOException
+            ' 页面本身已有中文文案。资源缺失时保留原文，不阻塞窗口启动。
+            Trace.TraceWarning(ex.Message)
+            Return
+        End Try
         RegisterElementTranslation()
     End Sub
 
@@ -175,6 +181,10 @@ Public Module LocalizationManager
     End Sub
 
     Private Sub LoadResourceDictionary(Language As String)
+        Dim assemblyName = GetType(LocalizationManager).Assembly.GetName().Name
+        Dim LocalizationDictionary As New ResourceDictionary With {
+            .Source = New Uri($"/{assemblyName};component/Localization/Strings.{Language}.xaml", UriKind.Relative)
+        }
         Dim Dictionaries = Application.Current.Resources.MergedDictionaries
         For Index = Dictionaries.Count - 1 To 0 Step -1
             Dim SourceText = Dictionaries(Index).Source?.OriginalString
@@ -183,9 +193,6 @@ Public Module LocalizationManager
             End If
         Next
 
-        Dim LocalizationDictionary As New ResourceDictionary With {
-            .Source = New Uri($"Localization/Strings.{Language}.xaml", UriKind.Relative)
-        }
         Dictionaries.Insert(0, LocalizationDictionary)
         SourcePrefixTranslations = LocalizationDictionary.Keys.Cast(Of Object)().
             Select(Function(Key) Key.ToString()).

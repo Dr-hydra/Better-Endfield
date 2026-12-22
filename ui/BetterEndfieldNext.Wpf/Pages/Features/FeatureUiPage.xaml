@@ -2,25 +2,25 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
     <!-- 分区层级对齐 WinUI3 版 UiPageScrollViewer：移动端 UI 模式 / UID 水印 / HUD 显示。 -->
-    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
-        <TextBlock Text="界面增强" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+        <TextBlock Text="界面增强" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
                    Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
 
-        <local:MyCard Title="移动端 UI 模式" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="移动端 UI 模式" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="MobileUiToggle" Text="使用手机版 UI" />
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="UID 水印" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="UID 水印" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="HideUidToggle" Text="隐藏 UID 水印" />
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="HUD 显示" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="HUD 显示" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="HideHudToggle" Text="启用隐藏全部 HUD 热键" Margin="0,0,0,10" />
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -28,7 +28,7 @@
                         <ColumnDefinition Width="1*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="HUD 显示切换热键" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="HideHudHotkeyBox" Grid.Column="1" Height="32" MaxLength="8"
+                    <local:MyTextBox x:Name="HideHudHotkeyBox" Grid.Column="1" Height="32"
                                      HorizontalAlignment="Left" MinWidth="180" />
                 </Grid>
             </StackPanel>

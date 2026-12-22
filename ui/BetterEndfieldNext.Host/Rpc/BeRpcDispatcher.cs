@@ -290,9 +290,15 @@ public sealed partial class BeRpcDispatcher
 
         bool saved = ApplyKnownPatch(key, value, app, mod, display, outlineSlot);
         if (!saved) throw new ArgumentException($"Unsupported config key: {key}");
+        if (key is "mod.MobileUiEnabled" or "mod.HideUidEnabled" or "mod.HideHudEnabled")
+            mod.UiEnhancementEnabled = mod.MobileUiEnabled || mod.HideUidEnabled || mod.HideHudEnabled;
 
+        VoiceCatalogPreparation? catalog = null;
+        if (key is "mod.VoiceRouterEnabled" or "mod.VoiceLanguageRules")
+            catalog = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, VoiceRequests(mod).ToArray());
         if (key.StartsWith("mod.", StringComparison.Ordinal) || key == "app.GachaEnabled")
             await ConfigurationService.SaveModConfigurationAsync(injectorPath, app.LoaderMode, mod);
+        if (catalog != null) await VoiceCatalogService.CommitAsync(catalog);
         if (key.StartsWith("app.", StringComparison.Ordinal))
             await ConfigurationService.SaveAppSettingsAsync(app);
         if (key.StartsWith("display.", StringComparison.Ordinal))
@@ -612,8 +618,6 @@ public sealed partial class BeRpcDispatcher
             case "mod.FreeCameraExtras.VmdMotionFile": mod.FreeCameraExtras.VmdMotionFile = value.GetString() ?? ""; return true;
             case "mod.FreeCameraExtras.VmdEyesEnabled": mod.FreeCameraExtras.VmdEyesEnabled = value.GetBoolean(); return true;
             case "mod.FreeCameraExtras.VmdMotionWeight": mod.FreeCameraExtras.VmdMotionWeight = value.GetDouble(); return true;
-            case "mod.FreeCameraExtras.VmdOutline": mod.FreeCameraExtras.VmdOutline = value.GetBoolean(); return true;
-            case "mod.FreeCameraExtras.VmdOutlineWidth": mod.FreeCameraExtras.VmdOutlineWidth = value.GetDouble(); return true;
             case "app.LoaderMode": app.LoaderMode = value.GetString() ?? "injector"; return true;
             case "app.BypassOfficialLauncher": app.BypassOfficialLauncher = value.GetBoolean(); return true;
             case "app.GameLaunchArguments": app.GameLaunchArguments = value.GetString() ?? ""; return true;

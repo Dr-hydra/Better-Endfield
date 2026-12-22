@@ -1,0 +1,21 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <!-- 主题共享的尺寸和状态色。强调色由 ThemeRefresh 根据个性化设置提供。 -->
+    <FontFamily x:Key="UiFont">Microsoft YaHei UI</FontFamily>
+    <sys:Double x:Key="UiBodySize">13</sys:Double>
+    <sys:Double x:Key="UiTitleSize">26</sys:Double>
+    <sys:Double x:Key="UiHintSize">12</sys:Double>
+    <Thickness x:Key="UiPageMargin">28,24,28,14</Thickness>
+    <Thickness x:Key="UiCardMargin">0,0,0,15</Thickness>
+    <Thickness x:Key="UiCardContentMargin">20,40,20,18</Thickness>
+    <Thickness x:Key="UiCardTitleMargin">15,12,32,0</Thickness>
+    <CornerRadius x:Key="UiCardRadius">5</CornerRadius>
+    <CornerRadius x:Key="UiControlRadius">3</CornerRadius>
+    <SolidColorBrush x:Key="UiDisabledForeground" Color="#77818E" />
+    <SolidColorBrush x:Key="UiDisabledBorder" Color="#AAB4BF" />
+    <SolidColorBrush x:Key="UiSecondaryForeground" Color="#617184" />
+    <SolidColorBrush x:Key="UiPopupBackground" Color="White" />
+    <sys:Double x:Key="UiSliderTrackWidth">1</sys:Double>
+    <sys:Double x:Key="UiSliderFillWidth">2</sys:Double>
+</ResourceDictionary>

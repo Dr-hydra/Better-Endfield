@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import uuid
+import zipfile
 
 
 class RpcClient:
@@ -45,6 +46,40 @@ class RpcClient:
             self.events.append(message)
 
 
+def check_desktop_settings(client, root):
+    preset = client.call("actions.listPresets")[-1]
+    action = preset["actions"][-1]
+    client.call("actions.selectPreset", characterId=preset["id"], actionId=action["id"],
+                enableReplacement=True, resetLoop=True)
+    client.call("config.patch", key="mod.MusicDiagnostics", value=False)
+    client.call("config.patch", key="mod.HideUidEnabled", value=True)
+    client.call("config.patch", key="display.Backend", value="Fsr31")
+    snapshot = client.call("config.get")
+    assert snapshot["displayBackendName"] == "Fsr31"
+    mod = snapshot["mod"]
+    assert mod["modelReplacementEnabled"] and not mod["musicDiagnostics"]
+    assert mod["modelPath"] == preset["model"]["path"] and mod["finalPath"] == action["path"]
+    assert mod["finalLoop"] == mod["finalNativeLoop"] == action["nativeLoop"]
+    for enabled in (True, False):
+        client.call("model.setSetting", key="forceApply", value=enabled)
+        assert client.call("model.listPackages")["settings"]["forceApply"] == enabled
+
+    pack = root / "test.bevoice"
+    with zipfile.ZipFile(pack, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({
+            "schemaVersion": 1, "kind": "betterendfield-voice-pack", "id": "test", "name": "Test",
+            "version": "1", "entries": [{"characterId": "chr_test", "voiceId": "test",
+                                         "file": "audio/test.wav", "durationSeconds": 1}]}))
+        archive.writestr("audio/test.wav", bytes(128))
+    client.call("voice.importPack", path=str(pack))
+    assert client.call("voice.listPacks")["packs"][0]["id"] == "test"
+    catalog = root / "profile/catalog/voice.custom.becat"
+    assert catalog.read_bytes().startswith(b"BEVCAT01")
+    assert client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
+    client.call("voice.removePack", id="test")
+    assert not catalog.exists() and not client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
+
+
 def main():
     host = str(Path(sys.argv[1]).resolve(strict=True))
     name = f"BetterEndfield.RpcTest.{uuid.uuid4().hex}"
@@ -53,16 +88,31 @@ def main():
         profile = root / "profile"
         profile.mkdir()
         install = root / "install"
+        for directory in ("runtime", "modules", "loaders", "models"):
+            (install / directory).mkdir(parents=True)
+        core = install / "resources/core/windows/1.0.0.0"
+        (core / "voice").mkdir(parents=True)
+        (core / "model").mkdir()
+        shutil.copy2(Path(__file__).resolve().parents[1] / "BetterEndfieldNext.UI/Assets/model/character-presets.json",
+                     core / "model")
+        (core / "voice/voice-catalog-index.json").write_text(json.dumps({
+            "schemaVersion": 2, "kind": "betterendfield-voice-catalog-index",
+            "catalogs": [{"characterId": "chr_test", "language": 0, "routes": [0, 1, 2],
+                          "voiceSources": {"test": [2]}}]}))
+        (core / "manifest.json").write_text(json.dumps({
+            "schemaVersion": 1, "kind": "betterendfield-resource-pack", "packageType": "core",
+            "platform": "windows", "version": core.name,
+            "files": {p.relative_to(core).as_posix(): p.stat().st_size for p in core.rglob("*.json")}}))
         if len(sys.argv) > 2:
             installed = Path(sys.argv[2])
-            (install / "runtime").mkdir(parents=True)
-            (install / "modules").mkdir()
-            (install / "loaders").mkdir()
-            (install / "models").mkdir()
             shutil.copy2(installed / "runtime" / "BetterEndfieldNext.Host.dll", install / "runtime")
             shutil.copy2(installed / "loaders" / "BetterEndfieldNext.Injector.exe", install / "loaders")
             package = next((installed / "models").glob("*.bem"))
             shutil.copy2(package, install / "models")
+        else:
+            # Configuration saves check for the installation layout. No application is launched.
+            (install / "runtime/BetterEndfieldNext.Host.dll").touch()
+            (install / "loaders/BetterEndfieldNext.Injector.exe").touch()
         env = dict(os.environ, BE_HUD_SETTINGS_ROOT=str(profile), BE_HUD_INSTALL_ROOT=str(install))
         process = subprocess.Popen([host, "--pipe", name], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         clients = []
@@ -76,6 +126,7 @@ def main():
             desktop.call("config.patch", key="app.Theme", value="Dark")
             assert hud.call("config.get")["app"]["theme"] == "Dark"
             assert any(event.get("method") == "event.configChanged" for event in hud.events)
+            check_desktop_settings(desktop, root)
 
             slot_key = "ui.OutlineActiveSlot"
             hud.call("config.patch", key=slot_key, value="1")
@@ -105,11 +156,16 @@ def main():
             vmd = root / "fixture.vmd"
             vmd.write_bytes(b"Vocaloid Motion Data 0002".ljust(30, b"\0") + bytes(44))
             work = desktop.call("mmd.import", name="RPC fixture", motionPath=str(vmd))
+            assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == work["folder"]
             desktop.call("mmd.setAudioOffset", folder=work["folder"], audioOffset=1.25)
             assert desktop.call("mmd.list")[0]["audioOffset"] == 1.25
             desktop.call("mmd.remove", folder=work["folder"])
             assert desktop.call("mmd.list") == []
-            for method in ("deployment.getStatus", "game.getStatus", "mmd.list",
+            assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == ""
+            deployment = desktop.call("deployment.getStatus")
+            for component in ("xinput", "optiScaler"):
+                assert deployment[component]["state"] == "Unavailable"
+            for method in ("game.getStatus", "mmd.list",
                            "model.listPackages", "resources.getStatus", "omnimix.getStatus", "steam.getStatus",
                            "actions.listPresets"):
                 desktop.call(method)

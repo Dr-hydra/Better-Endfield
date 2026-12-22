@@ -522,6 +522,22 @@ internal static class ConfigurationService
         configuration.JsspsiQualityEnabled = Boolean(actionValues, "jsspsi_quality", false);
         configuration.Character = Text(values, "character", configuration.Character);
         configuration.FinalAction = Text(values, "final_action", configuration.FinalAction);
+        configuration.ModelPath = Text(values, "model_path", configuration.ModelPath);
+        configuration.ModelPathHash = Text(values, "model_path_hash", configuration.ModelPathHash);
+        configuration.ModelBundleHash = Text(values, "model_bundle_hash", configuration.ModelBundleHash);
+        configuration.SitLoopPath = Text(values, "sit_loop_path", configuration.SitLoopPath);
+        configuration.SitLoopPathHash = Text(values, "sit_loop_path_hash", configuration.SitLoopPathHash);
+        configuration.SitLoopLabel = Text(values, "sit_loop_label", configuration.SitLoopLabel);
+        configuration.SitSpecialPath = Text(values, "sit_special_path", configuration.SitSpecialPath);
+        configuration.SitSpecialPathHash = Text(values, "sit_special_path_hash", configuration.SitSpecialPathHash);
+        configuration.SitSpecialLabel = Text(values, "sit_special_label", configuration.SitSpecialLabel);
+        configuration.SitToWalkPath = Text(values, "sit_to_walk_path", configuration.SitToWalkPath);
+        configuration.SitToWalkPathHash = Text(values, "sit_to_walk_path_hash", configuration.SitToWalkPathHash);
+        configuration.SitToWalkLabel = Text(values, "sit_to_walk_label", configuration.SitToWalkLabel);
+        configuration.FinalPath = Text(values, "final_path", configuration.FinalPath);
+        configuration.FinalPathHash = Text(values, "final_path_hash", configuration.FinalPathHash);
+        configuration.FinalLabel = Text(values, "final_label", configuration.FinalLabel);
+        configuration.FinalNativeLoop = Boolean(values, "final_native_loop", configuration.FinalNativeLoop);
         configuration.StartYaw = Number(values, "start_yaw", configuration.StartYaw);
         configuration.TurnDuration = Number(values, "turn_duration", configuration.TurnDuration);
         configuration.Scale = Number(values, "scale", configuration.Scale);
@@ -604,8 +620,10 @@ internal static class ConfigurationService
             values, "prebuffer_ms", configuration.MusicPrebufferMilliseconds);
         configuration.FallbackToNativeMusic = Boolean(
             values, "fallback_to_native", configuration.FallbackToNativeMusic);
+        // Generic keys such as "enabled" and "diagnostics" occur in several sections.
+        string contents = string.Join(Environment.NewLine, lines);
         configuration.MusicDiagnostics = Boolean(
-            values, "diagnostics", configuration.MusicDiagnostics);
+            ReadIniSection(contents, "betterendfieldnext.music"), "diagnostics", configuration.MusicDiagnostics);
         configuration.CombatStatsEnabled = Boolean(
             values, "combat_stats_enabled", configuration.CombatStatsEnabled);
         configuration.HideDamageNumbers = Boolean(
@@ -626,7 +644,7 @@ internal static class ConfigurationService
             values, "auto_dungeon_session", configuration.AutoDungeonSession);
         configuration.UiEnhancementEnabled = Boolean(
             values, "ui_enhancement_enabled",
-            Boolean(values, "enabled", configuration.UiEnhancementEnabled));
+            Boolean(ReadIniSection(contents, "betterendfieldnext.ui"), "enabled", configuration.UiEnhancementEnabled));
         configuration.MobileUiEnabled = Boolean(
             values, "mobile_ui_enabled", configuration.MobileUiEnabled);
         configuration.HideUidEnabled = Boolean(
@@ -653,9 +671,9 @@ internal static class ConfigurationService
         configuration.FreeCameraExtras = FreeCameraExtras.FromValues(values);
         configuration.GachaEnabled = Boolean(gachaValues, "enabled", configuration.GachaEnabled);
         configuration.MediaScreen = MediaScreenConfiguration.FromValues(ReadIniSection(
-            string.Join(Environment.NewLine, lines), "betterendfieldnext.media_screen"));
+            contents, "betterendfieldnext.media_screen"));
         configuration.WeaponAppearance = WeaponAppearanceConfiguration.FromValues(ReadIniSection(
-            string.Join(Environment.NewLine, lines), "betterendfieldnext.weapon_appearance"));
+            contents, "betterendfieldnext.weapon_appearance"));
         return configuration;
     }
 

@@ -293,7 +293,8 @@ Partial Public Class SettingsPage
         Dim state = DesktopRpc.ValueText(xinput, "state")
         Select Case state.ToLowerInvariant()
             Case "installed" : Return "XInput 自启动已安装。"
-            Case "outdated" : Return "XInput 自启动需要更新。"
+            Case "updateavailable" : Return "XInput 自启动需要更新。"
+            Case "unavailable" : Return DesktopRpc.ValueText(xinput, "message")
             Case "conflict" : Return "游戏目录中存在未知的同名文件，无法安装。"
             Case Else : Return "尚未安装 XInput 自启动。"
         End Select
@@ -732,7 +733,11 @@ Partial Public Class SettingsPage
         If Loading Then Return
         Dim tag = TryCast(LanguageCombo.SelectedValue, String)
         If tag Is Nothing Then Return
-        Await PatchAsync("app.Language", tag)
+        Await Backend.RunAsync(Async Function()
+            Await Backend.PatchAsync("app.Language", tag)
+            Settings.Set("UiLanguage", If(tag = "System", LocalizationManager.AutomaticLanguage, tag))
+            Hint("语言设置已保存，重启后生效。部分界面暂仅提供中文。", HintType.Blue)
+        End Function)
     End Function
 
     Private Async Function OnThemeChangedAsync() As Task

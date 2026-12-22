@@ -2,17 +2,17 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
     <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+        <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
-            <TextBlock Text="设置" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+            <TextBlock Text="设置" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
                        Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
 
             <!-- 运行路径 -->
             <StackPanel x:Name="SectionPaths">
-                <local:MyCard Title="运行路径" CanSwap="True" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                <local:MyCard Title="运行路径" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <TextBlock Text="首次启动会自动扫描；移动游戏或软件后可重新扫描。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,12" />
                         <WrapPanel Margin="0,0,0,12">
                             <local:MyButton x:Name="ScanButton" Text="重新扫描" ColorType="Highlight"
@@ -35,7 +35,7 @@
                                             Padding="12,0,12,0" Margin="8,0,0,0" />
                         </Grid>
                         <TextBlock x:Name="GamePathStatus" Text="等待扫描游戏路径。" TextWrapping="Wrap"
-                                   FontSize="12" Foreground="{DynamicResource ColorBrushGray3}" Margin="0,0,0,12" />
+                                   FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
 
                         <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
@@ -53,7 +53,7 @@
                         </Grid>
                         <local:MyCheckBox x:Name="BypassLauncherToggle" Text="Steam 原生版 / 直启" Margin="0,4,0,6" />
                         <TextBlock x:Name="LauncherStatus" Text="未指定时自动扫描本机官方启动器。" TextWrapping="Wrap"
-                                   FontSize="12" Foreground="{DynamicResource ColorBrushGray3}" Margin="0,0,0,12" />
+                                   FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
 
                         <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
@@ -65,7 +65,7 @@
                                              HintText="例如：-force-d3d11" />
                         </Grid>
                         <TextBlock Text="参数将原样传给 Endfield.exe；-force-d3d11 会使用 Direct3D 11 启动。"
-                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,12" />
 
                         <Grid Margin="0,0,0,6">
@@ -77,9 +77,9 @@
                             <local:MyTextBox x:Name="InjectorPathBox" Grid.Column="1" Height="32" IsReadOnly="True" />
                         </Grid>
                         <TextBlock x:Name="InjectorStatus" Text="等待扫描注入器路径。" TextWrapping="Wrap"
-                                   FontSize="12" Foreground="{DynamicResource ColorBrushGray3}" Margin="0,0,0,12" />
+                                   FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
 
-                        <TextBlock Text="当前配置文件" FontSize="12" Foreground="{DynamicResource ColorBrushGray3}" />
+                        <TextBlock Text="当前配置文件" FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}" />
                         <TextBlock x:Name="ConfigPathText" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap"
                                    Margin="0,2,0,0" />
                     </StackPanel>
@@ -88,15 +88,15 @@
 
             <!-- 加载方式 -->
             <StackPanel x:Name="SectionLoader" Visibility="Collapsed">
-                <local:MyCard Title="加载方式" CanSwap="True" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                <local:MyCard Title="加载方式" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <WrapPanel Margin="0,0,0,12">
                             <local:MyRadioBox x:Name="ModeNone" Text="不注入" Margin="0,0,20,10" />
                             <local:MyRadioBox x:Name="ModeInjector" Text="内置注入器" Margin="0,0,20,10" />
                             <local:MyRadioBox x:Name="ModeXInput" Text="XInput 自启动" Margin="0,0,20,10" />
                         </WrapPanel>
                         <TextBlock x:Name="LoaderDescription" TextWrapping="Wrap" FontSize="13"
-                                   Foreground="{DynamicResource ColorBrushGray3}" Margin="0,0,0,12" />
+                                   Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
 
                         <StackPanel x:Name="XInputPanel" Visibility="Collapsed">
                             <local:MyHint Theme="Blue" HasBorder="True" Margin="0,0,0,10"
@@ -116,10 +116,10 @@
 
             <!-- Steam 集成 -->
             <StackPanel x:Name="SectionSteam" Visibility="Collapsed">
-                <local:MyCard Title="Steam 国服启动（预览）" CanSwap="True" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                <local:MyCard Title="Steam 国服启动（预览）" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <TextBlock Text="在 Steam 库中启动国服，沿用主界面选择的加载方式。配置 ACF 不会安装 XInput。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,12" />
 
                         <Grid Margin="0,0,0,12">
@@ -148,16 +148,16 @@
                         <local:MyCheckBox x:Name="SteamAdminToggle" Margin="0,0,0,6"
                                           Text="以管理员身份启动 Steam（覆盖层兼容，可选）" />
                         <TextBlock Text="默认关闭。当前实测普通权限仍可记录时长和展示状态；游戏提权时，管理员启动有助于覆盖层和截图。"
-                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,12" />
                         <TextBlock Text="应用或移除配置前，请从 Steam 菜单选择「退出」。BE 会自动填写当前账号的启动选项，并保留原值供移除时恢复。"
-                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,12" />
 
                         <TextBlock x:Name="SteamMetadataText" Text="等待获取完整元数据。" TextWrapping="Wrap"
                                    Margin="0,0,0,6" />
                         <TextBlock x:Name="SteamClientText" TextWrapping="Wrap" FontSize="12"
-                                   Foreground="{DynamicResource ColorBrushGray3}" Margin="0,0,0,12" />
+                                   Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
 
                         <WrapPanel Margin="0,0,0,8">
                             <local:MyButton x:Name="SteamFetchButton" Text="获取元数据" Height="34" MinWidth="110"
@@ -185,7 +185,7 @@
                         </WrapPanel>
 
                         <TextBlock Text="启动前会检查启动选项；需要更新时，退出 Steam 后再次点击启动即可自动填写。国服仍由官方启动器更新。"
-                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,10" />
                         <local:MyHint x:Name="SteamStatusHint" Theme="Blue" HasBorder="True" Visibility="Collapsed" />
                     </StackPanel>
@@ -194,8 +194,8 @@
 
             <!-- 桌面快捷方式 -->
             <StackPanel x:Name="SectionShortcuts" Visibility="Collapsed">
-                <local:MyCard Title="桌面快捷方式" CanSwap="True" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                <local:MyCard Title="桌面快捷方式" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <Grid Margin="0,0,0,14">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="1*" />
@@ -204,7 +204,7 @@
                             <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                                 <TextBlock Text="Better Endfield Next" FontWeight="SemiBold" />
                                 <TextBlock Text="在桌面创建本控制器的启动入口。" TextWrapping="Wrap" FontSize="12"
-                                           Foreground="{DynamicResource ColorBrushGray3}" Margin="0,3,0,0" />
+                                           Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,3,0,0" />
                             </StackPanel>
                             <local:MyButton x:Name="AppShortcutButton" Grid.Column="1" Text="创建" Height="34"
                                             MinWidth="84" Padding="14,0,14,0" VerticalAlignment="Center" />
@@ -217,7 +217,7 @@
                             <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                                 <TextBlock Text="一键启动终末地" FontWeight="SemiBold" />
                                 <TextBlock Text="使用当前加载方式、游戏路径和启动参数创建桌面入口。" TextWrapping="Wrap"
-                                           FontSize="12" Foreground="{DynamicResource ColorBrushGray3}" Margin="0,3,0,0" />
+                                           FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,3,0,0" />
                             </StackPanel>
                             <local:MyButton x:Name="GameShortcutButton" Grid.Column="1" Text="创建" Height="34"
                                             MinWidth="84" Padding="14,0,14,0" VerticalAlignment="Center" />
@@ -228,8 +228,8 @@
 
             <!-- 个性化：语言主题 + 配色 + 窗口背景三合一 -->
             <StackPanel x:Name="SectionPersonalization" Visibility="Collapsed">
-                <local:MyCard Title="外观与语言" CanSwap="True" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                <local:MyCard Title="外观与语言" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="SettingsRowLabel" />
@@ -251,10 +251,10 @@
                     </StackPanel>
                 </local:MyCard>
 
-                <local:MyCard Title="主题配色" CanSwap="True" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                <local:MyCard Title="主题配色" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <TextBlock Text="可以直接选择预设配色方案，或开启「自定义配色」进行精细的 HSL（色调、饱和度、亮度）微调。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,12" />
                         <WrapPanel x:Name="ThemePresetPanel" Margin="0,0,0,12">
                             <local:MyRadioBox x:Name="RadioTheme15" Text="晴空" Tag="15" Margin="0,0,16,12" />
@@ -299,10 +299,10 @@
                     </StackPanel>
                 </local:MyCard>
 
-                <local:MyCard Title="窗口与背景" CanSwap="True" Margin="0,0,0,15">
-                    <StackPanel Margin="20,40,20,18">
+                <local:MyCard Title="窗口与背景" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <TextBlock Text="调整窗口和背景图片的透明度，或加载自定义背景图并配置其透明度与清晰度以达到磨砂毛玻璃效果。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource ColorBrushGray3}"
+                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}"
                                    Margin="0,0,0,14" />
 
                         <Grid Margin="0,0,0,14">
@@ -352,7 +352,7 @@
                                     <TextBlock Text="本地自定义背景图" FontSize="14" FontWeight="SemiBold"
                                                Foreground="{DynamicResource ColorBrush3}" />
                                     <TextBlock x:Name="LabImagePath" Text="使用默认内置背景图" TextWrapping="Wrap"
-                                               FontSize="11" Foreground="{DynamicResource ColorBrushGray3}"
+                                               FontSize="11" Foreground="{DynamicResource UiSecondaryForeground}"
                                                Margin="0,4,12,0" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">

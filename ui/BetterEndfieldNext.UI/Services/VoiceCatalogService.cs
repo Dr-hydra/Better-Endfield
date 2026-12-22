@@ -84,7 +84,7 @@ internal static class VoiceCatalogService
             return new VoiceCatalogPreparation([]);
         }
 
-        string executable = Path.GetFullPath(gameExecutablePath);
+        string executable = string.IsNullOrWhiteSpace(gameExecutablePath) ? "" : Path.GetFullPath(gameExecutablePath);
         if (!File.Exists(executable) ||
             !Path.GetFileName(executable).Equals(
                 "Endfield.exe",

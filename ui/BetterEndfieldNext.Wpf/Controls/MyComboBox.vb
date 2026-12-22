@@ -81,7 +81,7 @@
                 Time = 100
             End If
         Else
-            ForeColorName = "ColorBrushGray5"
+            ForeColorName = "UiDisabledForeground"
             BackColorName = "ColorBrushGray6"
             Time = 200
         End If

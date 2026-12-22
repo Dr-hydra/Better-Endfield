@@ -13,7 +13,10 @@ public sealed record ToastEventDto(string Message);
 public sealed record ProgressEventDto(string TaskId, int Percent, string Message);
 public sealed record ModuleStateChangedEventDto(List<OverviewJumpCardDto> ActiveFeatures);
 public sealed record ConfigChangedEventDto(string Key);
-internal sealed record ConfigurationSnapshotDto(AppSettings App, ModConfiguration Mod, DisplayConfiguration Display);
+internal sealed record ConfigurationSnapshotDto(AppSettings App, ModConfiguration Mod, DisplayConfiguration Display)
+{
+    public string DisplayBackendName => Display.Backend.ToString();
+}
 internal sealed record GachaRecordsDto(List<GachaRecord> Records, Dictionary<string, GachaPoolInfo> Pools);
 public sealed record CliSuccessDto(bool Ok, string Command, string Output);
 public sealed record CliErrorDto(bool Ok, string Error);

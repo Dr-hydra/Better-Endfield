@@ -7,12 +7,22 @@ $root = Split-Path -Parent $PSScriptRoot
 $hostProj = "$root\ui\BetterEndfieldNext.Host\BetterEndfieldNext.Host.csproj"
 
 Write-Host "==> Starting BetterEndfieldNext.Host on pipe $PipeName..." -ForegroundColor Cyan
-$proc = Start-Process dotnet -ArgumentList "run --project `"$hostProj`" -- --pipe $PipeName --parent-pid $PID" -PassThru -NoNewWindow
-Start-Sleep -Seconds 2
+dotnet build $hostProj --nologo -v:q
+if ($LASTEXITCODE) { throw "Host build failed." }
+$proc = Start-Process dotnet -ArgumentList "run --no-build --project `"$hostProj`" -- --pipe $PipeName --parent-pid $PID" -PassThru -WindowStyle Hidden
 
 try {
     $client = New-Object System.IO.Pipes.NamedPipeClientStream(".", $PipeName, [System.IO.Pipes.PipeDirection]::InOut)
-    $client.Connect(5000)
+    $client.Connect(15000)
+
+    function Read-PipeBytes([byte[]]$buffer) {
+        $offset = 0
+        while ($offset -lt $buffer.Length) {
+            $count = $client.Read($buffer, $offset, $buffer.Length - $offset)
+            if (!$count) { throw "Host closed the pipe." }
+            $offset += $count
+        }
+    }
 
     function Invoke-Rpc([string]$json) {
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
@@ -22,13 +32,10 @@ try {
         $client.Flush()
 
         $rlen = New-Object byte[] 4
-        $null = $client.Read($rlen, 0, 4)
+        Read-PipeBytes $rlen
         $size = [System.BitConverter]::ToInt32($rlen, 0)
         $rbuf = New-Object byte[] $size
-        $offset = 0
-        while ($offset -lt $size) {
-            $offset += $client.Read($rbuf, $offset, $size - $offset)
-        }
+        Read-PipeBytes $rbuf
         return [System.Text.Encoding]::UTF8.GetString($rbuf)
     }
 
@@ -54,9 +61,9 @@ try {
     $shutResp = Invoke-Rpc '{"jsonrpc":"2.0","id":99,"method":"system.shutdown"}'
     Write-Host "3. system.shutdown =>" $shutResp
     if ($shutResp -notmatch '"ok"\s*:\s*true') { throw "system.shutdown failed: $shutResp" }
-    $client.Dispose()
     Write-Host "==> All RPC smoke tests passed!" -ForegroundColor Green
 }
 finally {
-    if (-not $proc.HasExited) { $proc.Kill() }
+    if ($client) { $client.Dispose() }
+    if (-not $proc.WaitForExit(2000)) { $proc.Kill() }
 }

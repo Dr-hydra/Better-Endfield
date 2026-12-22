@@ -3,7 +3,7 @@ using Windows.System;
 
 namespace BetterEndfieldNext.UI.Services;
 
-internal static class HotkeyService
+public static class HotkeyService
 {
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
@@ -37,7 +37,7 @@ internal static class HotkeyService
         return string.Join('+', parts);
     }
 
-    internal static bool TryNormalize(string? value, out string normalized)
+    public static bool TryNormalize(string? value, out string normalized)
     {
         normalized = (value ?? string.Empty).Trim().Replace(" ", string.Empty).ToUpperInvariant();
         if (normalized == "+") normalized = "PLUS";

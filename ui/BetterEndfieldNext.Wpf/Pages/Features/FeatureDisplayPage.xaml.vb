@@ -56,7 +56,7 @@ Partial Public Class FeatureDisplayPage
             Dim display = DesktopRpc.Field(snapshot, "display")
             SpoofingToggle.SetChecked(DesktopRpc.Field(display, "gpuSpoofing").ValueKind = JsonValueKind.True, False)
             DiagnosticsToggle.SetChecked(DesktopRpc.Field(display, "diagnostics").ValueKind = JsonValueKind.True, False)
-            Dim currentBackend = DesktopRpc.ValueText(display, "backend")
+            Dim currentBackend = DesktopRpc.ValueText(snapshot, "displayBackendName")
             Await LoadGpuAsync(currentBackend)
         Finally
             Loading = False

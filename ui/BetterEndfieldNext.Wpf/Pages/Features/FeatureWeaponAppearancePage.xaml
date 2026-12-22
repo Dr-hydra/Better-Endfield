@@ -2,19 +2,19 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
     <!-- 分区层级对齐 WinUI3 版 Views/WeaponAppearancePage：总开关 / 武器外观 / 角色外观 / 特效。 -->
-    <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
-        <TextBlock Text="管理员外观" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"
+        <TextBlock Text="管理员外观" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
                    Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
 
-        <local:MyCard Title="外观覆写" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="外观覆写" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="EnabledToggle" Text="启用外观覆写" />
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="武器外观" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="武器外观" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="ReplaceWeaponToggle" Text="替换宏愿外观" Margin="0,0,0,12" />
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -28,8 +28,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="管理员角色外观" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="管理员角色外观" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="ReplaceCharacterToggle" Text="替换角色外观" Margin="0,0,0,12" />
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -43,8 +43,8 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="战斗与剑光特效" CanSwap="True" Margin="0,0,0,15">
-            <StackPanel Margin="20,40,20,18">
+        <local:MyCard Title="战斗与剑光特效" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="ReplaceEffectsToggle" Text="替换为水墨剑气与打击特效" />
             </StackPanel>
         </local:MyCard>

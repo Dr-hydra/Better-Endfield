@@ -2,15 +2,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
     <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="28,24,28,14" Grid.IsSharedSizeScope="True">
+        <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
             <local:MyCard Title="游戏状态" Margin="0,0,0,15">
-                <StackPanel x:Name="GameStatus" Margin="20,40,20,18" />
+                <StackPanel x:Name="GameStatus" Margin="{DynamicResource UiCardContentMargin}" />
             </local:MyCard>
             <local:MyCard Title="已启用功能" Margin="0,0,0,15">
-                <StackPanel x:Name="ActiveFeatures" Margin="20,40,20,18" />
+                <StackPanel x:Name="ActiveFeatures" Margin="{DynamicResource UiCardContentMargin}" />
             </local:MyCard>
             <local:MyCard Title="未启用功能" Margin="0,0,0,15">
-                <StackPanel x:Name="InactiveFeatures" Margin="20,40,20,18" />
+                <StackPanel x:Name="InactiveFeatures" Margin="{DynamicResource UiCardContentMargin}" />
             </local:MyCard>
         </StackPanel>
     </local:MyScrollViewer>

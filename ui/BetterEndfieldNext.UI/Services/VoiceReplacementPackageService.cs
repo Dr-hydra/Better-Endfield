@@ -96,7 +96,7 @@ internal static class VoiceReplacementPackageService
                 }
             }
             catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException or JsonException)
+                exception is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
             {
             }
         }
@@ -106,7 +106,8 @@ internal static class VoiceReplacementPackageService
 
     public static async Task<VoiceReplacementPack> ImportAsync(
         string archivePath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<Task>? onChanged = null)
     {
         Directory.CreateDirectory(PackageRoot);
         string staging = Path.Combine(
@@ -127,7 +128,7 @@ internal static class VoiceReplacementPackageService
             try
             {
                 Directory.Move(staging, destination);
-                if (Directory.Exists(previous)) Directory.Delete(previous, recursive: true);
+                if (onChanged != null) await onChanged();
             }
             catch
             {
@@ -135,6 +136,7 @@ internal static class VoiceReplacementPackageService
                 if (Directory.Exists(previous)) Directory.Move(previous, destination);
                 throw;
             }
+            if (Directory.Exists(previous)) Directory.Delete(previous, recursive: true);
             return new VoiceReplacementPack(
                 manifest.Id, manifest.Name, manifest.Version);
         }
@@ -146,15 +148,27 @@ internal static class VoiceReplacementPackageService
 
     public static async Task RemoveAsync(
         string id,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<Task>? onChanged = null)
     {
         if (!IsSafeId(id)) return;
         string path = Path.Combine(PackageRoot, id);
         if (Directory.Exists(path))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            string removed = Path.Combine(PackageRoot, ".removed-" + Guid.NewGuid().ToString("N"));
+            Directory.Move(path, removed);
+            try
+            {
+                if (onChanged != null) await onChanged();
+            }
+            catch
+            {
+                Directory.Move(removed, path);
+                throw;
+            }
             await Task.Run(
-                () => Directory.Delete(path, recursive: true),
-                cancellationToken);
+                () => Directory.Delete(removed, recursive: true));
         }
     }
 
@@ -498,6 +512,7 @@ internal static class VoiceReplacementPackageService
 
     private static bool IsSafeId(string id) =>
         !string.IsNullOrWhiteSpace(id) &&
+        !id.EndsWith('.') &&
         id.Length <= 128 &&
         id.All(character =>
             char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-');

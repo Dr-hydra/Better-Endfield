@@ -66,10 +66,12 @@ Public Class MyCard
     'UI 建立
     Public Sub New()
         MainChrome = New MyDropShadow With {
-            .Margin = New Thickness(-3, -3, -3, -3 - GetWPFSize(1)), .ShadowRadius = 3, .Opacity = DropShadowIdleOpacity, .CornerRadius = New CornerRadius(5)}
+            .Margin = New Thickness(-3, -3, -3, -3 - GetWPFSize(1)), .ShadowRadius = 3, .Opacity = DropShadowIdleOpacity}
+        MainChrome.SetResourceReference(MyDropShadow.CornerRadiusProperty, "UiCardRadius")
         MainChrome.SetResourceReference(MyDropShadow.ColorProperty, "ColorObject1")
         Children.Insert(0, MainChrome)
-        MainBorder = New Border With {.CornerRadius = New CornerRadius(5), .IsHitTestVisible = False}
+        MainBorder = New Border With {.IsHitTestVisible = False}
+        MainBorder.SetResourceReference(Border.CornerRadiusProperty, "UiCardRadius")
         MainBorder.SetResourceReference(Border.BackgroundProperty, "ColorBrushCardBackground")
         Children.Insert(1, MainBorder)
         MainGrid = New Grid
@@ -81,7 +83,9 @@ Public Class MyCard
         IsLoad = True
         '初次加载限定
         If MainTextBlock Is Nothing Then
-            MainTextBlock = New TextBlock With {.HorizontalAlignment = HorizontalAlignment.Left, .VerticalAlignment = VerticalAlignment.Top, .Margin = New Thickness(15, 12, 0, 0), .FontWeight = FontWeights.Bold, .FontSize = 13, .IsHitTestVisible = False}
+            MainTextBlock = New TextBlock With {.HorizontalAlignment = HorizontalAlignment.Left, .VerticalAlignment = VerticalAlignment.Top, .TextTrimming = TextTrimming.CharacterEllipsis, .FontWeight = FontWeights.Bold, .IsHitTestVisible = False}
+            MainTextBlock.SetResourceReference(TextBlock.FontSizeProperty, "UiBodySize")
+            MainTextBlock.SetResourceReference(FrameworkElement.MarginProperty, "UiCardTitleMargin")
             MainTextBlock.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrush1")
             MainTextBlock.SetBinding(TextBlock.TextProperty, New Binding("Title") With {.Source = Me, .Mode = BindingMode.OneWay})
             MainGrid.Children.Add(MainTextBlock)
