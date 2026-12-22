@@ -294,7 +294,7 @@ Public Class BeColorPicker
         Refresh()
     End Sub
 
-    Private Shared Sub ToHsv(color As Color, ByRef hue As Double, ByRef saturation As Double, ByRef brightness As Double)
+    Friend Shared Sub ToHsv(color As Color, ByRef hue As Double, ByRef saturation As Double, ByRef brightness As Double)
         Dim r = color.R / 255.0, g = color.G / 255.0, b = color.B / 255.0
         Dim max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b))
         Dim delta = max - min
@@ -314,7 +314,7 @@ Public Class BeColorPicker
         If hue < 0 Then hue += 360
     End Sub
 
-    Private Shared Function FromHsv(hue As Double, saturation As Double, brightness As Double) As Color
+    Friend Shared Function FromHsv(hue As Double, saturation As Double, brightness As Double) As Color
         Dim c = brightness * saturation
         Dim x = c * (1 - Math.Abs((hue / 60.0) Mod 2 - 1))
         Dim m = brightness - c

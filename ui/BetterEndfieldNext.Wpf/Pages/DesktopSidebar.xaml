@@ -21,13 +21,13 @@
                     <local:MyListItem Title="关于项目" Tag="project" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
                     <local:MyListItem Title="支持项目" Tag="support" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                 </StackPanel>
-                <!-- 分区与相机增强页的五个 MyCard 一一对应。 -->
+                <!-- 分区与相机增强页的五个分区 一一对应。 -->
                 <StackPanel x:Name="CameraMenu" Visibility="Collapsed">
-                    <local:MyListItem Title="镜头画面" Tag="visual" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
+                    <local:MyListItem Title="反虚化" Tag="visual" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
                     <local:MyListItem Title="角色描边" Tag="outline" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="自由视角" Tag="free" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="自由视角和FOV" Tag="free" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                     <local:MyListItem Title="运镜与镜头导入" Tag="motion" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="MMD 播放与作品库" Tag="mmd" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="MMD" Tag="mmd" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                 </StackPanel>
             </Grid>
         </local:MyScrollViewer>

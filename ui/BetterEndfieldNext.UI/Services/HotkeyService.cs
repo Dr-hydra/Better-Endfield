@@ -18,8 +18,13 @@ public static class HotkeyService
         if ((GetAsyncKeyState(0x12) & 0x8000) != 0) parts.Add("ALT");
         if ((GetAsyncKeyState(0x10) & 0x8000) != 0) parts.Add("SHIFT");
         if ((GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0) parts.Add("WIN");
-        int code = (int)key;
-        string name = code switch
+        string name = GetKeyName((int)key, extended);
+        if (name.Length == 0) return string.Empty;
+        parts.Add(name);
+        return string.Join('+', parts);
+    }
+
+    public static string GetKeyName(int code, bool extended) => code switch
         {
             >= 0x30 and <= 0x39 => ((char)code).ToString(),
             >= 0x41 and <= 0x5A => ((char)code).ToString(),
@@ -32,10 +37,6 @@ public static class HotkeyService
             0xBB => "=", 0xBD => "-", 0x26 => "UP", 0x28 => "DOWN", 0x25 => "LEFT", 0x27 => "RIGHT",
             _ => string.Empty
         };
-        if (name.Length == 0) return string.Empty;
-        parts.Add(name);
-        return string.Join('+', parts);
-    }
 
     public static bool TryNormalize(string? value, out string normalized)
     {

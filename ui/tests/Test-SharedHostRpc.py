@@ -155,10 +155,18 @@ def main():
             assert desktop.call("gacha.getRecords") == {"records": [], "pools": {}}
             vmd = root / "fixture.vmd"
             vmd.write_bytes(b"Vocaloid Motion Data 0002".ljust(30, b"\0") + bytes(44))
-            work = desktop.call("mmd.import", name="RPC fixture", motionPath=str(vmd))
+            work = desktop.call("mmd.import", name="RPC fixture", motionPath=str(vmd),
+                                extraMotionPaths=["", str(vmd), ""], extraFacePaths=["", str(vmd), ""])
+            camera = desktop.call("mmd.import", name="", cameraPath=str(vmd), audioOffset=-0.125)
+            assert camera["name"] == vmd.stem and camera["camera"] and not camera["motion"]
             assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == work["folder"]
             desktop.call("mmd.setAudioOffset", folder=work["folder"], audioOffset=1.25)
-            assert desktop.call("mmd.list")[0]["audioOffset"] == 1.25
+            works = {item["folder"]: item for item in desktop.call("mmd.list")}
+            saved = works[work["folder"]]
+            assert saved["audioOffset"] == 1.25 and works[camera["folder"]]["audioOffset"] == -0.125
+            assert saved["extraMotions"] == ["", "motion3.vmd", ""]
+            assert saved["extraFaces"] == ["", "face3.vmd", ""]
+            desktop.call("mmd.remove", folder=camera["folder"])
             desktop.call("mmd.remove", folder=work["folder"])
             assert desktop.call("mmd.list") == []
             assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == ""

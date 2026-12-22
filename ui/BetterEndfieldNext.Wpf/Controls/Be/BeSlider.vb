@@ -23,6 +23,9 @@ Public Class BeSlider
         .TextAlignment = TextAlignment.Right
     }
     Private ReadOnly CommitDelay As New DispatcherTimer With {.Interval = TimeSpan.FromMilliseconds(220)}
+    Private ReadOnly Breakpoint As Double
+    Private ReadOnly UpperStep As Double
+    Private ReadOnly LowerSteps As Integer
     Private ReadOnly Minimum As Double
     Private ReadOnly StepSize As Double
     Private ReadOnly NumberFormat As String
@@ -37,18 +40,21 @@ Public Class BeSlider
     ''' </summary>
     Private ReadOnly PercentScale As Double
 
-    Public Sub New(minimum As Double, maximum As Double, stepSize As Double, current As Double, unit As String)
-        Minimum = minimum
-        StepSize = If(stepSize > 0, stepSize, 1)
-        Unit = If(unit, "")
-        PercentScale = If(Unit = "ratio-percent", 100.0, 1.0)
-        NumberFormat = If(Math.Abs(StepSize - Math.Round(StepSize)) < 0.0000001, "0", "0.###")
+    Public Sub New(minimum As Double, maximum As Double, stepSize As Double, current As Double, unit As String, Optional breakpoint As Double? = Nothing, Optional upperStep As Double? = Nothing)
+        Me.Minimum = minimum
+        Me.StepSize = If(stepSize > 0, stepSize, 1)
+        Me.Unit = If(unit, "")
+        PercentScale = If(Me.Unit = "ratio-percent", 100.0, 1.0)
+        NumberFormat = If(Math.Abs(Me.StepSize - Math.Round(Me.StepSize)) < 0.0000001, "0", "0.####")
 
         ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1, GridUnitType.Star)})
         ColumnDefinitions.Add(New ColumnDefinition With {.Width = GridLength.Auto})
 
+        Me.Breakpoint = breakpoint.GetValueOrDefault(maximum)
+        LowerSteps = Math.Max(1, CInt(Math.Round((Me.Breakpoint - minimum) / Me.StepSize)))
+        Me.UpperStep = upperStep.GetValueOrDefault(Me.StepSize)
         Slider = New MySlider With {
-            .MaxValue = Math.Max(1, CInt(Math.Round((maximum - Minimum) / StepSize))),
+            .MaxValue = LowerSteps + CInt(Math.Round((maximum - Me.Breakpoint) / Me.UpperStep)),
             .VerticalAlignment = VerticalAlignment.Center
         }
         Slider.GetHintText = Function(index As Integer) FormatValue(index)
@@ -60,13 +66,12 @@ Public Class BeSlider
         AddHandler CommitDelay.Tick, Sub(sender, e) CommitPending()
 
         ApplyValue(current)
-        SavedIndex = Slider.Value
     End Sub
 
     ''' <summary>当前滑块对应的<b>界面</b>数值（ratio-percent 时是百分比整数）。</summary>
     Public ReadOnly Property Value As Double
         Get
-            Return Math.Round(Minimum + Slider.Value * StepSize, 8)
+            Return ValueAt(Slider.Value)
         End Get
     End Property
 
@@ -79,10 +84,14 @@ Public Class BeSlider
 
     ''' <summary>不触发提交事件地把滑块设到指定<b>存储</b>数值。</summary>
     Public Sub ApplyValue(value As Double)
+        CommitDelay.Stop()
         Suppress = True
         Try
             Dim shown = value * PercentScale
-            Slider.Value = Math.Clamp(CInt(Math.Round((shown - Minimum) / StepSize)), 0, Slider.MaxValue)
+            Dim position = If(shown > Breakpoint AndAlso UpperStep > 0,
+                              LowerSteps + (shown - Breakpoint) / UpperStep, (shown - Minimum) / StepSize)
+            Slider.Value = Math.Clamp(CInt(Math.Round(position)), 0, Slider.MaxValue)
+            SavedIndex = Slider.Value
             LabValue.Text = FormatValue(Slider.Value)
         Finally
             Suppress = False
@@ -118,11 +127,14 @@ Public Class BeSlider
         RaiseEvent ValueCommitted(StoredValue)
     End Sub
 
-    ''' <summary>
-    ''' 回显文本。Min/Max/Step 一律是界面值，所以 ratio-percent 直接显示数字加 <c>%</c>。
-    ''' </summary>
+    '可选的分段步长让常用值拥有更长的拖动区间。
+    Private Function ValueAt(index As Integer) As Double
+        Return Math.Round(If(index <= LowerSteps, Minimum + index * StepSize,
+                             Breakpoint + (index - LowerSteps) * UpperStep), 8)
+    End Function
+
     Private Function FormatValue(index As Integer) As String
-        Dim number = Minimum + index * StepSize
+        Dim number = ValueAt(index)
         Dim text = number.ToString(NumberFormat, CultureInfo.CurrentCulture)
         If Unit = "ratio-percent" Then Return text & "%"
         Return If(String.IsNullOrEmpty(Unit), text, text & Unit)

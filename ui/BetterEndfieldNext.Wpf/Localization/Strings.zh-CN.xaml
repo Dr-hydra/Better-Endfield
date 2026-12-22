@@ -4,6 +4,18 @@
     <!--
       中文是源码内的硬编码原文（XAML 与 schema 下发的 label 都是中文），
       因此本文件只需要 Loc.* 显式键；Loc.Source.* 原文映射表仅英文资源需要。
-      当前尚无中文专属显式键。
     -->
+    <sys:String x:Key="Loc.Camera.Controls">按设定的热键进入或退出自由视角。进入时记录主相机的位置、朝向和视野，退出时恢复。鼠标转向，方向键移动，Page Up / Page Down 升降，Shift 加速，Ctrl 减速。冻结时间后仍可移动。切换场景或主相机时自动退出。</sys:String>
+    <sys:String x:Key="Loc.Camera.Follow">跟随人物移动时保持镜头方向。切换角色或传送后重新定位，运镜播放时暂停跟随。</sys:String>
+    <sys:String x:Key="Loc.Camera.Global">仅影响普通主相机。自由视角和导入运镜保留各自的视野。关闭后，游戏会在下次更新相机时恢复原视野。</sys:String>
+    <sys:String x:Key="Loc.Outline.Hotkey">显示 / 隐藏角色描边快捷键</sys:String>
+    <sys:String x:Key="Loc.Outline.Slot">{0} 号位</sys:String>
+    <sys:String x:Key="Loc.Outline.Color">选择描边颜色</sys:String>
+    <sys:String x:Key="Loc.Motion.Controls">自由视角中可用。默认使用小键盘，无需开启 Num Lock。7 / 9 滚转，8 复位，1 / 3 或鼠标滚轮缩放视野，2 开始或停止运镜，0 记录关键帧，小数点键播放关键帧。可在 MMD 悬浮窗中清空、保存和读取关键帧。</sys:String>
+    <sys:String x:Key="Loc.Camera.Range">请输入 {0} 到 {1} 之间的数值。</sys:String>
+    <sys:String x:Key="Loc.Mmd.Motion">第 {0} 人动作 VMD</sys:String>
+    <sys:String x:Key="Loc.Mmd.Face">第 {0} 人表情 VMD</sys:String>
+    <sys:String x:Key="Loc.Mmd.Squad">第 1 人是当前操控角色，第 2–4 人按小队顺序对应场上的队员。所有人以第 1 人的位置和朝向为舞台原点。</sys:String>
+    <sys:String x:Key="Loc.Mmd.Delete">确认删除作品文件夹「{0}」及其中所有文件？此操作无法撤销。</sys:String>
+    <sys:String x:Key="Loc.Mmd.Dancers">{0} 人动作</sys:String>
 </ResourceDictionary>

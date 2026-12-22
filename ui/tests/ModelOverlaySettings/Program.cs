@@ -112,6 +112,7 @@ static class Program
         Expect(!Directory.EnumerateFiles(root, "*.tmp").Any(), "Commit leaked a temporary file.");
         foreach (var (input, expected) in new[] { ("=", "PLUS"), ("+", "PLUS"), ("OEM_PLUS", "PLUS"), ("Shift+=", "SHIFT+PLUS"), ("NUMPAD_PLUS", "ADD"), ("Ctrl+NumPad_Plus", "CTRL+ADD"), ("NONE", "NONE") })
             Expect(HotkeyService.TryNormalize(input, out string actual) && actual == expected, $"Hotkey normalization failed: {input}");
+        Expect(HotkeyService.GetKeyName(0x0D, false) == "ENTER" && HotkeyService.GetKeyName(0x0D, true) == "NUMPAD_ENTER", "Keypad Enter was not distinguished.");
         Expect(!HotkeyService.TryNormalize("CTRL", out _), "Modifier-only key was accepted.");
 
         ConfigurationService.SettingsDirectory = Path.Combine(root, "profile");

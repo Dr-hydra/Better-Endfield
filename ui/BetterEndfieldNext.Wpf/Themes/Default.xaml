@@ -18,4 +18,39 @@
     <SolidColorBrush x:Key="UiPopupBackground" Color="White" />
     <sys:Double x:Key="UiSliderTrackWidth">1</sys:Double>
     <sys:Double x:Key="UiSliderFillWidth">2</sys:Double>
+    <Style x:Key="UiHotkeyStyle" TargetType="ToggleButton">
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="MinWidth" Value="168" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Padding" Value="12,4" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}" />
+        <Setter Property="Background" Value="{DynamicResource ColorBrushHalfWhite}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush5}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border CornerRadius="{DynamicResource UiControlRadius}" Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource ColorBrush8}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush3}" />
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Background" Value="{DynamicResource ColorBrush7}" />
+                <Setter Property="Foreground" Value="{DynamicResource ColorBrush2}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush2}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource UiDisabledForeground}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource UiDisabledBorder}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
 </ResourceDictionary>
