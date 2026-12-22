@@ -124,6 +124,19 @@ Workspace initialization copies the source archive, or `project.json` and its pa
 - The output directory for `unpack` must not already exist. Repacking preserves data semantics, but compressed bytes do not have to be identical.
 - `pack` adds required capability declarations, selects the lowest format version that can represent the content, and shares identical bytes.
 
+### Package cover and custom panel
+
+Add optional `preview` and `ui` path strings to the root of `project.json`, alongside `manifest` and `payload_files`. Paths are relative to the project file. The cover is a PNG up to 8 MiB. The UI directory must contain a nonempty `index.html`. The writer generates the two binary payload IDs. No new required capability or minimum minor version applies.
+
+```bash
+python tools/CustomModel/bem_tool.py pack project/project.json -o model.bem --preview cover.png --ui panel/
+python tools/CustomModel/bem_tool.py validate model.bem
+python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
+```
+
+The command-line paths override project paths. Distribute the resulting `.bem` file. Windows imports the assets under the installed filename. The optional `extract-assets` command writes only the presentation files to a new directory. See [section 3.1 of the format specification](BEM_FORMAT_SPEC.en.md) and the [Web UI SDK reference (Chinese)](BEM_WEB_UI.md).
+
+
 ## Choosing a format version
 
 Usually the tool chooses the version automatically. Decide which appearance structure you need:
@@ -500,17 +513,20 @@ python tools/CustomModel/bem_tool.py unpack model.bem -o project/
 
 This produces `project/project.json` plus `project/payloads/0000.bin`, `0001.bin`, and so on.
 
-3. Rename `project.json` to `manifest.json`, keep `payloads/` next to it, and zip the folder:
+3. Save the `manifest` object from `project.json` as `manifest.json` alongside `payloads/`.
 
 ```text
 model.zip
 ├── manifest.json
+├── preview.png
+├── ui/
+│   └── index.html
 └── payloads/
     ├── 0000.bin
     └── 0001.bin
 ```
 
-4. Optionally add `preview.png` as a thumbnail.
+4. Include optional `preview.png` and `ui/` alongside the manifest and archive the directory contents. Omit both asset IDs from this ZIP manifest.
 
 ### The one-command route
 

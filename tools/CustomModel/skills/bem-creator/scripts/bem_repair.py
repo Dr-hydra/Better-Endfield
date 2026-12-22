@@ -1515,7 +1515,8 @@ def _write_project(output_dir: Path, data: Dict[str, Any], is_project: bool,
     return project
 
 
-PAYLOAD_KEYS = ("payload", "indices", "preview")
+PAYLOAD_KEYS = ("payload", "indices")
+PACKAGE_ASSETS = ("preview", "ui")
 
 
 def _payload_refs(node: Any, path: str, found: Dict[int, List[str]]) -> None:
@@ -1523,7 +1524,7 @@ def _payload_refs(node: Any, path: str, found: Dict[int, List[str]]) -> None:
     if isinstance(node, dict):
         for key, value in node.items():
             child = f"{path}.{key}"
-            if key in PAYLOAD_KEYS and isinstance(value, int) and not isinstance(value, bool):
+            if (key in PAYLOAD_KEYS or (path == "manifest" and key in PACKAGE_ASSETS)) and isinstance(value, int) and not isinstance(value, bool):
                 found.setdefault(value, []).append(child)
             else:
                 _payload_refs(value, child, found)
@@ -1552,7 +1553,7 @@ def prune_payloads(manifest: Dict[str, Any],
 
     def rewrite(node: Any) -> Any:
         if isinstance(node, dict):
-            return {key: (remap[value] if key in PAYLOAD_KEYS and isinstance(value, int)
+            return {key: (remap[value] if (key in PAYLOAD_KEYS or (node is manifest and key in PACKAGE_ASSETS)) and isinstance(value, int)
                           and not isinstance(value, bool) else rewrite(value))
                     for key, value in node.items()}
         if isinstance(node, list):

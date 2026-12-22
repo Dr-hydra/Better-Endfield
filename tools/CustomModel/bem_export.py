@@ -25,13 +25,15 @@ def prepare_export(manifest, payloads):
     material_parameters = any('material_parameter_bindings' in draw
                               for mesh in manifest['meshes'] for draw in mesh['draws'])
     if 'option_groups' not in manifest and (aliases or slots or skin32 or overrides or extended_caps or shapes or targets or drivers or material_parameters):
+        from bem_assets import check_fields
+        check_fields(manifest, len(payloads))
         appearances = manifest.pop('appearances')
         default = manifest.pop('default_appearance_id')
         bem.require(0 < len(appearances) <= 64, 'Expected 1..64 appearances')
         bem.require(default in [a['id'] for a in appearances], 'Default appearance missing')
         group = 'appearance'
         manifest['option_groups'] = [dict(id=group, name='外观', default=default,
-            choices=[{k: v for k, v in a.items() if k in ('id', 'name', 'description', 'preview')} for a in appearances])]
+            choices=[{k: v for k, v in a.items() if k in ('id', 'name', 'description')} for a in appearances])]
         rules = [dict(target=i, candidates=[]) for i in range(len(manifest['target']['components']))]
         for appearance in appearances:
             bem.require([c['target'] for c in appearance['components']] == list(range(len(rules))),

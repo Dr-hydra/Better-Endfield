@@ -114,6 +114,75 @@ class ZipPackageTests(unittest.TestCase):
         rebuilt = self.root/'rebuilt.bem'; projects.pack_project(project/'project.json', rebuilt)
         self.assertEqual(self.source.read_bytes(), rebuilt.read_bytes())
 
+    def test_package_assets_across_containers(self):
+        import base64
+        from test_bem_v11 import fixture as composable
+        png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+        for minor, builder in enumerate((fixture(), composable())):
+            with self.subTest(minor=minor):
+                root = self.root/str(minor); root.mkdir()
+                builder.write(root/'original.bem')
+                projects.unpack(root/'original.bem', root/'source')
+                project = root/'source'
+                (project/'preview.png').write_bytes(png)
+                (project/'ui/assets').mkdir(parents=True)
+                (project/'ui/index.html').write_text('<script src="./assets/main.js"></script>')
+                (project/'ui/assets/main.js').write_text('bem.getState()')
+                filename = project/'project.json'
+                config = json.loads(filename.read_text(encoding='utf8'))
+                config.update(preview='preview.png', ui='ui')
+                filename.write_text(json.dumps(config), encoding='utf8')
+                binary = root/'new.bem'
+                projects.pack_project(project, binary)
+                self.assertEqual(bem.package_minor(binary), minor)
+                m, data = bem.read_package(binary)
+                self.assertEqual(m['required_capabilities'], builder.m['required_capabilities'])
+                self.assertEqual(data[m['preview']], png)
+                self.assertEqual(data[m['ui']][:2], b'PK')
+                projects.extract_assets(binary, root/'installed')
+                self.assertEqual((root/'installed/ui/assets/main.js').read_text(), 'bem.getState()')
+                self.assertFalse((root/'installed/payloads').exists())
+                zipped = root/'model.zip'
+                projects.pack_zip(binary, zipped)
+                with zipfile.ZipFile(zipped) as z:
+                    manifest = json.loads(z.read('manifest.json'))
+                    self.assertNotIn('preview', manifest)
+                    self.assertNotIn('ui', manifest)
+                    self.assertEqual(z.read('preview.png'), png)
+                    self.assertEqual(z.read('ui/assets/main.js'), b'bem.getState()')
+                projects.import_zip(zipped, root/'import.bem')
+                self.assertEqual(binary.read_bytes(), (root/'import.bem').read_bytes())
+                projects.unpack(zipped, root/'editable')
+                projects.pack_project(root/'editable', root/'repacked.bem')
+                self.assertEqual(binary.read_bytes(), (root/'repacked.bem').read_bytes())
+
+    def test_asset_rejections_and_remapping(self):
+        from test_bem_v11 import fixture as composable
+        import bem_assets
+        for builder in (fixture(), composable()):
+            m = builder.m
+            entry = m['appearances'][0] if 'appearances' in m else m['option_groups'][0]['choices'][0]
+            entry['preview'] = 0
+            with self.assertRaisesRegex(ValueError, 'preview'):
+                builder.write(self.root/'old.bem')
+        builder = fixture()
+        builder.m['preview'] = 0
+        with self.assertRaisesRegex(ValueError, 'PNG'):
+            builder.write(self.root/'bad.bem')
+        del builder.m['preview']
+        builder.payloads.append(builder.payloads[0])
+        builder.m['ui'] = len(builder.payloads)
+        builder.payloads.append(bem_assets.encode_ui({'index.html': b'page'}))
+        builder.write(self.root/'dedup.bem')
+        m, payloads = bem.read_package(self.root/'dedup.bem')
+        self.assertLess(m['ui'], builder.m['ui'])
+        self.assertEqual(bem_assets.decode_ui(payloads[m['ui']]), {'index.html': b'page'})
+        for invalid in ('../outside.js', 'C:/absolute.js', '/root.js', 'file:stream', 'INDEX.html'):
+            with self.assertRaises(ValueError):
+                bem_assets.decode_ui(bem_assets.encode_ui({'index.html': b'page', invalid: b'bad'}))
+        with self.assertRaisesRegex(ValueError, 'index.html'):
+            bem_assets.decode_ui(bem_assets.encode_ui({'ui/index.html': b'page'}))
+
     def test_wrapper_folder_is_unwrapped(self):
         inner = self.root/'model.zip'; projects.pack_zip(self.source, inner)
         wrapped = self.root/'wrapped.zip'

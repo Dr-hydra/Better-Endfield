@@ -65,6 +65,7 @@ internal sealed class BemGameBaseline
 
 internal sealed class BemPackage
 {
+    public bool HasPanelAssets { get; init; }
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
     public string Author { get; init; } = "";
@@ -358,6 +359,17 @@ internal sealed class BemPackageService
         var m = document.RootElement;
         if (m.GetProperty("schema").GetInt32() != 1 || (!skipValidation && m.GetProperty("target").GetProperty("platform").GetString() != "windows-x64"))
             throw new InvalidDataException(BemText.Get("不支持的 BEM schema 或目标平台。"));
+        bool hasAssets = false;
+        foreach (var key in new[] { "preview", "ui" })
+        {
+            if (!m.TryGetProperty(key, out var reference)) continue;
+            if (reference.ValueKind != JsonValueKind.Number || !reference.TryGetUInt32(out var index) || index >= count)
+                throw new InvalidDataException(BemText.Get("BEM 文件长度或目录不合法。"));
+            hasAssets = true;
+        }
+        if (minor == 0 ? m.GetProperty("appearances").EnumerateArray().Any(a => a.TryGetProperty("preview", out _))
+            : m.GetProperty("option_groups").EnumerateArray().Any(g => g.GetProperty("choices").EnumerateArray().Any(c => c.TryGetProperty("preview", out _))))
+            throw new InvalidDataException(BemText.Get("BEM 外观目录不合法。"));
         var targetNode = m.GetProperty("target");
         var target = ReadTarget(targetNode);
         string revision = targetNode.TryGetProperty("revision", out var revisionNode) &&
@@ -425,6 +437,7 @@ internal sealed class BemPackageService
         }
         var package = new BemPackage
         {
+            HasPanelAssets = hasAssets,
             Id = StableId(m, "package_id"), Name = m.GetProperty("name").GetString() ?? "",
             Author = m.GetProperty("author").GetString() ?? "", Version = m.GetProperty("version").GetString() ?? "",
             Revision = revision, GameBaseline = ReadGameBaseline(m),
@@ -502,7 +515,8 @@ internal sealed class BemPackageService
             if (!Path.GetFileNameWithoutExtension(package.File).Equals(package.Id, StringComparison.OrdinalIgnoreCase)) continue;
             string directory = Path.GetDirectoryName(package.File)!;
             string target = Path.Combine(directory, PackageFileStem(package) + ".bem");
-            if (target.Equals(package.File, StringComparison.OrdinalIgnoreCase) || System.IO.File.Exists(target)) continue;
+            if (target.Equals(package.File, StringComparison.OrdinalIgnoreCase) || System.IO.File.Exists(target)
+                || Directory.Exists(PanelDirectory(target))) continue;
             moves.Add((package.File, target, package));
         }
         if (moves.Count == 0) return 0;
@@ -512,7 +526,7 @@ internal sealed class BemPackageService
             foreach (var move in moves)
             {
                 token.ThrowIfCancellationRequested();
-                System.IO.File.Move(move.Source, move.Target);
+                MoveInstalledFile(move.Source, move.Target, move.Package.Id);
                 move.Package.File = move.Target;
             }
             // The registry stores absolute paths: a rename that is not written back
@@ -526,7 +540,7 @@ internal sealed class BemPackageService
                 try
                 {
                     if (System.IO.File.Exists(move.Target) && !System.IO.File.Exists(move.Source))
-                    { System.IO.File.Move(move.Target, move.Source); move.Package.File = move.Source; }
+                    { MoveInstalledFile(move.Target, move.Source, move.Package.Id); move.Package.File = move.Source; }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
@@ -633,21 +647,37 @@ internal sealed class BemPackageService
         if (!HasLegacyPackages) return 0;
         RequireGameClosed();
         int moved = 0;
-        await Task.Run(() =>
+        await Task.Run(async () =>
         {
             Directory.CreateDirectory(PackageDirectory);
             foreach (string source in Directory.EnumerateFiles(LegacyPackageDirectory, "*.bem").ToArray())
             {
                 token.ThrowIfCancellationRequested();
                 string target = Path.Combine(PackageDirectory, Path.GetFileName(source));
-                if (System.IO.File.Exists(target)) continue;
+                if (System.IO.File.Exists(target) || Directory.Exists(PanelDirectory(target))) continue;
                 string temp = Path.Combine(PackageDirectory, Guid.NewGuid() + ".tmp");
                 try
                 {
                     System.IO.File.Copy(source, temp);
                     if (new FileInfo(temp).Length != new FileInfo(source).Length) throw new IOException(BemText.Get("模型包迁移校验失败。"));
-                    System.IO.File.Move(temp, target);
-                    System.IO.File.Delete(source); moved++;
+                    if (Directory.Exists(PanelDirectory(source)) && ReadMetadata(source, SkipValidation) is { HasPanelAssets: true } package)
+                    {
+                        string staged = temp + ".assets";
+                        try
+                        {
+                            string installRoot = Directory.GetParent(PackageDirectory)!.FullName;
+                            await BemToolService.RunAsync(installRoot, ["extract-assets", temp, "-o", staged], token);
+                            PublishPackage(temp, target, package.Id, staged);
+                            RemoveInstalledPackage(package);
+                        }
+                        finally { if (Directory.Exists(staged)) Directory.Delete(staged, true); }
+                    }
+                    else
+                    {
+                        System.IO.File.Move(temp, target);
+                        System.IO.File.Delete(source);
+                    }
+                    moved++;
                 }
                 finally { if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp); }
             }
@@ -859,6 +889,19 @@ internal sealed class BemPackageService
         var result = new BemBundleImport(staging);
         try
         {
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(source))
+            {
+                bool hasModels = zip.Entries.Any(e => e.FullName.EndsWith(".bem", StringComparison.OrdinalIgnoreCase));
+                if (zip.GetEntry("manifest.json") != null || (!hasModels && zip.Entries.Any(e =>
+                    e.FullName.EndsWith("/manifest.json", StringComparison.Ordinal) && e.FullName.Count(c => c == '/') == 1)))
+                {
+                    Directory.CreateDirectory(staging);
+                    string single = Path.Combine(staging, "model.bem");
+                    await BemToolService.RunAsync(installRoot, ["import-zip", source, "-o", single], token);
+                    result.Packages.Add(ReadMetadata(single, SkipValidation));
+                    return result;
+                }
+            }
             if (SkipValidation)
             {
                 Directory.CreateDirectory(staging);
@@ -894,6 +937,74 @@ internal sealed class BemPackageService
         catch { result.Dispose(); throw; }
     }
 
+    internal static string PanelDirectory(string file) =>
+        Path.Combine(Path.GetDirectoryName(file)!, "assets", Path.GetFileNameWithoutExtension(file));
+
+    // Never remove a user-created sidecar directory. Only replace trees we installed.
+    private static bool OwnsPanel(string directory, string id)
+    {
+        if (!Directory.Exists(directory)) return false;
+        var info = new DirectoryInfo(directory);
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+            info.Parent!.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+        string marker = Path.Combine(directory, ".bem-owner");
+        return File.Exists(marker) && File.ReadAllText(marker) == id;
+    }
+
+    private static void MoveInstalledFile(string source, string target, string id)
+    {
+        File.Move(source, target);
+        try
+        {
+            if (OwnsPanel(PanelDirectory(source), id))
+                Directory.Move(PanelDirectory(source), PanelDirectory(target));
+        }
+        catch
+        {
+            File.Move(target, source);
+            throw;
+        }
+    }
+
+    internal static void PublishPackage(string temp, string target, string id, string? staged)
+    {
+        string assets = PanelDirectory(target);
+        string backup = temp + ".previous";
+        bool moved = false, installed = false;
+        try
+        {
+            if (OwnsPanel(assets, id))
+            {
+                Directory.Move(assets, backup);
+                moved = true;
+            }
+            if (staged != null)
+            {
+                string parent = Path.GetDirectoryName(assets)!;
+                if (Directory.CreateDirectory(parent).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("Cannot install BEM resources through a directory link.");
+                File.WriteAllText(Path.Combine(staged, ".bem-owner"), id);
+                Directory.Move(staged, assets);
+                installed = true;
+            }
+            File.Move(temp, target, true);
+        }
+        catch
+        {
+            if (installed) Directory.Move(assets, staged!);
+            if (moved) Directory.Move(backup, assets);
+            throw;
+        }
+        if (moved) Directory.Delete(backup, true);
+    }
+
+    private static void RemoveInstalledPackage(BemPackage package)
+    {
+        string assets = PanelDirectory(package.File);
+        File.Delete(package.File);
+        if (OwnsPanel(assets, package.Id)) Directory.Delete(assets, true);
+    }
+
     public async Task ImportAsync(string source, string installRoot, CancellationToken token = default)
     {
         RequireGameClosed();
@@ -903,7 +1014,18 @@ internal sealed class BemPackageService
         try
         {
             await using (var input = System.IO.File.OpenRead(source))
-            await using (var output = System.IO.File.Create(temp)) await input.CopyToAsync(output, token);
+            {
+                byte[] signature = new byte[4];
+                await input.ReadExactlyAsync(signature, token);
+                if (signature.SequenceEqual(new byte[] { 80, 75, 3, 4 }))
+                    await BemToolService.RunAsync(installRoot, ["import-zip", source, "-o", temp], token);
+                else
+                {
+                    input.Position = 0;
+                    await using var output = System.IO.File.Create(temp);
+                    await input.CopyToAsync(output, token);
+                }
+            }
             // Validate the exact staged bytes before exposing them to the library/runtime.
             if (!SkipValidation) await BemToolService.RunAsync(installRoot, ["validate", temp], token);
             var p = ReadMetadata(temp, SkipValidation);
@@ -918,11 +1040,22 @@ internal sealed class BemPackageService
             // other one just because the readable stem collided.
             if (System.IO.File.Exists(target) && (old is null || !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)))
                 target = Path.Combine(dir, Path.GetFileNameWithoutExtension(target) + "-" + Guid.NewGuid().ToString("N")[..8] + ".bem");
-            System.IO.File.Move(temp, target, true);
+            if (Directory.Exists(PanelDirectory(target)) && !OwnsPanel(PanelDirectory(target), p.Id)
+                && (p.HasPanelAssets || old == null || !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)))
+                target = Path.Combine(dir, Path.GetFileNameWithoutExtension(target) + "-" + Guid.NewGuid().ToString("N")[..8] + ".bem");
+            string staged = temp + ".assets";
+            try
+            {
+                if (p.HasPanelAssets)
+                    await BemToolService.RunAsync(installRoot, ["extract-assets", temp, "-o", staged], token);
+                RequireGameClosed();
+                PublishPackage(temp, target, p.Id, p.HasPanelAssets ? staged : null);
+            }
+            finally { if (Directory.Exists(staged)) Directory.Delete(staged, true); }
             // An update can land under a different readable name (renamed or
             // re-versioned package), so the previous file is removed by identity
             // instead of relying on an in-place overwrite.
-            if (old != null && !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)) System.IO.File.Delete(old.File);
+            if (old != null && !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)) RemoveInstalledPackage(old);
             Load(); await SaveAsync();
         }
         finally { if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp); }
@@ -931,7 +1064,7 @@ internal sealed class BemPackageService
     public async Task RemoveAsync(BemPackage package)
     {
         RequireGameClosed();
-        System.IO.File.Delete(package.File); Packages.Remove(package); _settings.Remove("Mod." + package.Id); await SaveAsync();
+        RemoveInstalledPackage(package); Packages.Remove(package); _settings.Remove("Mod." + package.Id); await SaveAsync();
     }
 
     public async Task SetEnabledAsync(BemPackage package, bool enabled)

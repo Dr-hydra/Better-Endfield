@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Better Endfield · 模型管理</title>
+<style>
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#515559 transparent}
+:root{color-scheme:dark;--lime:#e2ff51;--line:#ffffff18;--dim:#a1a6ab}
+body{margin:0;background:#16181b;color:#f6f7f8;font:14px "Segoe UI","Microsoft YaHei UI",sans-serif;user-select:none;overflow:hidden}
+#app{width:100vw;height:100vh;display:flex;flex-direction:column;border:1px solid #46494b;background:linear-gradient(120deg,#232629,#15171a 58%)}
+button,select{font:inherit;color:inherit;background:transparent;border:0;cursor:pointer;padding:0;border-radius:5px}
+button:hover,select:hover{background-color:#ffffff12;color:white}
+button:disabled{opacity:.4;cursor:default}
+header,footer,nav,.row{display:flex;align-items:center;gap:8px}
+header{padding:0 13px 0 18px;min-height:56px;border-bottom:1px solid var(--line)}
+#title{flex:1;cursor:move;font-size:18px;font-weight:650;display:flex;align-items:center;gap:10px;height:100%}
+#title:before{content:"";width:19px;height:19px;background:var(--lime);clip-path:polygon(0 0,100% 0,100% 35%,35% 35%,35% 65%,70% 65%,70% 100%,0 100%)}
+header button{min-width:30px;height:30px;font-size:20px}
+#scale{font-size:13px;width:52px;font-variant-numeric:tabular-nums}
+.zoom{display:flex;background:#10121488;border:1px solid var(--line);border-radius:6px;align-items:center}
+nav{padding:13px 16px;gap:4px}
+nav button,.option,footer button,select{padding:7px 11px;color:#c7cbcf;font-weight:500}
+.on{background:#e2ff511b!important;color:var(--lime)!important}
+select{margin-left:auto;max-width:40%;background:#292c30}
+iframe{flex:1;min-height:0;border:none;width:100%}
+main{overflow:auto;flex:1;padding:0 16px 12px;min-height:0}
+.grid{display:grid;gap:11px;grid-template-columns:repeat(auto-fill,minmax(142px,1fr))}
+.card{position:relative;overflow:hidden;border:1px solid #ffffff19;border-radius:9px;background:#26292e;transition:border-color .15s}
+.card:hover{border-color:#93999d}
+.card.active{border-color:var(--lime)}
+.open{width:100%;text-align:left;display:block;padding-bottom:11px}
+.art{position:relative;background:repeating-linear-gradient(125deg,#ffffff05 0 1px,transparent 1px 8px),linear-gradient(120deg,var(--tint),#303339);overflow:hidden;aspect-ratio:1.19;display:grid;place-items:center;font-size:38px;color:#ffffff66;font-weight:bold}
+.art img{position:absolute;width:100%;height:100%;object-fit:cover;object-position:center 28%;transition:transform .2s}
+.open:hover img{transform:scale(1.05)}
+b,#status{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.open b{margin:11px 48px 0 10px;line-height:20px}
+.switch{width:33px;height:19px;flex:none;background:#555a60;border-radius:18px;padding:3px}
+.card .switch{position:absolute;bottom:11px;right:9px}
+.switch:before{content:"";display:block;width:13px;height:13px;background:white;border-radius:50%}
+.switch[aria-checked=true]{background:var(--lime)}
+.switch[aria-checked=true]:before{transform:translateX(14px);background:#191b1e}
+footer{border-top:1px solid var(--line);min-height:44px;padding:0 12px 0 18px;font-size:14px;color:var(--dim)}
+#status,.grow{flex:1;min-width:0}
+.hero{padding:14px 0;gap:14px}
+.hero .art{width:104px;border-radius:7px}
+.hero b{font-size:18px}
+section{padding:15px 0;border-top:1px solid var(--line)}
+section>.row{flex-wrap:wrap;margin-top:10px}
+.option{background:#ffffff0c}
+input{accent-color:var(--lime);width:100%;margin:13px 0 0}
+output{float:right;color:var(--lime)}
+.empty{text-align:center;padding:50px 0;color:var(--dim)}
+[hidden]{display:none!important}
+body.demo{height:100vh;display:grid;place-items:center;background:radial-gradient(ellipse at top left,#55616b,#222832 70%)}
+.demo #app{width:510px;height:566px;box-shadow:0 20px 70px #0007;border-radius:10px;overflow:hidden}
+</style>
+<div id="app">
+<header><button id="back" hidden>‹</button><div id="title">模型管理</div>
+<div class="zoom"><button id="minus">−</button><button id="scale">100%</button><button id="plus">+</button></div>
+<button id="close">×</button></header>
+<nav></nav><main></main><footer></footer>
+</div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), bridge=window.chrome?.webview;
+let data={items:[]}, selected='', role='', active=false, savedScroll=0, zoom=100, en=false;
+const t=(a,b)=>en?b:a;
+function el(tag,parent,cls='',text=''){
+  const node=document.createElement(tag);node.className=cls;node.textContent=text;
+  parent.append(node);return node;
+}
+function button(parent,label,fn,cls='',disabled=false){
+  const b=el('button',parent,cls,label);b.onclick=fn;b.disabled=disabled;return b;
+}
+function send(cmd,id='',key='',value=''){
+  const req={cmd,id,key,value:String(value)};
+  if(bridge)bridge.postMessage(req);else demoAction(req);
+}
+function scale(v){
+  v=Math.max(50,Math.min(150,v));
+  send('zoom','','',v);
+}
+$('#minus').onclick=()=>scale(zoom-10);
+$('#plus').onclick=()=>scale(zoom+10);
+$('#scale').onclick=()=>scale(100);
+$('#scale').oncontextmenu=e=>{e.preventDefault();send('zoom','','','auto')};
+$('#close').onclick=()=>send('close');
+$('#title').onpointerdown=e=>{if(e.button===0&&bridge)send('drag')};
+window.addEventListener('wheel',e=>{
+  if(e.ctrlKey){e.preventDefault();scale(zoom+(e.deltaY<0?10:-10))}
+},{passive:false});
+const main=$('main'),nav=$('nav'),foot=$('footer');
+function openPage(id){
+  if(id)savedScroll=main.scrollTop;
+  custom=true;unmount();selected=id;if(bridge)send('detail',id);render();main.scrollTop=id?0:savedScroll;
+}
+$('#back').onclick=()=>openPage('');
+function art(parent,p){
+  const a=el('div',parent,'art',p.name.slice(0,1));
+  a.style.setProperty('--tint',['#756273','#536b76','#837455','#4f7473','#6b617f'][p.name.charCodeAt(0)%5]);
+  if(p.image){
+    const im=el('img',a);im.loading='lazy';im.alt='';
+    im.onerror=()=>{if(p.avatar&&im.getAttribute('src')!==p.avatar)im.src=p.avatar;else im.remove()};
+    im.src=p.image;
+  }
+  return a;
+}
+function toggle(parent,p){
+  const b=button(parent,'',()=>send(p.enabled?'disable':'enable',p.id),'switch',data.failed||(!p.enabled&&p.invalid));
+  b.setAttribute('role','switch');b.setAttribute('aria-checked',p.enabled);
+  b.setAttribute('aria-label',t('启用 / 关闭 ','Enable / disable ')+p.name);
+}
+function list(){
+  const items=data.items;
+  const change=()=>{render();main.scrollTop=0};
+  for(const [v,label] of [[false,t('全部','All')],[true,t('已启用','Active')]]){
+    const count=items.filter(p=>!v||p.enabled).length;
+    button(nav,label+'  '+count,()=>{active=v;change()},v===active?'on':'');
+  }
+  const select=el('select',nav);select.add(new Option(t('全部角色','All targets'),''));
+  const roles=new Map();
+  for(const p of items)if(!roles.has(p.role))roles.set(p.role,/\b(?:chr|char|wpn)_/i.test(p.role)?p.name:p.role);
+  for(const [key,label] of roles)select.add(new Option(label,key));
+  select.value=role;select.onchange=()=>{role=select.value;change()};
+  const grid=el('div',main,'grid');
+  for(const p of items){
+    if((active&&!p.enabled)||(role&&role!==p.role))continue;
+    const c=el('article',grid,'card'+(p.enabled?' active':''));
+    const b=button(c,'',()=>openPage(p.id),'open');b.setAttribute('aria-label',p.name);
+    art(b,p);el('b',b,'',p.name);toggle(c,p);
+  }
+  if(!grid.children.length)el('div',main,'empty',t('暂无匹配的模型','No matching models'));
+  button(nav,t('全部关闭','Disable all'),()=>send('all'),'',!items.some(p=>p.enabled)||data.failed);
+}
+function slider(parent,label,s,fn){
+  const box=el('section',parent);const out=el('output',box,'',s.value);
+  el('b',box,'',label);
+  const input=el('input',box);input.type='range';
+  for(const k of ['min','max','step','value'])input[k]=s[k];
+  input.disabled=s.disabled||data.failed;
+  input.oninput=()=>out.value=input.value;input.onchange=()=>fn(input.value);
+}
+function detail(p){
+  const h=el('div',main,'row hero');art(h,p);
+  const title=el('div',h,'grow');el('b',title,'',p.name);
+  toggle(h,p);
+  if(p.error)el('section',main,'',p.error);
+  for(const g of p.groups.filter(g=>!g.disabled)){
+    const box=el('section',main);el('b',box,'',g.name);
+    const row=el('div',box,'row');
+    for(const c of g.choices)button(row,c.name,()=>send('choice',p.id,g.id,c.id),'option'+(c.id===g.value?' on':''),data.failed||c.disabled);
+  }
+  for(const s of p.params.filter(s=>!s.disabled))slider(main,s.name,s,v=>send('param',p.id,s.id,v));
+  for(const d of p.drivers){
+    const row=el('section',main,'row');el('b',row,'grow',d.name);
+    [t('停止','Stop'),t('播放','Play'),t('暂停','Pause')].forEach((v,i)=>button(row,v,()=>send('driver',p.id,d.id,i),'option'+(d.state===i?' on':''),i===2&&d.state!==1));
+    slider(main,t('速度 × 0.001','Speed × 0.001'),{min:250,max:4000,step:50,value:d.speed},v=>send('speed',p.id,d.id,v));
+  }
+  if(p.drivers.length)button(main,data.vertex?t('区间写入','Byte range'):t('通道直传','Channel'),()=>send('vertex',p.id),'option');
+  if(!p.groups.some(g=>!g.disabled)&&!p.params.some(s=>!s.disabled)&&!p.drivers.length&&!p.error)el('section',main,'empty',t('此模型没有可调选项','No adjustable options'));
+  button(foot,t('恢复默认','Defaults'),()=>send('defaults',p.id),'',data.failed||p.invalid);
+}
+let custom=true, frame=null, timer, lastState='',writeTimer;
+const queue=[];
+function flush(){
+  const request=queue.shift();
+  if(!request){writeTimer=undefined;return}
+  bridge.postMessage(request);
+  writeTimer=setTimeout(flush,50);
+}
+function unmount(){
+  clearTimeout(timer);clearTimeout(writeTimer);writeTimer=undefined;queue.length=0;
+  frame?.remove();
+  frame=null;lastState='';
+}
+function snapshot(p){
+  const groups=p.groups.map(g=>({...g,id:g.id||'appearance'}));
+  const pairs=(rows,fn)=>Object.fromEntries(rows.map(x=>[x.id,fn(x)]));
+  const visible=rows=>rows.filter(x=>!x.disabled);
+  const {name,author,version,targetId,enabled}=p;
+  return {
+    info:{name,author,version,targetId},
+    schema:{
+      groups:groups.map(({id,name,choices})=>({id,name,choices:choices.map(({id,name})=>({id,name}))})),
+      parameters:p.params.map(({value,disabled,...rest})=>rest)
+    },
+    state:{enabled,options:pairs(groups,g=>g.value),parameters:pairs(p.params,s=>s.value),
+      availableGroups:visible(groups).map(g=>g.id),
+      availableParameters:visible(p.params).map(s=>s.id),
+      availableChoices:pairs(groups,g=>visible(g.choices).map(c=>c.id)),drivers:p.drivers}
+  };
+}
+function updateAuthor(p){
+  const state=snapshot(p), text=JSON.stringify(state);
+  if(lastState===text)return;
+  lastState=text;
+  frame.contentWindow.postMessage({type:'bem:state',snapshot:state},'*');
+}
+function standard(){custom=false;render()}
+function mount(p){
+  if(frame?.dataset.base===p.base){updateAuthor(p);return}
+  unmount();
+  frame=document.createElement('iframe');
+  frame.setAttribute('sandbox','allow-scripts');
+  frame.referrerPolicy='no-referrer';
+  frame.dataset.base=p.base;
+  frame.src=p.base+'index.html';
+  frame.title=p.name;
+  foot.before(frame);
+  timer=setTimeout(standard,5000);
+}
+window.addEventListener('message',e=>{
+  if(!frame||e.source!==frame.contentWindow||e.origin!=='null')return;
+  const p=data.items.find(p=>p.id===selected);
+  if(!p||p.base!==frame.dataset.base)return;
+  const m=e.data;
+  if(m?.type==='bem:failed'){standard();return}
+  if(m?.type==='bem:ready'){clearTimeout(timer);lastState='';updateAuthor(p);return}
+  if(m?.type!=='bem:request'||!Number.isSafeInteger(m.seq))return;
+  const reply=error=>frame.contentWindow.postMessage({type:'bem:reply',seq:m.seq,error},'*');
+  if(!['apply','reset','play','pause','stop','speed'].includes(m.method))return reply('Unsupported operation');
+  if(queue.length>=16)return reply('Busy');
+  try{
+    const request={cmd:'sdk',base:p.base,method:m.method,args:m.args,seq:m.seq};
+    const json=JSON.stringify(request);
+    if(json.length>65536)return reply('Request too large');
+    queue.push(JSON.parse(json));
+    if(writeTimer===undefined)flush();
+  }catch{reply('Invalid request')}
+});
+function render(){
+  const y=main.scrollTop;
+  const p=data.items.find(p=>p.id===selected);
+  if(!p)selected='';
+  if(!data.items.some(x=>x.role===role))role='';
+  $('#title').textContent=p?t('模型详情','Model details'):t('模型管理','Models');
+  $('#back').hidden=!p;nav.hidden=!!p;
+  nav.replaceChildren();main.replaceChildren();foot.replaceChildren();
+  const author=!!p?.base&&custom;
+  if(p?.base){
+    nav.hidden=false;
+    button(nav,t('自定义','Custom'),()=>{custom=true;render()},author?'on':'');
+    button(nav,t('标准','Standard'),standard,author?'':'on');
+    if(author){el('div',nav,'grow');toggle(nav,p)}
+  }
+  main.hidden=author;
+  if(!author)unmount();
+  foot.hidden=(!p||author)&&!data.failed&&!data.message;
+  const status=el('div',foot,'',data.message);status.id='status';
+  if(data.failed){
+    button(foot,t('重试','Retry'),()=>send('retry'));
+    button(foot,t('撤销','Undo'),()=>send('undo'));
+  }
+  if(author)mount(p);else if(p)detail(p);else list();
+  main.scrollTop=y;
+}
+function receive(next){
+  if(next.type==='suspend'){unmount();return}
+  if(next.type==='reply'){
+    if(frame?.dataset.base===next.base)
+      frame.contentWindow.postMessage({type:'bem:reply',seq:next.seq,error:next.error},'*');
+    return;
+  }
+  zoom=next.zoom;$('#scale').textContent=zoom+'%';en=next.en;
+  $('#scale').ariaLabel=t('单击恢复 100% · 右键自动适配 · Ctrl + 滚轮','Reset · Right-click for auto · Ctrl + wheel');
+  data=next;render();
+}
+if(bridge){
+  bridge.addEventListener('message',e=>receive(e.data));send('ready');
+}else{
+  document.body.className='demo';
+  const samples=[
+    ['0035_liino','梨诺','恶魔公主','hajimicat'],
+    ['9000_endmin','管理员','荒野巡行','Orbit'],
+    ['0017_yvonne','伊冯','薄荷气泡','Soda'],
+    ['0004_pelica','佩丽卡','雪线来信','Mori'],
+    ['0016_laevat','莱万汀','熔火余烬','Ember'],
+    ['0025_ardelia','艾尔黛拉','牧场假日','Clover'],
+    ['0035_liino','梨诺','夜间行动','Orbit']
+  ];
+  const items=samples.map(([icon,role,name,author],i)=>({
+    id:String(i+1),role,name,author,version:'1.0',enabled:i===0||i===4,
+    image:'../../../../web/public/icons/characters/chr_'+icon+'.png',
+    groups:['外观','头饰'].map((name,j)=>({id:String(j),name,value:'0',
+      choices:(j?['显示','隐藏']:['经典','月白','夜色']).map((name,k)=>({id:String(k),name}))})),
+    params:[{id:'size',name:'配件大小',min:0,max:1000,step:10,value:500}],drivers:[]
+  }));
+  window.demoAction=({cmd,id,key,value})=>{
+    const p=items.find(x=>x.id===id);
+    if(cmd==='zoom')zoom=value==='auto'?initialZoom():+value;
+    if(cmd==='close'){if(selected)openPage('');else window.close();return}
+    if(cmd==='all')items.forEach(x=>x.enabled=false);
+    if(cmd==='enable')items.forEach(x=>{if(x.role===p.role)x.enabled=x===p});
+    if(cmd==='disable')p.enabled=false;
+    if(cmd==='param')p.params[0].value=value;
+    if(cmd==='choice')p.groups[key].value=value;
+    if(cmd==='defaults'){p.groups.forEach(x=>x.value='0');p.params[0].value=500}
+    $('#app').style.zoom=zoom/100;
+    for(const x of items)x.groups[1].disabled=x.params[0].disabled=x.groups[0].value==='2';
+    receive({items,zoom,message:''});
+  };
+  const initialZoom=()=>Math.max(50,Math.min(100,Math.floor(Math.min(innerWidth/510,innerHeight/566)*10)*10));
+  zoom=initialZoom();
+  send('ready');
+}
+</script></html>

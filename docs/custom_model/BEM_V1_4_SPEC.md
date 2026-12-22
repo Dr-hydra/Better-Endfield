@@ -6,6 +6,8 @@
 
 BEM Tools 1.5.1 正式支持本规范的解析、构建、打包与校验；旧的 1.5.0 正式发行包不包含 1.4。通用 EFMI `convert` 和 Blender 导出仍使用旧角色目标，真实武器/大招需要显式资源工程和对应平台 donor 证据。
 
+包级封面和自定义详情页按 [BEM 格式规范](BEM_FORMAT_SPEC.md) 第 3.1 节处理。两者均为可选展示资源，无需声明渲染能力。网页接口见 [自定义详情页规范与 JavaScript SDK 参考](BEM_WEB_UI.md)。
+
 ## 版本和容器
 
 - magic、40 字节头、32 字节 payload 目录项、raw/zstd 编码与 BEM 1.0–1.3 相同；major=1、minor=4。

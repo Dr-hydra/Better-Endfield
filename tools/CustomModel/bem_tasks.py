@@ -49,7 +49,7 @@ def _copy_pack_project(source, destination):
     bem.require(isinstance(payloads, list), 'Pack project has no payload_files list')
     target = destination / source.name
     _copy_path(source, target)
-    for name in payloads:
+    for name in [*payloads, *(data[k] for k in ('preview','ui') if k in data)]:
         rel = _safe_relative_path(name)
         _copy_path(source.parent / rel, destination / rel)
     return target
@@ -119,12 +119,14 @@ def _copy_recipe(source, destination_root, source_origin, source_target, deforma
             return Path(os.path.relpath(source_target, target.parent)).as_posix()
         return _copy_reference(value, source.parent, target.parent)
 
+    for key in ('preview', 'ui'):
+        if key in data:
+            data[key] = copy_value(data[key])
     for appearance in data.get('appearances', []):
         if 'source' in appearance:
             appearance['source'] = copy_value(appearance['source'])
-        for key in ('profile', 'preview'):
-            if key in appearance:
-                appearance[key] = copy_value(appearance[key])
+        if 'profile' in appearance:
+            appearance['profile'] = copy_value(appearance['profile'])
         reviewed = appearance.get('reviewed')
         if isinstance(reviewed, dict):
             for key in ('recipe', 'database', 'observations', 'native_textures', 'texture_dir'):

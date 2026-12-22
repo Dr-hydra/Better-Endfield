@@ -751,12 +751,14 @@ class RepairCase(unittest.TestCase):
             "deformations": [{"frames": [{"value": 0, "payload": 3, "count": 1,
                                           "encoding": "sparse-position-f32"}]}],
             "audio": [{"payload": 4}],
-            "preview": 5,
+            "preview": 5, "ui": 7,
         }
-        payloads = [bytes([index]) * 4 for index in range(7)]  # 6 is orphaned
+        payloads = [bytes([index]) * 4 for index in range(8)]  # 6 is orphaned
         pruned, kept, report = repair.prune_payloads(manifest, payloads)
         self.assertEqual(report["dropped"], 1)
-        self.assertEqual(len(kept), 6)
+        self.assertEqual(len(kept), 7)
+        self.assertEqual(pruned["ui"], 6)
+        self.assertEqual(kept[6], payloads[7])
         self.assertEqual(pruned["preview"], 5)
         self.assertEqual(pruned["audio"][0]["payload"], 4)
         self.assertEqual(pruned["deformations"][0]["frames"][0]["payload"], 3)

@@ -78,6 +78,7 @@ BetterEndfieldNext.BemConverter.exe build character.bemproj.json
 Both platforms also have an off-by-default experimental option to disable model validation. It bypasses compatibility/policy checks while retaining the decoding and representation requirements needed to read the file; it does not add new encodings. Developer tests may render incorrectly or crash the game.
 
 - [Creator guide](docs/custom_model/BEM_CREATOR_GUIDE.en.md): tools, workflows, testing and distribution
+- [BEM panel and SDK reference (Chinese)](docs/custom_model/BEM_WEB_UI.md) covers package artwork, custom pages and configuration APIs.
 - [Format specification, 1.0–1.4](docs/custom_model/BEM_FORMAT_SPEC.en.md)
 - [Runtime behavior and compatibility](docs/custom_model/BEM_RUNTIME_COMPATIBILITY.en.md)
 - [Converting other Mods](docs/custom_model/BEM_SOURCE_MOD_CONVERSION.en.md)

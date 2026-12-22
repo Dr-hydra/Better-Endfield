@@ -1,4 +1,7 @@
+#include "../bem_rewrite.h"
+#include "../../../shared/third_party/miniz/miniz.h"
 #include "../overlay/model_library.h"
+#include "../overlay/author_assets.h"
 #include "../runtime_ini_win32.h"
 #include "../model_overlay_hotkey.h"
 #include "../model_overlay_protocol.h"
@@ -95,6 +98,12 @@ void ResourceTargetTests(const std::filesystem::path& parent) {
 }
 }
 int main() {try {
+    Check(ModelOverlay::FitZoom(1280,720,0)==80,"720p should start compact");
+    Check(ModelOverlay::FitZoom(1920,1080,0)==100,"1080p should use nominal scale");
+    Check(ModelOverlay::FitZoom(1280,720,60)==60,"Manual scale ignored");
+    Check(ModelOverlay::FitZoom(640,480,150)*ModelOverlay::PanelHeight/100<=480,"Panel overflow");
+    Check(ModelOverlay::AssetsFor("models/Test v1.2 [abcd1234].bem")=="models/assets/Test v1.2 [abcd1234]",
+          "Asset lookup must use the actual filename including version and id suffix");
     Temporary temp;const auto one=temp.root/"packages"/"one.bem",two=temp.root/"packages"/"two.bem",other=temp.root/"packages"/"other.bem";
     Package(one,"pkg.one","chr_one");Package(two,"pkg.two","chr_one");Package(other,"pkg.other","chr_other");
     const auto corrupt=temp.root/"directory.bem";Package(corrupt,"pkg.directory","chr_dir",true);
@@ -102,6 +111,40 @@ int main() {try {
     Check(ReadBemManagementInfo(corrupt,info,error),error);
     Check(!ReadBemPackageInfo(corrupt,info,error),"Management accidentally depended on payload directory validation");
     Check(ReadBemManagementInfo(one,info,error),error);
+    {
+        auto manifest=Json::parse(info.manifest_json);
+        manifest["format_version"]="1.3";
+        auto makeZip=[&](const std::filesystem::path& path){
+            mz_zip_archive archive{};
+            Check(mz_zip_writer_init_heap(&archive,0,0),"ZIP fixture");
+            auto add=[&](const char* name,const std::string& body){
+                Check(mz_zip_writer_add_mem(&archive,name,body.data(),body.size(),0),"ZIP fixture entry");
+            };
+            add("manifest.json",manifest.dump());
+            add("preview.png","\x89PNG\r\n\x1a\n");
+            add("ui/index.html","<div>panel</div>");
+            void* bytes=nullptr;size_t length=0;
+            Check(mz_zip_writer_finalize_heap_archive(&archive,&bytes,&length),"ZIP fixture finalize");
+            std::ofstream(path,std::ios::binary).write(static_cast<const char*>(bytes),length);
+            mz_free(bytes);mz_zip_writer_end(&archive);
+        };
+        auto zipped=temp.root/"panel.zip",binary=temp.root/"panel.bem";
+        makeZip(zipped);
+        std::string report;
+        auto rewrite=[&](const auto& from,const auto& to){
+            Check(RewriteBemTextures(from,to,[](const BemJson&,BemJson&,std::vector<uint8_t>&){},[] {},report,error),error);
+            BemPackageInfo output;
+            Check(ReadBemPackageInfo(to,output,error),error);
+            const auto m=Json::parse(output.manifest_json);
+            Check(output.minor==3&&m.contains("ui")&&m.contains("preview")&&m["ui"]!=m["preview"],"Lost package assets");
+        };
+        rewrite(zipped,binary);
+        rewrite(binary,temp.root/"panel-rewritten.bem");
+        manifest["option_groups"][0]["choices"][0]["preview"]=0;
+        makeZip(zipped);
+        BemPackageInfo rejected;
+        Check(!ReadBemPackageInfo(zipped,rejected,error),"Accepted a per-choice preview");
+    }
     BemSelection selection;
     Check(ResolveBemSelection(info,"style:off","width:700",selection,error),error);
     Check(selection.options=="style:off&accessory:hide","Missing option defaults not retained");
@@ -134,6 +177,28 @@ int main() {try {
     saved=Settings::Ini(Settings::ReadLocked(runtime));Check(saved.Get("Mod.pkg.one","parameters")=="width:100&height:300"&&saved.Get("Mod.pkg.one","parameters_saved")=="width:700&height:300","Options discarded remembered slider");
     Check(apply({Management::ActionKind::Option,"Mod.pkg.one","style","on"}),error);
     saved=Settings::Ini(Settings::ReadLocked(runtime));Check(saved.Get("Mod.pkg.one","parameters")=="width:700&height:300","Reenabled slider did not restore remembered value");
+    const auto assets=ModelOverlay::AssetsFor(temp.root/"packages/one.bem");
+    std::filesystem::create_directories(assets/"ui/icons");
+    std::ofstream(assets/"ui/index.html")<<"<!doctype html>";
+    std::ofstream(assets/"ui/icons/a.png")<<"png";
+    std::ofstream(assets/"preview.png")<<"png";
+    std::ofstream(assets/"ui/config.ini")<<"hidden";
+    auto resource=[&](const wchar_t* path){return ModelOverlay::AuthorFile(temp.root/"packages/one.bem",path);};
+    Check(resource(L"index.html")==assets/"ui/index.html"&&!resource(L"icons/a.png").empty(),"Missing allowed assets");
+    Check(resource(L"../preview.png").empty()&&resource(L"/icons/a.png").empty()&&resource(L"config.ini").empty(),
+          "Non-UI resource was exposed");
+    auto preset=[&](const char* json){return apply({Management::ActionKind::Patch,"Mod.pkg.one",{},json});};
+    Check(preset(R"({"options":{"style":"off"}})"),error);
+    const auto hidden=Settings::ReadLocked(runtime);
+    Check(!preset(R"({"parameters":{"width":500}})")&&!preset(R"({"options":{"accessory":"show"}})"),
+          "Web preset edited dormant controls");
+    Check(!preset(R"({"parameters":{"height":222}})")&&!preset(R"({"options":{"style":"on&accessory:hide"}})")&&
+          !preset(R"({"enabled":true})")&&!preset(R"({"options":{"style":"on","accessory":"show"}})"),
+          "Invalid web preset committed");
+    Check(Settings::ReadLocked(runtime)==hidden,"Failed preset partially committed");
+    Check(preset(R"({"options":{"style":"on","accessory":"hide"},"parameters":{"width":700}})"),error);
+    Check(Settings::Ini(Settings::ReadLocked(runtime)).Get("Mod.pkg.one","parameters")=="width:700&height:300",
+          "Revealing a control and setting it in one preset failed");
     const auto baseline=Settings::ReadLocked(runtime);
     Check(!apply({Management::ActionKind::Parameter,"Mod.pkg.one","width","750"}),"Invalid step committed");
     Check(Settings::ReadLocked(runtime)==baseline,"Failed selection damaged previous file");

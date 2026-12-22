@@ -3,6 +3,7 @@
 // All model controls live in main.cpp; this helper owns only GDI+ and game following.
 #if defined(_WIN32)
 #include <Windows.h>
+#include "panel_layout.h"
 #include <windowsx.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -40,7 +41,19 @@ public:
     DWORD game_pid=0;
     HWND handle=nullptr;
     float width=620,height=660;
-    bool visible=false;
+    bool visible=false,web=false;
+    int requestedZoom=0,zoom=100;
+    void SetWeb(bool enabled) {
+        if(web==enabled) return;
+        web=enabled;
+        auto style=GetWindowLongPtrW(handle,GWL_EXSTYLE);
+        SetWindowLongPtrW(handle,GWL_EXSTYLE,enabled?style&~WS_EX_LAYERED:style|WS_EX_LAYERED);
+    }
+    void DragWeb() {
+        POINT pt{};GetCursorPos(&pt);RECT rect{};GetWindowRect(handle,&rect);
+        drag_x_=(pt.x-rect.left)/scale_;drag_y_=(pt.y-rect.top)/scale_;
+        dragging_=true;
+    }
     bool Create(HINSTANCE instance) {
         Gdiplus::GdiplusStartupInput input;
         if(Gdiplus::GdiplusStartup(&token_,&input,nullptr)!=Gdiplus::Ok) return false;
@@ -56,7 +69,7 @@ public:
         if(token_) Gdiplus::GdiplusShutdown(token_);
     }
     bool ForegroundGame() const {
-        DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);return pid==game_pid;
+        DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);return pid==game_pid||(web&&GetForegroundWindow()==handle);
     }
     void Follow() {
         DWORD pid=0;const HWND fg=GetForegroundWindow();GetWindowThreadProcessId(fg,&pid);
@@ -69,9 +82,17 @@ public:
         if(!visible||!ForegroundGame()||!game_||!IsWindowVisible(game_)||IsIconic(game_)) {ShowWindow(handle,SW_HIDE);return;}
         RECT client{};POINT origin{};if(!GetClientRect(game_,&client)||!ClientToScreen(game_,&origin)) {ShowWindow(handle,SW_HIDE);return;}
         const UINT dpi=GetDpiForWindow(game_);scale_=dpi?static_cast<float>(dpi)/96:1;
-        // Fit the content viewport to short game windows; scroll remains available.
-        height=std::max(180.0f,std::min(660.0f,static_cast<float>(client.bottom)/scale_));
-        width=std::max(360.0f,std::min(620.0f,static_cast<float>(client.right)/scale_));
+        const float availableW=client.right/scale_,availableH=client.bottom/scale_;
+        zoom=ModelOverlay::FitZoom(availableW,availableH,requestedZoom);
+        if(web) {
+            width=std::min(availableW,ModelOverlay::PanelWidth*zoom/100);
+            height=std::min(availableH,ModelOverlay::PanelHeight*zoom/100);
+            if(!(GetAsyncKeyState(VK_LBUTTON)&0x8000)) dragging_=false;
+        } else {
+            scale_*=zoom/100.f;
+            height=std::min(660.f,client.bottom/scale_);
+            width=std::min(620.f,client.right/scale_);
+        }
         const int w=static_cast<int>(std::lround(width*scale_)),h=static_cast<int>(std::lround(height*scale_));
         if(dragging_) {POINT cursor{};GetCursorPos(&cursor);offset_x_=static_cast<float>(cursor.x-origin.x)/scale_-drag_x_;offset_y_=static_cast<float>(cursor.y-origin.y)/scale_-drag_y_;}
         offset_x_=std::clamp(offset_x_,0.0f,std::max(0.0f,static_cast<float>(client.right)/scale_-width));
@@ -79,7 +100,7 @@ public:
         position_={origin.x+static_cast<LONG>(offset_x_*scale_),origin.y+static_cast<LONG>(offset_y_*scale_)};
         SetWindowPos(handle,HWND_TOP,position_.x,position_.y,w,h,SWP_NOACTIVATE);
         if(!IsWindowVisible(handle)) ShowWindow(handle,SW_SHOWNOACTIVATE);
-        Render();
+        if(!web) Render();
     }
     void Render() {
         if(!handle||!IsWindowVisible(handle)||!paint) return;

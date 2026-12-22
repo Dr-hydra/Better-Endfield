@@ -352,6 +352,7 @@ struct Container {
     mz_zip_archive zip{};
     std::vector<int> zip_payload_file_indices;
     std::string zip_prefix;
+    std::map<std::string, mz_uint> zipAssets;
     ~Container() {
         if (is_zip) {
             mz_zip_reader_end(&zip);
@@ -511,9 +512,14 @@ struct Container {
                 if (!zip_prefix.empty() && name.starts_with(zip_prefix)) {
                     name = name.substr(zip_prefix.size());
                 }
+                if(!stat.m_is_directory && (name=="preview.png" || name.starts_with("ui/"))){
+                    Check(zipAssets.emplace(name,i).second,"Duplicate package asset");
+                }
                 name_to_zip_idx[name] = static_cast<int>(i);
             }
 
+            if(zipAssets.size()>zipAssets.count("preview.png"))
+                Check(zipAssets.contains("ui/index.html"),"Missing ui/index.html");
             uint32_t max_payload_id = 0;
             bool found_any_payload = false;
             auto inspect_payload = [&](const J& ref) {
@@ -533,7 +539,7 @@ struct Container {
             for (const auto& ch : manifest.value("mesh_deformations", J::array())) {
                 for (const auto& f : ch.value("frames", J::array())) if (f.contains("payload")) inspect_payload(f["payload"]);
             }
-            for (const auto& app : manifest.value("appearances", J::array())) if (app.contains("preview")) inspect_payload(app["preview"]);
+
             // Section 13 driver sound effects reference their audio payload the same
             // way, so a ZIP container must register those payload ids too.
             for (const auto& driver : manifest.value("drivers", J::array())) {
@@ -596,6 +602,13 @@ struct Container {
         info.package_id=Id(m.at("package_id")); info.name=S(m.at("name")); info.author=S(m.at("author"));
         info.version=S(m.at("version")); info.minor=minor;
         ReadBaseline(m,info);
+        for(const auto* field:{"preview","ui"}) if(m.contains(field)){
+            Check(!is_zip,"ZIP assets must use preview.png and ui/ entries");
+            const auto id=U(m.at(field));
+            Check(id<directory.size(),"Invalid package asset payload");
+            const auto limit=std::string_view(field)=="preview"?8u:512u;
+            Check(directory[id].decoded<=limit*1024*1024,"Package asset exceeds size limit");
+        }
         Check(m.contains("option_groups")==bool(minor),"BEM version/manifest mismatch");
         if(minor) Check(!m.contains("appearances") && !m.contains("default_appearance_id"),
             "BEM 1.1 must not enumerate fixed appearances");
@@ -776,7 +789,7 @@ struct Container {
                     Check(!op.contains("material_overrides"),"Keep material overrides require BEM 1.1");
                     if(action=="replace") Check(U(op.at("mesh"))<m.at("meshes").size(),"Missing mesh reference");
                 }
-                if(a.contains("preview")) Check(U(a.at("preview"))<directory.size(),"Missing preview payload");
+                Check(!a.contains("preview"),"Unsupported appearance preview; use package preview");
             }
             Check(ids.contains(info.default_appearance),"Default appearance missing");
         } else {
@@ -788,6 +801,7 @@ struct Container {
                 const auto& items=group.at("choices");Check(items.is_array() && !items.empty() && items.size()<=limits.choices,"Invalid group choices");
                 std::set<std::string> values;
                 for(const auto& item:items) {auto choice=Id(item.at("id"));S(item.at("name"));
+                    Check(!item.contains("preview"),"Unsupported choice preview; use package preview");
                     Check(values.insert(choice).second,"Duplicate choice ID");}
                 Check(values.contains(Id(group.at("default"))),"Group default missing");optionChoices[id]=values;
                 if(group.contains("available_when")) Condition(group.at("available_when"),optionChoices,&earlier);
@@ -2218,7 +2232,48 @@ bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem
                     for(auto& binding:*bindings) copy(binding.at("poses"));
             }
         }
-        if(!c.minor) for(auto& appearance:manifest["appearances"]) if(appearance.contains("preview")) copy(appearance["preview"]);
+        for(const auto* field:{"preview","ui"}) if(manifest.contains(field)) copy(manifest[field]);
+        // Named ZIP members are not numbered payloads. Only materialize them
+        // when rewriting the archive as a binary package, never during rendering.
+        if(!c.zipAssets.empty()){
+            struct Writer {
+                mz_zip_archive zip{};
+                ~Writer(){if(zip.m_pState)mz_zip_writer_end(&zip);}
+            } ui;
+            uint64_t total=0;
+            for(const auto& [name,index]:c.zipAssets){
+                checkpoint();
+                mz_zip_archive_file_stat st{};
+                Check(mz_zip_reader_file_stat(&c.zip,index,&st),"Invalid ZIP asset");
+                const bool cover=name=="preview.png";
+                if(cover) Check(st.m_uncomp_size<=8u*1024*1024,"Package preview exceeds 8 MiB");
+                else {
+                    Check(st.m_uncomp_size<=512u*1024*1024-total,"UI assets exceed 512 MiB");
+                    total+=st.m_uncomp_size;
+                }
+                std::vector<uint8_t> bytes(static_cast<size_t>(st.m_uncomp_size));
+                Check(mz_zip_reader_extract_to_mem(&c.zip,index,bytes.data(),bytes.size(),0),"Cannot read ZIP asset");
+                if(cover){
+                    Check(bytes.size()>=8&&!std::memcmp(bytes.data(),"\x89PNG\r\n\x1a\n",8),"Invalid package preview");
+                    manifest["preview"]=append(0,bytes.size(),bytes);
+                }else{
+                    const auto relative=name.substr(3);
+                    Check(!relative.empty() && relative.front()!='/' && relative.find(':')==std::string::npos &&
+                        ("/"+relative+"/").find("/../")==std::string::npos,"Invalid UI asset path");
+                    if(relative=="index.html")Check(!bytes.empty(),"Empty UI entry");
+                    if(!ui.zip.m_pState)Check(mz_zip_writer_init_heap(&ui.zip,0,0),"Cannot create UI archive");
+                    Check(mz_zip_writer_add_mem(&ui.zip,relative.c_str(),bytes.data(),bytes.size(),6),"Cannot add UI resource");
+                }
+            }
+            if(ui.zip.m_pState){
+                void* raw=nullptr;size_t length=0;
+                Check(mz_zip_writer_finalize_heap_archive(&ui.zip,&raw,&length),"Cannot finalize UI archive");
+                std::unique_ptr<void,decltype(&mz_free)> owner(raw,mz_free);
+                Check(length<=512u*1024*1024,"UI archive exceeds 512 MiB");
+                auto* begin=static_cast<uint8_t*>(raw);
+                manifest["ui"]=append(0,length,std::vector<uint8_t>(begin,begin+length));
+            }
+        }
         BemJson changes=BemJson::array();
         // Identical texture descriptors share converted output; geometry/texture aliases are kept separate.
         std::map<std::string,BemJson> converted;

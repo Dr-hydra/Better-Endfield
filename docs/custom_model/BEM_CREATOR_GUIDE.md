@@ -5,6 +5,7 @@ BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应
 | 文档 | 内容 |
 | --- | --- |
 | 本文 | 工具、制作流程、导入测试、分发、常见问题 |
+| [自定义详情页规范与 JavaScript SDK 参考](BEM_WEB_UI.md) | Windows 悬浮窗网页资源、配置接口、可用性与动态驱动器 |
 | [格式规范](BEM_FORMAT_SPEC.md) | 1.0–1.3 的文件结构、字段、上限 |
 | [BEM 1.4 扩展](BEM_V1_4_SPEC.md) | 多资源目标、武器、静态网格和平台声明 |
 | [BEM 1.6 格式规范](BEM_V1_6_SPEC.md) | 完整骨架、动画映射、bindpose、原生道具偏移和运行时契约 |
@@ -124,6 +125,19 @@ BetterEndfieldNext.BemConverter.exe build 我的角色工程/export.bemproj.json
 - payload 是原生顶点、索引、压缩贴图的原始字节，不是 Blender/FBX，也不会还原源 INI 或 Shader。
 - `unpack` 要求输出目录不存在。重新 `pack` 保持数据语义，但压缩后的字节不保证相同。
 - `pack` 会自动补齐用到的能力声明、选择最低可用的格式版本、共享相同字节。
+
+### 包级封面与自定义详情页
+
+可在 `project.json` 顶层与 `manifest`、`payload_files` 同级填写 `preview` 和 `ui` 路径字符串。路径相对于工程文件解析。封面为不超过 8 MiB 的 PNG，网页目录的根级须包含非空的 `index.html`。两项均可省略。打包器自动生成二进制载荷 ID，无需新增必需能力或提高格式次版本。
+
+```bash
+python tools/CustomModel/bem_tool.py pack project/project.json -o model.bem --preview cover.png --ui panel/
+python tools/CustomModel/bem_tool.py validate model.bem
+python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
+```
+
+命令行路径优先于工程路径。发布时只需交付生成的 `.bem` 文件，Windows 导入服务按实际安装文件名提取资源。`extract-assets` 仅用于将展示资源提取到新目录进行检查。详见 [格式规范第 3.1 节](BEM_FORMAT_SPEC.md) 与 [自定义详情页规范及 SDK 参考](BEM_WEB_UI.md)。
+
 
 ## 选择格式版本
 
@@ -508,17 +522,20 @@ python tools/CustomModel/bem_tool.py unpack model.bem -o project/
 
 这会生成 `project/project.json` 和 `project/payloads/0000.bin`、`0001.bin`……
 
-3. 把 `project.json` 改名为 `manifest.json`，与 `payloads/` 放同一目录，整体压成 ZIP：
+3. 将 `project.json` 中的 `manifest` 对象单独保存为 `manifest.json`，与 `payloads/` 放在同一目录。
 
 ```text
 model.zip
 ├── manifest.json
+├── preview.png
+├── ui/
+│   └── index.html
 └── payloads/
     ├── 0000.bin
     └── 0001.bin
 ```
 
-4. 可选加一张 `preview.png` 作为预览图。
+4. 按需添加 `preview.png` 和 `ui/`，将目录内容压缩为 ZIP。此容器的清单不填写两个资源 ID。
 
 ### 用工具一条命令完成
 

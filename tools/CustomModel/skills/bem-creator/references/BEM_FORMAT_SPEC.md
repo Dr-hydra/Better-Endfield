@@ -76,6 +76,22 @@ Payload 目录每项 32 字节，数组下标就是 Payload ID：
 | 1.3：可选 `parameters`、`mesh_deformations` | 见第 10 节 |
 | 1.5：可选 `root_offset`、`drivers` | 见第 12、13 节；draw 内的 `material_overrides` 同属 1.5 |
 | 全版本：可选 `game_baseline` | 见第 15 节；当前运行时忽略，仅供工具链与后续版本适配使用 |
+| 全版本：可选 `preview`、`ui` | 包级封面与自定义详情页载荷引用，见第 3.1 节 |
+
+### 3.1 包级展示资源（全部 1.x 版本）
+
+模型包可独立提供一张封面和一个自定义详情页。两项能力均为可选展示元数据，仅添加展示资源无需提高模型格式次版本。`required_capabilities` 中不得加入 `preview` 或 `ui`。资源仍计入所在容器的容量限制。
+
+| 资源 | 二进制清单顶层字段 | 原生 ZIP 容器 |
+| --- | --- | --- |
+| 包级封面 | `preview` 引用 PNG 载荷，解码后文件大小不超过 8 MiB | 根目录的 `preview.png` |
+| 自定义详情页 | `ui` 引用 ZIP 载荷，归档根目录须有非空 `index.html` | 直接展开为 `ui/`，入口为 `ui/index.html` |
+
+二进制字段值为 UInt32 载荷目录索引，索引 0 有效。未提供资源时省略对应字段。去重、裁剪或重排载荷时必须同步重映射两个引用。原生 ZIP 清单必须省略这两个字段，具名文件不占用编号载荷。
+
+网页 ZIP 载荷本身及其全部文件的解压后总大小分别不得超过 512 MiB。创作工具接受的独立网页归档最多包含 8192 个文件。原生 ZIP 总条目数限制同时计入清单、编号载荷、封面及网页文件。网页文件使用相对路径，压缩方式为 STORED 或 DEFLATE。不接受加密、符号链接、目录越界或忽略大小写后重名的文件。
+
+`appearances[].preview` 和 `option_groups[].choices[].preview` 均为非法字段。校验器拒绝含有这些字段的模型包，不执行迁移。各选项专用图片应放在网页资源目录中。页面接口见 [自定义详情页规范与 JavaScript SDK 参考](BEM_WEB_UI.md)。
 
 ## 4. Target：目标角色契约
 
@@ -118,7 +134,6 @@ Payload 目录每项 32 字节，数组下标就是 Payload ID：
 
 - 1..64 个外观。每个外观独立、完整地列出 target 的全部部件，不继承、不叠加。
 - `operation`：`replace`（换成 `meshes` 中的一项）、`keep`（保留原网格）、`hide`（隐藏）。
-- 可选 `preview`：PNG Payload ID，最多 8 MiB。当前管理界面显示角色公共头像，预览图留给工具使用。
 
 ## 6. 1.1+ 组合选项
 
@@ -751,14 +766,16 @@ ZIP 容器根目录必须包含 manifest.json。清单里的 `payload` 是整数
 ```text
 模型包.zip (或 .bem)
 ├── manifest.json              # [必需] 核心清单与内化 drivers
-├── preview.png                # [可选] 预览缩略图
+├── preview.png                # [可选] 包级封面
+├── ui/                         # [可选] 自定义详情页
+│   └── index.html
 └── payloads/                  # [必需] 按清单中的 payload 编号存放
     ├── 0000.bin               # payload 0：顶点流、索引、贴图、形变帧都在这里
     ├── 0001.bin               # payload 1
     └── 0002.bin
 ```
 
-- 文件编号即清单中引用的 `payload` / `indices` / `preview` 整数，从 0 开始连续；缺号会在加载时报 `ZIP package is missing payload N`。
+- 文件编号即清单中引用的 `payload` / `indices` 整数，从 0 开始连续；缺号会在加载时报 `ZIP package is missing payload N`。
 - 载荷内容就是 BEM 二进制包目录表里那段**未压缩**的字节，容器自身负责压缩。条目可用 STORED 或 DEFLATE，读取端自动解压；加密条目会被拒绝。
 - 也可以用 `0000.bin`（无前导零）或直接放在根目录，用于手工调试包，但正式发布建议用四位补零形式。
 - 可选在清单里写 `"format_version": "1.5"`：ZIP 容器没有二进制头，读取端缺省要靠字段推断版本，写明可避免推断误差。该键属于容器提示，写回二进制包时会被丢弃。

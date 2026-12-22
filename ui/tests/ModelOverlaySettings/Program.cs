@@ -41,6 +41,34 @@ static class Program
             Path.Combine(Environment.GetEnvironmentVariable("BE_WORKSPACE_TEMP_ROOT") ?? Path.GetTempPath(),
                 "model-overlay-settings-" + Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(root);
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(root, Guid.NewGuid().ToString("N"))).FullName;
+            string target = Path.Combine(dir, "模型 v1 [12345678].bem");
+            string stage = Path.Combine(dir, "stage"), temp = Path.Combine(dir, "temp");
+            string assets = BemPackageService.PanelDirectory(target);
+            Directory.CreateDirectory(Path.Combine(stage, "ui"));
+            File.WriteAllText(Path.Combine(stage, "ui", "index.html"), "first");
+            File.WriteAllText(temp, "one");
+            BemPackageService.PublishPackage(temp, target, "a", stage);
+            string page = Path.Combine(assets, "ui", "index.html");
+            Expect(File.ReadAllText(page) == "first", "Panel was not installed by actual filename");
+            Directory.CreateDirectory(stage);
+            File.WriteAllText(Path.Combine(stage, "preview.png"), "new");
+            try { BemPackageService.PublishPackage(temp, target, "a", stage); }
+            catch (FileNotFoundException) { }
+            Expect(File.ReadAllText(page) == "first" && File.ReadAllText(target) == "one", "Panel update did not roll back");
+            File.WriteAllText(temp, "two");
+            BemPackageService.PublishPackage(temp, target, "a", stage);
+            Expect(!File.Exists(page) && File.Exists(Path.Combine(assets, "preview.png")), "Stale script left after update");
+            File.WriteAllText(temp, "three");
+            BemPackageService.PublishPackage(temp, target, "a", null);
+            Expect(!Directory.Exists(assets), "Removed package assets survived an update");
+            Directory.CreateDirectory(assets);
+            File.WriteAllText(Path.Combine(assets,"own.txt"), "user");
+            File.WriteAllText(temp, "four");
+            BemPackageService.PublishPackage(temp, target, "a", null);
+            Expect(File.Exists(Path.Combine(assets,"own.txt")), "User sidecar deleted");
+        }
         var baseline = Settings();
         var latest = Settings("true", "outfit:b");
         latest["CustomModel"]["opaque_overlay_field"] = "keep";
@@ -90,6 +118,44 @@ static class Program
         // The game may well be running while these checks execute; the guarded
         // operations themselves are what this fixture is about.
         BemPackageService.GameRunningProbe = () => false;
+        if (Environment.GetEnvironmentVariable("BEM_TEST_ASSET_FIXTURES") is { Length: > 0 } fixtures)
+        {
+            string profile = ConfigurationService.SettingsDirectory;
+            ConfigurationService.SettingsDirectory = Path.Combine(root, "asset-profile");
+            try
+            {
+                var imports = new BemPackageService();
+                imports.Load();
+                await imports.ImportAsync(Path.Combine(fixtures, "model.bem"), fixtures);
+                var first = imports.Packages.Single();
+                string dir = BemPackageService.PanelDirectory(first.File);
+                Expect(first.HasPanelAssets && File.Exists(Path.Combine(dir,"preview.png")) &&
+                    File.Exists(Path.Combine(dir,"ui","index.html")), "Binary panel import incomplete");
+                string raw = Path.Combine(imports.PackageDirectory, first.Id + ".bem");
+                File.Move(first.File, raw);
+                Directory.Move(dir, BemPackageService.PanelDirectory(raw));
+                imports.Load();
+                Expect(await imports.NormalizePackageFileNamesAsync() == 1 &&
+                    File.Exists(Path.Combine(dir,"ui","index.html")), "Readable-name migration lost the panel");
+                using var zip = await imports.PrepareBundleAsync(Path.Combine(fixtures,"model.zip"),fixtures);
+                await imports.ImportAsync(zip.Packages.Single().File, fixtures);
+                Expect(File.Exists(Path.Combine(dir,"ui","index.html")), "ZIP update lost the custom panel");
+                await imports.ImportAsync(Path.Combine(fixtures,"plain.bem"), fixtures);
+                Expect(!Directory.Exists(dir), "Update to a plain package retained stale assets");
+                await imports.ImportAsync(Path.Combine(fixtures,"model.bem"), fixtures);
+                if (Directory.Exists(Path.Combine(fixtures,"models")) &&
+                    Directory.EnumerateFiles(Path.Combine(fixtures,"models"),"*.bem").Any())
+                    throw new InvalidOperationException("Asset fixture directory must be isolated.");
+                imports.UseInstallRoot(fixtures);
+                Expect(await imports.MigrateLegacyPackagesAsync() == 1 && !Directory.Exists(dir),
+                    "Package migration left assets at the old location");
+                dir = BemPackageService.PanelDirectory(imports.Packages.Single().File);
+                Expect(File.Exists(Path.Combine(dir,"ui","index.html")), "Migrated package lost its panel");
+                await imports.RemoveAsync(imports.Packages.Single());
+                Expect(!Directory.Exists(dir), "Uninstall left stale assets");
+            }
+            finally { ConfigurationService.SettingsDirectory = profile; }
+        }
         var service = new BemPackageService();
         Directory.CreateDirectory(service.PackageDirectory);
         MetadataFixture(Path.Combine(service.PackageDirectory, "a.bem"), "a", "character.one");

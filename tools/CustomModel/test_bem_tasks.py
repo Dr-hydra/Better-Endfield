@@ -69,6 +69,9 @@ class ExportTaskTests(unittest.TestCase):
 
     def test_workspace_init_copies_pack_inputs_and_builds(self):
         source = self.project()
+        (source.parent/'panel').mkdir()
+        (source.parent/'panel/index.html').write_text('<main>controls</main>')
+        source.write_text(json.dumps(dict(bem.load_json(source), ui='panel')), encoding='utf8')
         workspace = self.root / 'workspace'
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(['workspace', 'init', str(workspace), '--source', str(source), '--mode', 'pack']), 0)
@@ -77,6 +80,7 @@ class ExportTaskTests(unittest.TestCase):
             self.assertTrue((workspace / directory).is_dir())
         self.assertTrue((workspace / 'project' / 'project.json').is_file())
         self.assertTrue((workspace / 'dist' / 'project.bem').is_file())
+        self.assertIn('ui', bem.read_package(workspace/'dist/project.bem')[0])
 
     def test_workspace_init_refuses_non_empty_target(self):
         source = self.project()
@@ -159,11 +163,15 @@ class ExportTaskTests(unittest.TestCase):
 
     def test_recipe_alias_conversion_matches_native_validator(self):
         source, recipe = self.conversion()
+        (self.root/'panel').mkdir()
+        (self.root/'panel/index.html').write_text('<main>options</main>')
+        recipe.write_text(json.dumps(dict(bem.load_json(recipe), ui='panel')), encoding='utf8')
         task = self.root / 'task.bemproj.json'
         bem_tasks.new_project(source, task, recipe=recipe)
         result = bem_tasks.build_task(bem_tasks.load_task(task))
         self.assertEqual(result['format_version'], '1.2')
         self.assertEqual(result['package']['package_id'], 'creator.fixed-id')
+        self.assertIn('ui', bem.read_package(result['output'])[0])
         self.native(result['output'])
 
     def test_automatic_alias_float_skin_task_keeps_its_generated_id(self):

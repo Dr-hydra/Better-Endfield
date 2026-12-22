@@ -394,8 +394,6 @@ def merge_into(out: bem.Builder, part: bem.Builder) -> Dict[str, Any]:
     for op in app['components']:
         if op['operation'] == 'replace':
             op['mesh'] = mm[op['mesh']]
-    if 'preview' in app:
-        app['preview'] = pm[app['preview']]
     return app
 
 

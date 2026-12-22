@@ -40,7 +40,7 @@ inline bool CanChoose(const Package& package,const std::string& group,const std:
         Settings::PatchPairs(package.selection.options,group,choice),package.selection.parameters_saved,next,error);
     package.choice_available.emplace(key,valid);return valid;
 }
-enum class ActionKind {Enable,Disable,DisableAll,Option,Appearance,Parameter,Defaults};
+enum class ActionKind {Enable,Disable,DisableAll,Option,Appearance,Parameter,Defaults,Patch};
 struct Action {ActionKind kind;std::string section,id,value;};
 inline std::string TargetKey(const BemPackageInfo& info) {return info.target_kind+":"+info.target_id;}
 inline bool SupportsWindows(const BemPackageInfo& info) {
@@ -56,6 +56,46 @@ inline bool Conflicts(const BemPackageInfo& first,const BemPackageInfo& second) 
         if(key.starts_with("windows-x64:") && std::find(second.resource_keys.begin(),second.resource_keys.end(),key)!=second.resource_keys.end()) return true;
     return false;
 }
+// Validate a web preset against the latest snapshot, not an intermediate
+// selection. A single preset may reveal a group and supply its value.
+inline void ApplyPatch(const Package& package,const Json& patch,std::string& options,
+                       std::string& remembered,BemSelection& next) {
+    const auto& meta=*package.metadata;
+    if(!patch.is_object())throw std::runtime_error("Expected a preset object");
+    for(const auto& [field,values]:patch.items())
+        if((field!="options"&&field!="parameters")||!values.is_object())
+            throw std::runtime_error("Unsupported preset field");
+    const auto choices=patch.value("options",Json::object());
+    const auto ticks=patch.value("parameters",Json::object());
+    if(choices.empty()&&ticks.empty())throw std::runtime_error("Empty preset");
+    for(const auto& [key,value]:choices.items()){
+        if(!value.is_string())throw std::runtime_error("Expected a choice ID");
+        const Json* allowed=nullptr;
+        if(!meta.info.minor&&key=="appearance")allowed=&meta.manifest.at("appearances");
+        else for(const auto& group:meta.groups)
+            if(group.at("id")==key)allowed=&group.at("choices");
+        if(!allowed||std::none_of(allowed->begin(),allowed->end(),[&](const auto& c){return c.at("id")==value;}))
+            throw std::runtime_error("Unknown choice");
+        const auto choice=value.get<std::string>();
+        options=meta.info.minor?Settings::PatchPairs(options,key,choice):choice;
+    }
+    for(const auto& [key,value]:ticks.items()){
+        if(!value.is_number_unsigned()||value.get<uint64_t>()>UINT32_MAX||
+           std::none_of(meta.parameters.begin(),meta.parameters.end(),[&](const auto& s){return s.at("id")==key;}))
+            throw std::runtime_error("Invalid parameter");
+        remembered=Settings::PatchPairs(remembered,key,value.dump());
+    }
+    std::string why;
+    if(!ResolveBemSelection(meta.info,options,remembered,next,why))throw std::runtime_error(why);
+    auto check=[](const Json& edits,const std::vector<std::string>& available){
+        for(const auto& [id,_]:edits.items())
+            if(std::find(available.begin(),available.end(),id)==available.end())
+                throw std::runtime_error("Control unavailable in selected combination");
+    };
+    if(meta.info.minor)check(choices,next.available_groups);
+    check(ticks,next.available_parameters);
+}
+
 class Library {
 public:
     std::filesystem::path root,installed_directory;
@@ -123,7 +163,8 @@ public:
             if(action.kind==ActionKind::Option&&std::find(previous.available_groups.begin(),previous.available_groups.end(),action.id)==previous.available_groups.end())
                 throw std::runtime_error("Option group is unavailable");
         }
-        if(!ResolveBemSelection(info,options,remembered,next,why)) throw std::runtime_error(why);
+        if(action.kind==ActionKind::Patch) ApplyPatch(*package,Json::parse(action.value),options,remembered,next);
+        else if(!ResolveBemSelection(info,options,remembered,next,why)) throw std::runtime_error(why);
         if(action.kind==ActionKind::Enable) {
             if(!SupportsWindows(info)) throw std::runtime_error("This package has no Windows resource targets and cannot be enabled on this platform");
             for(const auto& [section,_]:ini.All()) if(section.starts_with("Mod.")&&ini.Flag(section,"enabled")&&!Find(section))

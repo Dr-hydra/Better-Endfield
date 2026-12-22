@@ -63,6 +63,17 @@ final class BemImportArchiveTest {
         File root=Files.createTempDirectory("bem-zip-regression-").toFile();
         try {
             byte[] first=bem(32,1),second=bem(48,2);
+            String base="{\"package_id\":\"asset.test\",\"target\":{}";
+            byte[] withPanel=zip(Map.of("manifest.json",(base+"}").getBytes("UTF-8"),
+                "preview.png",new byte[]{1,2,3},"ui/index.html","<main/>".getBytes("UTF-8")));
+            var panel=read(withPanel,stage(root));
+            check(panel.packages.size()==1 && Arrays.equals(withPanel,Files.readAllBytes(panel.packages.get(0).file.toPath())),
+                "Named ZIP presentation resources must survive staging");
+            for(String field:List.of("\"preview\":0","\"ui\":0","\"appearances\":[{\"preview\":0}]",
+                "\"option_groups\":[{\"choices\":[{\"preview\":0}]}]")){
+                byte[] invalid=zip(Map.of("manifest.json",(base+","+field+"}").getBytes("UTF-8"),"payloads/0000.bin",first));
+                rejects(()->read(invalid,stage(root)));
+            }
             boolean[] closed={false};
             InputStream shortReads=new ByteArrayInputStream(first) {
                 int reads;

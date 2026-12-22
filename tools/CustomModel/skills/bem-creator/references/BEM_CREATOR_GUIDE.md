@@ -125,6 +125,19 @@ BetterEndfieldNext.BemConverter.exe build 我的角色工程/export.bemproj.json
 - `unpack` 要求输出目录不存在。重新 `pack` 保持数据语义，但压缩后的字节不保证相同。
 - `pack` 会自动补齐用到的能力声明、选择最低可用的格式版本、共享相同字节。
 
+### 包级封面与自定义详情页
+
+可在 `project.json` 顶层与 `manifest`、`payload_files` 同级填写 `preview` 和 `ui` 路径字符串。路径相对于工程文件解析。封面为不超过 8 MiB 的 PNG，网页目录的根级须包含非空的 `index.html`。两项均可省略。打包器自动生成二进制载荷 ID，无需新增必需能力或提高格式次版本。
+
+```bash
+python tools/CustomModel/bem_tool.py pack project/project.json -o model.bem --preview cover.png --ui panel/
+python tools/CustomModel/bem_tool.py validate model.bem
+python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
+```
+
+命令行路径优先于工程路径。发布时只需交付生成的 `.bem` 文件，Windows 导入服务按实际安装文件名提取资源。`extract-assets` 仅用于将展示资源提取到新目录进行检查。详见 [格式规范第 3.1 节](BEM_FORMAT_SPEC.md) 与 [自定义详情页规范及 SDK 参考](BEM_WEB_UI.md)。
+
+
 ## 选择格式版本
 
 一般不需要手动指定版本，`pack` 会按内容选择。制作时只需决定用哪种外观结构：
@@ -504,17 +517,20 @@ python tools/CustomModel/bem_tool.py unpack model.bem -o project/
 
 这会生成 `project/project.json` 和 `project/payloads/0000.bin`、`0001.bin`……
 
-3. 把 `project.json` 改名为 `manifest.json`，与 `payloads/` 放同一目录，整体压成 ZIP：
+3. 将 `project.json` 中的 `manifest` 对象单独保存为 `manifest.json`，与 `payloads/` 放在同一目录。
 
 ```text
 model.zip
 ├── manifest.json
+├── preview.png
+├── ui/
+│   └── index.html
 └── payloads/
     ├── 0000.bin
     └── 0001.bin
 ```
 
-4. 可选加一张 `preview.png` 作为预览图。
+4. 按需添加 `preview.png` 和 `ui/`，将目录内容压缩为 ZIP。此容器的清单不填写两个资源 ID。
 
 ### 用工具一条命令完成
 

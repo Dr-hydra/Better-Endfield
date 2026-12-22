@@ -10,6 +10,7 @@ import zstandard
 from collections import Counter
 from pathlib import Path, PurePosixPath
 import bem_v1 as bem
+import bem_assets
 
 MAX_BUNDLE = 4 * 1024**3
 MAX_PACKAGE = 2 * 1024**3
@@ -48,7 +49,7 @@ def load_project(source):
         raise ValueError(f'Project manifest is not readable JSON ({source}): {error}') from None
 
 
-def pack_project(source, output, package=None, deformations=None, game_baseline=None):
+def pack_project(source, output, package=None, deformations=None, game_baseline=None, preview=None, ui=None):
     source, output = project_manifest(source), Path(output)
     project = load_project(source)
     root = source.parent.resolve()
@@ -64,6 +65,15 @@ def pack_project(source, output, package=None, deformations=None, game_baseline=
         bem.require(0 < size <= bem.LIMIT and total <= MAX_PACKAGE, 'Project decoded budget exceeded')
         payloads.append(path.read_bytes())
     bem.require(output.resolve() != source.resolve(), 'Output cannot overwrite project manifest')
+    def asset_path(key, override):
+        if override is None and key not in project:
+            return None
+        path = Path(override).resolve() if override is not None else (root / project[key]).resolve()
+        bem.require(override is not None or path.is_relative_to(root), 'Asset outside project')
+        bem.require(not output.resolve().is_relative_to(path), 'Output cannot overwrite an asset')
+        return path
+    bem_assets.attach(project['manifest'], payloads, bem_assets.from_paths(
+        asset_path('preview', preview), asset_path('ui', ui)))
     from bem_export import prepare_export, package_overrides
     project['manifest'], payloads = prepare_export(project['manifest'], payloads)
     from bem_v13 import apply_author_spec, author_input_paths
@@ -84,15 +94,56 @@ def pack_project(source, output, package=None, deformations=None, game_baseline=
                 format_version=FORMAT_VERSIONS[bem.package_minor(output)])
 
 
+def _write_assets(assets, staging):
+    project = {}
+    if 'preview' in assets:
+        project['preview'] = 'preview.png'
+        (staging/'preview.png').write_bytes(assets['preview'])
+    if 'ui' in assets:
+        project['ui'] = 'ui'
+        for name, data in bem_assets.decode_ui(assets['ui']).items():
+            dest = staging/'ui'/name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+    return project
+
+
+def extract_assets(source, output):
+    """Extract only presentation resources. No mesh or texture decoding."""
+    dest = Path(output)
+    bem.require(not dest.exists(), 'Asset destination already exists')
+    m, payloads = bem.read_package(source, assets_only=True)
+    assets = {key: payloads[m[key]] for key in bem_assets.FIELDS if key in m}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix='.bem-assets-') as tmp:
+        stage = Path(tmp)/'assets'
+        stage.mkdir()
+        result = _write_assets(assets, stage)
+        os.rename(stage, dest)
+    return dict(assets=result)
+
+
+def import_zip(source, output):
+    bem.require(not Path(output).exists(), 'Destination already exists')
+    package = read_zip_package(source)
+    manifest = package['manifest']
+    manifest.pop('format_version', None)
+    bem.write_package(output, manifest, package['payloads'])
+    return dict(package=manifest)
+
+
 def _stage_project(manifest, payloads, staging):
     """Materialise an editable project: one payload file per index plus project.json."""
+    payloads, assets = bem_assets.detach(manifest, payloads)
+    project = dict(manifest=manifest)
+    project.update(_write_assets(assets, staging))
     folder = staging / 'payloads'; folder.mkdir()
     names = []
     for i, raw in enumerate(payloads):
         name = f'payloads/{i:04d}.bin'
         (staging / name).write_bytes(raw); names.append(name)
     (staging / 'project.json').write_text(
-        json.dumps(dict(manifest=manifest, payload_files=names), ensure_ascii=False, indent=2), encoding='utf-8')
+        json.dumps(dict(project, payload_files=names), ensure_ascii=False, indent=2), encoding='utf-8')
     return names
 
 
@@ -102,7 +153,7 @@ def unpack(source, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.bem-unpack-') as tmp:
         staging = Path(tmp) / 'project'; staging.mkdir()
-        if source.suffix.lower() == '.zip':
+        if source.suffix.lower() == '.zip' or is_zip(source):
             if has_package_manifest(source):
                 package = read_zip_package(source)
                 m, payloads = package['manifest'], package['payloads']
@@ -262,6 +313,11 @@ def _package_layout(archive):
     return None, None, members
 
 
+def is_zip(path):
+    with Path(path).open('rb') as stream:
+        return stream.read(4) == b'PK\x03\x04'
+
+
 def has_package_manifest(path):
     """True when the archive is a single model package rather than a collection bundle."""
     with zipfile.ZipFile(path) as archive:
@@ -294,9 +350,8 @@ def payload_count(manifest):
         for frame in channel.get('frames') or []:
             if isinstance(frame, dict):
                 take(frame.get('payload'))
-    for appearance in manifest.get('appearances') or []:
-        if isinstance(appearance, dict):
-            take(appearance.get('preview'))
+    for driver in manifest.get('drivers') or []:
+        take((driver.get('sound') or {}).get('payload'))
     for skeleton in (manifest.get('target', {}).get('skeletons') or {}).values():
         poses = (skeleton.get('rest_poses') or {}) if isinstance(skeleton, dict) else {}
         take(poses.get('source_payload'))
@@ -328,6 +383,8 @@ def read_zip_package(source):
             raise ValueError('Manifest is not valid JSON: ' + str(exc)) from exc
         bem.require(isinstance(manifest, dict) and 'package_id' in manifest and 'target' in manifest,
                     'ZIP manifest is not a BEM package manifest')
+        bem.require(not any(k in manifest for k in bem_assets.FIELDS),
+                    'ZIP assets must use preview.png and ui/ entries')
         payloads, total = [], 0
         for index in range(payload_count(manifest)):
             data = None
@@ -339,6 +396,15 @@ def read_zip_package(source):
             total += len(data)
             bem.require(total <= MAX_PACKAGE, 'ZIP payloads exceed 2 GiB')
             payloads.append(data)
+        assets = {}
+        if prefix + 'preview.png' in members:
+            entry = members[prefix + 'preview.png']
+            bem.require(entry.file_size <= bem_assets.PNG_LIMIT, 'Package preview exceeds 8 MiB')
+            assets['preview'] = bem_assets.cover(archive.read(entry))
+        if any(name.startswith(prefix + 'ui/') for name in members):
+            assets['ui'] = bem_assets.encode_ui(bem_assets.ui_members(archive, prefix + 'ui/'))
+        bem.require(total + sum(map(len, assets.values())) <= MAX_PACKAGE, 'Package exceeds 2 GiB')
+        bem_assets.attach(manifest, payloads, assets)
     declared = manifest.get('format_version')
     minor = None
     if isinstance(declared, str) and declared.startswith('1.'):
@@ -354,27 +420,28 @@ def read_zip_package(source):
     return dict(manifest=manifest, payloads=payloads, prefix=prefix, entries=len(entries))
 
 
-def pack_zip(source, output, preview=None):
+def pack_zip(source, output, preview=None, ui=None):
     """Wrap a validated .bem into the single model ZIP package of section 14.
 
-    The manifest is copied unchanged except for a format_version hint, which lets a
-    reader pick the right limits when the container carries no binary header.
+    Binary resource references become named ZIP members. The version hint
+    preserves the binary header's semantics.
     """
     from bem_tool import FORMAT_VERSIONS
     source, output = Path(source), Path(output)
     bem.require(source.suffix.lower() == '.bem', 'ZIP package input must be a .bem file')
     bem.require(output.suffix.lower() == '.zip', 'ZIP package filename must end in .zip')
     bem.require(output.resolve() != source.resolve(), 'Output cannot overwrite the input package')
-    if preview is not None:
-        preview = Path(preview)
-        bem.require(preview.is_file(), 'Preview image not found')
-        bem.require(preview.stat().st_size <= bem.LIMIT, 'Preview image exceeds the payload budget')
     m, payloads = validated(source)
+    manifest = json.loads(json.dumps(m))
+    payloads, assets = bem_assets.detach(manifest, payloads)
+    assets.update(bem_assets.from_paths(preview, ui))
+    files = bem_assets.decode_ui(assets['ui']) if 'ui' in assets else {}
+    bem.require(1 + len(payloads) + len(files) + int('preview' in assets) <= ZIP_MAX_ENTRIES,
+                'ZIP has too many entries')
     minor = bem.package_minor(source)
     bem.require(len(payloads) <= 16384, 'Too many payload files')
-    decoded = sum(len(p) for p in payloads)
+    decoded = sum(len(p) for p in payloads) + sum(map(len, assets.values()))
     bem.require(decoded <= MAX_PACKAGE, 'Package decoded budget exceeded')
-    manifest = dict(m)
     manifest.setdefault('format_version', f'1.{minor}')
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -382,8 +449,10 @@ def pack_zip(source, output, preview=None):
     try:
         with zipfile.ZipFile(temp, 'w', compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
             _zip_member(archive, 'manifest.json', json.dumps(manifest, ensure_ascii=False).encode('utf-8'))
-            if preview is not None:
-                _zip_member(archive, 'preview.png', preview.read_bytes(), zipfile.ZIP_STORED)
+            if 'preview' in assets:
+                _zip_member(archive, 'preview.png', assets['preview'], zipfile.ZIP_STORED)
+            for name, data in sorted(files.items()):
+                _zip_member(archive, 'ui/' + name, data)
             for index, raw in enumerate(payloads):
                 _zip_member(archive, f'payloads/{index:04d}.bin', raw)
         bem.require(Path(temp).stat().st_size <= MAX_PACKAGE, 'ZIP package exceeds 2 GiB')
@@ -394,7 +463,7 @@ def pack_zip(source, output, preview=None):
     # Read the written file back: a package that cannot be re-read is not a deliverable.
     readback = read_zip_package(output)
     bem.require(readback['manifest']['package_id'] == m['package_id'], 'ZIP package ID changed on rewrite')
-    bem.require(len(readback['payloads']) == len(payloads), 'ZIP package payload count changed on rewrite')
-    return dict(format='BEM-ZIP-PACKAGE', package=m, payload_count=len(payloads),
+    bem.require(len(readback['payloads']) == len(payloads) + len(assets), 'ZIP package payload count changed on rewrite')
+    return dict(format='BEM-ZIP-PACKAGE', package=manifest, payload_count=len(payloads),
                 entry_count=readback['entries'], size=output.stat().st_size,
                 format_version=FORMAT_VERSIONS[minor], issues=[], conversion_ready=True)

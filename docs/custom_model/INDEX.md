@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | [BEM Creator Guide](BEM_CREATOR_GUIDE.en.md) | 英文创作、工程、导出、分发指南 | 现行规范 | not_applicable |
 | [BEM 创作者指南](BEM_CREATOR_GUIDE.md) | 中文创作、工程、导出、分发指南及软件内帮助原文 | 现行规范 | not_applicable |
+| [BEM 自定义详情页规范与 JavaScript SDK 参考](BEM_WEB_UI.md) | Windows 悬浮窗网页分发、资源权限、SDK v1 接口及错误处理 | 接口参考 | not_applicable |
 | [BEM Format Specification (1.0–1.5)](BEM_FORMAT_SPEC.en.md) | 英文合并 BEM 1.0–1.5 容器、manifest、1.5 动态驱动器与 ZIP 规范 | 现行规范 | not_applicable |
 | [BEM 格式规范（1.0–1.5）](BEM_FORMAT_SPEC.md) | 中文合并 BEM 1.0–1.5 容器、manifest、1.5 动态驱动器与 ZIP 规范 | 现行规范 | not_applicable |
 | [BEM Runtime Behavior and Compatibility](BEM_RUNTIME_COMPATIBILITY.en.md) | 英文实际匹配、加载、热切换与拒绝信息 | 现行规范 | 1.5.3 |

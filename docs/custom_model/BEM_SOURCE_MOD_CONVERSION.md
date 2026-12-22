@@ -101,7 +101,9 @@ ComponentN 自动路线具体支持：标准本地骨架入口；vb0/1/2 三路�
 | `deformations` | 可选，1.3 形态配置路径 |
 | `appearances[].format` | `auto`、`component-n`、`hash-lod`、`reviewed-draws`。`auto` 只识别入口格式，不能生成缺失的映射 |
 | `appearances[].source` | 可选，从不同源组合外观（目标必须一致） |
-| `appearances[].description` / `preview` | 外观说明；预览 PNG 不超过 8 MiB |
+| `appearances[].description` | 外观说明 |
+| `preview` | 配方顶层可选字段，指向不超过 8 MiB 的包级 PNG 封面 |
+| `ui` | 配方顶层可选字段，指向包含 `index.html` 的网页资源目录 |
 | ComponentN | 可加 `source_profile`、`material_profile`；profile 需为替换部件提供 `v24_draws`（转换桥接用的绘制映射） |
 | Hash/LOD | profile 必须是 `schema=2`、`verified=true` 且带证据，包含各部件的 `mesh_name`、`original_index_count`、`strides`、`attributes`、`bone_names`、`materials` 及蒙皮和材质规则 |
 | `reviewed-draws` | `reviewed` 对象：`recipe`、`database`、`observations`、`native_textures`、`texture_dir`。只适用于维护者审阅过的特定源包，源 INI 或 Shader 改变后需要重新审阅 |

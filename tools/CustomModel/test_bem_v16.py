@@ -66,6 +66,21 @@ class Bem16Tests(unittest.TestCase):
         self.assertEqual(archive['manifest']['format_version'], '1.6')
         self.assertEqual(len(archive['payloads']), len(self.builder.payloads))
 
+    def test_web_payload_does_not_change_skeleton_version_or_bindings(self):
+        import bem_assets
+        m, payloads = self.builder.m, self.builder.payloads
+        page = {'index.html': b'<main>1.6</main>', 'main.js': b'bem.getSchema()'}
+        bem_assets.attach(m, payloads, {'ui': bem_assets.encode_ui(page)})
+        bem.write_package(self.path, m, payloads)
+        self.assertEqual(bem.package_minor(self.path), 6)
+        zipped = self.path.with_suffix('.zip')
+        bem_projects.pack_zip(self.path, zipped)
+        restored = self.path.with_name('resource-roundtrip.bem')
+        bem_projects.import_zip(zipped, restored)
+        manifest, raw = bem.read_package(restored)
+        self.assertEqual(bem_assets.decode_ui(raw[manifest['ui']]), page)
+        self.assertEqual(restored.read_bytes(), self.path.read_bytes())
+
     def test_invalid_skeleton_parent_is_rejected(self):
         manifest = copy.deepcopy(self.builder.m)
         manifest['target']['skeletons']['body']['nodes'][1]['parent'] = 'missing'

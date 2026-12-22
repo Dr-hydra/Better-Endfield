@@ -96,14 +96,18 @@ final class BemImportArchive {
             Map<String, ZipEntry> members = new LinkedHashMap<>();
             Enumeration<? extends ZipEntry> probeEntries = probe.entries();
             int seen = 0;
+            IOException invalidMember = null;
             while (probeEntries.hasMoreElements()) {
                 ZipEntry entry = probeEntries.nextElement();
                 if (++seen > MAX_ENTRIES) throw new IOException(Text.of("ZIP 文件数超过 4096。"));
                 if (entry.isDirectory()) continue;
-                members.put(checkedName(entry.getName()), entry);
+                // A bundle reports invalid member names individually in the second pass.
+                try { members.put(checkedName(entry.getName()), entry); }
+                catch (IOException error) { invalidMember = error; }
             }
             String[] found = locateManifest(members);
             if (found[0] != null) {
+                if (invalidMember != null) throw invalidMember;
                 Bundle single = new Bundle(true);
                 single.packages.add(singlePackage(archive, stage, probe, members, found[0], found[1],
                         checkpoint, progress, totalLimit));
@@ -180,6 +184,14 @@ final class BemImportArchive {
         JSONObject manifest = readManifest(zip, members.get(manifestName), checkpoint);
         if (!manifest.has("package_id") || !manifest.has("target"))
             throw new IOException(Text.of("ZIP 中的 manifest.json 不是 BEM 模型清单。"));
+        if (manifest.has("preview") || manifest.has("ui"))
+            throw new IOException("ZIP assets must use preview.png and ui/ entries");
+        rejectNestedPreview(manifest.optJSONArray("appearances"));
+        JSONArray groups = manifest.optJSONArray("option_groups");
+        if (groups != null) for (int i = 0; i < groups.length(); i++) {
+            JSONObject group = groups.optJSONObject(i);
+            if (group != null) rejectNestedPreview(group.optJSONArray("choices"));
+        }
         int count = payloadCount(manifest);
         long consumed = 0;
         for (int id = 0; id < count; id++) {
@@ -248,6 +260,15 @@ final class BemImportArchive {
         }
     }
 
+    private static void rejectNestedPreview(JSONArray items) throws IOException {
+        if (items == null) return;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && item.has("preview"))
+                throw new IOException("Use a package cover instead of an appearance or choice preview");
+        }
+    }
+
     /** Payload slots referenced by the manifest, matching how the native reader sizes its directory. */
     private static int payloadCount(JSONObject manifest) {
         int highest = -1;
@@ -272,7 +293,6 @@ final class BemImportArchive {
             if (frames != null) for (int f = 0; f < frames.length(); f++)
                 highest = Math.max(highest, index(frames.optJSONObject(f), "payload"));
         }
-        highest = Math.max(highest, highestOf(manifest.optJSONArray("appearances"), "preview"));
         return highest + 1;
     }
 

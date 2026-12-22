@@ -163,6 +163,8 @@ def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
     tree(m)
     # Version-independent, so it runs before the per-version dispatch below.
     validate_game_baseline(m)
+    import bem_assets
+    bem_assets.check_fields(m, payload_count, payload_lengths)
     import bem_v16
     if minor == 6 or (minor is None and bem_v16.used(m)):
         return bem_v16.validate_manifest(m, payload_count, minor, payload_lengths)
@@ -270,12 +272,12 @@ def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
             require('material_overrides' not in c, 'Keep material overrides require BEM 1.1')
             if c['operation'] == 'replace':
                 require(0 <= c['mesh'] < len(m['meshes']), 'Missing mesh')
-        if 'preview' in a:
-            ref(a['preview'])
 
 
 def write_package(path, manifest, payloads):
     validate_manifest(manifest, len(payloads), payload_lengths=[len(payload) for payload in payloads])
+    import bem_assets
+    bem_assets.validate(manifest, payloads)
     manifest = copy.deepcopy(manifest)
     unique, mapping = [], []
     for data in payloads:
@@ -293,32 +295,11 @@ def write_package(path, manifest, payloads):
             analysis_manifest = bem_v16.lower_for_v15(manifest)
         summary = bem_v11.analyze_selection_space(analysis_manifest, payloads)
         minor = bem_v11.required_minor(manifest, summary, len(unique))
-    for mesh in manifest['meshes']:
-        if composable:
-            for draw in mesh['draws']:
-                draw['indices'] = mapping[draw['indices']]
-        else:
-            mesh['indices'] = mapping[mesh['indices']]
-        for stream in mesh['streams']:
-            stream['payload'] = mapping[stream['payload']]
-    for texture in manifest['textures']:
-        texture['payload'] = mapping[texture['payload']]
-    for channel in manifest.get('mesh_deformations', []):
-        for frame in channel['frames']:
-            if 'payload' in frame:
-                frame['payload'] = mapping[frame['payload']]
-    if minor >= 6:
-        for skeleton in manifest['target'].get('skeletons', {}).values():
-            poses = skeleton['rest_poses']
-            poses['source_payload'] = mapping[poses['source_payload']]
-            poses['target_payload'] = mapping[poses['target_payload']]
-        for component in manifest['target']['components']:
-            for bind_space in component.get('bind_space', {}).values():
-                bind_space['poses'] = mapping[bind_space['poses']]
-    if not composable:
-        for appearance in manifest['appearances']:
-            if 'preview' in appearance:
-                appearance['preview'] = mapping[appearance['preview']]
+    for obj, key in bem_assets.model_refs(manifest):
+        obj[key] = mapping[obj[key]]
+    for key in bem_assets.FIELDS:
+        if key in manifest:
+            manifest[key] = mapping[manifest[key]]
     payloads = unique
     # Deduplication changes directory IDs; validate the remapped manifest under
     # the actual header limits, rather than comparing old IDs with the new count.
@@ -444,7 +425,7 @@ def package_minor(path):
     return minor
 
 
-def read_package(path, decode=True):
+def read_package(path, decode=True, *, assets_only=False):
     with Path(path).open('rb') as f:
         size = f.seek(0, 2); f.seek(0)
         h = f.read(HEADER.size)
@@ -476,13 +457,19 @@ def read_package(path, decode=True):
         payloads = []
         if decode:
             require(sum(e[4] for e in entries) <= 2 * 1024**3, 'Decoded package exceeds tool budget')
-            for codec, _, off, stored, decoded in entries:
+            selected = {m[key] for key in ('preview', 'ui') if key in m} if assets_only else None
+            for index, (codec, _, off, stored, decoded) in enumerate(entries):
+                if selected is not None and index not in selected:
+                    payloads.append(None)
+                    continue
                 f.seek(off); data = f.read(stored)
                 if codec:
                     require(zstd.frame_content_size(data) == decoded, 'Zstd content size mismatch')
                     data = zstd.ZstdDecompressor().decompress(data, max_output_size=decoded, allow_extra_data=False)
                 require(len(data) == decoded, 'Decoded length differs')
                 payloads.append(data)
+            import bem_assets
+            bem_assets.validate(m, payloads)
         return m, payloads
 
 

@@ -30,15 +30,16 @@ def archive_backend_available():
 
 def inspect_source(path, explicit=None, *, prepared=None):
     path = Path(path)
-    if path.suffix.lower() == '.bem':
+    zipped = path.is_file() and path.suffix.lower() in ('.bem', '.zip') and bem_projects.is_zip(path)
+    if path.suffix.lower() == '.bem' and not zipped:
         m, _ = bem.read_package(path, decode=False)
         version = FORMAT_VERSIONS[bem.package_minor(path)]
         return dict(format='BEMv' + version, format_version=version,
                     package=m, entries=[], issues=[], conversion_ready=False)
-    if path.is_file() and path.suffix.lower() not in ('.zip','.rar','.7z'):
+    if not zipped and path.is_file() and path.suffix.lower() not in ('.zip','.rar','.7z'):
         formats = '目录、ZIP、RAR 和 7z' if archive_backend_available() else '目录和 ZIP（此发行版不含 RAR/7z 后端）'
         raise ValueError(f'ARCHIVE_FORMAT: 源 Mod 支持{formats}。')
-    if path.suffix.lower() == '.zip' and bem_projects.has_package_manifest(path):
+    if zipped and bem_projects.has_package_manifest(path):
         package = bem_projects.read_zip_package(path)
         m = package['manifest']
         return dict(format='BEM-ZIP-PACKAGE', format_version=str(m.get('format_version', '1.0')),
@@ -140,9 +141,6 @@ def check_geometry(m, payloads, minor=None):
               sum(((max(w>>i,1)+bw-1)//bw)*((max(h>>i,1)+bw-1)//bw)*block for i in range(n)))
         bem.require(size<=64*1024**2 and len(payloads[t['payload']])==size, 'Texture mip payload mismatch')
     for a in m['appearances']:
-        if 'preview' in a:
-            raw=payloads[a['preview']]
-            bem.require(len(raw)<=8*1024**2 and raw.startswith(b'\x89PNG\r\n\x1a\n'), 'Invalid PNG preview')
         textures=set(); resident=0
         for c in a['components']:
             if c['operation']!='replace': continue
@@ -222,13 +220,14 @@ def convert(source, recipe_path, output, package=None, deformations=None, game_b
             bem.require(builder.m['target']==target,'APPEARANCE_TARGET: 外观的目标契约不同，不能放入同包')
         builder.add_legacy(raw,profile,appearance['id'],appearance['name'])
         builder.m['appearances'][-1]['description']=appearance.get('description','')
-        if appearance.get('preview'):
-            data=path(appearance['preview']).read_bytes()
-            bem.require(len(data)<=8*1024**2 and data.startswith(b'\x89PNG\r\n\x1a\n'), 'Preview must be PNG <= 8 MiB')
-            builder.m['appearances'][-1]['preview']=builder.payload(data)
+        bem.require('preview' not in appearance, 'Use recipe-level preview instead of appearances[].preview')
     bem.require(builder is not None,'No appearances')
     builder.m['default_appearance_id']=recipe.get('default_appearance_id',builder.m['default_appearance_id'])
     from bem_export import prepare_builder, package_overrides
+    import bem_assets
+    bem_assets.attach(builder.m, builder.payloads, bem_assets.from_paths(
+        path(recipe['preview']) if 'preview' in recipe else None,
+        path(recipe['ui']) if 'ui' in recipe else None))
     prepare_builder(builder)
     from bem_v13 import apply_author_spec
     builder.m, builder.payloads, deformation_report = apply_author_spec(builder.m, builder.payloads, deformations)
@@ -348,7 +347,7 @@ def main(argv=None):
         raw_argv = ['init-workspace', *raw_argv[2:]]
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command',choices=['inspect','convert','validate','pack','pack-zip','unpack','bundle','new-project','build',
-                                           'init-workspace','workspace-init','target-profile','set-baseline'])
+                                           'init-workspace','workspace-init','target-profile','set-baseline','extract-assets','import-zip'])
     parser.add_argument('--version', action='version', version='BEM Tools '+TOOL_VERSION+' / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6')
     parser.add_argument('source',type=Path)
     parser.add_argument('additional',type=Path,nargs='*',help='Additional BEM files for bundle only')
@@ -370,7 +369,8 @@ def main(argv=None):
     parser.add_argument('--name')
     parser.add_argument('--author')
     parser.add_argument('--package-version')
-    parser.add_argument('--preview', type=Path, help='Optional preview.png embedded in a pack-zip package')
+    parser.add_argument('--preview', type=Path, help='Package cover PNG for pack or pack-zip')
+    parser.add_argument('--ui', type=Path, help='Page directory containing index.html for pack or pack-zip')
     parser.add_argument('--game-baseline',
                         help='Game version baseline for new packages, e.g. '
                              'windows-x64=1.6.3,android-arm64=1.6.4,hotfix=0. '
@@ -384,9 +384,17 @@ def main(argv=None):
     report_path = args.report
     protected_paths = [args.source, *args.additional] + ([args.output] if args.output else []) + ([args.recipe] if args.recipe else [])
     if args.deformations: protected_paths.append(args.deformations)
+    if args.preview: protected_paths.append(args.preview)
     if args.spec: protected_paths.append(args.spec)
     if args.project: protected_paths.append(args.project)
     try:
+        bem.require(not (args.ui or args.preview) or args.command in ('pack','pack-zip'),
+                    '--preview and --ui apply to pack and pack-zip')
+        if args.ui:
+            for dest in (args.output,args.report):
+                bem.require(not dest or not dest.resolve().is_relative_to(args.ui.resolve()), 'Output inside UI directory')
+        if args.preview and args.output:
+            bem.require(args.preview.resolve()!=args.output.resolve(), 'Output cannot overwrite preview')
         shape_input = args.deformations
         if shape_input is None and args.recipe and args.command == 'convert':
             recipe_data = bem.load_json(args.recipe)
@@ -430,9 +438,19 @@ def main(argv=None):
             bem.require(args.spec and args.output, 'Target profile requires --spec and --output')
             result.update(create_profile(args.source, args.spec, args.output, args.project))
         elif args.command=='inspect': result.update(inspect_source(args.source,args.ini))
+        elif args.command in ('extract-assets','import-zip'):
+            bem.require(args.output, 'Missing output path')
+            action = bem_projects.extract_assets if args.command=='extract-assets' else bem_projects.import_zip
+            result.update(action(args.source, args.output))
         elif args.command=='validate':
-            minor=bem.package_minor(args.source)
-            m,payloads=bem.read_package(args.source); selection_space=check_geometry(m,payloads,minor or None)
+            if bem_projects.is_zip(args.source):
+                package = bem_projects.read_zip_package(args.source)
+                m, payloads = package['manifest'], package['payloads']
+                minor = int(m.get('format_version', '1.1' if 'option_groups' in m else '1.0').split('.')[1])
+            else:
+                minor=bem.package_minor(args.source)
+                m,payloads=bem.read_package(args.source)
+            selection_space=check_geometry(m,payloads,minor or None)
             result.update(package=m,size=args.source.stat().st_size,format_version=FORMAT_VERSIONS[minor])
             if 'option_groups' in m:
                 result['selection_space']=selection_space
@@ -443,10 +461,10 @@ def main(argv=None):
                 args.map, args.dry_run, args.output)
         elif args.command in ('pack','unpack','bundle','pack-zip'):
             bem.require(args.output, 'OUTPUT: 缺少输出路径')
-            if args.command=='pack': result.update(bem_projects.pack_project(args.source,args.output,deformations=args.deformations,game_baseline=args.game_baseline))
+            if args.command=='pack': result.update(bem_projects.pack_project(args.source,args.output,deformations=args.deformations,game_baseline=args.game_baseline,preview=args.preview,ui=args.ui))
             elif args.command=='unpack': result.update(bem_projects.unpack(args.source,args.output))
             elif args.command=='pack-zip':
-                result.update(bem_projects.pack_zip(args.source,args.output,preview=args.preview))
+                result.update(bem_projects.pack_zip(args.source,args.output,preview=args.preview,ui=args.ui))
             else: result.update(bem_projects.bundle([args.source,*args.additional],args.output))
         else:
             bem.require(args.output,'OUTPUT: 请选择输出文件')

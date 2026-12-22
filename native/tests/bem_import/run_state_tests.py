@@ -71,11 +71,11 @@ static java.io.InputStream openCore(android.content.Context context,String name)
         'dev/betterendfield/next/TextureSupport.java': '''package dev.betterendfield.next;
 final class TextureSupport {
 static final int ASTC_4X4=48,ASTC_6X6=50;
-static Profile probe(){throw new UnsupportedOperationException();}
+static Profile probe(){return new Profile();}
 static final class Profile {
 boolean astc;
 boolean supports(int format){throw new UnsupportedOperationException();}
-org.json.JSONObject describe(){throw new UnsupportedOperationException();}
+org.json.JSONObject describe(){return new org.json.JSONObject().put("astc",astc);}
 }}''',
         'dev/betterendfield/next/BemImportRequest.java': '''package dev.betterendfield.next;
 final class BemImportRequest {static android.net.Uri requireContentUri(android.net.Uri uri){if(uri==null)throw new IllegalArgumentException();return uri;}}''',
@@ -89,6 +89,7 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
         if not jar.is_file():
             parser.error('org.json jar does not exist')
         sources = [java / f'{name}.java' for name in ('BemInstaller', 'BemComposeSession', 'BemOptions', 'BemParameters', 'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate', 'OverlayWritePolicy')]
+        sources.append(Path(__file__).with_name('BemImportArchiveTest.java'))
         sources.append(Path(__file__).with_name('BemPackageStateTest.java'))
         sources.append(root / 'android/app/src/test/java/dev/betterendfield/next/BemHotSwitchUpdateTest.java')
         sources.append(root / 'android/app/src/test/java/dev/betterendfield/next/OverlayWritePolicyTest.java')
@@ -100,6 +101,7 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
         classes = build / 'classes'
         subprocess.run(['javac', '--release', '17', '-encoding', 'UTF-8', '-cp', str(jar.resolve()), '-d', str(classes), *map(str, sources)], check=True)
         import os
+        subprocess.run(['java', '-cp', os.pathsep.join((str(classes), str(jar.resolve()))), 'dev.betterendfield.next.BemImportArchiveTest'], check=True)
         fixture_args = [] if args.bem_fixture is None else [str(args.bem_fixture.resolve())]
         subprocess.run(['java', '-cp', os.pathsep.join((str(classes), str(jar.resolve()))), 'dev.betterendfield.next.BemPackageStateTest', *fixture_args], check=True)
         subprocess.run(['java', '-cp', os.pathsep.join((str(classes), str(jar.resolve()))), 'dev.betterendfield.next.BemHotSwitchUpdateTest'], check=True)

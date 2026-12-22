@@ -1,2 +1,5 @@
 #include <winuser.h>
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "model_overlay.manifest"
+
+101 RCDATA "panel.html"
+102 RCDATA "bem-sdk.js"

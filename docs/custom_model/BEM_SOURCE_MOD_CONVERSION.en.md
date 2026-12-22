@@ -98,7 +98,9 @@ Recipes fix package metadata, combine multiple appearances, or provide profiles 
 | `deformations` | Optional path to a 1.3 deformation file |
 | `appearances[].format` | `auto`, `component-n`, `hash-lod`, or `reviewed-draws`. `auto` recognizes entry format but cannot invent missing mappings |
 | `appearances[].source` | Optional source path when combining appearances; targets must match |
-| `appearances[].description` / `preview` | Appearance description; preview PNG is limited to 8 MiB |
+| `appearances[].description` | Appearance description |
+| `preview` | Optional recipe-level path to a package cover PNG, up to 8 MiB |
+| `ui` | Optional recipe-level path to the directory containing `index.html` |
 | ComponentN | May specify `source_profile` and `material_profile`; a profile must provide `v24_draws` for conversion bridging |
 | Hash/LOD | Profile must be `schema=2`, `verified=true`, backed by evidence, and include each component's mesh name, index count, strides, attributes, bone names, materials, skinning, and material rules |
 | `reviewed-draws` | A `reviewed` object containing `recipe`, `database`, `observations`, `native_textures`, and `texture_dir`; only for specifically reviewed sources, which must be re-reviewed if the source INI or shader changes |

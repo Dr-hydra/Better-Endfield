@@ -76,6 +76,22 @@ Top-level fields:
 | 1.3: optional `parameters`, `mesh_deformations` | See section 10 |
 | 1.5: optional `root_offset`, `drivers` | See sections 12 and 13; `material_overrides` inside a draw also belongs to 1.5 |
 | All versions: optional `game_baseline` | See section 15; ignored by the current runtime, used by the toolchain and later version adaptation |
+| All versions: optional `preview`, `ui` | Package cover and Web UI payload references, section 3.1 |
+
+### 3.1 Optional package assets (all 1.x versions)
+
+A package may provide one cover image, one custom panel, both, or neither. These presentation resources are independent of rendering capabilities. Their presence alone does not change the required minor version. Do not add `preview` or `ui` to `required_capabilities`.
+
+| Resource | Binary manifest, top level | Native ZIP container |
+| --- | --- | --- |
+| Cover | `preview` points to a PNG payload of at most 8 MiB | `preview.png` at the archive root |
+| Custom panel | `ui` points to a ZIP payload with a nonempty `index.html` at its root | Expanded files under `ui/`, starting at `ui/index.html` |
+
+In a binary package each field is a UInt32 directory index, including zero. Omit absent fields. The writer must remap both references when deduplicating, pruning or reordering payloads. The native ZIP manifest must omit both references. Its named assets do not consume numbered slots.
+
+The UI archive and its total expanded contents must each fit within 512 MiB. The creator tools accept up to 8,192 files in a UI payload. The outer ZIP entry limit includes the manifest, numbered payloads and named assets. Use stored or deflated regular files with relative paths. Encryption, links, path traversal and case-insensitive name collisions are invalid.
+
+Per-appearance and per-choice `preview` fields are invalid and are rejected without migration. Put option-specific illustrations inside the panel directory. See the [Web UI and SDK reference (Chinese)](BEM_WEB_UI.md).
 
 ## 4. Target contract
 
@@ -118,7 +134,6 @@ Packages contain no bindposes, skeletons, or shaders. The runtime uses the curre
 
 - There are 1..64 appearances. Each completely lists every target component; appearances do not inherit or layer.
 - `operation` is `replace` (use one entry from `meshes`), `keep` (retain the original mesh), or `hide`.
-- Optional `preview` is a PNG Payload ID, at most 8 MiB. The current manager shows the character's public avatar; preview images are reserved for tools.
 
 ## 6. Composable options (1.1+)
 
@@ -697,14 +712,16 @@ The root must contain manifest.json. Manifest `payload` references are integers,
 ```text
 model.zip (or .bem)
 ├── manifest.json              # [Required] Core manifest with drivers
-├── preview.png                # [Optional] Preview thumbnail
+├── preview.png                # [Optional] Package cover
+├── ui/                         # [Optional] Web UI
+│   └── index.html
 └── payloads/                  # [Required] Keyed by manifest payload id
     ├── 0000.bin               # payload 0: vertex streams, indices, textures, morph frames
     ├── 0001.bin               # payload 1
     └── 0002.bin
 ```
 
-- The file number is the `payload` / `indices` / `preview` integer the manifest references, contiguous from 0. A gap fails the load with `ZIP package is missing payload N`.
+- The file number is the `payload` / `indices` integer the manifest references, contiguous from 0. A gap fails the load with `ZIP package is missing payload N`.
 - Each payload holds the same **uncompressed** bytes as one entry of the binary package directory; the container does the compressing. Entries may be STORED or DEFLATE and are decompressed on read; encrypted entries are rejected.
 - `0000.bin` (no padding) or an entry at the root also works for debugging by hand, but published packages should use the four-digit form.
 - A manifest may carry `"format_version": "1.5"`. A ZIP container has no binary header, so readers otherwise infer the version from the fields present; declaring it removes the guesswork. It is a container hint and is dropped when writing a binary package.

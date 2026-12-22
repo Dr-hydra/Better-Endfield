@@ -6,6 +6,9 @@
 #include "../model_overlay_hotkey.h"
 #include <shellapi.h>
 #include <optional>
+#ifdef BE_MODEL_WEBVIEW
+#include "web_panel.h"
+#endif
 
 namespace BetterEndfieldNext::CustomModel::ModelOverlay {
 namespace {
@@ -367,6 +370,7 @@ void DrawDetails(Graphics& g,const Management::Package& package,float& y) {
     } else for(const auto& group:metadata->groups) {
         const auto id=group.at("id").get<std::string>(),key=section+"/"+id;
         const bool available=Available(package.selection.available_groups,id);
+        if(!available) continue;
         const auto selected=Settings::PairValue(package.selection.options,id);
         std::string choice_name=selected;
         for(const auto& choice:group.at("choices")) if(choice.at("id")==selected) choice_name=choice.at("name").get<std::string>();
@@ -380,7 +384,8 @@ void DrawDetails(Graphics& g,const Management::Package& package,float& y) {
                 [section,id,choice_id]{Save({ActionKind::Option,section,id,choice_id});},choice_id==selected,valid&&!save_failed,true);y+=34;
         }
     }
-    for(const auto& parameter:metadata->parameters) DrawSlider(g,package,parameter,y);
+    for(const auto& parameter:metadata->parameters)
+        if(Available(package.selection.available_parameters,parameter.at("id").get<std::string>())) DrawSlider(g,package,parameter,y);
     DrawDrivers(g,package,y);
 }
 void Paint(Graphics& g) {
@@ -459,6 +464,9 @@ bool Mouse(UINT msg,float x,float y,WPARAM wp) {
     }
     return false;
 }
+#ifdef BE_MODEL_WEBVIEW
+#include "panel_binding.inl"
+#endif
 void Tick() {
     if(WaitForSingleObject(game_process,0)!=WAIT_TIMEOUT||shared->shutdown_requested) {PostQuitMessage(0);return;}
     try {
@@ -476,6 +484,24 @@ void Tick() {
         window.visible=current.Flag("CustomModel","overlay_enabled",true)&&current.Flag("CustomModel","overlay_visible");
     } catch(const std::exception& e) {message=e.what();}
     window.Follow();
+#ifdef BE_MODEL_WEBVIEW
+    if(window.web&&!IsWindowVisible(window.handle)&&!panel.authorBase.empty()){
+        panel.authorBase.clear();
+        panel.Send(R"({"type":"suspend"})");
+        lastPanel.clear();
+    }
+    if(window.visible&&IsWindowVisible(window.handle)){
+        panel.Start(window.handle,library.root/L"overlay-webview");
+        if(window.web){
+            panel.Layout(window.zoom);
+            static ULONGLONG lastPublish=0;
+            if(GetTickCount64()-lastPublish>=500){
+                lastPublish=GetTickCount64();
+                try{Publish();}catch(const std::exception& e){message=e.what();}
+            }
+        }
+    }
+#endif
 }
 int Run(HINSTANCE instance) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -497,7 +523,16 @@ int Run(HINSTANCE instance) {
     ini_path=shared->runtime_ini;library.root=ini_path.parent_path();library.installed_directory=shared->package_directory;
     window.tick=Tick;window.paint=Paint;window.mouse=Mouse;
     if(!window.Create(instance)) return 5;
+#ifdef BE_MODEL_WEBVIEW
+    const HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    panel.dispatch=DispatchPanel;
+    panel.fallback=[] {window.SetWeb(false);panel.Close();};
+#endif
     Tick();MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0) {TranslateMessage(&msg);DispatchMessageW(&msg);}
+#ifdef BE_MODEL_WEBVIEW
+    panel.Close();
+    if(SUCCEEDED(com))CoUninitialize();
+#endif
     KillTimer(window.handle,1);UnmapViewOfFile(shared);shared=nullptr;CloseHandle(mapping);CloseHandle(game_process);CloseHandle(single_instance);
     return 0;
 }

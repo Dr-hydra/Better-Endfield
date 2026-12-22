@@ -8,6 +8,37 @@ Use C++20, UNICODE/_UNICODE, WIN32_LEAN_AND_MEAN, NOMINMAX, UTF-8 and the existi
 static MSVC runtime. As for MmdOverlay, use `/MANIFEST:NO` with the explicit rc.
 Only add this target on Windows. None of these helpers enters Android builds.
 
+## Card panel and package resources
+
+Open `panel.html` directly in a browser for an isolated demo with sample
+data. The native target embeds the same document as resource 101. Configure
+`BE_WEBVIEW2_SDK` to point to the SDK's `build/native` directory if the
+desktop NuGet package is outside its default cache. The x64 loader is linked
+statically. The companion starts Evergreen on first display and keeps the
+native GDI panel available when the SDK or Runtime is absent.
+
+For `models/Example v1 [12345678].bem` look in
+`models/assets/Example v1 [12345678]/` for `thumbnail.webp` or `preview.png`.
+The Windows import service extracts the optional binary manifest fields
+`preview` and `ui` with `extract-assets`. Native ZIP packages use named entries
+and are converted by `import-zip`. Both formats work without new rendering
+capabilities. The importer owns directories marked with `.bem-owner`. It uses
+the final installed stem, including any collision suffix. The companion
+never extracts artwork. Missing artwork falls back to the core avatar or item icon, then a
+text placeholder. The embedded page only receives opaque artwork URLs.
+An optional sibling `ui/index.html` runs in a sandboxed frame. The SDK is
+embedded as resource 102 and injected before author code. See the
+[author guide](../../../../docs/custom_model/BEM_WEB_UI.md) for the contract.
+Author pages require WebView2's source-aware resource filter (ICoreWebView2_22).
+Older runtimes retain the standard controls.
+
+`[CustomModel] overlay_zoom` is a percentage (50 to 150). Zero or absent
+selects automatic sizing using game client dimensions in DIPs. Click the
+percentage to reset to 100%, right-click to return to automatic sizing.
+The runtime clamps the rendered size without rewriting the preference.
+The panel uses the existing settings transactions for edits and shared memory
+for driver playback, speed and vertex upload mode.
+
 ## Settings transaction (UI and companion)
 
 - Exact mutex: `Local\BetterEndfieldNext.CustomModel.Settings`. This is a dedicated
@@ -52,9 +83,9 @@ Host creates `Local\BetterEndfieldNext.ModelOverlay.<game-pid>` mapping, initial
 `model_overlay_protocol.h::Shared`, then starts the companion with `--game-pid`
 and `--mapping`. Shared paths are immutable for the session. The installed library
 is `<install-root>/models`, the legacy library is `<runtime-root>/packages`; saved
-`Mod.* package` paths are authoritative. The host only handles Win32 process lifetime
+`Mod.* package` paths are authoritative. The host handles Win32 process lifetime
 and publishes startup hot-switch mode plus the existing registry pump acceptance
-result/hash. It performs no Unity calls on a companion/overlay thread.
+result/hash. It also exchanges driver controls. It performs no Unity calls on a companion/overlay thread.
 
 Companion polls fresh runtime settings and package mtimes. It uses a per-game mutex
 to prevent duplicate windows, follows the game client with per-monitor DPI, hides on

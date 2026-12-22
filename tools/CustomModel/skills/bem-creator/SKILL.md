@@ -320,7 +320,8 @@ When authoring or converting source mods that request custom shaders or special 
 - `convert SOURCE --recipe recipe.json -o package.bem --report report.json`: use reviewed explicit source mappings for other supported routes.
 - `unpack package.bem -o NEW_DIRECTORY`: create `project.json` and shared raw payload files.
 - `pack project.json -o package.bem`: validate and write the edited project.
-- `pack-zip project.json -o package.bem --preview preview.png`: same validation, then wrap the package as a ZIP container with an optional embedded preview image. Use it when the delivery target expects a zipped `.bem`; `pack` and `pack-zip` share the validator, so neither is a way to skip checks.
+- Package assets are optional on every BEM 1.x version. Use `pack project.json -o model.bem --preview cover.png --ui panel/` or set top-level project paths. Do not add required capabilities. Reject per-appearance and per-choice preview fields.
+- `pack-zip model.bem -o model.zip` converts binary package resources to `preview.png` and `ui/`. Use `extract-assets model.bem -o review/` to inspect resources without running scripts. See [Web UI and SDK](references/BEM_WEB_UI.md).
 - `validate package.bem --report report.json`: validate all fixed appearances or reachable option combinations and resource bytes.
 - `bundle first.bem second.bem -o collection.zip`: validate packages and create a standard stored ZIP.
 - `unpack collection.zip -o NEW_DIRECTORY`: stage valid BEM members and report rejected members. It does not install or enable them.

@@ -221,6 +221,17 @@ add_executable(BetterEndfieldNext.ModelOverlay WIN32
 )
 better_endfield_target_defaults(BetterEndfieldNext.ModelOverlay)
 target_link_libraries(BetterEndfieldNext.ModelOverlay PRIVATE BetterEndfieldNext.CustomModelCore gdiplus shell32)
+# Use the same SDK as the desktop preview. Runtime is Evergreen, never bundled.
+set(BE_WEBVIEW2_SDK "$ENV{USERPROFILE}/.nuget/packages/microsoft.web.webview2/1.0.3967.48/build/native"
+    CACHE PATH "WebView2 SDK build/native directory")
+if(EXISTS "${BE_WEBVIEW2_SDK}/x64/WebView2LoaderStatic.lib")
+    target_compile_definitions(BetterEndfieldNext.ModelOverlay PRIVATE BE_MODEL_WEBVIEW)
+    target_include_directories(BetterEndfieldNext.ModelOverlay PRIVATE "${BE_WEBVIEW2_SDK}/include")
+    target_link_libraries(BetterEndfieldNext.ModelOverlay PRIVATE
+        "${BE_WEBVIEW2_SDK}/x64/WebView2LoaderStatic.lib" shlwapi ole32 version)
+else()
+    message(STATUS "WebView2 SDK missing, using the native model overlay")
+endif()
 if(MSVC)
     target_link_options(BetterEndfieldNext.ModelOverlay PRIVATE "/MANIFEST:NO")
 endif()

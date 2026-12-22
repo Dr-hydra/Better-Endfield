@@ -1431,7 +1431,7 @@ repair.
    "the triangle count is unchanged" — any change in position, weight or bone is caught.
 3. **Orphaned payloads are pruned.** Compaction adds a new vertex buffer; leaving the old one behind
    only makes the package bigger. `prune_payloads` walks the whole manifest collecting `payload` /
-   `indices` / `preview` references (animation frames, audio and the preview image included) and
+   `indices` and top-level `preview` / `ui` references (including animation frames, audio, cover and panel) and
    renumbers what survives.
 
 ### 13.11 Pattern 10: Merged-skeleton skin rewrite (`skin-convert`)

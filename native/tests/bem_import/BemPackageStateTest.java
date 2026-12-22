@@ -241,7 +241,10 @@ public final class BemPackageStateTest {
         check(opened.size()==2 && !opened.contains(older.getString("remote")),"Runtime materialized two packages for one character");
         check(config.contains(newer.getString("generation")) && !config.contains(older.getString("generation")),"Runtime advertised duplicate character");
         JSONObject invalid=optionsEntry("bad").put("selected_options","body:on&trim:red");
-        rejects(()->BemInstalledResources.prepare(app,new JSONArray().put(invalid).toString(),source,message->{}),"Runtime advertised unreachable options");
+        java.util.List<String> diagnostics=new java.util.ArrayList<>();
+        String rejected=BemInstalledResources.prepare(app,new JSONArray().put(invalid).toString(),source,diagnostics::add);
+        check(rejected.isEmpty() && diagnostics.stream().anyMatch(line->line.startsWith("Installed BEM item skipped due to error:")),
+            "Runtime advertised unreachable options or silently ignored the error");
         check(opened.size()==2,"Runtime read invalid package before selection validation");
         JSONObject empty=optionsEntry("empty").put("option_groups",new JSONArray()).put("selection_constraints",new JSONArray()).put("default_options","").put("selected_options","");
         check(BemInstalledResources.prepare(app,new JSONArray().put(empty).toString(),source,message->{}).contains("options="),"Runtime rejected zero option groups");
@@ -307,7 +310,12 @@ public final class BemPackageStateTest {
         String next=BemInstalledResources.prepare(game,new JSONArray().put(new JSONObject(first.toString()).put("selected_parameters","size:800&trim_size:740")).put(legacy).toString(),source,message->{},false,true,false);
         check(!next.equals(runtime) && opened.size()==2,"Parameter-only update recopied immutable generations or left configuration unchanged");
         JSONObject corrupt=new JSONObject(first.toString()).put("selected_parameters","size:821");
-        rejects(()->BemInstalledResources.prepare(game,new JSONArray().put(corrupt).toString(),source,message->{},true,true,false),"Skip validation bypassed parameter wire validation");
+        java.util.List<String> diagnostics=new java.util.ArrayList<>();
+        String filtered=BemInstalledResources.prepare(game,new JSONArray().put(corrupt).put(legacy).toString(),
+            source,diagnostics::add,true,true,false);
+        check(diagnostics.stream().anyMatch(line->line.startsWith("Installed BEM item skipped due to error:"))
+            && !filtered.contains(corrupt.getString("generation")) && filtered.contains(legacy.getString("generation"))
+            && !filtered.contains("size:821"),"Invalid ticks must be rejected without dropping the next valid package");
         check(opened.size()==2,"Invalid parameter opened payload before validation");
         byte[] original=Files.readAllBytes(new File(game.root,"betterendfieldnext/installed-models/"+first.getString("generation")+".bem").toPath());
         check(java.util.Arrays.equals(original,new byte[4]),"Runtime materialization rewrote package payload");
@@ -374,7 +382,7 @@ public final class BemPackageStateTest {
         check(!BemInstaller.importSelected(bundle,new boolean[]{true,true,true,false}),"Review was replayed");
         awaitInstaller();JSONArray installed=BemInstaller.index(app);
         JSONObject first=bundle.packages.get(0).report,failed=bundle.packages.get(1).report,other=bundle.packages.get(2).report,unchecked=bundle.packages.get(3).report;
-        check(installed.length()==4,"Batch did not retain old entries and two successful imports");
+        check(installed.length()==4,"Batch did not retain old entries and two successful imports: "+BemInstaller.status+"; count="+installed.length());
         check(!find(installed,existing.getString("generation")).getBoolean("enabled"),"Successful import did not apply character exclusivity");
         check(find(installed,unrelated.getString("generation")).getBoolean("enabled"),"Batch changed unrelated enabled package");
         check(find(installed,first.getString("generation")).getBoolean("enabled"),"Later publication failure disabled successful sibling");

@@ -1159,7 +1159,7 @@ python bem_repair.py vertex-compact work/project.json --mesh 0 -o work/compact
 2. **写前逐行校验**。每条 draw 的每个索引，新缓冲对应行的字节必须和旧缓冲完全相同；这是比
    "三角形数没变"强得多的证明，顶点位置、权重、骨骼任一变化都会被抓到。
 3. **清理孤儿载荷**。压缩会新增一份顶点缓冲，旧的不清掉包只会变大。`prune_payloads` 遍历整个清单
-   收集 `payload` / `indices` / `preview` 引用（包括动画帧、音频、预览图），重编号后再写。
+   收集 `payload` / `indices` 及顶层 `preview` / `ui` 引用（包括动画帧、音频、封面与网页），重编号后再写。
 
 ### 13.11 模式十：合并骨架蒙皮改写（`skin-convert`）
 
