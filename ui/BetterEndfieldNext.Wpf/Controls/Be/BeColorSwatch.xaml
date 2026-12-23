@@ -4,7 +4,7 @@
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" VerticalAlignment="Center">
     <Grid>
         <Button x:Name="Swatch" Width="52" Height="22" Cursor="Hand" Click="OpenPicker"
-                AutomationProperties.Name="{DynamicResource Loc.Outline.Color}" BorderBrush="{DynamicResource UiDisabledBorder}">
+                AutomationProperties.Name="{Binding RelativeSource={RelativeSource AncestorType=UserControl}, Path=(AutomationProperties.Name)}" BorderBrush="{DynamicResource UiDisabledBorder}">
             <Button.Template>
                 <ControlTemplate TargetType="Button">
                     <Border CornerRadius="{DynamicResource UiControlRadius}" BorderThickness="1"
@@ -21,7 +21,7 @@
                VerticalOffset="4" StaysOpen="False" AllowsTransparency="True">
             <Border Padding="14" BorderThickness="1" BorderBrush="{DynamicResource ColorBrush5}"
                     CornerRadius="{DynamicResource UiCardRadius}" Background="{DynamicResource UiPopupBackground}">
-                <StackPanel Width="224">
+                <StackPanel Width="242">
                     <Grid x:Name="Plane" Height="136" Cursor="Cross" MouseLeftButtonDown="StartDrag"
                           MouseMove="MoveDrag" MouseLeftButtonUp="EndDrag">
                         <Border>
@@ -66,11 +66,21 @@
                             </Border>
                         </Canvas>
                     </Grid>
-                    <DockPanel LastChildFill="False">
+                    <UniformGrid Columns="3" Margin="0,0,-8,4">
+                        <TextBlock Text="R" /><TextBlock Text="G" /><TextBlock Text="B" />
+                    </UniformGrid>
+                    <UniformGrid Columns="3" Margin="0,0,-8,10">
+                        <local:MyTextBox x:Name="RedBox" AutomationProperties.Name="R" ToolTip="R" Height="30" Margin="0,0,8,0"/>
+                        <local:MyTextBox x:Name="GreenBox" AutomationProperties.Name="G" ToolTip="G" Height="30" Margin="0,0,8,0"/>
+                        <local:MyTextBox x:Name="BlueBox" AutomationProperties.Name="B" ToolTip="B" Height="30" Margin="0,0,8,0"/>
+                    </UniformGrid>
+                    <DockPanel>
                         <Border x:Name="Sample" Width="28" Height="22" CornerRadius="{DynamicResource UiControlRadius}"
                                 BorderBrush="{DynamicResource UiDisabledBorder}" BorderThickness="1"/>
-                        <TextBlock x:Name="HexLabel" VerticalAlignment="Center" Margin="8,0"/>
-                        <Button Style="{DynamicResource UiPrimaryButton}" DockPanel.Dock="Right" Content="应用" Height="28" Width="64" Click="ApplyColor"/>
+                        <Button x:Name="ApplyButton" Style="{DynamicResource UiPrimaryButton}" DockPanel.Dock="Right"
+                                Content="应用" Height="30" Width="68" Click="ApplyColor"/>
+                        <local:MyTextBox x:Name="HexBox" Height="30" AutomationProperties.Name="HEX" Margin="8,0"
+                                         ToolTip="{DynamicResource Loc.Color.HexHint}"/>
                     </DockPanel>
                 </StackPanel>
             </Border>

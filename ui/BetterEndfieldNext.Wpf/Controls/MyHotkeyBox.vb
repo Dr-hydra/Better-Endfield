@@ -7,6 +7,8 @@ Public Class MyHotkeyBox
     Inherits ToggleButton
 
     Public Event HotkeyCaptured(value As String)
+    Friend Property CaptureVirtualKey As Boolean
+    Friend Property CapturedKeyCode As Integer
     Private Saved As String = "NONE"
     Private OwnerWindow As Window
 
@@ -100,8 +102,12 @@ Public Class MyHotkeyBox
             End Select
             ' Enter 和小键盘 Enter 共用 VK_RETURN，消息第 24 位区分扩展键。
             Dim extended = (ComponentDispatcher.CurrentKeyboardMessage.lParam.ToInt64() And &H1000000L) <> 0
-            Dim name = HotkeyService.GetKeyName(KeyInterop.VirtualKeyFromKey(pressed), extended)
-            If name = "" OrElse Not HotkeyService.TryNormalize(prefix & name, value) Then
+            Dim vk = KeyInterop.VirtualKeyFromKey(pressed)
+            Dim name = HotkeyService.GetKeyName(vk, extended)
+            If CaptureVirtualKey Then
+                CapturedKeyCode = vk
+                value = prefix & VirtualKeyName(vk)
+            ElseIf name = "" OrElse Not HotkeyService.TryNormalize(prefix & name, value) Then
                 Content = TrSource("暂不支持，请换一个键")
                 Return
             End If
@@ -109,6 +115,12 @@ Public Class MyHotkeyBox
         IsChecked = False
         If value <> Saved Then RaiseEvent HotkeyCaptured(value)
     End Sub
+
+    Friend Shared Function VirtualKeyName(vk As Integer) As String
+        Dim name = HotkeyService.GetKeyName(vk, False)
+        If name <> "" Then Return name
+        Return KeyInterop.KeyFromVirtualKey(vk).ToString().ToUpperInvariant()
+    End Function
 
     Protected Overrides Sub OnPreviewKeyUp(e As KeyEventArgs)
         MyBase.OnPreviewKeyUp(e)

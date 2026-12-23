@@ -8,16 +8,9 @@
 Public Class BeConfirmDialog
     Inherits Window
 
-    ''' <summary>确认按钮文案。</summary>
-    Public Property ConfirmText As String = "确定"
-
-    ''' <summary>取消按钮文案。</summary>
-    Public Property CancelText As String = "取消"
-
-    ''' <summary>确认按钮是否用危险色（删除类操作用）。</summary>
-    Public Property Danger As Boolean = False
-
-    Public Sub New(title As String, paragraphs As IEnumerable(Of String))
+    Public Sub New(title As String, paragraphs As IEnumerable(Of String), confirmText As String,
+                   cancelText As String, Optional danger As Boolean = False)
+        PageTheme.Apply(Me)
         Title = title
         Width = 640
         MinHeight = 260
@@ -35,7 +28,7 @@ Public Class BeConfirmDialog
             .BorderThickness = New Thickness(1),
             .Padding = New Thickness(22, 18, 22, 18)
         }
-        surface.SetResourceReference(Border.BackgroundProperty, "ColorBrushBg0")
+        surface.SetResourceReference(Border.BackgroundProperty, "ColorBrushCardBackground")
         surface.SetResourceReference(Border.BorderBrushProperty, "ColorBrush1")
         AddHandler surface.MouseLeftButtonDown, Sub(sender, e)
             If e.ButtonState = MouseButtonState.Pressed Then DragMove()
@@ -61,7 +54,7 @@ Public Class BeConfirmDialog
                 .FontSize = 13,
                 .Margin = New Thickness(0, 0, 0, 12)
             }
-            block.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrushGray3")
+            block.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrush1")
             body.Children.Add(block)
         Next
         layout.Children.Add(New MyScrollViewer With {
@@ -76,16 +69,11 @@ Public Class BeConfirmDialog
             .HorizontalAlignment = HorizontalAlignment.Right,
             .Margin = New Thickness(0, 10, 0, 0)
         }
-        Dim cancel As New MyButton With {.Text = CancelText, .Height = 34, .Width = 96, .Margin = New Thickness(0, 0, 10, 0)}
-        AddHandler cancel.Click, Sub(sender, e)
-            DialogResult = False
-        End Sub
-        Dim confirm As New MyButton With {
-            .Text = ConfirmText,
-            .Height = 34,
-            .Width = 120,
-            .ColorType = If(Danger, MyButton.ColorState.Red, MyButton.ColorState.Highlight)
-        }
+        Dim cancel As New Button With {.Content = cancelText, .Height = 34, .MinWidth = 96, .IsCancel = True,
+                                          .Padding = New Thickness(14, 0, 14, 0), .Margin = New Thickness(0, 0, 10, 0)}
+        cancel.SetResourceReference(StyleProperty, "UiActionButton")
+        Dim confirm As New Button With {.Content = confirmText, .Height = 34, .MinWidth = 120, .Padding = New Thickness(14, 0, 14, 0)}
+        confirm.SetResourceReference(StyleProperty, If(danger, "UiDangerButton", "UiPrimaryButton"))
         AddHandler confirm.Click, Sub(sender, e)
             DialogResult = True
         End Sub

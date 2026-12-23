@@ -1,0 +1,26 @@
+<StackPanel x:Class="DisplayComponentBar" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
+    <DockPanel>
+        <Button x:Name="InstallButton" DockPanel.Dock="Right" Content="官方安装页" Height="32" Padding="14,0"
+                Style="{DynamicResource UiPrimaryButton}" Margin="6,0,0,0"/>
+        <Button x:Name="IniButton" DockPanel.Dock="Right" Content="打开配置" Height="32" Padding="14,0"
+                Style="{DynamicResource UiActionButton}" Margin="6,0,0,0"/>
+        <TextBlock x:Name="Summary" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontWeight="SemiBold"/>
+    </DockPanel>
+    <local:MyComboBox x:Name="Sources" SelectedValuePath="Tag" Height="32" Margin="0,10,0,0" Visibility="Collapsed"/>
+    <Grid x:Name="FileTools" Margin="0,10,0,0" Visibility="Collapsed">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="2*"/>
+            <ColumnDefinition Width="3*"/>
+        </Grid.ColumnDefinitions>
+        <local:MyCheckBox x:Name="ActiveToggle" Text="启用 DLL" Margin="0,0,10,0"/>
+        <DockPanel Grid.Column="1" VerticalAlignment="Center">
+            <Button x:Name="RenameButton" DockPanel.Dock="Right" Content="改名" Height="32" Padding="14,0"
+                    Style="{DynamicResource UiActionButton}" Margin="8,0,0,0"/>
+            <local:MyComboBox x:Name="Targets" SelectedValuePath="Tag" Height="32"/>
+        </DockPanel>
+    </Grid>
+    <TextBlock x:Name="Detail" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,8,0,0"
+               Foreground="{DynamicResource UiSecondaryForeground}"/>
+</StackPanel>

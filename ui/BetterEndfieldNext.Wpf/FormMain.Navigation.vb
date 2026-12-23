@@ -7,7 +7,7 @@ Public Partial Class FormMain
     Private Launch As LaunchSidebar
     Private Appearance As AppearancePage
     Private AppearanceMenu As DesktopSidebar
-    Private Features As FeaturesSidebar
+    Private Features As DesktopSidebar
     ''' <summary>「增强功能」右页。固定页面，按侧栏 moduleId 切换模块页。</summary>
     Private FeaturePage As FeaturePage
     ''' <summary>「相机增强」顶级页。体量最大，独立成页；五个分区由 <see cref="CameraMenu"/> 切换。</summary>
@@ -105,12 +105,13 @@ Public Partial Class FormMain
                 right = Camera
                 Camera.ShowSection(CameraMenu.Selected)
             Case 3
-                If Features Is Nothing Then Features = New FeaturesSidebar(AddressOf SelectFeatureAsync)
+                If Features Is Nothing Then Features = New DesktopSidebar("features", AddressOf SelectFeature)
+                Features.ApplyTheme(PageTheme.ActiveResources)
                 If FeaturePage Is Nothing Then FeaturePage = New FeaturePage(Backend)
                 left = Features
                 right = FeaturePage
                 '先挂载布局，RPC 未连接时也能看到页面骨架
-                FeaturePage.Show(Features.ActiveModule)
+                FeaturePage.Show(Features.Selected)
             Case 4
                 If Preferences Is Nothing Then Preferences = New SettingsPage(Backend)
                 If SettingsMenu Is Nothing Then SettingsMenu = New DesktopSidebar("settings", AddressOf SelectSetting)
@@ -177,11 +178,11 @@ Public Partial Class FormMain
     End Function
 
     ''' <summary>侧栏点选：先把右页切到对应模块（不依赖连接），连上了再加载数据。</summary>
-    Private Async Function SelectFeatureAsync(moduleId As String) As Task
+    Private Async Sub SelectFeature(moduleId As String)
         FeaturePage.Show(moduleId)
         If Not Backend.Connected Then Return
         Await Backend.RunAsync(AddressOf FeaturePage.LoadActiveAsync)
-    End Function
+    End Sub
 
     Private Async Function NavigateToAsync(id As String) As Task
         Select Case id
@@ -200,7 +201,10 @@ Public Partial Class FormMain
                 AboutMenu.SelectItem("support")
             Case Else
                 ShowPrimary(3)
-                Features.SelectModule(id)
+                If Features.Selected <> id Then
+                    Features.SelectItem(id)
+                    Return
+                End If
         End Select
         If Backend.Connected Then Await RefreshCurrentAsync()
     End Function

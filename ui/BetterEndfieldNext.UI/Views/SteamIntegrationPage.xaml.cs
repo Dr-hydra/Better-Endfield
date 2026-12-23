@@ -32,7 +32,7 @@ public sealed partial class SteamIntegrationPage : UserControl
     {
         InitializeComponent();
         _service = new SteamIntegrationService(stateDirectory, _http, SteamEnvironment.IsRunning);
-        _compatibility = new SteamCompatibilityService(Path.Combine(stateDirectory, "administrator.json"), new SteamRegistryCompatibilityStore(), SteamEnvironment.IsRunning);
+        _compatibility = new SteamCompatibilityService(Path.Combine(stateDirectory, "administrator.json"), new SteamRegistryCompatibilityStore());
         _launchOptions = new SteamLaunchOptionsService(stateDirectory, SteamEnvironment.IsRunning, SteamEnvironment.ActiveAccountId);
         _timer.Tick += async (_, _) => await AutomaticUpdateAsync();
         LocalizationService.Instance.PropertyChanged += LanguageChanged;

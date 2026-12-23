@@ -14,9 +14,17 @@ Public NotInheritable Class BeActions
     }
 
     ''' <summary>
-    ''' B 站 Toy 的终末地解析页。必须写 <c>index.html</c>：Toy 外壳只从这个入口把 query 转发进应用 iframe。
+    ''' 战斗数据与寻访共用的 TOY 入口，仅在默认浏览器打开，不附带本地记录。
     ''' </summary>
     Public Const ToyAnalysisUrl As String = "https://www.bilibili.com/toy/endfield/index.html"
+
+    Public Shared Sub OpenExternal(target As String)
+        Try
+            Process.Start(New ProcessStartInfo(target) With {.UseShellExecute = True})
+        Catch ex As Exception
+            Hint(ex.Message, HintType.Red)
+        End Try
+    End Sub
 
     Private Sub New()
     End Sub

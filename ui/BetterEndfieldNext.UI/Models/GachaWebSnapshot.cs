@@ -67,50 +67,36 @@ public static class GachaWebSnapshotBuilder
         IReadOnlyDictionary<string, GachaPoolInfo> infos = poolInfos ??
             new Dictionary<string, GachaPoolInfo>(StringComparer.Ordinal);
 
-        IReadOnlyList<GachaPoolStatistics> poolStats =
-            GachaStatisticsCalculator.GroupByPool(source, infos);
-        var pools = new List<GachaSnapshotPool>(poolStats.Count);
-        foreach (GachaPoolStatistics stats in poolStats)
-        {
-            GachaPoolInfo? info = stats.PoolId is not null && infos.TryGetValue(stats.PoolId, out GachaPoolInfo? value)
-                ? value : null;
-            List<GachaRecord> poolRecords = source.Where(x =>
-                string.Equals(x.PoolId, stats.PoolId, StringComparison.Ordinal) &&
-                string.Equals(x.PoolType, stats.PoolType, StringComparison.Ordinal)).ToList();
-            string? lastSeqId = poolRecords
-                .OrderByDescending(x => SortNumber(x.GachaTs))
-                .ThenByDescending(x => SortNumber(x.SeqId))
-                .Select(x => x.SeqId)
-                .FirstOrDefault();
-            string category = info?.Category ?? poolRecords.FirstOrDefault()?.PoolCategory ?? "其他";
-            pools.Add(new(
-                stats.PoolId,
-                stats.PoolType,
-                GachaCategoryKeys.Resolve(info, category),
-                category,
-                stats.PoolName,
-                stats.PaidPulls,
-                stats.FreePulls,
-                stats.SixStarCount,
-                stats.UpCount,
-                stats.OffRateCount,
-                stats.StartingPity,
-                stats.CurrentPity,
-                lastSeqId,
-                stats.SixStars.Select(ToSnapshotStar).ToList(),
-                stats.FreeSixStars.Select(ToSnapshotStar).ToList()));
-        }
-
+        // 每个分类独立结算继承垫抽，避免同一期的武器池打断限定池。
+        var groups = source.GroupBy(x => GetCategory(x, infos).Id)
+            .OrderBy(x => CategoryOrder(x.Key)).ThenBy(x => x.Key, StringComparer.Ordinal).ToList();
+        var pools = new List<GachaSnapshotPool>();
         var categories = new List<GachaSnapshotCategory>();
-        foreach (IGrouping<(string Id, string Name), GachaRecord> group in source
-                     .GroupBy(x => GetCategory(x, infos))
-                     .OrderBy(x => CategoryOrder(x.Key.Name)).ThenBy(x => x.Key.Id, StringComparer.Ordinal))
+        foreach (var group in groups)
         {
-            ISet<string> upIds = group.SelectMany(x => x.PoolId is not null && infos.TryGetValue(x.PoolId, out GachaPoolInfo? info)
-                ? info.UpIds : []).ToHashSet(StringComparer.Ordinal);
-            GachaPoolStatistics stats = GachaStatisticsCalculator.Calculate(group, upIds);
-            categories.Add(new(group.Key.Id, group.Key.Name, stats.PaidPulls, stats.SixStarCount,
-                stats.UpCount, stats.OffRateCount, stats.UpAveragePaidPulls));
+            var category = GetCategory(group.First(), infos);
+            var recordsByPool = group.ToLookup(x => (x.PoolId, x.PoolType ?? "unknown"));
+            var poolStats = GachaStatisticsCalculator.GroupByPool(group, infos);
+            foreach (var stats in poolStats)
+            {
+                string? lastSeqId = recordsByPool[(stats.PoolId, stats.PoolType)]
+                    .OrderByDescending(x => SortNumber(x.GachaTs))
+                    .ThenByDescending(x => SortNumber(x.SeqId))
+                    .Select(x => x.SeqId)
+                    .FirstOrDefault();
+                pools.Add(new(
+                    stats.PoolId, stats.PoolType, category.Id, category.Name, stats.PoolName,
+                    stats.PaidPulls, stats.FreePulls, stats.SixStarCount, stats.UpCount, stats.OffRateCount,
+                    stats.StartingPity, stats.CurrentPity, lastSeqId,
+                    stats.SixStars.Select(ToSnapshotStar).ToList(),
+                    stats.FreeSixStars.Select(ToSnapshotStar).ToList()));
+            }
+
+            // 以实际所在卡池判定 UP，避免将其他期的 UP 角色计入本期。
+            int paid = poolStats.Sum(x => x.PaidPulls);
+            int up = poolStats.Sum(x => x.UpCount);
+            categories.Add(new(category.Id, category.Name, paid, poolStats.Sum(x => x.SixStarCount),
+                up, poolStats.Sum(x => x.OffRateCount), up == 0 ? null : (double)paid / up));
         }
 
         return new(CurrentSchemaVersion, SnapshotKind, createdAt ?? DateTimeOffset.UtcNow, categories, pools);
@@ -125,11 +111,11 @@ public static class GachaWebSnapshotBuilder
 
     private static int CategoryOrder(string value) => value switch
     {
-        "限定" => 0,
-        "武器" => 1,
-        "庆典" => 2,
-        "常驻" => 3,
-        "新手" => 4,
+        GachaCategoryKeys.Limited => 0,
+        GachaCategoryKeys.Weapon => 1,
+        GachaCategoryKeys.Festival => 2,
+        GachaCategoryKeys.Standard => 3,
+        GachaCategoryKeys.Beginner => 4,
         _ => 5
     };
 

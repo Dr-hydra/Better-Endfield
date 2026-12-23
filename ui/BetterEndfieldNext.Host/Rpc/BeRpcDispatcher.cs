@@ -130,8 +130,7 @@ public sealed partial class BeRpcDispatcher
     }
 
     /// <summary>
-    /// 寻访「上传云端」的快照（WinUI3 的 <c>GachaWebSnapshotBuilder.Build</c>）。
-    /// 快照要在客户端 WebView2 里分片推给页面，握手也在客户端，所以这里只负责生成数据。
+    /// WPF 本地寻访统计。旧导出文件可能缺少卡池信息，按 WinUI 的内置目录补全，不改写原始记录。
     /// </summary>
     private async Task<JsonElement> GetGachaWebSnapshotAsync(CancellationToken ct)
     {
@@ -139,7 +138,54 @@ public sealed partial class BeRpcDispatcher
         try
         {
             var records = await _gachaStore.LoadAsync();
-            var poolInfos = await _gachaStore.LoadPoolInfosAsync();
+            var poolInfos = GachaStaticPoolCatalog.Entries.ToDictionary(x => x.PoolId, StringComparer.Ordinal);
+            foreach (var (id, cached) in await _gachaStore.LoadPoolInfosAsync())
+            {
+                if (!poolInfos.TryGetValue(id, out var known))
+                {
+                    poolInfos[id] = cached;
+                    continue;
+                }
+                var category = string.IsNullOrWhiteSpace(cached.Category) || cached.Category == "其他"
+                    ? known.Category : cached.Category;
+                poolInfos[id] = new GachaPoolInfo
+                {
+                    PoolId = id,
+                    PoolType = string.IsNullOrWhiteSpace(cached.PoolType) ? known.PoolType : cached.PoolType,
+                    PoolName = string.IsNullOrWhiteSpace(cached.PoolName) ? known.PoolName : cached.PoolName,
+                    Category = category,
+                    CategoryId = string.IsNullOrWhiteSpace(cached.CategoryId) || cached.CategoryId == GachaCategoryKeys.Other
+                        ? GachaCategoryKeys.FromLabel(category) : cached.CategoryId,
+                    UpIds = cached.UpIds is { Count: > 0 } ? cached.UpIds : known.UpIds,
+                    PityCarryGroup = cached.PityCarryGroup ?? known.PityCarryGroup
+                };
+            }
+            foreach (var record in records)
+            {
+                poolInfos.TryGetValue(record.PoolId ?? "", out var info);
+                if (string.IsNullOrWhiteSpace(record.PoolName) || record.PoolName == "未知卡池")
+                    record.PoolName = string.IsNullOrWhiteSpace(info?.PoolName) ? null : info.PoolName;
+                if (string.IsNullOrWhiteSpace(record.PoolType))
+                    record.PoolType = GachaCategoryKeys.Resolve(info, record.PoolCategory) switch
+                    {
+                        GachaCategoryKeys.Limited => GachaPoolRules.Special,
+                        GachaCategoryKeys.Festival => GachaPoolRules.Joint,
+                        GachaCategoryKeys.Standard => GachaPoolRules.Standard,
+                        GachaCategoryKeys.Beginner => GachaPoolRules.Beginner,
+                        GachaCategoryKeys.Weapon => "weapon",
+                        _ => record.PoolType
+                    };
+                if (string.IsNullOrWhiteSpace(record.PoolCategory))
+                    record.PoolCategory = record.PoolType switch
+                    {
+                        GachaPoolRules.Special => "限定",
+                        GachaPoolRules.Joint => "庆典",
+                        GachaPoolRules.Standard => "常驻",
+                        GachaPoolRules.Beginner => "新手",
+                        "weapon" => "武器",
+                        _ => "其他"
+                    };
+            }
             var snapshot = GachaWebSnapshotBuilder.Build(records, poolInfos);
             return JsonSerializer.SerializeToElement(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web)
             {
@@ -631,6 +677,23 @@ public sealed partial class BeRpcDispatcher
             case "mod.MediaScreen.ImagePaths": mod.MediaScreen.ImagePaths = value.GetString() ?? ""; return true;
             case "mod.MediaScreen.DeskFitMode": mod.MediaScreen.DeskFitMode = value.GetString() ?? "fit"; return true;
             case "mod.MediaScreen.TargetObject": mod.MediaScreen.TargetObject = value.GetString() ?? "ReceptionRoomImagePoster"; return true;
+            // 保存关联字段时只写一次配置，避免采集器读到新句柄与旧 PID 或过渡分辨率。
+            case "mod.MediaScreen.Window":
+                mod.MediaScreen.WindowHandle = value.GetProperty("handle").GetUInt64();
+                mod.MediaScreen.WindowPid = value.GetProperty("pid").GetUInt32();
+                return true;
+            case "mod.MediaScreen.Resolution":
+            {
+                int width = value.GetProperty("width").GetInt32();
+                int height = value.GetProperty("height").GetInt32();
+                if (width is < 64 or > MediaScreenConfiguration.MaxDimension ||
+                    height is < 64 or > MediaScreenConfiguration.MaxDimension ||
+                    (long)width * height > MediaScreenConfiguration.MaxPixels)
+                    throw new ArgumentException("Invalid media screen resolution.");
+                mod.MediaScreen.Width = width;
+                mod.MediaScreen.Height = height;
+                return true;
+            }
             case "mod.MediaScreen.Width": mod.MediaScreen.Width = value.GetInt32(); return true;
             case "mod.MediaScreen.Height": mod.MediaScreen.Height = value.GetInt32(); return true;
             case "mod.MediaScreen.WindowHandle": mod.MediaScreen.WindowHandle = value.GetUInt64(); return true;

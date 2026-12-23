@@ -1,380 +1,316 @@
-Imports BetterEndfieldNext.UI.Services
 Imports System.Globalization
 Imports System.Text.Json
 Imports Microsoft.Win32
 
-''' <summary>
-''' 会客室媒体屏：把图片、轮播、视频或本地窗口投到会客室的大屏与小屏。
-''' <para>
-''' 分区层级与字段对齐 WinUI3 版 <c>Views/MediaScreenPage</c>。19 个配置键全部走
-''' <c>config.patch</c>（前缀 <c>mod.MediaScreen.</c>），窗口列表走
-''' <c>mediaScreen.listWindows</c>（Host 枚举可见顶层窗口并排除自己进程）。
-''' </para>
-''' </summary>
 Partial Public Class FeatureMediaScreenPage
     Inherits Grid
 
     Private Const MaxDimension As Integer = 3840
     Private Const MaxPixels As Long = 3840L * 2160L
     Private Const MaxFps As Integer = 120
+    Private Const DefaultTarget As String = "ReceptionRoomImagePoster"
 
     Private Shared ReadOnly Resolutions As (Width As Integer, Height As Integer)() = {
         (1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)}
     Private Shared ReadOnly FrameRates As Integer() = {30, 60, 90, 120}
-
-    Private Shared ReadOnly Sources As (Name As String, Value As String)() = {
-        ("图片", "image"), ("图片轮播", "slideshow"), ("视频文件", "video"), ("本地窗口", "window")}
-
-    Private Shared ReadOnly FitModes As (Name As String, Value As String)() = {
-        ("完整显示（保持比例，留黑边）", "fit"), ("裁剪填满（保持比例）", "crop"), ("拉伸填满", "stretch")}
-
     Private ReadOnly Backend As DesktopRpc
+    Private ReadOnly Volume As New BeSlider(0, 200, 1, 1, "ratio-percent")
     Private WindowHandle As ULong
     Private WindowPid As UInteger
     Private Loading As Boolean
+    Private RefreshingWindows As Boolean
 
     Friend Sub New(backend As DesktopRpc)
         Me.Backend = backend
         InitializeComponent()
-        SourceCombo.SelectedValuePath = "Tag"
-        DeskFitCombo.SelectedValuePath = "Tag"
-        ResolutionCombo.SelectedValuePath = "Tag"
-        FrameRateCombo.SelectedValuePath = "Tag"
-        WindowCombo.SelectedValuePath = "Tag"
-        For Each item In Sources
-            SourceCombo.Items.Add(New MyComboBoxItem With {.Content = item.Name, .Tag = item.Value})
+        GainHost.Children.Add(Volume)
+        For Each item In {("图片", "image"), ("图片轮播", "slideshow"), ("视频文件", "video"), ("本地窗口", "window")}
+            AddChoice(SourceCombo, TrSource(item.Item1), item.Item2)
         Next
-        For Each item In FitModes
-            DeskFitCombo.Items.Add(New MyComboBoxItem With {.Content = item.Name, .Tag = item.Value})
+        For Each item In {("完整显示（保持比例，留黑边）", "fit"), ("裁剪填满（保持比例）", "crop"), ("拉伸填满", "stretch")}
+            AddChoice(DeskFitCombo, TrSource(item.Item1), item.Item2)
         Next
-        For index = 0 To Resolutions.Length - 1
-            Dim size = Resolutions(index)
+        For Each size In Resolutions
             Dim label = If(size.Height = 2160, "4K", $"{size.Height}p")
-            ResolutionCombo.Items.Add(New MyComboBoxItem With {
-                .Content = $"{label} · {size.Width} × {size.Height}", .Tag = index.ToString(CultureInfo.InvariantCulture)})
+            AddChoice(ResolutionCombo, $"{label} · {size.Width} × {size.Height}", size)
         Next
-        ResolutionCombo.Items.Add(New MyComboBoxItem With {.Content = "自定义", .Tag = "custom"})
-        For index = 0 To FrameRates.Length - 1
-            FrameRateCombo.Items.Add(New MyComboBoxItem With {
-                .Content = $"{FrameRates(index)} FPS", .Tag = index.ToString(CultureInfo.InvariantCulture)})
+        AddChoice(ResolutionCombo, TrSource("自定义"), Nothing)
+        For Each rate As Integer In FrameRates
+            AddChoice(FrameRateCombo, $"{rate} FPS", rate)
         Next
-        FrameRateCombo.Items.Add(New MyComboBoxItem With {.Content = "自定义", .Tag = "custom"})
+        AddChoice(FrameRateCombo, TrSource("自定义"), Nothing)
 
-        BindToggle(EnabledToggle, "mod.MediaScreen.Enabled")
-        BindToggle(WallScreenToggle, "mod.MediaScreen.WallScreenEnabled")
-        BindToggle(DeskScreenToggle, "mod.MediaScreen.DeskScreenEnabled")
-        BindToggle(AudioToggle, "mod.MediaScreen.AudioEnabled")
-        BindToggle(PauseBgmToggle, "mod.MediaScreen.PauseWindowBgm")
-        BindToggle(LoopToggle, "mod.MediaScreen.Loop")
-        AddHandler SourceCombo.SelectionChanged, Async Sub(sender, e) Await OnSourceChangedAsync()
-        AddHandler DeskFitCombo.SelectionChanged, Async Sub(sender, e) Await CommitComboAsync(DeskFitCombo, "mod.MediaScreen.DeskFitMode")
-        AddHandler ResolutionCombo.SelectionChanged, Async Sub(sender, e) Await OnResolutionChangedAsync()
-        AddHandler FrameRateCombo.SelectionChanged, Async Sub(sender, e) Await OnFrameRateChangedAsync()
-        AddHandler WindowCombo.SelectionChanged, Async Sub(sender, e) Await OnWindowChangedAsync()
-        BindNumber(IntervalBox, "mod.MediaScreen.SlideInterval", 1.0, 3600.0)
-        BindNumber(GainBox, "mod.MediaScreen.Gain", 0.0, 2.0)
-        BindNumber(WidthBox, "mod.MediaScreen.Width", 64.0, MaxDimension)
-        BindNumber(HeightBox, "mod.MediaScreen.Height", 64.0, MaxDimension)
-        BindNumber(FpsBox, "mod.MediaScreen.Fps", 1.0, MaxFps)
-        BindText(PathBox, "mod.MediaScreen.SourcePath")
-        BindText(ImagesBox, "mod.MediaScreen.ImagePaths")
-        BindText(TargetBox, "mod.MediaScreen.TargetObject")
-        BindHotkey(HotkeyBox, "mod.MediaScreen.Hotkey")
-        BindHotkey(PauseHotkeyBox, "mod.MediaScreen.PauseHotkey")
-        BindHotkey(ControlHotkeyBox, "mod.MediaScreen.ControlHotkey")
-        AddHandler PickButton.Click, Async Sub(sender, e) Await PickFilesAsync()
-        AddHandler RefreshButton.Click, Async Sub(sender, e) Await RefreshWindowsAsync()
+        BindToggle(EnabledToggle, "Enabled")
+        BindToggle(WallScreenToggle, "WallScreenEnabled")
+        BindToggle(DeskScreenToggle, "DeskScreenEnabled")
+        BindToggle(AudioToggle, "AudioEnabled")
+        BindToggle(PauseBgmToggle, "PauseWindowBgm")
+        BindToggle(LoopToggle, "Loop")
+        BindHotkey(HotkeyBox, "Hotkey", "启停快捷键")
+        BindHotkey(PauseHotkeyBox, "PauseHotkey", "暂停 / 继续视频")
+        BindHotkey(ControlHotkeyBox, "ControlHotkey", "窗口操控快捷键")
+        BindText(PathBox, "SourcePath")
+        BindText(ImagesBox, "ImagePaths")
+        BindText(TargetBox, "TargetObject")
+        AddHandler SourceCombo.SelectionChanged, Async Sub()
+            SyncAvailability()
+            If Loading OrElse SourceCombo.SelectedItem Is Nothing Then Return
+            If Await SaveAsync("Source", SourceCombo.SelectedValue) AndAlso IsSource("window") Then Await RefreshWindowsAsync()
+        End Sub
+        AddHandler DeskFitCombo.SelectionChanged, Async Sub()
+            If Not Loading AndAlso DeskFitCombo.SelectedItem IsNot Nothing Then Await SaveAsync("DeskFitMode", DeskFitCombo.SelectedValue)
+        End Sub
+        AddHandler WindowCombo.SelectionChanged, Async Sub() Await SelectWindowAsync()
+        AddHandler RefreshButton.Click, Async Sub() Await RefreshWindowsAsync()
+        AddHandler PickButton.Click, Async Sub() Await PickFilesAsync()
+        AddHandler Volume.ValueCommitted, Async Sub(value)
+            Volume.Accept()
+            Await SaveAsync("Gain", value)
+        End Sub
+        AddHandler IntervalBox.LostKeyboardFocus, Async Sub() Await CommitIntervalAsync()
+        AddHandler ResolutionCombo.SelectionChanged, Async Sub()
+            SyncAvailability()
+            Dim index = ResolutionCombo.SelectedIndex
+            If Loading OrElse index < 0 OrElse index >= Resolutions.Length Then Return
+            WidthBox.Text = Resolutions(index).Width.ToString()
+            HeightBox.Text = Resolutions(index).Height.ToString()
+            Await CommitResolutionAsync()
+        End Sub
+        AddHandler CustomResolutionPanel.LostKeyboardFocus, Async Sub()
+            If Not CustomResolutionPanel.IsKeyboardFocusWithin Then Await CommitResolutionAsync()
+        End Sub
+        AddHandler FrameRateCombo.SelectionChanged, Async Sub()
+            SyncAvailability()
+            Dim index = FrameRateCombo.SelectedIndex
+            If Loading OrElse index < 0 OrElse index >= FrameRates.Length Then Return
+            FpsBox.Text = FrameRates(index).ToString()
+            Await CommitFpsAsync()
+        End Sub
+        AddHandler FpsBox.LostKeyboardFocus, Async Sub() Await CommitFpsAsync()
     End Sub
 
-    Private Sub BindToggle(box As MyCheckBox, key As String)
-        AddHandler box.Change, Async Sub(sender, user) Await OnToggleAsync(user, key, box)
+    Private Shared Function AddChoice(combo As MyComboBox, label As String, value As Object) As MyComboBoxItem
+        Dim item As New MyComboBoxItem With {.Content = label, .Tag = value, .ToolTip = label}
+        item.SetResourceReference(StyleProperty, "MyComboBoxItem")
+        combo.Items.Add(item)
+        Return item
+    End Function
+
+    Private Sub BindToggle(box As MyCheckBox, field As String)
+        AddHandler box.Change, Async Sub(sender, user)
+            If user AndAlso Not Loading Then Await SaveAsync(field, box.Checked)
+        End Sub
     End Sub
 
-    Private Sub BindNumber(box As MyTextBox, key As String, minimum As Double, maximum As Double)
-        AddHandler box.LostKeyboardFocus, Async Sub(sender, e) Await CommitNumberAsync(box, key, minimum, maximum)
+    Private Sub BindHotkey(box As MyHotkeyBox, field As String, label As String)
+        Automation.AutomationProperties.SetName(box, TrSource(label))
+        AddHandler box.HotkeyCaptured, Async Sub(value)
+            If Loading Then Return
+            If value <> "NONE" AndAlso {HotkeyBox, PauseHotkeyBox, ControlHotkeyBox}.Any(
+                Function(other) other IsNot box AndAlso String.Equals(other.Hotkey, value, StringComparison.OrdinalIgnoreCase)) Then
+                Hint(Tr("Media.KeyConflict"), HintType.Red)
+                Return
+            End If
+            ' 立即占用新键，避免连续录入时用旧值查重。保存失败由 SaveAsync 重新加载。
+            box.Hotkey = value
+            Await SaveAsync(field, value)
+        End Sub
     End Sub
 
-    Private Sub BindText(box As MyTextBox, key As String)
-        AddHandler box.LostKeyboardFocus, Async Sub(sender, e) Await CommitTextAsync(box, key)
+    Private Sub BindText(box As MyTextBox, field As String)
+        AddHandler box.LostKeyboardFocus, Async Sub()
+            If Not Loading AndAlso box.Text <> CStr(box.Tag) Then Await CommitTextAsync(box, field)
+        End Sub
     End Sub
 
-    Private Sub BindHotkey(box As MyTextBox, key As String)
-        AddHandler box.LostKeyboardFocus, Async Sub(sender, e) Await CommitHotkeyAsync(box, key)
+    Private Async Function SaveAsync(field As String, value As Object) As Task(Of Boolean)
+        Dim saved As Boolean
+        Await Backend.RunAsync(Async Function()
+            Await Backend.PatchAsync("mod.MediaScreen." & field, value)
+            saved = True
+        End Function)
+        If Not saved AndAlso Not Backend.Closing Then Await Backend.RunAsync(AddressOf LoadAsync)
+        Return saved
+    End Function
+
+    Private Shared Sub SetText(box As MyTextBox, value As String)
+        box.Text = value
+        box.Tag = value
     End Sub
 
     Friend Async Function LoadAsync() As Task
+        Dim snapshot = Await Backend.CallAsync("config.get")
+        Dim media = DesktopRpc.Field(DesktopRpc.Field(snapshot, "mod"), "mediaScreen")
         Loading = True
         Try
-            Dim snapshot = Await Backend.CallAsync("config.get")
-            Dim media = DesktopRpc.Field(DesktopRpc.Field(snapshot, "mod"), "mediaScreen")
-            EnabledToggle.SetChecked(IsTrue(media, "enabled"), False)
-            WallScreenToggle.SetChecked(IsTrue(media, "wallScreenEnabled"), False)
-            DeskScreenToggle.SetChecked(IsTrue(media, "deskScreenEnabled"), False)
-            AudioToggle.SetChecked(IsTrue(media, "audioEnabled"), False)
-            PauseBgmToggle.SetChecked(IsTrue(media, "pauseWindowBgm"), False)
-            LoopToggle.SetChecked(IsTrue(media, "loop"), False)
-            PathBox.Text = DesktopRpc.ValueText(media, "sourcePath")
-            ImagesBox.Text = DesktopRpc.ValueText(media, "imagePaths").Replace("|"c, vbCrLf)
-            TargetBox.Text = DesktopRpc.ValueText(media, "targetObject")
-            IntervalBox.Text = NumberText(media, "slideInterval")
-            GainBox.Text = NumberText(media, "gain")
-            WidthBox.Text = DesktopRpc.ValueText(media, "width")
-            HeightBox.Text = DesktopRpc.ValueText(media, "height")
-            FpsBox.Text = DesktopRpc.ValueText(media, "fps")
-            HotkeyBox.Text = DesktopRpc.ValueText(media, "hotkey")
-            PauseHotkeyBox.Text = DesktopRpc.ValueText(media, "pauseHotkey")
-            ControlHotkeyBox.Text = DesktopRpc.ValueText(media, "controlHotkey")
-
-            Dim handle = DesktopRpc.Field(media, "windowHandle")
-            WindowHandle = If(handle.ValueKind = JsonValueKind.Number, handle.GetUInt64(), 0UL)
-            Dim pid = DesktopRpc.Field(media, "windowPid")
-            WindowPid = If(pid.ValueKind = JsonValueKind.Number, pid.GetUInt32(), 0UI)
-
-            SelectByTag(SourceCombo, DesktopRpc.ValueText(media, "source"))
-            SelectByTag(DeskFitCombo, DesktopRpc.ValueText(media, "deskFitMode"))
-            SyncResolutionCombo()
-            SyncFrameRateCombo()
-            Await RefreshWindowsAsync()
+            EnabledToggle.Checked = DesktopRpc.Field(media, "enabled").ValueKind = JsonValueKind.True
+            WallScreenToggle.Checked = DesktopRpc.Field(media, "wallScreenEnabled").ValueKind = JsonValueKind.True
+            DeskScreenToggle.Checked = DesktopRpc.Field(media, "deskScreenEnabled").ValueKind = JsonValueKind.True
+            AudioToggle.Checked = DesktopRpc.Field(media, "audioEnabled").ValueKind = JsonValueKind.True
+            PauseBgmToggle.Checked = DesktopRpc.Field(media, "pauseWindowBgm").ValueKind = JsonValueKind.True
+            LoopToggle.Checked = DesktopRpc.Field(media, "loop").ValueKind = JsonValueKind.True
+            SetText(PathBox, DesktopRpc.ValueText(media, "sourcePath"))
+            SetText(ImagesBox, DesktopRpc.ValueText(media, "imagePaths").Replace("|", vbCrLf))
+            SetText(TargetBox, DesktopRpc.ValueText(media, "targetObject"))
+            SetText(IntervalBox, DesktopRpc.ValueText(media, "slideInterval"))
+            SetText(WidthBox, DesktopRpc.ValueText(media, "width"))
+            SetText(HeightBox, DesktopRpc.ValueText(media, "height"))
+            SetText(FpsBox, DesktopRpc.ValueText(media, "fps"))
+            Volume.ApplyValue(DesktopRpc.Field(media, "gain").GetDouble())
+            HotkeyBox.Hotkey = DesktopRpc.ValueText(media, "hotkey")
+            PauseHotkeyBox.Hotkey = DesktopRpc.ValueText(media, "pauseHotkey")
+            ControlHotkeyBox.Hotkey = DesktopRpc.ValueText(media, "controlHotkey")
+            WindowHandle = DesktopRpc.Field(media, "windowHandle").GetUInt64()
+            WindowPid = DesktopRpc.Field(media, "windowPid").GetUInt32()
+            SourceCombo.SelectedValue = DesktopRpc.ValueText(media, "source")
+            DeskFitCombo.SelectedValue = DesktopRpc.ValueText(media, "deskFitMode")
+            Dim width = DesktopRpc.Field(media, "width").GetInt32()
+            Dim height = DesktopRpc.Field(media, "height").GetInt32()
+            Dim preset = Array.FindIndex(Resolutions, Function(size) size.Width = width AndAlso size.Height = height)
+            ResolutionCombo.SelectedIndex = If(preset < 0, Resolutions.Length, preset)
+            Dim rate = Array.IndexOf(FrameRates, DesktopRpc.Field(media, "fps").GetInt32())
+            FrameRateCombo.SelectedIndex = If(rate < 0, FrameRates.Length, rate)
         Finally
             Loading = False
             SyncAvailability()
         End Try
+        If IsSource("window") Then Await RefreshWindowsAsync()
     End Function
 
-    Private Shared Function IsTrue(section As JsonElement, key As String) As Boolean
-        Return DesktopRpc.Field(section, key).ValueKind = JsonValueKind.True
+    Private Function IsSource(value As String) As Boolean
+        Return Equals(SourceCombo.SelectedValue, value)
     End Function
 
-    Private Shared Function NumberText(section As JsonElement, key As String) As String
-        Dim value = DesktopRpc.Field(section, key)
-        If value.ValueKind <> JsonValueKind.Number Then Return ""
-        Return value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture)
-    End Function
-
-    Private Shared Sub SelectByTag(combo As MyComboBox, tag As String)
-        Dim match = combo.Items.Cast(Of MyComboBoxItem)().FirstOrDefault(Function(item) Equals(item.Tag, tag))
-        If match IsNot Nothing Then combo.SelectedValue = tag
-    End Sub
-
-    ''' <summary>按当前宽高选预设；不匹配任何预设时落到「自定义」。</summary>
-    Private Sub SyncResolutionCombo()
-        Dim width As Integer, height As Integer
-        If Not Integer.TryParse(WidthBox.Text, width) OrElse Not Integer.TryParse(HeightBox.Text, height) Then Return
-        Dim index = Array.FindIndex(Resolutions, Function(size) size.Width = width AndAlso size.Height = height)
-        ResolutionCombo.SelectedValue = If(index >= 0, index.ToString(CultureInfo.InvariantCulture), "custom")
-    End Sub
-
-    Private Sub SyncFrameRateCombo()
-        Dim fps As Integer
-        If Not Integer.TryParse(FpsBox.Text, fps) Then Return
-        Dim index = Array.IndexOf(FrameRates, fps)
-        FrameRateCombo.SelectedValue = If(index >= 0, index.ToString(CultureInfo.InvariantCulture), "custom")
-    End Sub
-
-    ''' <summary>字段可用性与显隐对齐 WinUI3 的 <c>Availability</c>。</summary>
     Private Sub SyncAvailability()
-        Dim source = TryCast(SourceCombo.SelectedValue, String)
-        If source Is Nothing Then source = "image"
-        DeskFitCombo.IsEnabled = DeskScreenToggle.Checked
-        PathPanel.Visibility = If(source = "image" OrElse source = "video", Visibility.Visible, Visibility.Collapsed)
-        ImagesPanel.Visibility = If(source = "slideshow", Visibility.Visible, Visibility.Collapsed)
-        IntervalRow.Visibility = If(source = "slideshow", Visibility.Visible, Visibility.Collapsed)
-        WindowPanel.Visibility = If(source = "window", Visibility.Visible, Visibility.Collapsed)
-        AudioToggle.Visibility = If(source = "video", Visibility.Visible, Visibility.Collapsed)
-        GainRow.Visibility = If(source = "video", Visibility.Visible, Visibility.Collapsed)
-        PauseHotkeyRow.Visibility = If(source = "video", Visibility.Visible, Visibility.Collapsed)
-        ControlHotkeyRow.Visibility = If(source = "window", Visibility.Visible, Visibility.Collapsed)
-        FrameRateRow.Visibility = If(source = "window", Visibility.Visible, Visibility.Collapsed)
-        CustomResolutionPanel.Visibility = If(
-            TryCast(ResolutionCombo.SelectedValue, String) = "custom", Visibility.Visible, Visibility.Collapsed)
-        FpsRow.Visibility = If(source = "window" AndAlso
-            TryCast(FrameRateCombo.SelectedValue, String) = "custom", Visibility.Visible, Visibility.Collapsed)
+        Dim video = IsSource("video")
+        Dim slides = IsSource("slideshow")
+        Dim window = IsSource("window")
+        FilePanel.Visibility = If(window, Visibility.Collapsed, Visibility.Visible)
+        PathBox.Visibility = If(slides, Visibility.Collapsed, Visibility.Visible)
+        ImagesBox.Visibility = If(slides, Visibility.Visible, Visibility.Collapsed)
+        PickButton.Content = TrSource(If(slides, "多选图片", "选择文件"))
+        WindowPanel.Visibility = If(window, Visibility.Visible, Visibility.Collapsed)
+        PlaybackPanel.Visibility = If(video OrElse slides, Visibility.Visible, Visibility.Collapsed)
+        IntervalRow.Visibility = ImagesBox.Visibility
+        AudioToggle.Visibility = If(video, Visibility.Visible, Visibility.Collapsed)
+        GainRow.Visibility = AudioToggle.Visibility
+        ExtraHotkeyPanel.Visibility = If(video OrElse window, Visibility.Visible, Visibility.Collapsed)
+        ExtraHotkeyLabel.Text = TrSource(If(video, "暂停 / 继续视频", "窗口操控快捷键"))
+        PauseHotkeyBox.Visibility = AudioToggle.Visibility
+        ControlHotkeyBox.Visibility = WindowPanel.Visibility
+        CustomResolutionPanel.Visibility = If(ResolutionCombo.SelectedIndex = Resolutions.Length, Visibility.Visible, Visibility.Collapsed)
+        FpsRow.Visibility = If(window AndAlso FrameRateCombo.SelectedIndex = FrameRates.Length, Visibility.Visible, Visibility.Collapsed)
     End Sub
 
-    Private Async Function OnResolutionChangedAsync() As Task
-        SyncAvailability()
-        If Loading Then Return
-        Dim tag = TryCast(ResolutionCombo.SelectedValue, String)
-        Dim index As Integer
-        If tag Is Nothing OrElse Not Integer.TryParse(tag, index) OrElse index >= Resolutions.Length Then Return
-        WidthBox.Text = Resolutions(index).Width.ToString(CultureInfo.InvariantCulture)
-        HeightBox.Text = Resolutions(index).Height.ToString(CultureInfo.InvariantCulture)
-        Await CommitResolutionAsync()
-    End Function
-
-    Private Async Function OnFrameRateChangedAsync() As Task
-        SyncAvailability()
-        If Loading Then Return
-        Dim tag = TryCast(FrameRateCombo.SelectedValue, String)
-        Dim index As Integer
-        If tag Is Nothing OrElse Not Integer.TryParse(tag, index) OrElse index >= FrameRates.Length Then Return
-        FpsBox.Text = FrameRates(index).ToString(CultureInfo.InvariantCulture)
-        Await CommitNumberAsync(FpsBox, "mod.MediaScreen.Fps", 1.0, MaxFps)
-    End Function
-
-    ''' <summary>分辨率与帧率各自独立提交，但像素总数超 4K 时整体拒绝（对齐 WinUI3 的 ReadConfiguration 校验）。</summary>
     Private Async Function CommitResolutionAsync() As Task
-        Dim width As Integer, height As Integer
-        If Not Integer.TryParse(WidthBox.Text, width) OrElse Not Integer.TryParse(HeightBox.Text, height) Then Return
-        If CLng(width) * height > MaxPixels Then
-            Hint("分辨率超过 4K 像素上限。", HintType.Red)
-            Await ReloadSafelyAsync()
+        If Loading OrElse (WidthBox.Text = CStr(WidthBox.Tag) AndAlso HeightBox.Text = CStr(HeightBox.Tag)) Then Return
+        Dim width, height As Integer
+        If Not Integer.TryParse(WidthBox.Text, width) OrElse Not Integer.TryParse(HeightBox.Text, height) OrElse
+           width < 64 OrElse width > MaxDimension OrElse height < 64 OrElse height > MaxDimension OrElse
+           CLng(width) * height > MaxPixels Then
+            Hint(Tr("Media.ResolutionRange"), HintType.Red)
+            WidthBox.Text = CStr(WidthBox.Tag)
+            HeightBox.Text = CStr(HeightBox.Tag)
             Return
         End If
-        Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync("mod.MediaScreen.Width", width)
-            Await Backend.PatchAsync("mod.MediaScreen.Height", height)
-        End Function)
+        SetText(WidthBox, width.ToString())
+        SetText(HeightBox, height.ToString())
+        Await SaveAsync("Resolution", New With {.width = width, .height = height})
     End Function
 
-    Private Async Function OnSourceChangedAsync() As Task
-        SyncAvailability()
-        If Loading Then Return
-        Dim source = TryCast(SourceCombo.SelectedValue, String)
-        If source Is Nothing Then Return
-        Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync("mod.MediaScreen.Source", source)
-        End Function)
+    Private Async Function CommitFpsAsync() As Task
+        If Loading OrElse FpsBox.Text = CStr(FpsBox.Tag) Then Return
+        Dim fps As Integer
+        If Not Integer.TryParse(FpsBox.Text, fps) OrElse fps < 1 OrElse fps > MaxFps Then
+            Hint(TrFormat("Camera.Range", 1, MaxFps), HintType.Red)
+            FpsBox.Text = CStr(FpsBox.Tag)
+            Return
+        End If
+        SetText(FpsBox, fps.ToString())
+        Await SaveAsync("Fps", fps)
     End Function
 
-    Private Async Function CommitComboAsync(combo As MyComboBox, key As String) As Task
-        If Loading Then Return
-        Dim value = TryCast(combo.SelectedValue, String)
-        If value Is Nothing Then Return
-        Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync(key, value)
-        End Function)
-    End Function
-
-    Private Async Function OnWindowChangedAsync() As Task
-        If Loading Then Return
-        Dim selected = TryCast(WindowCombo.SelectedItem, MyComboBoxItem)
-        If selected Is Nothing Then Return
-        Dim handle = CULng(selected.Tag)
-        '列表项只留标题与句柄，pid 要从 Host 侧重新查一次才能写回配置。
-        Dim result = Await Backend.CallAsync("mediaScreen.listWindows")
-        Dim entry = DesktopRpc.Items(result, "windows").FirstOrDefault(
-            Function(window) DesktopRpc.Field(window, "handle").GetUInt64() = handle)
-        If entry.ValueKind <> JsonValueKind.Object Then Return
-        WindowHandle = handle
-        WindowPid = DesktopRpc.Field(entry, "pid").GetUInt32()
-        Await CommitWindowAsync()
-    End Function
-
-    Private Async Function CommitWindowAsync() As Task
-        Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync("mod.MediaScreen.WindowHandle", WindowHandle)
-            Await Backend.PatchAsync("mod.MediaScreen.WindowPid", WindowPid)
-        End Function)
-    End Function
-
-    ''' <summary>窗口列表来自 Host 的枚举；已保存的句柄若还在列表里就自动选中。</summary>
-    Private Async Function RefreshWindowsAsync() As Task
-        Dim result = Await Backend.CallAsync("mediaScreen.listWindows")
-        Dim wasLoading = Loading
-        Loading = True
-        Try
-            WindowCombo.Items.Clear()
-            Dim match As MyComboBoxItem = Nothing
-            For Each window In DesktopRpc.Items(result, "windows")
-                Dim handle = DesktopRpc.Field(window, "handle").GetUInt64()
-                Dim item As New MyComboBoxItem With {
-                    .Content = DesktopRpc.ValueText(window, "title"),
-                    .Tag = handle
-                }
-                WindowCombo.Items.Add(item)
-                If WindowHandle <> 0UL AndAlso handle = WindowHandle Then match = item
-            Next
-            If match IsNot Nothing Then WindowCombo.SelectedItem = match
-        Finally
-            Loading = wasLoading
-        End Try
+    Private Async Function CommitIntervalAsync() As Task
+        If Loading OrElse IntervalBox.Text = CStr(IntervalBox.Tag) Then Return
+        Dim seconds As Double
+        If Not Double.TryParse(IntervalBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, seconds) OrElse
+           Not Double.IsFinite(seconds) OrElse seconds < 1 OrElse seconds > 3600 Then
+            Hint(TrFormat("Camera.Range", 1, 3600), HintType.Red)
+            IntervalBox.Text = CStr(IntervalBox.Tag)
+            Return
+        End If
+        SetText(IntervalBox, seconds.ToString(CultureInfo.InvariantCulture))
+        Await SaveAsync("SlideInterval", seconds)
     End Function
 
     Private Async Function PickFilesAsync() As Task
-        Dim source = TryCast(SourceCombo.SelectedValue, String)
-        Dim filter = If(source = "video", "视频 (*.mp4)|*.mp4", "图片 (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg")
-        Dim picker As New OpenFileDialog With {.Filter = filter, .Multiselect = source = "slideshow"}
-        If Not picker.ShowDialog().GetValueOrDefault() Then Return
-        If source = "slideshow" Then
+        Dim slides = IsSource("slideshow")
+        Dim picker As New OpenFileDialog With {
+            .Title = TrSource(If(slides, "多选图片", "选择文件")),
+            .Filter = If(IsSource("video"), Tr("Media.VideoFilter"), Tr("Media.ImageFilter")),
+            .Multiselect = slides}
+        If Not picker.ShowDialog(Window.GetWindow(Me)).GetValueOrDefault() Then Return
+        If slides Then
             ImagesBox.Text = String.Join(vbCrLf, picker.FileNames)
-            Await CommitTextAsync(ImagesBox, "mod.MediaScreen.ImagePaths")
+            Await CommitTextAsync(ImagesBox, "ImagePaths")
         Else
             PathBox.Text = picker.FileName
-            Await CommitTextAsync(PathBox, "mod.MediaScreen.SourcePath")
+            Await CommitTextAsync(PathBox, "SourcePath")
         End If
     End Function
 
-    Private Async Function OnToggleAsync(user As Boolean, key As String, box As MyCheckBox) As Task
-        SyncAvailability()
-        If Not user OrElse Loading Then Return
-        Dim desired = box.Checked
-        Await Backend.RunAsync(Async Function()
-            Try
-                Await Backend.PatchAsync(key, desired)
-            Catch
-                box.SetChecked(Not desired, False)
-                SyncAvailability()
-                Throw
-            End Try
-        End Function)
-    End Function
-
-    ''' <summary>轮播图片在后端是 <c>|</c> 分隔的单行字符串，界面按行编辑。</summary>
-    Private Async Function CommitTextAsync(box As MyTextBox, key As String) As Task
-        If Loading Then Return
+    Private Async Function CommitTextAsync(box As MyTextBox, field As String) As Task
         Dim value = box.Text.Trim()
-        If key = "mod.MediaScreen.ImagePaths" Then
-            value = String.Join("|"c, value.Split({vbCr, vbLf}, StringSplitOptions.RemoveEmptyEntries Or StringSplitOptions.TrimEntries))
+        If box Is ImagesBox Then
+            value = String.Join("|", value.Split({ControlChars.Cr, ControlChars.Lf, "|"c},
+                StringSplitOptions.RemoveEmptyEntries Or StringSplitOptions.TrimEntries))
+        ElseIf box Is TargetBox AndAlso value = "" Then
+            value = DefaultTarget
         End If
+        Dim display = If(box Is ImagesBox, value.Replace("|", vbCrLf), value)
+        SetText(box, display)
+        Await SaveAsync(field, value)
+    End Function
+
+    Private Async Function RefreshWindowsAsync() As Task
         Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync(key, value)
-        End Function)
+            Dim result = Await Backend.CallAsync("mediaScreen.listWindows")
+            RefreshingWindows = True
+            Try
+                PopulateWindows(result)
+            Finally
+                RefreshingWindows = False
+            End Try
+        End Function, RefreshButton)
     End Function
 
-    Private Async Function CommitNumberAsync(box As MyTextBox, key As String, minimum As Double, maximum As Double) As Task
-        If Loading Then Return
-        Dim parsed As Double
-        If Not Double.TryParse(box.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, parsed) OrElse
-           parsed < minimum OrElse parsed > maximum Then
-            Hint($"请输入 {minimum} 到 {maximum} 之间的数值。", HintType.Red)
-            Await ReloadSafelyAsync()
-            Return
+    Private Sub PopulateWindows(result As JsonElement)
+        WindowCombo.Items.Clear()
+        Dim match As MyComboBoxItem = Nothing
+        For Each entry In DesktopRpc.Items(result, "windows")
+            Dim handle = DesktopRpc.Field(entry, "handle").GetUInt64()
+            Dim pid = DesktopRpc.Field(entry, "pid").GetUInt32()
+            If pid = Environment.ProcessId Then Continue For
+            Dim item = AddChoice(WindowCombo, DesktopRpc.ValueText(entry, "title"), entry)
+            If handle = WindowHandle AndAlso pid = WindowPid Then match = item
+        Next
+        If match Is Nothing Then
+            Dim key = If(WindowCombo.Items.Count = 0, "Media.NoWindows", If(WindowHandle = 0, "Media.ChooseWindow", "Media.WindowGone"))
+            match = AddChoice(WindowCombo, Tr(key), Nothing)
+            match.IsEnabled = False
         End If
-        box.Text = parsed.ToString("0.###", CultureInfo.InvariantCulture)
-        Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync(key, parsed)
-        End Function)
-    End Function
+        WindowCombo.SelectedItem = match
+    End Sub
 
-    ''' <summary>三个快捷键都不能重复（对齐 WinUI3 的 ReadConfiguration 校验）。</summary>
-    Private Async Function CommitHotkeyAsync(box As MyTextBox, key As String) As Task
-        If Loading Then Return
-        Dim normalized As String = ""
-        If Not HotkeyService.TryNormalize(box.Text, normalized) Then
-            Hint("快捷键无效。", HintType.Red)
-            Await ReloadSafelyAsync()
-            Return
-        End If
-        Dim bindings = {HotkeyBox, PauseHotkeyBox, ControlHotkeyBox}.
-            Where(Function(other) Not ReferenceEquals(other, box)).
-            Select(Function(other) other.Text.Trim().ToUpperInvariant()).
-            Where(Function(text) text.Length > 0 AndAlso text <> "NONE").ToList()
-        If normalized <> "NONE" AndAlso bindings.Contains(normalized) Then
-            Hint("媒体屏快捷键不能重复。", HintType.Red)
-            Await ReloadSafelyAsync()
-            Return
-        End If
-        box.Text = normalized
-        Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync(key, normalized)
-        End Function)
+    Private Async Function SelectWindowAsync() As Task
+        If Loading OrElse RefreshingWindows Then Return
+        Dim item = TryCast(WindowCombo.SelectedItem, MyComboBoxItem)
+        If item?.Tag Is Nothing Then Return
+        Dim entry = DirectCast(item.Tag, JsonElement)
+        Dim handle = DesktopRpc.Field(entry, "handle").GetUInt64()
+        Dim pid = DesktopRpc.Field(entry, "pid").GetUInt32()
+        WindowHandle = handle
+        WindowPid = pid
+        Await SaveAsync("Window", New With {.handle = handle, .pid = pid})
     End Function
-
-    ''' <summary>校验失败后回读后端值；RPC 未连接时静默跳过，不抛未捕获异常。</summary>
-    Private Async Function ReloadSafelyAsync() As Task
-        If Not Backend.Connected Then Return
-        Await Backend.RunAsync(AddressOf LoadAsync)
-    End Function
-
 End Class

@@ -1,0 +1,28 @@
+<Grid x:Class="GachaPullRow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Height="38" Margin="10,2">
+    <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="36"/>
+        <ColumnDefinition Width="1.1*" MaxWidth="210"/>
+        <ColumnDefinition Width="2*"/>
+        <ColumnDefinition Width="Auto" SharedSizeGroup="PullDetailWidth"/>
+        <ColumnDefinition Width="68"/>
+    </Grid.ColumnDefinitions>
+    <Image x:Name="Icon" Width="32" Height="32" HorizontalAlignment="Left" RenderOptions.BitmapScalingMode="HighQuality"/>
+    <TextBlock x:Name="LabelText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="4,0,12,0"/>
+    <Border Grid.Column="2" Height="9" Background="{DynamicResource UiHistoryLine}" CornerRadius="4">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="CarryWidth"/>
+                <ColumnDefinition x:Name="PullWidth"/>
+                <ColumnDefinition x:Name="RemainingWidth"/>
+            </Grid.ColumnDefinitions>
+            <Border Background="#5697DB" CornerRadius="4,0,0,4"/>
+            <Border x:Name="PullBar" Grid.Column="1" CornerRadius="4"/>
+        </Grid>
+    </Border>
+    <TextBlock x:Name="PullCount" Grid.Column="3" MinWidth="26" Margin="10,0,6,0" VerticalAlignment="Center"
+               FontWeight="SemiBold" TextAlignment="Right"/>
+    <Border x:Name="Badge" Grid.Column="4" CornerRadius="4" Padding="4,3" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <TextBlock x:Name="BadgeText" FontWeight="SemiBold" FontSize="12"/>
+    </Border>
+</Grid>

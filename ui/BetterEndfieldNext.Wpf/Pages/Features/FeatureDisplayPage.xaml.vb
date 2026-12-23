@@ -1,150 +1,293 @@
 Imports System.Text.Json
+Imports BetterEndfieldNext.Core.Services
+Imports Microsoft.Win32
 
-''' <summary>
-''' 显示增强：显示适配器 / 组件部署 / 使用须知。
-''' <para>
-''' 分区层级与字段对齐 WinUI3 版 <c>DisplayPageScrollViewer</c>。GPU 检测走
-''' <c>display.detectGpu</c>，部署状态走 <c>deployment.getStatus</c> 的 <c>optiScaler</c>，
-''' 部署动作走 <c>action.run</c>（<c>display.install</c> / <c>display.apply</c> /
-''' <c>display.uninstall</c>），配置键 <c>display.Backend</c> / <c>display.GpuSpoofing</c> /
-''' <c>display.Diagnostics</c> 走 <c>config.patch</c>。
-''' </para>
-''' </summary>
 Partial Public Class FeatureDisplayPage
     Inherits Grid
 
-    ''' <summary>超分后端选项：枚举名对齐 host 的 <c>UpscalerBackend</c>，描述对齐 <c>DisplayConfiguration.DescribeBackend</c>。</summary>
-    Private Shared ReadOnly BackendNames As New Dictionary(Of String, String)(StringComparer.Ordinal) From {
-        {"Disabled", "不启用"},
-        {"Fsr4Fp8", "FSR 4（FP8，硬件加速）"},
-        {"Fsr4Int8", "FSR 4（INT8）"},
-        {"Fsr31", "FSR 3.1 增强"},
-        {"XeSS", "XeSS 2.x"}
-    }
-
-    ''' <summary>各架构可选的后端，与 WinUI3 的 <c>BuildBackendOptions</c> 一致。</summary>
-    Private Shared ReadOnly BackendMatrix As New Dictionary(Of String, String())(StringComparer.Ordinal) From {
-        {"AmdRdna4", {"Fsr31", "Fsr4Fp8"}},
-        {"AmdRdna3", {"Fsr31", "Fsr4Int8"}},
-        {"AmdRdna2", {"Fsr31", "Fsr4Int8"}},
-        {"AmdRdna1", {"Fsr31"}},
-        {"AmdPreRdna", {"Fsr31"}},
-        {"IntelArc", {"XeSS"}},
-        {"Nvidia", {}}
-    }
-
     Private ReadOnly Backend As DesktopRpc
-    Private Loading As Boolean
-    Private Architecture As String = "Unknown"
+    Private Snapshot As DisplayFilesState
+    Private Shared ReadOnly AutoOptions As String() = {"auto", "true", "false"}
+    Private Shared ReadOnly GpuKeys As String() = {"Spoofing.SpoofedGPUName", "Spoofing.SpoofedVendorId", "Spoofing.SpoofedDeviceId"}
+    Private Shared ReadOnly Profiles As String()() = {
+        New String() {"auto", "auto", "auto"},
+        New String() {"NVIDIA GeForce RTX 4090", "0x10de", "0x2684"},
+        New String() {"AMD Radeon RX 9070 XT", "0x1002", "0x7550"},
+        New String() {"Intel(R) Arc(TM) B580 Graphics", "0x8086", "0xE20B"}}
 
     Friend Sub New(backend As DesktopRpc)
         Me.Backend = backend
         InitializeComponent()
-        BackendCombo.SelectedValuePath = "Tag"
-        AddHandler BackendCombo.SelectionChanged, Async Sub(sender, e) Await OnBackendChangedAsync()
-        AddHandler SpoofingToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "display.GpuSpoofing", SpoofingToggle)
-        AddHandler DiagnosticsToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "display.Diagnostics", DiagnosticsToggle)
-        AddHandler InstallButton.Click, Async Sub(sender, e) Await RunActionAsync("display.install", "部署")
-        AddHandler ApplyButton.Click, Async Sub(sender, e) Await RunActionAsync("display.apply", "应用配置")
-        AddHandler UninstallButton.Click, Async Sub(sender, e) Await RunActionAsync("display.uninstall", "卸载")
+        AddHandler RefreshButton.Click, Async Sub() Await LoadAsync()
+        AddHandler FolderButton.Click, Sub() BeActions.OpenExternal(Snapshot.Directory)
+        AddHandler OptBar.RenameRequested, AddressOf RenameFile
+        AddHandler ShadeBar.RenameRequested, AddressOf RenameFile
     End Sub
 
     Friend Async Function LoadAsync() As Task
-        Loading = True
-        Try
-            Dim snapshot = Await Backend.CallAsync("config.get")
-            Dim display = DesktopRpc.Field(snapshot, "display")
-            SpoofingToggle.SetChecked(DesktopRpc.Field(display, "gpuSpoofing").ValueKind = JsonValueKind.True, False)
-            DiagnosticsToggle.SetChecked(DesktopRpc.Field(display, "diagnostics").ValueKind = JsonValueKind.True, False)
-            Dim currentBackend = DesktopRpc.ValueText(snapshot, "displayBackendName")
-            Await LoadGpuAsync(currentBackend)
-        Finally
-            Loading = False
-        End Try
-        Await RefreshStatusAsync()
-    End Function
-
-    ''' <summary>检测 GPU 并按架构重建后端下拉；N 卡只留「不启用」（客户端原生 DLSS 已是最优）。</summary>
-    Private Async Function LoadGpuAsync(currentBackend As String) As Task
-        Dim gpu = Await Backend.CallAsync("display.detectGpu")
-        Architecture = DesktopRpc.ValueText(gpu, "architecture")
-        Dim description = DesktopRpc.ValueText(gpu, "description")
-        Dim label = DesktopRpc.ValueText(gpu, "architectureLabel")
-        GpuText.Text = If(label.Length > 0, $"{description}（{label}）", description)
-
-        Dim allowed As String() = Nothing
-        If Not BackendMatrix.TryGetValue(Architecture, allowed) Then
-            allowed = {"Fsr31", "Fsr4Int8", "Fsr4Fp8", "XeSS"}
-        End If
-
-        BackendCombo.Items.Clear()
-        BackendCombo.Items.Add(New MyComboBoxItem With {.Content = BackendNames("Disabled"), .Tag = "Disabled"})
-        For index = 0 To allowed.Length - 1
-            Dim backendName = allowed(index)
-            BackendCombo.Items.Add(New MyComboBoxItem With {.Content = BackendNames(backendName), .Tag = backendName})
-        Next
-
-        Dim target = If(allowed.Contains(currentBackend, StringComparer.Ordinal), currentBackend, "Disabled")
-        BackendCombo.SelectedValue = target
-    End Function
-
-    Private Async Function OnBackendChangedAsync() As Task
-        If Loading Then Return
-        Dim chosen = TryCast(BackendCombo.SelectedValue, String)
-        If chosen Is Nothing Then Return
         Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync("display.Backend", chosen)
-        End Function)
+            ShowFiles(Await Backend.CallAsync("display.files"))
+        End Function, Me)
     End Function
 
-    Private Async Function OnToggleAsync(user As Boolean, key As String, box As MyCheckBox) As Task
-        If Not user OrElse Loading Then Return
-        Dim desired = box.Checked
+    Private Async Sub RenameFile(component As String, source As String, target As String)
         Await Backend.RunAsync(Async Function()
             Try
-                Await Backend.PatchAsync(key, desired)
-            Catch
-                box.SetChecked(Not desired, False)
-                Throw
+                Dim result = Await Backend.CallAsync("display.rename",
+                    New With {.directory = Snapshot.Directory, .component = component, .from = source, .to = target})
+                ShowFiles(result, component, target)
+                Return
+            Catch ex As Exception
+                Hint(TrSource(ex.Message), HintType.Red)
             End Try
-        End Function)
+            ShowFiles(Await Backend.CallAsync("display.files"))
+        End Function, Me)
+    End Sub
+
+    Private Sub ShowFiles(result As JsonElement, Optional component As String = Nothing, Optional preferred As String = Nothing)
+        Snapshot = result.Deserialize(Of DisplayFilesState)(DesktopRpc.JsonOptions)
+        FolderButton.IsEnabled = Snapshot.Directory <> ""
+        FolderText.Text = If(Snapshot.Directory <> "", Snapshot.Directory, TrSource("请先在设置中选择 Endfield.exe。"))
+        FolderText.ToolTip = FolderText.Text
+        OptBar.ShowState(Snapshot, True, If(component = "OptiScaler", preferred, Nothing))
+        ShadeBar.ShowState(Snapshot, False, If(component = "ReShade", preferred, Nothing))
+        For Each panel As Panel In New Panel() {Upscalers, FrameGen, GpuOptions, OptOptions, PresetPanel, ShadeOptions}
+            panel.Children.Clear()
+        Next
+        OptSettings.Visibility = SettingsVisibility(Snapshot.OptiScaler)
+        ShadeSettings.Visibility = SettingsVisibility(Snapshot.ReShade)
+        If OptSettings.Visibility = Visibility.Visible Then BuildOptiScaler(Snapshot.OptiScaler)
+        If ShadeSettings.Visibility = Visibility.Visible Then BuildReShade(Snapshot.ReShade)
+    End Sub
+
+    Private Shared Function SettingsVisibility(state As DisplayComponentState) As Visibility
+        Return If(state.Error Is Nothing AndAlso (state.HasIni OrElse state.Files.Length > 0), Visibility.Visible, Visibility.Collapsed)
     End Function
 
-    ''' <summary>部署动作前先确认游戏没在运行，避免往被占用的目录写文件。</summary>
-    Private Async Function RunActionAsync(actionId As String, label As String) As Task
-        Dim status = Await Backend.CallAsync("game.getStatus")
-        If DesktopRpc.Field(status, "running").ValueKind = JsonValueKind.True Then
-            Hint($"游戏正在运行：请退出游戏后再{label}显示增强组件。", HintType.Red)
-            Return
-        End If
-        Await Backend.RunAsync(Async Function()
-            Await Backend.CallAsync("action.run", New With {.actionId = actionId})
-            Await RefreshStatusAsync()
-        End Function)
+    Private Async Function SaveAsync(state As DisplayComponentState, keys As String(), values As String()) As Task(Of Boolean)
+        Dim opt = state Is Snapshot.OptiScaler
+        If Not opt AndAlso state IsNot Snapshot.ReShade Then Return False
+        Dim changes = keys.Select(Function(key, i) New With {
+            .key = key, .value = values(i), .previous = state.Settings.GetValueOrDefault(key)}).ToArray()
+        Try
+            Await Backend.CallAsync("display.setOptions", New With {
+                .directory = Snapshot.Directory, .component = If(opt, "OptiScaler", "ReShade"), .changes = changes})
+            For Each change In changes
+                state.Settings(change.key) = change.value
+            Next
+            If Not state.HasIni Then Await LoadAsync()
+            Return True
+        Catch ex As Exception
+            Hint(TrSource(ex.Message), HintType.Red)
+            Return False
+        End Try
     End Function
 
-    ''' <summary>刷新部署状态与三个按钮的可用性；状态文案与 WinUI3 的 <c>RefreshDisplayStatusAsync</c> 一致。</summary>
-    Private Async Function RefreshStatusAsync() As Task
-        Dim status = Await Backend.CallAsync("deployment.getStatus")
-        Dim optiScaler = DesktopRpc.Field(status, "optiScaler")
-        Dim state = DesktopRpc.ValueText(optiScaler, "state")
+    Private Shared Sub AddField(panel As Panel, label As String, control As FrameworkElement, key As String)
+        Dim stack As New StackPanel With {.Margin = New Thickness(5, 10, 5, 0)}
+        Dim caption = TrSource(label)
+        stack.Children.Add(New TextBlock With {.Text = caption, .Margin = New Thickness(0, 0, 0, 5),
+                                                 .ToolTip = key, .TextWrapping = TextWrapping.Wrap})
+        Automation.AutomationProperties.SetName(control, caption)
+        control.HorizontalAlignment = HorizontalAlignment.Stretch
+        control.Height = 32
+        control.MinWidth = 0
+        stack.Children.Add(control)
+        panel.Children.Add(stack)
+    End Sub
 
-        StatusHint.Text = DesktopRpc.ValueText(optiScaler, "message")
-        Select Case state
-            Case "Installed"
-                StatusHint.Theme = MyHint.Themes.Blue
-            Case "Conflict"
-                StatusHint.Theme = MyHint.Themes.Red
-            Case "UpdateAvailable"
-                StatusHint.Theme = MyHint.Themes.Yellow
-            Case "NotInstalled"
-                StatusHint.Theme = MyHint.Themes.Blue
-            Case Else
-                StatusHint.Theme = MyHint.Themes.Yellow
+    Private Shared Function OptionLabel(value As String) As String
+        Select Case value
+            Case "auto" : Return TrSource("自动")
+            Case "true" : Return TrSource("开启")
+            Case "false" : Return TrSource("关闭")
+            Case "nofg" : Return TrSource("无")
+            Case "ffx", "ffx_12" : Return "FSR 3.1 / 4" & If(value.EndsWith("_12"), " (DX12)", "")
+            Case "fsr31_12" : Return "FSR 3.1 / 4 (DX12)"
+            Case "fsr31" : Return "FSR 3.1"
+            Case "fsr22" : Return "FSR 2.2"
+            Case "fsr21" : Return "FSR 2.1"
+            Case "fsr21_12" : Return "FSR 2.1 (DX12)"
+            Case "fsr22_12" : Return "FSR 2.2 (DX12)"
+            Case "xess" : Return "XeSS"
+            Case "xess_12" : Return "XeSS (DX12)"
+            Case "dlss" : Return "DLSS"
+            Case "dlssg" : Return "DLSS-G"
+            Case "fsrfg" : Return "FSR FG"
+            Case "xefg" : Return "XeSS FG"
+            Case "nvngxfg" : Return "NVNGX FG"
+            Case "upscaler" : Return TrSource("超分输入")
+            Case Else : Return value
         End Select
+    End Function
 
-        InstallButton.IsEnabled = DesktopRpc.Field(optiScaler, "canInstall").ValueKind = JsonValueKind.True
-        UninstallButton.IsEnabled = DesktopRpc.Field(optiScaler, "canUninstall").ValueKind = JsonValueKind.True
-        ApplyButton.IsEnabled = state = "Installed"
+    Private Sub AddOption(panel As Panel, label As String, key As String, choices As String())
+        Dim state = Snapshot.OptiScaler
+        Dim current = state.Settings.GetValueOrDefault(key, "auto")
+        Dim combo As New MyComboBox With {.SelectedValuePath = "Tag"}
+        For Each choice In choices
+            Dim text = OptionLabel(choice)
+            If key = "Upscalers.Dx12Upscaler" AndAlso choice = "fsr31" Then text = "FSR 3.1 / 4"
+            If key = "Upscalers.VulkanUpscaler" AndAlso choice = "ffx" Then text = "FSR 3.1"
+            DisplayComponentBar.AddChoice(combo, text, choice)
+        Next
+        Dim index = Array.FindIndex(choices, Function(item) item.Equals(current, StringComparison.OrdinalIgnoreCase))
+        If index < 0 Then
+            DisplayComponentBar.AddChoice(combo, current, current)
+            index = choices.Length
+        End If
+        combo.SelectedIndex = index
+        AddField(panel, label, combo, key)
+        BindOptions(combo, {key}, Function() {CStr(combo.SelectedValue)})
+    End Sub
+
+    Private Sub BindOptions(combo As MyComboBox, keys As String(), selected As Func(Of String()))
+        Dim state = Snapshot.OptiScaler
+        Dim previous = combo.SelectedIndex
+        AddHandler combo.SelectionChanged, Async Sub()
+            If Not combo.IsEnabled OrElse previous = combo.SelectedIndex OrElse combo.SelectedIndex < 0 Then Return
+            Dim values = selected()
+            If values Is Nothing Then
+                combo.SelectedIndex = previous
+                Return
+            End If
+            combo.IsEnabled = False
+            If Await SaveAsync(state, keys, values) Then
+                previous = combo.SelectedIndex
+            Else
+                combo.SelectedIndex = previous
+            End If
+            combo.IsEnabled = True
+        End Sub
+    End Sub
+
+    Private Sub BuildOptiScaler(state As DisplayComponentState)
+        Dim ffx = If(state.UsesFfx, "ffx", "fsr31")
+        AddOption(Upscalers, "DX11 超分", "Upscalers.Dx11Upscaler", {"auto", "dlss", "fsr22", "fsr31", ffx & "_12", "xess", "xess_12", "fsr21_12", "fsr22_12"})
+        AddOption(Upscalers, "DX12 超分", "Upscalers.Dx12Upscaler", {"auto", "dlss", ffx, "xess", "fsr21", "fsr22"})
+        AddOption(Upscalers, "Vulkan 超分", "Upscalers.VulkanUpscaler", {"auto", "dlss", "fsr21", "fsr22", ffx, ffx & "_12", "xess", "fsr21_12"})
+        AddOption(FrameGen, "帧生成", "FrameGen.Enabled", AutoOptions)
+        AddOption(FrameGen, "帧生成输入", "FrameGen.FGInput", {"auto", "nofg", "dlssg", "nvngxfg", "fsrfg", "upscaler"})
+        AddOption(FrameGen, "帧生成输出", "FrameGen.FGOutput", {"auto", "nofg", "dlssg", "fsrfg", "xefg"})
+
+        Dim current = GpuKeys.Select(Function(key) state.Settings.GetValueOrDefault(key, "auto")).ToArray()
+        Dim combo As New MyComboBox()
+        For Each profile In Profiles
+            DisplayComponentBar.AddChoice(combo, OptionLabel(profile(0)), profile(0))
+        Next
+        Dim index = Array.FindIndex(Profiles, Function(profile) profile.SequenceEqual(current, StringComparer.OrdinalIgnoreCase))
+        If index < 0 Then
+            DisplayComponentBar.AddChoice(combo, TrSource("自定义") & " · " & String.Join(" / ", current), "custom")
+            index = Profiles.Length
+        End If
+        combo.SelectedIndex = index
+        AddField(GpuOptions, "模拟显卡型号", combo, String.Join(", ", GpuKeys))
+        BindOptions(combo, GpuKeys, Function() If(combo.SelectedIndex < Profiles.Length, Profiles(combo.SelectedIndex), current))
+        AddOption(GpuOptions, "DXGI 显卡欺骗", "Spoofing.Dxgi", AutoOptions)
+        AddOption(GpuOptions, "Vulkan 显卡欺骗", "Spoofing.Vulkan", AutoOptions)
+        AddOption(GpuOptions, "Streamline 显卡欺骗", "Spoofing.StreamlineSpoofing", AutoOptions)
+        AddOption(OptOptions, "DLSS 输入", "Inputs.EnableDlssInputs", AutoOptions)
+        AddOption(OptOptions, "加载 ReShade", "Plugins.LoadReshade", AutoOptions)
+        AddOption(OptOptions, "显示面板", "Menu.OverlayMenu", AutoOptions)
+        AddHotkey(OptOptions, state, "面板快捷键", "Menu.ShortcutKey", "0x2D")
+        AddOption(OptOptions, "显示帧率", "Menu.ShowFps", AutoOptions)
+        AddOption(OptOptions, "写入日志", "Log.LogToFile", AutoOptions)
+    End Sub
+
+    Private Sub BuildReShade(state As DisplayComponentState)
+        AddPreset(state, "当前预设", "GENERAL.PresetPath")
+        AddPreset(state, "启动预设", "GENERAL.StartupPresetPath")
+        AddHotkey(ShadeOptions, state, "面板快捷键", "INPUT.KeyOverlay", "36,0,0,0")
+        AddHotkey(ShadeOptions, state, "切换效果快捷键", "INPUT.KeyEffects", "0,0,0,0")
+        AddSwitch(state, "性能模式", "GENERAL.PerformanceMode")
+        AddSwitch(state, "跳过未启用的效果", "GENERAL.SkipLoadingDisabledEffects")
+        AddSwitch(state, "显示帧率", "OVERLAY.ShowFPS")
+        AddSwitch(state, "显示帧时间", "OVERLAY.ShowFrameTime")
+    End Sub
+
+    Private Sub AddSwitch(state As DisplayComponentState, label As String, key As String)
+        Dim box As New MyCheckBox With {.Text = TrSource(label), .Margin = New Thickness(5, 10, 5, 0), .ToolTip = key}
+        Dim value = state.Settings.GetValueOrDefault(key, "0")
+        box.SetChecked(value = "1" OrElse value.Equals("true", StringComparison.OrdinalIgnoreCase), False)
+        AddHandler box.Change, Async Sub(sender, user)
+            If Not user Then Return
+            box.IsEnabled = False
+            If Not Await SaveAsync(state, {key}, {If(box.Checked, "1", "0")}) Then box.SetChecked(Not box.Checked, False)
+            box.IsEnabled = True
+        End Sub
+        ShadeOptions.Children.Add(box)
+    End Sub
+
+    Private Sub AddPreset(state As DisplayComponentState, label As String, key As String)
+        Dim row As New DockPanel With {.Margin = New Thickness(0, 10, 0, 0)}
+        Dim title As New TextBlock With {.Text = TrSource(label), .Width = 110, .VerticalAlignment = VerticalAlignment.Center, .ToolTip = key}
+        row.Children.Add(title)
+        Dim browse As New Button With {.Content = TrSource("浏览"), .Padding = New Thickness(14, 0, 14, 0), .Margin = New Thickness(8, 0, 0, 0)}
+        browse.SetResourceReference(StyleProperty, "UiActionButton")
+        DockPanel.SetDock(browse, Dock.Right)
+        row.Children.Add(browse)
+        Dim box As New MyTextBox With {.Height = 32, .MaxLength = 0, .Text = state.Settings.GetValueOrDefault(key, "")}
+        row.Children.Add(box)
+        PresetPanel.Children.Add(row)
+        Dim commit As Func(Of Task) = Async Function()
+            Dim previous = state.Settings.GetValueOrDefault(key, "")
+            Dim path = box.Text.Trim()
+            If path = previous Then Return
+            box.IsReadOnly = True
+            If Not Await SaveAsync(state, {key}, {path}) Then box.Text = previous
+            box.IsReadOnly = False
+        End Function
+        AddHandler box.LostKeyboardFocus, Async Sub() Await commit()
+        AddHandler box.PreviewKeyDown, Async Sub(sender, e)
+            If e.Key <> Input.Key.Enter Then Return
+            e.Handled = True
+            Await commit()
+        End Sub
+        AddHandler browse.Click, Async Sub()
+            Dim picker As New OpenFileDialog With {.InitialDirectory = Snapshot.Directory, .Filter = Tr("Display.Filter")}
+            If Not picker.ShowDialog().GetValueOrDefault() Then Return
+            box.Text = picker.FileName
+            Await commit()
+        End Sub
+    End Sub
+
+    Private Sub AddHotkey(panel As Panel, state As DisplayComponentState, label As String, key As String, fallback As String)
+        Dim opt = state Is Snapshot.OptiScaler
+        Dim box As New MyHotkeyBox With {.CaptureVirtualKey = True}
+        Dim raw = state.Settings.GetValueOrDefault(key, "auto")
+        box.Hotkey = DecodeKey(If(raw.Equals("auto", StringComparison.OrdinalIgnoreCase), fallback, raw))
+        If opt Then box.ToolTip = TrSource("OptiScaler 仅支持单键，Backspace / Delete 清空。")
+        AddHandler box.HotkeyCaptured, Async Sub(name)
+            If (opt AndAlso name.Contains("+")) OrElse name.Contains("WIN+") Then
+                Hint(TrSource(If(opt, "OptiScaler 仅支持单键，Backspace / Delete 清空。", "ReShade 不支持 Win 组合键。")), HintType.Red)
+                Return
+            End If
+            Dim parts = name.Split("+"c)
+            Dim vk = If(name = "NONE", 0, box.CapturedKeyCode)
+            If vk = 0 AndAlso name <> "NONE" Then Return
+            Dim value = If(opt, If(vk = 0, "-1", $"0x{vk:X2}"),
+                           $"{vk},{If(parts.Contains("CTRL"), 1, 0)},{If(parts.Contains("SHIFT"), 1, 0)},{If(parts.Contains("ALT"), 1, 0)}")
+            box.IsEnabled = False
+            If Await SaveAsync(state, {key}, {value}) Then box.Hotkey = name
+            box.IsEnabled = True
+        End Sub
+        AddField(panel, label, box, key)
+    End Sub
+
+    Private Shared Function DecodeKey(raw As String) As String
+        Dim parts = raw.Split(","c, StringSplitOptions.TrimEntries)
+        Dim vk As Integer
+        If parts(0).StartsWith("0x", StringComparison.OrdinalIgnoreCase) Then
+            If Not Integer.TryParse(parts(0).Substring(2), Globalization.NumberStyles.HexNumber, Nothing, vk) Then Return raw
+        ElseIf Not Integer.TryParse(parts(0), vk) Then
+            Return raw
+        End If
+        If vk <= 0 Then Return "NONE"
+        If vk > 254 Then Return raw
+        Dim prefix = ""
+        If parts.ElementAtOrDefault(1) = "1" Then prefix &= "CTRL+"
+        If parts.ElementAtOrDefault(3) = "1" Then prefix &= "ALT+"
+        If parts.ElementAtOrDefault(2) = "1" Then prefix &= "SHIFT+"
+        Return prefix & MyHotkeyBox.VirtualKeyName(vk)
     End Function
 End Class

@@ -57,7 +57,7 @@ internal static class CombatHistoryService
 #endif
 
     public static IReadOnlyList<CombatSessionRecord> Load(
-        string directory, bool useRdps = false)
+        string directory, bool useRdps = false, bool summaryOnly = false)
     {
         if (!Directory.Exists(directory)) return [];
         var records = new List<CombatSessionRecord>();
@@ -65,7 +65,7 @@ internal static class CombatHistoryService
         {
             try
             {
-                records.Add(Parse(path, useRdps));
+                records.Add(Parse(path, useRdps, summaryOnly));
             }
             catch (IOException)
             {
@@ -99,7 +99,7 @@ internal static class CombatHistoryService
         CharacterBrushes[Math.Abs(index) % CharacterBrushes.Length];
 #endif
 
-    internal static CombatSessionRecord Parse(string path, bool useRdps)
+    internal static CombatSessionRecord Parse(string path, bool useRdps, bool summaryOnly = false)
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
         JsonElement root = document.RootElement;
@@ -122,9 +122,9 @@ internal static class CombatHistoryService
         }
         double duration = Number(battle, "durationSeconds");
         if (duration <= 0) throw new InvalidOperationException("战斗时长无效");
-        DerivedRecord derived = DeriveRecord(root, useRdps, duration);
+        DerivedRecord derived = DeriveRecord(root, useRdps, duration, summaryOnly);
         bool usesRdps = useRdps;
-        BuildSegments(derived.Characters, usesRdps);
+        if (!summaryOnly) BuildSegments(derived.Characters, usesRdps);
         JsonElement dictionary = root.TryGetProperty(
             "dictionary", out JsonElement dictionaryValue) ? dictionaryValue : default;
         string dungeonId = Text(battle, "dungeonId");
@@ -159,7 +159,7 @@ internal static class CombatHistoryService
     }
 
     private static DerivedRecord DeriveRecord(
-        JsonElement root, bool useRdps, double duration)
+        JsonElement root, bool useRdps, double duration, bool summaryOnly)
     {
         if (!root.TryGetProperty("actions", out JsonElement actions) ||
             actions.ValueKind != JsonValueKind.Array ||
@@ -169,7 +169,7 @@ internal static class CombatHistoryService
             throw new InvalidOperationException("schema 15 缺少操作或结果事件");
         }
         var result = new DerivedRecord();
-        foreach (JsonElement action in actions.EnumerateArray())
+        foreach (JsonElement action in summaryOnly ? Enumerable.Empty<JsonElement>() : actions.EnumerateArray())
         {
             string actorId = NormalizeCharacterId(Text(action, "actorId"));
             if (string.IsNullOrWhiteSpace(actorId)) continue;
@@ -209,6 +209,7 @@ internal static class CombatHistoryService
                 MutableCharacter directCharacter = GetCharacter(direct, actor);
                 AddHit(directCharacter, amount, critical);
                 directCharacter.Categories[category] += amount;
+                if (summaryOnly && !useRdps) continue;
 
                 var shares = new Dictionary<(string Source, int Kind), double>();
                 if (effect.TryGetProperty("rdpsShares", out JsonElement shareValues) &&
@@ -240,6 +241,7 @@ internal static class CombatHistoryService
                     support.Categories[share.Key.Kind] += credited;
                 }
 
+                if (summaryOnly) continue;
                 int bucketIndex = (int)Math.Max(0, Math.Floor(Number(effect, "time") / 0.25));
                 if (!timeline.TryGetValue(bucketIndex, out MutableTimeline? bucket))
                 {
@@ -270,6 +272,7 @@ internal static class CombatHistoryService
                 continue;
             }
 
+            if (summaryOnly) continue;
             string instanceId = Text(effect, "statusInstanceId");
             if (string.IsNullOrWhiteSpace(instanceId)) continue;
             if (type is "statusApply" or "statusRefresh")

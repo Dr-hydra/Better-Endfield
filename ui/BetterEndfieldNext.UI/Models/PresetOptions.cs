@@ -56,6 +56,32 @@ internal sealed class CharacterPresetCatalog
     public List<CharacterOption> Characters { get; set; } = [];
 }
 
+// Read names without initializing the animation or combat catalogs in the WPF process.
+public static class CharacterNameCatalog
+{
+    public static IReadOnlyDictionary<string, string> Chinese { get; } = Load("model/character-names.json");
+    public static IReadOnlyDictionary<string, string> English { get; } = Load("model/character-names-en.json");
+
+    private static IReadOnlyDictionary<string, string> Load(string path)
+    {
+        using var stream = Services.GameResourceStore.OpenCore(path);
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (stream is null) return names;
+        try
+        {
+            var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(stream);
+            if (entries != null)
+                foreach (var (id, name) in entries)
+                    if (!string.IsNullOrWhiteSpace(name)) names[id] = name;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Cannot read {path}: {ex.Message}");
+        }
+        return names;
+    }
+}
+
 internal static class PresetOptions
 {
     private const string CatalogResourceName =
@@ -74,7 +100,7 @@ internal static class PresetOptions
         LoadChineseCharacterNames();
 
     public static IReadOnlyDictionary<string, string> CharacterNamesEn { get; } =
-        LoadEnglishCharacterNames();
+        CharacterNameCatalog.English;
 
     public static IReadOnlyDictionary<string, string> CharacterNames =>
         Services.LocalizationService.Instance.IsChinese ? CharacterNamesZh : CharacterNamesEn;
@@ -253,51 +279,13 @@ internal static class PresetOptions
     private static IReadOnlyDictionary<string, string> LoadChineseCharacterNames()
     {
         var names = new Dictionary<string, string>(LoadCategoryNames("characters"), StringComparer.OrdinalIgnoreCase);
-        Stream? stream = BetterEndfieldNext.UI.Services.GameResourceStore.OpenCore("model/character-names.json");
-        if (stream != null)
+        foreach (var (key, value) in CharacterNameCatalog.Chinese)
         {
-            using (stream)
-            {
-                var fallback = JsonSerializer.Deserialize<Dictionary<string, string>>(
-                    stream,
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                if (fallback != null)
-                {
-                    foreach (var (key, value) in fallback)
-                    {
-                        // The game dictionary gives both protagonists the same
-                        // name. Keep the shared display catalog's sex labels in
-                        // every list that uses CharacterNames/GetCharacterName.
-                        if (key is "chr_0002_endminm" or "chr_0003_endminf")
-                            names[key] = value;
-                        else
-                            names.TryAdd(key, value);
-                    }
-                }
-            }
-        }
-        return names;
-    }
-
-    private static IReadOnlyDictionary<string, string> LoadEnglishCharacterNames()
-    {
-        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        Stream? stream = BetterEndfieldNext.UI.Services.GameResourceStore.OpenCore("model/character-names-en.json");
-        if (stream != null)
-        {
-            using (stream)
-            {
-                var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(
-                    stream,
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                if (dict != null)
-                {
-                    foreach (var (key, value) in dict)
-                    {
-                        names[key] = value;
-                    }
-                }
-            }
+            // The game dictionary gives both protagonists the same name.
+            if (key is "chr_0002_endminm" or "chr_0003_endminf")
+                names[key] = value;
+            else
+                names.TryAdd(key, value);
         }
         return names;
     }

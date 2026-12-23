@@ -5,7 +5,7 @@ using BetterEndfieldNext.UI.Services;
 
 namespace BetterEndfieldNext.UI.Models;
 
-internal static class CombatSkillCategories
+public static class CombatSkillCategories
 {
     public const int Count = 6;
 
@@ -28,7 +28,7 @@ internal static class CombatSkillCategories
     ];
 }
 
-internal static class CombatRdpsCategories
+public static class CombatRdpsCategories
 {
     // Mirrors RdpsContributionKind in native/modules/combat_stats/module.cpp:
     // one entry per factor of the game's damage formula, attacker side first.

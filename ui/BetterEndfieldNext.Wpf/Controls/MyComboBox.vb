@@ -7,6 +7,7 @@
     Public Uuid As Integer = GetUuid()
     Private TextBox As MyTextBox
     Public Property HintText As String = ""
+    Public Property DropDownHeader As FrameworkElement
     Public Overrides Sub OnApplyTemplate()
         MyBase.OnApplyTemplate()
         If Not IsEditable Then Return
@@ -105,7 +106,7 @@
         RealWidth = Width
         Width = ActualWidth
         Try
-            CType(Template.FindName("PanPopup", Me), Grid).Opacity = FrmMain.Opacity
+            CType(Template.FindName("PanPopup", Me), Grid).Opacity = If(FrmMain?.Opacity, 1.0)
         Catch ex As Exception
             Logger.Error(ex, "设置下拉框透明度失败")
         End Try

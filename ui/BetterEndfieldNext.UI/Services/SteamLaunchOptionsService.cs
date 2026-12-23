@@ -33,7 +33,7 @@ internal sealed class SteamLaunchOptionsEntry
     public bool Pending { get; set; }
 }
 
-// Steam owns localconfig while running. Only the selected user's LaunchOptions
+// Only the selected user's LaunchOptions
 // token is changed, after journaling its original value and checking for races.
 internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool> steamIsRunning, Func<uint?> activeAccountId)
 {
@@ -56,7 +56,6 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
         var target = SelectTarget(steamExecutable);
         string? current = Snapshot.Read(target.Path).Document.Read(OptionPath);
         ValidateChange(ReadReceipt(), target, current, command);
-        if (current != command) RequireClosed();
     }
 
     public void EnsureConfigured(string steamExecutable, string command)
@@ -79,7 +78,6 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
             }
             return;
         }
-        RequireClosed();
         if (entry is null)
         {
             entry = new SteamLaunchOptionsEntry { SteamRoot = target.SteamRoot, AccountId = target.AccountId, Original = current };
@@ -89,7 +87,7 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
         entry.Written = command;
         entry.Pending = true;
         SaveReceipt(receipt);
-        WriteConfig(target.Path, snapshot, snapshot.Document.Set(OptionPath, command));
+        WriteConfig(target.Path, snapshot, snapshot.Document.Set(OptionPath, command), target);
         entry.Pending = false; entry.PreviousWritten = null;
         SaveReceipt(receipt);
     }
@@ -97,7 +95,6 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
     public void Restore()
     {
         using var operation = AcquireLock();
-        RequireClosed();
         var receipt = ReadReceipt();
         // Check every managed account before restoring any account.
         var targets = receipt.Entries.Select(entry =>
@@ -259,18 +256,12 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
         { throw new SteamIntegrationException("operation_busy"); }
     }
 
-    private void RequireClosed()
+    private void WriteConfig(string path, Snapshot original, string updated, Target? selected = null)
     {
-        if (steamIsRunning()) throw new SteamIntegrationException("launch_options_pending");
-    }
-
-    private void WriteConfig(string path, Snapshot original, string updated)
-    {
-        RequireClosed();
         RequireNoReparsePoint(path);
         // Check under a read handle, then release it: Windows cannot replace a
         // file while this write-denying handle remains open. Recheck immediately
-        // before the atomic rename as well, with Steam still required closed.
+        // before the atomic rename, including a possible active account change.
         using (var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             if (held.Length != original.Bytes.Length) throw new SteamIntegrationException("steam_config_changed");
@@ -283,7 +274,8 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
         try
         {
             File.WriteAllBytes(temporary, output);
-            RequireClosed();
+            if (selected is not null && SelectTarget(Path.Combine(selected.SteamRoot, "steam.exe")).AccountId != selected.AccountId)
+                throw new SteamIntegrationException("steam_config_changed");
             RequireNoReparsePoint(path);
             if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(original.Bytes)) throw new SteamIntegrationException("steam_config_changed");
             File.Move(temporary, path, true);

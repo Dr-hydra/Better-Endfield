@@ -1,165 +1,95 @@
 <Grid x:Class="FeatureModelPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
-    <!-- 分区层级对齐 WinUI3 版 ModelPageScrollViewer：界面视觉 / 角色与动作 / 播放速度 / 连续循环。 -->
-    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
-
-        <TextBlock Text="开屏" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
-
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" Background="{DynamicResource UiPageSurface}">
+    <StackPanel Margin="{DynamicResource UiPageMargin}">
+        <ContentControl Content="开屏" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                        Template="{DynamicResource UiPageHeading}"/>
         <local:MyCard Title="界面视觉" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="LogoThemeToggle" Text="自定义 Logo 与色带主题色" Margin="0,0,0,12" />
-                <!-- 调色器构造函数需要初始色，由 code-behind 挂载到这里。 -->
-                <StackPanel x:Name="ColorPickerHost" HorizontalAlignment="Left" MaxWidth="360" />
-            </StackPanel>
+            <DockPanel Margin="{DynamicResource UiCardContentMargin}">
+                <local:BeColorSwatch x:Name="LogoColor" DockPanel.Dock="Right" Margin="12,0,0,0"
+                                     AutomationProperties.Name="{DynamicResource Loc.Color.Logo}"
+                                     IsEnabled="{Binding Checked, ElementName=LogoThemeToggle}"/>
+                <local:MyCheckBox x:Name="LogoThemeToggle" Text="自定义 Logo 与色带主题色"/>
+            </DockPanel>
         </local:MyCard>
 
         <local:MyCard Title="角色替换" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="ReplacementToggle" Text="启用角色替换" />
+                <local:MyCheckBox x:Name="ReplacementToggle" Text="启用角色替换" Margin="0,0,0,10"/>
+                <StackPanel IsEnabled="{Binding Checked, ElementName=ReplacementToggle}">
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="3*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="角色模型" Margin="0,0,0,5"/>
+                            <local:MyComboBox x:Name="CharacterCombo" Height="32" SelectedValuePath="Tag"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="最后动作" Margin="0,0,0,5"/>
+                            <local:MyComboBox x:Name="ActionCombo" Height="32" SelectedValuePath="Tag"
+                                              IsTextSearchEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+                        </StackPanel>
+                    </Grid>
+                    <UniformGrid Columns="4" Margin="0,0,-12,10">
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="起始角度 (°)" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="StartYawBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="转正时长 (秒)" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="TurnDurationBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="模型缩放" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="ScaleBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="前倾采样 (秒)" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="LeanSampleBox" Height="32"/>
+                        </StackPanel>
+                    </UniformGrid>
+                    <TextBlock Text="播放速度" FontWeight="SemiBold" Margin="0,4,0,8"/>
+                    <UniformGrid Columns="4" Margin="0,0,-12,10">
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="坐姿循环" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="SitLoopSpeedBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="坐姿小动作" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="SitSpecialSpeedBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="起身过渡" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="SitToWalkSpeedBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="最后动作" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="FinalSpeedBox" Height="32"/>
+                        </StackPanel>
+                    </UniformGrid>
+                    <UniformGrid Columns="3" Margin="0,4,-10,12">
+                        <local:MyCheckBox x:Name="FinalLoopToggle" Text="原生循环" Margin="0,0,10,0"/>
+                        <local:MyCheckBox x:Name="ForceLoopToggle" Text="强制循环" Margin="0,0,10,0"/>
+                        <local:MyCheckBox x:Name="CrossfadeToggle" Text="首尾交叉过渡" Margin="0,0,10,0"/>
+                    </UniformGrid>
+                    <UniformGrid Columns="3" Margin="0,0,-12,0" IsEnabled="{Binding Checked, ElementName=CrossfadeToggle}">
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="循环起点 (秒)" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="LoopStartBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="循环终点 (秒)" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="LoopEndBox" Height="32"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="混合时长 (秒)" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                            <local:MyTextBox x:Name="CrossfadeDurationBox" Height="32"/>
+                        </StackPanel>
+                    </UniformGrid>
+                </StackPanel>
             </StackPanel>
         </local:MyCard>
-
-        <local:MyCard Title="角色与动作" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="角色模型" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyComboBox x:Name="CharacterCombo" Grid.Column="1" Height="32"
-                                      HorizontalAlignment="Left" MinWidth="240" />
-                </Grid>
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="最后动作" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyComboBox x:Name="ActionCombo" Grid.Column="1" Height="32"
-                                      HorizontalAlignment="Left" MinWidth="240" />
-                </Grid>
-                <TextBlock x:Name="ActionDurationText" TextWrapping="Wrap" FontWeight="SemiBold" />
-                <TextBlock x:Name="ActionDescriptionText" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0"
-                           Foreground="{DynamicResource UiSecondaryForeground}" />
-                <TextBlock x:Name="PresetDetailsText" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,12"
-                           Foreground="{DynamicResource UiSecondaryForeground}" />
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="起始角度 (°)" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="StartYawBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="转正时长 (秒)" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="TurnDurationBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="模型缩放" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="ScaleBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="前倾采样 (秒)" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="LeanSampleBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-            </StackPanel>
-        </local:MyCard>
-
-        <local:MyCard Title="播放速度" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="坐姿循环" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="SitLoopSpeedBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="坐姿小动作" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="SitSpecialSpeedBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="起身过渡" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="SitToWalkSpeedBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="最后动作" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="FinalSpeedBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-            </StackPanel>
-        </local:MyCard>
-
-        <local:MyCard Title="连续循环" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="FinalLoopToggle" Text="原生循环" Margin="0,0,0,10" />
-                <local:MyCheckBox x:Name="ForceLoopToggle" Text="强制循环" Margin="0,0,0,10" />
-                <local:MyCheckBox x:Name="CrossfadeToggle" Text="双 Playable 交叉混合" Margin="0,0,0,10" />
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="循环起点 (秒)" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="LoopStartBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid Margin="0,0,0,10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="循环终点 (秒)" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="LoopEndBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="ModelRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="混合时长 (秒)" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyTextBox x:Name="CrossfadeDurationBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                     MinWidth="120" />
-                </Grid>
-            </StackPanel>
-        </local:MyCard>
-
     </StackPanel>
 </Grid>

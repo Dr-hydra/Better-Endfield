@@ -1,35 +1,28 @@
 <Grid x:Class="FeatureWorkshopPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
-    <!-- 分区层级对齐 WinUI3 版 Views/WorkshopPage：直连 / 域名。两个地址都是固定常量。 -->
-    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
-
-        <TextBlock Text="创意工坊" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" Background="{DynamicResource UiPageSurface}">
+    <StackPanel Margin="{DynamicResource UiPageMargin}">
+        <ContentControl Content="创意工坊" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                        Template="{DynamicResource UiPageHeading}"/>
 
         <local:MyCard Title="直连" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyTextBox x:Name="DirectUrlBox" Height="32" IsReadOnly="True" Margin="0,0,0,12" />
-                <WrapPanel>
-                    <local:MyButton x:Name="DirectOpenButton" Text="打开" ColorType="Highlight"
-                                    Height="34" MinWidth="84" Padding="14,0,14,0" Margin="0,0,10,8" />
-                    <local:MyButton x:Name="DirectCopyButton" Text="复制"
-                                    Height="34" MinWidth="84" Padding="14,0,14,0" Margin="0,0,10,8" />
-                </WrapPanel>
-            </StackPanel>
+            <DockPanel Margin="{DynamicResource UiCardContentMargin}">
+                <Button DockPanel.Dock="Right" x:Name="DirectCopyButton" Content="复制" Width="80" Height="34"
+                        Margin="6,0,0,0" Style="{DynamicResource UiActionButton}"/>
+                <Button DockPanel.Dock="Right" x:Name="DirectOpenButton" Content="打开" Width="80" Height="34"
+                        Margin="10,0,0,0" Style="{DynamicResource UiPrimaryButton}"/>
+                <local:MyTextBox x:Name="DirectUrlBox" Height="34" IsReadOnly="True"/>
+            </DockPanel>
         </local:MyCard>
 
         <local:MyCard Title="域名" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyTextBox x:Name="DomainUrlBox" Height="32" IsReadOnly="True" Margin="0,0,0,12" />
-                <WrapPanel>
-                    <local:MyButton x:Name="DomainOpenButton" Text="打开" ColorType="Highlight"
-                                    Height="34" MinWidth="84" Padding="14,0,14,0" Margin="0,0,10,8" />
-                    <local:MyButton x:Name="DomainCopyButton" Text="复制"
-                                    Height="34" MinWidth="84" Padding="14,0,14,0" Margin="0,0,10,8" />
-                </WrapPanel>
-            </StackPanel>
+            <DockPanel Margin="{DynamicResource UiCardContentMargin}">
+                <Button DockPanel.Dock="Right" x:Name="DomainCopyButton" Content="复制" Width="80" Height="34"
+                        Margin="6,0,0,0" Style="{DynamicResource UiActionButton}"/>
+                <Button DockPanel.Dock="Right" x:Name="DomainOpenButton" Content="打开" Width="80" Height="34"
+                        Margin="10,0,0,0" Style="{DynamicResource UiPrimaryButton}"/>
+                <local:MyTextBox x:Name="DomainUrlBox" Height="34" IsReadOnly="True"/>
+            </DockPanel>
         </local:MyCard>
-
     </StackPanel>
 </Grid>

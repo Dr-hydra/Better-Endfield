@@ -1,3 +1,4 @@
+using BetterEndfieldNext.Core.Services;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -194,6 +195,7 @@ public sealed partial class BeRpcDispatcher
             case "steam.previewReplacement":
             case "steam.confirmReplacement":
             case "steam.apply":
+            case "steam.updateAcf":
             case "steam.launch":
             case "steam.syncAdministrator":
             case "steam.restoreAdministrator":
@@ -233,6 +235,10 @@ public sealed partial class BeRpcDispatcher
                 }, 0);
                 return DesktopResult(new { windows = windows.OrderBy(item => ((dynamic)item).title).ToArray() });
             }
+            case "display.files":
+            case "display.rename":
+            case "display.setOptions":
+                return await ManageDisplayAsync(request.Method, parameters, ct);
             case "display.detectGpu":            {
                 // WinUI3 的 DisplayGpuTextBlock + BuildBackendOptions：后端下拉按 GPU 架构过滤，
                 // N 卡只留 Disabled（客户端原生 DLSS 已是最优），未知架构给全部。
@@ -248,24 +254,16 @@ public sealed partial class BeRpcDispatcher
             }
             case "combat.list":
             {
-                // WinUI3 的历史统计要按日期范围与最多四个队伍角色筛选（ApplyCombatFilters），
-                // 所以每条记录必须带上 startedAt 与参战角色；只给 id + 时间不够筛。
-                var records = CombatHistoryService.Load(CombatDirectory);
-                return DesktopResult(records.Select(record => new
-                {
-                    id = record.FileName,
-                    path = record.Path,
-                    startedAt = record.StartedAt,
-                    durationSeconds = record.DurationSeconds,
-                    totalDamage = record.TotalDamage,
-                    dps = record.Dps,
-                    usesRdps = record.UsesRdps,
-                    characters = record.Characters.Select(character => new
-                    {
-                        id = character.Id,
-                        displayName = character.DisplayName
-                    }).ToArray()
-                }).ToArray());
+                // 列表和行内明细共用一次解析。队伍还包括没有造成伤害的角色。
+                var records = CombatHistoryService.Load(CombatDirectory,
+                    OptionalFlag(parameters, "useRdps"), summaryOnly: true);
+                return DesktopResult(records.Select(record => new CombatHistoryEntry(
+                    record.FileName, record.Path, record.StartedAt, record.DurationSeconds,
+                    record.TotalDamage, record.Dps, record.UsesRdps, record.DungeonDisplayName,
+                    record.Squad.Select(member => member.CharId).ToArray(),
+                    record.Characters.Select(character => new CombatRankingEntry(
+                        character.Id, character.DisplayName, character.Damage, character.Hits,
+                        character.CriticalHits, character.DamageByCategory)).ToArray())).ToArray());
             }
             case "combat.get":
                 string record = GetCombatRecordPath(parameters);
@@ -473,10 +471,10 @@ public sealed partial class BeRpcDispatcher
                 ConfigurationService.TryGetInstallRoot());
             var options = new SteamLaunchOptionsService(stateDirectory, SteamEnvironment.IsRunning, SteamEnvironment.ActiveAccountId);
             var compatibility = new SteamCompatibilityService(Path.Combine(stateDirectory, "administrator.json"),
-                new SteamRegistryCompatibilityStore(), SteamEnvironment.IsRunning);
+                new SteamRegistryCompatibilityStore());
 
-            SteamMetadata Metadata() => (service.ReadCache()
-                ?? throw new InvalidOperationException("请先获取 Steam 元数据。")).Metadata;
+            SteamMetadata Metadata() => service.ReadCache()?.Metadata ?? service.ReadReceipt()?.Metadata
+                ?? throw new SteamIntegrationException("metadata_pending");
             string LaunchCommand() => SteamIntegrationService.GenerateLaunchCommand(
                 GameLaunchService.SelectHelperPath(app.LoaderMode, _injectorPath, LauncherPath),
                 app.GameExecutablePath, app.GameLaunchArguments);
@@ -484,17 +482,23 @@ public sealed partial class BeRpcDispatcher
             switch (method)
             {
                 case "steam.getStatus":
+                    var receipt = service.ReadReceipt();
+                    var cache = service.ReadCache();
                     return DesktopResult(new
                     {
                         steamPath,
                         running = SteamEnvironment.IsRunning(),
                         libraries = SteamEnvironment.DiscoverLibraries(steamPath),
-                        receipt = service.ReadReceipt(),
-                        cache = service.ReadCache()
+                        app.SteamIntegration.LibraryPath,
+                        app.SteamIntegration.LaunchAsAdministrator,
+                        app.SteamIntegration.AutoUpdateMetadata,
+                        receipt, cache,
+                        updatePending = receipt != null && (receipt.Pending ||
+                            cache != null && receipt.Metadata.Identity() != cache.Metadata.Identity())
                     });
                 case "steam.fetchMetadata":
                     var metadata = await service.FetchLatestAsync(ct);
-                    await service.CacheAsync(metadata, ct);
+                    metadata.Validate();
                     return DesktopResult(metadata);
                 case "steam.importMetadata":
                 {
@@ -529,6 +533,15 @@ public sealed partial class BeRpcDispatcher
                     await ConfigurationService.SaveAppSettingsAsync(app);
                     EmitConfigChanged("app.SteamIntegration.LibraryPath");
                     break;
+                case "steam.updateAcf":
+                    // Background maintenance is confined to the managed library. No account or launch option changes.
+                    var installed = service.ReadReceipt();
+                    if (installed is null || !app.SteamIntegration.AutoUpdateMetadata) break;
+                    var latest = Metadata();
+                    if (!installed.Pending && latest.Identity() == installed.Metadata.Identity()) break;
+                    await service.ApplyAsync(installed.LibraryPath, app.GameExecutablePath, latest,
+                        SteamEnvironment.DiscoverLibraries(steamPath), ct);
+                    break;
                 case "steam.apply":
                     string library = RequiredText(parameters, "libraryPath");
                     string command = LaunchCommand();
@@ -554,8 +567,9 @@ public sealed partial class BeRpcDispatcher
                     SteamEnvironment.Launch(steamPath, app.SteamIntegration.LaunchAsAdministrator, game: true);
                     break;
                 case "steam.syncAdministrator":
-                    compatibility.Apply(steamPath, RequiredParameter(parameters, "enabled").GetBoolean());
-                    break;
+                    bool enabled = RequiredParameter(parameters, "enabled").GetBoolean();
+                    compatibility.Apply(steamPath, enabled);
+                    return DesktopResult(new { ok = true, machineAdministrator = !enabled && SteamRegistryCompatibilityStore.MachineAdministrator(steamPath) });
                 case "steam.restoreAdministrator":
                     compatibility.Restore();
                     break;

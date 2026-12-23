@@ -220,7 +220,6 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
         try
         {
             using var operation = AcquireOperationLock();
-            RequireSteamClosed();
             RequireNoPendingReplacement();
             string library = Path.GetFullPath(libraryPath);
             if (!Directory.Exists(Path.Combine(library, "steamapps"))) throw new SteamIntegrationException("invalid_library");
@@ -250,33 +249,39 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
             var missing = new Stack<string>();
             for (string? directory = Path.GetDirectoryName(paths.Placeholder); directory is not null && !Directory.Exists(directory); directory = Path.GetDirectoryName(directory))
                 missing.Push(directory);
-            bool createdPlaceholder = !File.Exists(paths.Placeholder);
-            RequireSteamClosed();
+            bool createdPlaceholder = false, wroteManifest = false;
             created.AddRange(missing.Where(directory => Within(paths.GameDirectory, directory)));
             var nextReceipt = new SteamInstallReceipt
             {
                 LibraryPath = library, Metadata = metadata, CreatedDirectories = created.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                 UpdatedUtc = DateTimeOffset.UtcNow, Pending = true
             };
-            // Journal ownership before touching Steam. A client-start race or
-            // process interruption remains recoverable on the next closed run.
+            // Journal ownership before touching Steam, including interrupted updates.
             AtomicWrite(ReceiptPath, JsonSerializer.Serialize(nextReceipt, JsonOptions));
             try
             {
                 foreach (string directory in missing) Directory.CreateDirectory(directory);
-                if (createdPlaceholder) using (File.Create(paths.Placeholder)) { }
-                RequireSteamClosed();
-                AtomicWrite(paths.Manifest, acf);
+                if (!File.Exists(paths.Placeholder))
+                {
+                    using var placeholder = new FileStream(paths.Placeholder, FileMode.CreateNew, FileAccess.Write);
+                    createdPlaceholder = true;
+                }
+                else if (new FileInfo(paths.Placeholder).Length != 0) throw new SteamIntegrationException("install_changed");
+                WriteManifest(paths.Manifest, acf, token, previous, replacement: false);
+                wroteManifest = true;
                 nextReceipt.Pending = false;
                 AtomicWrite(ReceiptPath, JsonSerializer.Serialize(nextReceipt, JsonOptions));
             }
             catch
             {
-                // Do not race a client that started during the operation.
-                if (!steamIsRunning())
+                // Never roll back another writer's changes. A pending receipt is recoverable.
+                if (!steamIsRunning() && (File.Exists(paths.Manifest) ? File.ReadAllText(paths.Manifest) : null) == (wroteManifest ? acf : previous))
                 {
-                    if (previous is not null) AtomicWrite(paths.Manifest, previous);
-                    else if (File.Exists(paths.Manifest) && File.ReadAllText(paths.Manifest) == acf) File.Delete(paths.Manifest);
+                    if (wroteManifest)
+                    {
+                        if (previous is not null) AtomicWrite(paths.Manifest, previous);
+                        else File.Delete(paths.Manifest);
+                    }
                     if (createdPlaceholder && File.Exists(paths.Placeholder) && new FileInfo(paths.Placeholder).Length == 0) File.Delete(paths.Placeholder);
                     RemoveEmptyDirectories(paths.GameDirectory, created.Except(receipt?.CreatedDirectories ?? []));
                     if (previousReceipt is not null) AtomicWrite(ReceiptPath, previousReceipt);
@@ -371,7 +376,7 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
             using (new FileStream(paths.Placeholder, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
             RequireReplacementSafe(token);
             RequireOwned(pending);
-            WriteNewManifest(paths.Manifest, GenerateAcf(plan.Metadata), token);
+            WriteManifest(paths.Manifest, GenerateAcf(plan.Metadata), token);
             pending.Pending = false;
             AtomicWrite(ReceiptPath, JsonSerializer.Serialize(pending, JsonOptions));
             RequireNoReparsePoint(ReplacementPath);
@@ -502,7 +507,6 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
     private void RequireReplacementSafe(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        RequireSteamClosed();
         if (gameIsRunning?.Invoke() ?? IsGameRunning()) throw new SteamIntegrationException("game_running");
     }
 
@@ -522,16 +526,19 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
         file.Write(bytes);
     }
 
-    private void WriteNewManifest(string path, string acf, CancellationToken token)
+    private void WriteManifest(string path, string acf, CancellationToken token, string? previous = null, bool replacement = true)
     {
         RequireNoReparsePoint(path);
         string temporary = path + ".be-" + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllText(temporary, acf, new UTF8Encoding(false));
-            RequireReplacementSafe(token);
+            if (replacement) RequireReplacementSafe(token);
+            else token.ThrowIfCancellationRequested();
             RequireNoReparsePoint(path);
-            File.Move(temporary, path, overwrite: false);
+            if ((File.Exists(path) ? File.ReadAllText(path) : null) != previous)
+                throw new SteamIntegrationException("steam_config_changed");
+            File.Move(temporary, path, overwrite: previous is not null);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -542,25 +549,30 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
         try
         {
             using var operation = AcquireOperationLock();
-            RequireSteamClosed();
             RequireNoPendingReplacement();
             var receipt = ReadReceipt();
             if (receipt is null) return;
             RequireOwned(receipt);
             var paths = GetPaths(receipt.LibraryPath, receipt.Metadata);
-            if (File.Exists(paths.Manifest)) Backup(File.ReadAllText(paths.Manifest));
-            RequireSteamClosed();
-            if (File.Exists(paths.Manifest)) File.Delete(paths.Manifest);
-            if (File.Exists(paths.Placeholder)) File.Delete(paths.Placeholder);
+            if (File.Exists(paths.Manifest))
+            {
+                string original = File.ReadAllText(paths.Manifest);
+                Backup(original);
+                RequireOwned(receipt);
+                if (!File.Exists(paths.Manifest) || File.ReadAllText(paths.Manifest) != original)
+                    throw new SteamIntegrationException("steam_config_changed");
+                File.Delete(paths.Manifest);
+            }
+            if (File.Exists(paths.Placeholder))
+            {
+                RequireNoReparsePoint(paths.Placeholder);
+                if (new FileInfo(paths.Placeholder).Length != 0) throw new SteamIntegrationException("install_changed");
+                File.Delete(paths.Placeholder);
+            }
             RemoveEmptyDirectories(paths.GameDirectory, receipt.CreatedDirectories);
             File.Delete(ReceiptPath);
         }
         finally { _writeLock.Release(); }
-    }
-
-    private void RequireSteamClosed()
-    {
-        if (steamIsRunning()) throw new SteamIntegrationException("steam_running");
     }
 
     private FileStream AcquireOperationLock()

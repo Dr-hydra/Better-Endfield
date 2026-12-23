@@ -4,7 +4,7 @@ Imports System.Text.Json
 ''' <summary>
 ''' 开屏：登录场景的视觉效果、角色模型与四阶段动画。
 ''' <para>
-''' 分区层级与字段对齐 WinUI3 版 <c>ModelPageScrollViewer</c>。角色与动作目录走
+''' 配置字段对齐 WinUI3 版 <c>ModelPageScrollViewer</c>。角色与动作目录走
 ''' <c>actions.listPresets</c>，选定预设走 <c>actions.selectPreset</c>，其余走
 ''' <c>config.patch</c>。
 ''' </para>
@@ -14,14 +14,33 @@ Partial Public Class FeatureModelPage
 
     Private ReadOnly Backend As DesktopRpc
     Private ReadOnly Characters As New List(Of JsonElement)
-    Private ColorPicker As BeColorPicker
+    Private ReadOnly Search As New MyTextBox With {.Height = 32, .Margin = New Thickness(6), .HintText = Tr("Model.Search")}
+    Private ReadOnly NoResults As New TextBlock With {
+        .Text = Tr("Model.NoResults"), .Margin = New Thickness(10, 2, 10, 8), .Visibility = Visibility.Collapsed}
     Private Loading As Boolean
 
     Friend Sub New(backend As DesktopRpc)
         Me.Backend = backend
         InitializeComponent()
-        CharacterCombo.SelectedValuePath = "Tag"
-        ActionCombo.SelectedValuePath = "Tag"
+        Dim header As New StackPanel()
+        header.Children.Add(Search)
+        header.Children.Add(NoResults)
+        ActionCombo.DropDownHeader = header
+        Automation.AutomationProperties.SetName(Search, Search.HintText)
+        AddHandler Search.TextChanged, AddressOf FilterActions
+        AddHandler Search.PreviewKeyDown, AddressOf SearchKeyDown
+        AddHandler ActionCombo.DropDownOpened, Sub()
+            Dispatcher.BeginInvoke(Sub()
+                If ActionCombo.IsDropDownOpen Then Search.Focus()
+            End Sub, Threading.DispatcherPriority.Input)
+        End Sub
+        AddHandler ActionCombo.DropDownClosed, Sub() Search.Clear()
+        AddHandler LogoColor.ColorSelected, Async Sub(rgb)
+            Await Backend.RunAsync(Async Function()
+                Await Backend.PatchAsync("mod.LogoThemeColor", "#" & rgb)
+                LogoColor.SetColor(rgb)
+            End Function)
+        End Sub
         AddHandler LogoThemeToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.LogoThemeEnabled", LogoThemeToggle)
         AddHandler ReplacementToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.ModelReplacementEnabled", ReplacementToggle)
         AddHandler FinalLoopToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.FinalLoop", FinalLoopToggle)
@@ -71,12 +90,12 @@ Partial Public Class FeatureModelPage
             LoopEndBox.Text = NumberText(modSection, "loopEnd")
             CrossfadeDurationBox.Text = NumberText(modSection, "crossfadeDuration")
 
-            BuildColorPicker(DesktopRpc.ValueText(modSection, "logoThemeColor"))
+            Dim logo = DesktopRpc.ValueText(modSection, "logoThemeColor")
+            LogoColor.SetColor(If(String.IsNullOrWhiteSpace(logo), "FFC928", logo))
             BuildCharacterCombo(DesktopRpc.ValueText(modSection, "character"))
             BuildActionCombo(DesktopRpc.ValueText(modSection, "finalAction"))
         Finally
             Loading = False
-            SyncEnabledState()
         End Try
     End Function
 
@@ -90,24 +109,55 @@ Partial Public Class FeatureModelPage
         Return value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture)
     End Function
 
-    Private Sub BuildColorPicker(hex As String)
-        Dim initial = If(hex.Length = 7 AndAlso hex.StartsWith("#"c), hex, "#FFC928")
-        If ColorPicker Is Nothing Then
-            ColorPicker = New BeColorPicker(initial)
-            AddHandler ColorPicker.ColorChanged, Async Sub(value) Await OnColorChangedAsync(value)
-            ColorPickerHost.Children.Add(ColorPicker)
-        Else
-            ColorPicker.LoadExternal(initial)
-        End If
+    Private Shared Function Choice(label As String, id As String) As MyComboBoxItem
+        Dim item As New MyComboBoxItem With {.Content = label, .Tag = id}
+        item.SetResourceReference(StyleProperty, "MyComboBoxItem")
+        Return item
+    End Function
+
+    Private Sub FilterActions()
+        ' 仅修改候选项的可见性，过滤时不清空选择或提交预设。
+        Dim found As Boolean
+        Dim query = Search.Text.Trim()
+        For Each item As MyComboBoxItem In ActionCombo.Items
+            Dim visible = ActionNames.Matches(query, CStr(item.Content), CStr(item.ToolTip))
+            item.Visibility = If(visible, Visibility.Visible, Visibility.Collapsed)
+            item.IsEnabled = visible
+            found = found OrElse visible
+        Next
+        NoResults.Visibility = If(found, Visibility.Collapsed, Visibility.Visible)
+    End Sub
+
+    Private Sub SearchKeyDown(sender As Object, e As KeyEventArgs)
+        Select Case e.Key
+            Case Key.Escape
+                ActionCombo.IsDropDownOpen = False
+            Case Key.Down, Key.Enter
+                If e.Key = Key.Enter AndAlso String.IsNullOrWhiteSpace(Search.Text) Then
+                    ActionCombo.IsDropDownOpen = False
+                    e.Handled = True
+                    Return
+                End If
+                Dim first = ActionCombo.Items.Cast(Of MyComboBoxItem)().FirstOrDefault(Function(item) item.IsEnabled)
+                If first IsNot Nothing Then
+                    If e.Key = Key.Enter Then
+                        ActionCombo.SelectedItem = first
+                        ActionCombo.IsDropDownOpen = False
+                    Else
+                        first.Focus()
+                    End If
+                End If
+            Case Else
+                Return
+        End Select
+        e.Handled = True
     End Sub
 
     Private Sub BuildCharacterCombo(currentId As String)
         CharacterCombo.Items.Clear()
         For Each character In Characters
-            CharacterCombo.Items.Add(New MyComboBoxItem With {
-                .Content = DesktopRpc.ValueText(character, "displayName"),
-                .Tag = DesktopRpc.ValueText(character, "id")
-            })
+            Dim id = DesktopRpc.ValueText(character, "id")
+            CharacterCombo.Items.Add(Choice(LocalizedCharacterName(id, DesktopRpc.ValueText(character, "displayName")), id))
         Next
         Dim match = CharacterCombo.Items.Cast(Of MyComboBoxItem)().FirstOrDefault(
             Function(item) Equals(item.Tag, currentId))
@@ -118,23 +168,23 @@ Partial Public Class FeatureModelPage
 
     ''' <summary>动作列表跟随所选角色；优先保留原选择，否则用该角色的默认动作。</summary>
     Private Sub BuildActionCombo(preferredActionId As String)
+        Search.Clear()
+        NoResults.Visibility = Visibility.Collapsed
         ActionCombo.Items.Clear()
         Dim character = SelectedCharacter()
-        If character.ValueKind <> JsonValueKind.Object Then
-            ClearActionMetadata()
-            Return
-        End If
         Dim actions = DesktopRpc.Items(character, "actions").ToList()
+        Dim names As New Dictionary(Of String, Integer)(StringComparer.OrdinalIgnoreCase)
         For Each action In actions
-            ActionCombo.Items.Add(New MyComboBoxItem With {
-                .Content = DesktopRpc.ValueText(action, "displayName"),
-                .Tag = DesktopRpc.ValueText(action, "id")
-            })
+            Dim id = DesktopRpc.ValueText(action, "id")
+            Dim clip = ActionNames.ClipName(DesktopRpc.ValueText(action, "displayName"), id)
+            Dim title = ActionNames.Infer(clip)
+            Dim count = names.GetValueOrDefault(title) + 1
+            names(title) = count
+            Dim item = Choice(If(count = 1, title, $"{title} ({count})"), id)
+            item.ToolTip = clip
+            ActionCombo.Items.Add(item)
         Next
-        If actions.Count = 0 Then
-            ClearActionMetadata()
-            Return
-        End If
+        If actions.Count = 0 Then Return
         Dim defaultId = DesktopRpc.ValueText(character, "defaultActionId")
         Dim chosen = actions.FirstOrDefault(Function(action) DesktopRpc.ValueText(action, "id") = preferredActionId)
         If chosen.ValueKind = JsonValueKind.Undefined Then
@@ -142,7 +192,6 @@ Partial Public Class FeatureModelPage
         End If
         If chosen.ValueKind = JsonValueKind.Undefined Then chosen = actions(0)
         ActionCombo.SelectedValue = DesktopRpc.ValueText(chosen, "id")
-        ShowActionMetadata(chosen)
     End Sub
 
     Private Function SelectedCharacter() As JsonElement
@@ -159,29 +208,6 @@ Partial Public Class FeatureModelPage
         Return DesktopRpc.Items(character, "actions").FirstOrDefault(
             Function(item) DesktopRpc.ValueText(item, "id") = id)
     End Function
-
-    Private Sub ShowActionMetadata(action As JsonElement)
-        Dim duration = DesktopRpc.Field(action, "duration")
-        ActionDurationText.Text = If(duration.ValueKind = JsonValueKind.Number,
-            $"动画原始时长：{duration.GetDouble().ToString("0.###", CultureInfo.InvariantCulture)} 秒",
-            "动画原始时长：未知（首次播放后自动读取）")
-        Dim nativeLoop = DesktopRpc.Field(action, "nativeLoop").ValueKind = JsonValueKind.True
-        ActionDescriptionText.Text = $"资源哈希：{DesktopRpc.ValueText(action, "pathHash")} · 原生 LoopTime：{If(nativeLoop, "是", "否")}"
-
-        Dim character = SelectedCharacter()
-        If character.ValueKind = JsonValueKind.Object Then
-            PresetDetailsText.Text =
-                $"Sit loop: {DesktopRpc.ValueText(DesktopRpc.Field(character, "sitLoop"), "displayName")}" & vbCrLf &
-                $"Sit special: {DesktopRpc.ValueText(DesktopRpc.Field(character, "sitSpecial"), "displayName")}" & vbCrLf &
-                $"Sit to walk: {DesktopRpc.ValueText(DesktopRpc.Field(character, "sitToWalk"), "displayName")}"
-        End If
-    End Sub
-
-    Private Sub ClearActionMetadata()
-        ActionDurationText.Text = ""
-        ActionDescriptionText.Text = ""
-        PresetDetailsText.Text = ""
-    End Sub
 
     Private Async Function OnCharacterChangedAsync() As Task
         If Loading Then Return
@@ -200,13 +226,10 @@ Partial Public Class FeatureModelPage
 
     ''' <summary>换动作时把循环开关复位成该动作的原生设定（对齐 WinUI3 的 <c>FinalActionComboBox_SelectionChanged</c>）。</summary>
     Private Async Function OnActionChangedAsync() As Task
-        Dim action = SelectedAction()
-        If action.ValueKind <> JsonValueKind.Object Then
-            ClearActionMetadata()
-            Return
-        End If
-        ShowActionMetadata(action)
+        ActionCombo.ToolTip = TryCast(ActionCombo.SelectedItem, MyComboBoxItem)?.ToolTip
         If Loading Then Return
+        Dim action = SelectedAction()
+        If action.ValueKind <> JsonValueKind.Object Then Return
         Dim saved As Boolean = False
         Await Backend.RunAsync(Async Function()
             Await SelectPresetAsync(False)
@@ -214,7 +237,6 @@ Partial Public Class FeatureModelPage
             FinalLoopToggle.SetChecked(DesktopRpc.Field(action, "nativeLoop").ValueKind = JsonValueKind.True, False)
             ForceLoopToggle.SetChecked(False, False)
             CrossfadeToggle.SetChecked(False, False)
-            SyncEnabledState()
         End Function, Me)
         If Not saved AndAlso Not Backend.Closing Then Await Backend.RunAsync(AddressOf LoadAsync)
     End Function
@@ -227,43 +249,8 @@ Partial Public Class FeatureModelPage
         })
     End Function
 
-    Private Async Function PatchQuietlyAsync(key As String, value As Object) As Task
-        Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync(key, value)
-        End Function)
-    End Function
-
-    Private Async Function OnColorChangedAsync(hex As String) As Task
-        If Loading Then Return
-        Await PatchQuietlyAsync("mod.LogoThemeColor", hex)
-    End Function
-
-    ''' <summary>未启用对应总开关时，下方控件整体不可用（对齐 WinUI3 的 IsEnabled 绑定）。</summary>
-    Private Sub SyncEnabledState()
-        If ColorPicker IsNot Nothing Then ColorPicker.IsEnabled = LogoThemeToggle.Checked
-        Dim replace = ReplacementToggle.Checked
-        CharacterCombo.IsEnabled = replace
-        ActionCombo.IsEnabled = replace
-        StartYawBox.IsEnabled = replace
-        TurnDurationBox.IsEnabled = replace
-        ScaleBox.IsEnabled = replace
-        LeanSampleBox.IsEnabled = replace
-        SitLoopSpeedBox.IsEnabled = replace
-        SitSpecialSpeedBox.IsEnabled = replace
-        SitToWalkSpeedBox.IsEnabled = replace
-        FinalSpeedBox.IsEnabled = replace
-        FinalLoopToggle.IsEnabled = replace
-        ForceLoopToggle.IsEnabled = replace
-        CrossfadeToggle.IsEnabled = replace
-        Dim crossfade = replace AndAlso CrossfadeToggle.Checked
-        LoopStartBox.IsEnabled = crossfade
-        LoopEndBox.IsEnabled = crossfade
-        CrossfadeDurationBox.IsEnabled = crossfade
-    End Sub
-
     Private Async Function OnToggleAsync(user As Boolean, key As String, box As MyCheckBox) As Task
         If Not user OrElse Loading Then Return
-        SyncEnabledState()
         Dim desired = box.Checked
         Await Backend.RunAsync(Async Function()
             Try
@@ -274,7 +261,6 @@ Partial Public Class FeatureModelPage
                 End If
             Catch
                 box.SetChecked(Not desired, False)
-                SyncEnabledState()
                 Throw
             End Try
         End Function)
@@ -284,8 +270,8 @@ Partial Public Class FeatureModelPage
         If Loading Then Return
         Dim parsed As Double
         If Not Double.TryParse(box.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, parsed) OrElse
-           parsed < minimum OrElse parsed > maximum Then
-            Hint($"请输入 {minimum} 到 {maximum} 之间的数值。", HintType.Red)
+           Not Double.IsFinite(parsed) OrElse parsed < minimum OrElse parsed > maximum Then
+            Hint(TrFormat("Camera.Range", minimum, maximum), HintType.Red)
             Await ReloadSafelyAsync()
             Return
         End If

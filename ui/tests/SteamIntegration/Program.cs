@@ -121,8 +121,10 @@ internal static class Program
         running = true;
         var fetched = await service.FetchLatestAsync();
         Check(handler.Requests == 1 && service.ReadCache()!.Metadata.BuildId == "100", "Metadata query while Steam runs failed.");
-        await RejectAsync(() => service.ApplyAsync(library, game, fetched, [library]), "steam_running");
-        Check(!File.Exists(SteamIntegrationService.GetPaths(library, metadata).Manifest), "A blocked apply changed Steam files.");
+        await service.ApplyAsync(library, game, fetched, [library]);
+        Check(File.Exists(SteamIntegrationService.GetPaths(library, metadata).Manifest), "Live apply did not create the ACF.");
+        await service.RestoreAsync();
+        Check(!File.Exists(SteamIntegrationService.GetPaths(library, metadata).Manifest), "Live restore left the ACF.");
         handler.Body = "{\"data\":{\"4732690\":{\"common\":{\"name\":\"Pending\"}}}}";
         Check((await service.FetchLatestAsync()).MissingFields.Count == 4 && service.ReadCache()!.Metadata.BuildId == "100", "Incomplete response clobbered the valid cache.");
         handler.Status = HttpStatusCode.BadGateway;
@@ -146,10 +148,8 @@ internal static class Program
         var layout = Metadata("102"); layout.Executable = "Other.exe";
         await RejectAsync(() => service.ApplyAsync(library, game, layout, [library]), "layout_changed");
         running = true;
-        string original = File.ReadAllText(paths.Manifest);
-        await RejectAsync(() => service.ApplyAsync(library, game, Metadata("102"), [library]), "steam_running");
-        await RejectAsync(() => service.RestoreAsync(), "steam_running");
-        Check(File.ReadAllText(paths.Manifest) == original, "Running-client guard was not read-only.");
+        await service.ApplyAsync(library, game, Metadata("102"), [library]);
+        Check(service.ReadReceipt()!.Metadata.BuildId == "102", "Running-client metadata update was not committed.");
         running = false;
         string downloaded = Path.Combine(paths.GameDirectory, "downloaded.asset"); File.WriteAllText(downloaded, "keep");
         await RejectAsync(() => service.ApplyAsync(library, game, Metadata("102"), [library]), "install_changed");
@@ -218,7 +218,7 @@ internal static class Program
             "Preparing a launch deployed game files or changed the selected loading mode.");
 
         var store = new CompatibilityStore { Value = "~ HIGHDPIAWARE" };
-        var compatibility = new SteamCompatibilityService(Path.Combine(root, "compatibility.json"), store, () => running);
+        var compatibility = new SteamCompatibilityService(Path.Combine(root, "compatibility.json"), store);
         compatibility.Apply(steam, true);
         Check(store.Value == "~ HIGHDPIAWARE RUNASADMIN", "Administrator setting lost DPI flags.");
         store.Value += " GDIDPISCALING";
@@ -227,22 +227,21 @@ internal static class Program
         store.Value = "~ RUNASADMIN HIGHDPIAWARE";
         compatibility.Apply(steam, false); compatibility.Restore();
         Check(SteamCompatibilityService.HasAdministrator(store.Value) && store.Value.Contains("HIGHDPIAWARE"), "Existing admin setting was not restored.");
-        running = true; int writes = store.Writes;
-        Reject(() => compatibility.Apply(steam, false), "steam_running");
-        Check(store.Writes == writes, "Compatibility setting changed while Steam ran.");
-        running = false;
         Reject(() => SteamCompatibilityService.SetAdministrator("~ RUNASINVOKER", true), "compatibility_conflict");
         Check(SteamCompatibilityService.SetAdministrator("~ RUNASADMIN", false) is null, "Empty compatibility flags were retained.");
 
         using (var held = new FileStream(Path.Combine(root, "BE settings", "operation.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             await RejectAsync(() => service.ApplyAsync(library, game, metadata, [library]), "operation_busy");
         string raceLibrary = Path.Combine(root, "Client start race"); Directory.CreateDirectory(Path.Combine(raceLibrary, "steamapps"));
-        int processChecks = 0; bool startClientDuringWrite = true;
-        var race = new SteamIntegrationService(Path.Combine(root, "Race settings"), http, () => startClientDuringWrite && ++processChecks >= 3);
-        await RejectAsync(() => race.ApplyAsync(raceLibrary, game, metadata, [raceLibrary]), "steam_running");
+        string state = Path.Combine(root, "Race settings");
+        var race = new SteamIntegrationService(state, http, () => true);
+        await race.ApplyAsync(raceLibrary, game, metadata, [raceLibrary]);
         var racePaths = SteamIntegrationService.GetPaths(raceLibrary, metadata);
-        Check(race.ReadReceipt()!.Pending && File.Exists(racePaths.Placeholder) && !File.Exists(racePaths.Manifest), "Interrupted ownership was not journaled.");
-        startClientDuringWrite = false;
+        var pendingReceipt = race.ReadReceipt()!;
+        pendingReceipt.Pending = true;
+        File.WriteAllText(Path.Combine(state, "installed.json"), System.Text.Json.JsonSerializer.Serialize(pendingReceipt));
+        File.Delete(racePaths.Manifest);
+        Check(race.ReadReceipt()!.Pending && File.Exists(racePaths.Placeholder), "Interrupted setup fixture failed.");
         await race.ApplyAsync(raceLibrary, game, metadata, [raceLibrary]);
         Check(!race.ReadReceipt()!.Pending && File.Exists(racePaths.Manifest), "Interrupted ACF setup could not resume.");
         await race.RestoreAsync();
@@ -281,8 +280,7 @@ internal static class Program
     private sealed class CompatibilityStore : ISteamCompatibilityStore
     {
         public string? Value { get; set; }
-        public int Writes { get; private set; }
         public string? Read(string executable) => Value;
-        public void Write(string executable, string? flags) { Value = flags; Writes++; }
+        public void Write(string executable, string? flags) { Value = flags; }
     }
 }

@@ -60,6 +60,14 @@ Public Module LocalizationManager
         Return String.Format(CultureInfo.CurrentCulture, Tr(Key), Arguments)
     End Function
 
+    ' Host 的显示语言可能与 WPF 不同。角色名按界面语言读取，缺少译名时沿用中文名。
+    Friend Function LocalizedCharacterName(id As String, fallback As String) As String
+        Dim label As String = Nothing
+        If IsEnglish Then BetterEndfieldNext.UI.Models.CharacterNameCatalog.English.TryGetValue(id, label)
+        If label Is Nothing Then BetterEndfieldNext.UI.Models.CharacterNameCatalog.Chinese.TryGetValue(id, label)
+        Return If(label, fallback)
+    End Function
+
     Public Function TrSource(SourceText As String) As String
         If Not IsEnglish OrElse String.IsNullOrEmpty(SourceText) Then Return SourceText
         Dim Value = Application.Current?.TryFindResource("Loc.Source." & SourceText)

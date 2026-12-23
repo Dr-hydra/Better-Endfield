@@ -10,15 +10,20 @@ Friend Module PageTheme
         End Get
     End Property
 
+    Friend ReadOnly Property ActiveResources As ResourceDictionary
+        Get
+            Return If(UseBA, BaResources.Value, Nothing)
+        End Get
+    End Property
+
     Friend Sub Apply(page As FrameworkElement, Optional sidebar As DesktopSidebar = Nothing)
+        Dim theme = ActiveResources
         Dim dictionaries = page.Resources.MergedDictionaries
-        If UseBA Then
-            Dim theme = BaResources.Value
+        If theme IsNot Nothing Then
             If Not dictionaries.Contains(theme) Then dictionaries.Add(theme)
-            sidebar?.ApplyTheme(theme)
-        Else
-            If BaResources.IsValueCreated Then dictionaries.Remove(BaResources.Value)
-            sidebar?.ApplyTheme(Nothing)
+        ElseIf BaResources.IsValueCreated Then
+            dictionaries.Remove(BaResources.Value)
         End If
+        sidebar?.ApplyTheme(theme)
     End Sub
 End Module

@@ -58,11 +58,9 @@ internal static class SteamLaunchOptionsChecks
         running = true;
         missing.EnsureConfigured(Exe(missingRoot), first);
         Check(File.ReadAllText(missingFile) == inserted, "Exact running-client match rewrote localconfig.");
-        Reject(() => missing.EnsureConfigured(Exe(missingRoot), second), "launch_options_pending");
-        Reject(missing.Restore, "launch_options_pending");
-        Check(File.ReadAllText(missingFile) == inserted, "Running Steam configuration was modified.");
-        running = false;
+        missing.ValidateCanConfigure(Exe(missingRoot), second);
         missing.EnsureConfigured(Exe(missingRoot), second);
+        Check(missing.IsConfigured(Exe(missingRoot), second), "Live option update did not reach the active account.");
         missing.Restore();
         Check(!missing.IsConfigured(Exe(missingRoot), second) && !File.ReadAllText(missingFile).Contains(Quote(second), StringComparison.Ordinal), "Absent original option was not restored.");
 
@@ -149,12 +147,14 @@ internal static class SteamLaunchOptionsChecks
         parsing.EnsureConfigured(Exe(parsingRoot), first);
         Check(parsing.IsConfigured(Exe(parsingRoot), first) && File.ReadAllText(parsingFile).Contains("\"keep\" \"unrelated\"", StringComparison.Ordinal), "Missing intermediate objects were not created safely.");
 
-        string raceRoot = MakeRoot("launch client-start race");
+        string raceRoot = MakeRoot("launch account switch");
         string raceFile = AddAccount(raceRoot, 606, "original");
         int processChecks = 0;
         bool startDuringWrite = true;
-        var race = new SteamLaunchOptionsService(Path.Combine(raceRoot, "state"), () => startDuringWrite && ++processChecks >= 3, () => 606);
-        Reject(() => race.EnsureConfigured(Exe(raceRoot), first), "launch_options_pending");
+        AddAccount(raceRoot, 607, "other");
+        var race = new SteamLaunchOptionsService(Path.Combine(raceRoot, "state"), () => true,
+            () => startDuringWrite && ++processChecks >= 2 ? 607u : 606u);
+        Reject(() => race.EnsureConfigured(Exe(raceRoot), first), "steam_config_changed");
         string raceReceipt = Path.Combine(raceRoot, "state", "launch-options.json");
         Check(File.ReadAllText(raceFile) == Config("original") && JsonSerializer.Deserialize<SteamLaunchOptionsReceipt>(File.ReadAllText(raceReceipt))!.Entries.Single().Pending, "Interrupted write lacked a recoverable journal.");
         startDuringWrite = false;
@@ -168,25 +168,18 @@ internal static class SteamLaunchOptionsChecks
         race.Restore();
         Check(File.ReadAllText(raceFile) == Config("original"), "Post-write interruption could not restore.");
         processChecks = 0; startDuringWrite = true;
-        Reject(() => race.EnsureConfigured(Exe(raceRoot), first), "launch_options_pending");
+        Reject(() => race.EnsureConfigured(Exe(raceRoot), first), "steam_config_changed");
         startDuringWrite = false;
         race.Restore();
         Check(File.ReadAllText(raceFile) == Config("original") && JsonSerializer.Deserialize<SteamLaunchOptionsReceipt>(File.ReadAllText(raceReceipt))!.Entries.Count == 0,
             "A write interrupted before touching Steam could not be restored directly.");
-
-        string lateRaceRoot = MakeRoot("launch client-start before rename");
-        string lateRaceFile = AddAccount(lateRaceRoot, 609, "original");
-        int lateChecks = 0;
-        var lateRace = new SteamLaunchOptionsService(Path.Combine(lateRaceRoot, "state"), () => ++lateChecks >= 4, () => 609);
-        Reject(() => lateRace.EnsureConfigured(Exe(lateRaceRoot), first), "launch_options_pending");
-        Check(File.ReadAllText(lateRaceFile) == Config("original"), "A client start immediately before rename did not stop the write.");
 
         string changedRoot = MakeRoot("launch concurrent edit");
         string changedFile = AddAccount(changedRoot, 707, "original");
         int changedChecks = 0;
         var changed = new SteamLaunchOptionsService(Path.Combine(changedRoot, "state"), () =>
         {
-            if (++changedChecks == 3) File.WriteAllText(changedFile, Config("outside edit"));
+            if (++changedChecks == 2) File.WriteAllText(changedFile, Config("outside edit"));
             return false;
         }, () => null);
         Reject(() => changed.EnsureConfigured(Exe(changedRoot), first), "steam_config_changed");

@@ -1,7 +1,7 @@
 Imports System.Text.Json
 
 ''' <summary>
-''' 动作模块（冲刺持续）：洁尔佩塔 / 梨诺 / 祀 三个角色的特殊冲刺持续播放。
+''' 持续冲刺：洁尔佩塔 / 梨诺 / 祀 三个角色的特殊冲刺持续播放。
 ''' <para>
 ''' 分区层级与字段对齐 WinUI3 版 <c>ActionsPageScrollViewer</c>；配置键
 ''' <c>mod.ContinuousSpecialDashAglinaEnabled</c> / <c>mod.ContinuousSpecialDashLiinoEnabled</c> /
@@ -18,6 +18,9 @@ Partial Public Class FeatureActionsPage
     Friend Sub New(backend As DesktopRpc)
         Me.Backend = backend
         InitializeComponent()
+        AglinaCard.Title = LocalizedCharacterName("chr_0013_aglina", TrSource("洁尔佩塔"))
+        LiinoCard.Title = LocalizedCharacterName("chr_0035_liino", TrSource("梨诺"))
+        JsspsiCard.Title = LocalizedCharacterName("chr_0036_jsspsi", TrSource("祀"))
         AddHandler AglinaToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.ContinuousSpecialDashAglinaEnabled", AglinaToggle)
         AddHandler LiinoToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.ContinuousSpecialDashLiinoEnabled", LiinoToggle)
         AddHandler LiinoCleanDashToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.LiinoCleanDashEnabled", LiinoCleanDashToggle)

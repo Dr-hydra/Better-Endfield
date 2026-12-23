@@ -28,7 +28,7 @@ internal sealed record SteamCompatibilityReceipt
     public bool WrittenAdministrator { get; init; }
 }
 
-internal sealed class SteamCompatibilityService(string receiptPath, ISteamCompatibilityStore store, Func<bool> steamIsRunning)
+internal sealed class SteamCompatibilityService(string receiptPath, ISteamCompatibilityStore store)
 {
     internal static bool HasAdministrator(string? flags) => Tokens(flags).Contains("RUNASADMIN", StringComparer.OrdinalIgnoreCase);
     private static string[] Tokens(string? flags) => (flags ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -49,7 +49,6 @@ internal sealed class SteamCompatibilityService(string receiptPath, ISteamCompat
 
     public void Apply(string executable, bool enabled)
     {
-        RequireClosed();
         executable = Path.GetFullPath(executable);
         if (!File.Exists(executable) || !Path.GetFileName(executable).Equals("steam.exe", StringComparison.OrdinalIgnoreCase))
             throw new SteamIntegrationException("invalid_steam_path");
@@ -57,7 +56,7 @@ internal sealed class SteamCompatibilityService(string receiptPath, ISteamCompat
         var receipt = ReadReceipt();
         if (receipt is not null && !SteamIntegrationService.SamePath(receipt.Executable, executable)) throw new SteamIntegrationException("steam_path_changed");
         string? desired = SetAdministrator(previous, enabled);
-        RequireClosed();
+        if (store.Read(executable) != previous) throw new SteamIntegrationException("compatibility_changed");
         store.Write(executable, desired);
         try
         {
@@ -75,7 +74,6 @@ internal sealed class SteamCompatibilityService(string receiptPath, ISteamCompat
 
     public void Restore()
     {
-        RequireClosed();
         var receipt = ReadReceipt();
         if (receipt is null) return;
         string? current = store.Read(receipt.Executable);
@@ -92,5 +90,4 @@ internal sealed class SteamCompatibilityService(string receiptPath, ISteamCompat
             throw new SteamIntegrationException("invalid_receipt");
         return receipt;
     }
-    private void RequireClosed() { if (steamIsRunning()) throw new SteamIntegrationException("steam_running"); }
 }

@@ -34,3 +34,12 @@ public static class CombatPalette
     public static string GetCharacterColorHex(int index) =>
         CharacterColorsHex[Math.Abs(index) % CharacterColorsHex.Length];
 }
+
+// Compact history for the desktop list and its inline ranking. No raw actions or timeline.
+public sealed record CombatHistoryEntry(
+    string Id, string Path, DateTimeOffset StartedAt, double DurationSeconds,
+    double TotalDamage, double Dps, bool UsesRdps, string? DungeonName,
+    string[] Squad, CombatRankingEntry[] Characters);
+
+public sealed record CombatRankingEntry(
+    string Id, string DisplayName, double Damage, ulong Hits, ulong CriticalHits, double[] DamageByCategory);

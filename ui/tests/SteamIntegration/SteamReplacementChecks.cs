@@ -152,7 +152,7 @@ internal static class SteamReplacementChecks
                 "Stale confirmation removed files before checking for changes.");
         }
 
-        foreach (string block in new[] { "cancelled", "steam running", "game running" })
+        foreach (string block in new[] { "cancelled", "game running" })
         {
             var blocked = Make(block);
             blocked.AddForeignContent();
@@ -167,9 +167,8 @@ internal static class SteamReplacementChecks
             }
             else
             {
-                blocked.SteamRunning = block == "steam running";
-                blocked.GameRunning = block == "game running";
-                string code = blocked.SteamRunning ? "steam_running" : "game_running";
+                blocked.GameRunning = true;
+                const string code = "game_running";
                 Reject(() => blocked.Prepare(), code);
                 await RejectAsync(() => blocked.Service.ReplaceAsync(blockedPlan, CancellationToken.None), code);
             }
@@ -220,33 +219,33 @@ internal static class SteamReplacementChecks
             new FileInfo(locked.Paths.Placeholder).Length == 0 && File.Exists(locked.Paths.Manifest),
             "Reconfirming after the file lock was released did not complete replacement and clear pending state.");
 
-        foreach (bool startSteam in new[] { false, true })
+        foreach (bool startGame in new[] { false, true })
         {
-            var midDelete = Make(startSteam ? "Steam starts during deletion" : "new file during deletion");
+            var midDelete = Make(startGame ? "game starts during deletion" : "new file during deletion");
             midDelete.AddForeignContent();
             bool armed = false, fired = false, simulatedRunning = false;
             int processChecks = 0;
             string newFile = Path.Combine(midDelete.Paths.GameDirectory, "new-unconfirmed.bin");
-            var raceService = new SteamIntegrationService(midDelete.State, http, () =>
+            var raceService = new SteamIntegrationService(midDelete.State, http, () => true, gameIsRunning: () =>
             {
                 if (armed && ++processChecks == 3)
                 {
                     fired = true;
-                    if (startSteam) simulatedRunning = true;
+                    if (startGame) simulatedRunning = true;
                     else File.WriteAllText(newFile, "not included in the confirmed snapshot");
                 }
                 return simulatedRunning;
-            }, gameIsRunning: () => false, protectedInstallDirectory: midDelete.Install);
+            }, protectedInstallDirectory: midDelete.Install);
             var racePlan = raceService.PrepareReplacement(midDelete.Library, midDelete.Game, midDelete.Metadata, [midDelete.Library]);
             // Trigger after both the initial guard and snapshot revalidation,
             // immediately before the first individually confirmed deletion.
             processChecks = 0;
             armed = true;
-            await RejectAsync(() => raceService.ReplaceAsync(racePlan, CancellationToken.None), startSteam ? "steam_running" : "replacement_changed");
+            await RejectAsync(() => raceService.ReplaceAsync(racePlan, CancellationToken.None), startGame ? "game_running" : "replacement_changed");
             Check(fired, "The deletion race fixture did not reach its intended mutation point.");
-            if (startSteam)
+            if (startGame)
                 Check(File.ReadAllText(midDelete.Paths.Placeholder) == Fixture.ForeignContent,
-                    "Replacement deleted the EXE after Steam started during deletion.");
+                    "Replacement deleted the EXE after the game started during deletion.");
             else
                 Check(File.ReadAllText(newFile) == "not included in the confirmed snapshot",
                     "Nonrecursive confirmed deletion removed a newly appeared, unconfirmed file.");
@@ -286,7 +285,6 @@ internal static class SteamReplacementChecks
         public string Game { get; set; }
         public string State { get; }
         public string Install { get; }
-        public bool SteamRunning { get; set; }
         public bool GameRunning { get; set; }
         public SteamMetadata Metadata { get; } = new()
         {
@@ -306,7 +304,7 @@ internal static class SteamReplacementChecks
             State = Path.Combine(Root, "BE state");
             Install = Path.Combine(Root, "BE install");
             Directory.CreateDirectory(Install);
-            Service = new SteamIntegrationService(State, http, () => SteamRunning, gameIsRunning: () => GameRunning, protectedInstallDirectory: Install);
+            Service = new SteamIntegrationService(State, http, () => true, gameIsRunning: () => GameRunning, protectedInstallDirectory: Install);
         }
         public SteamReplacementPlan Prepare() => Service.PrepareReplacement(Library, Game, Metadata, [Library]);
         public void AddForeignContent()

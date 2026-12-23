@@ -64,6 +64,14 @@ def check_desktop_settings(client, root):
         client.call("model.setSetting", key="forceApply", value=enabled)
         assert client.call("model.listPackages")["settings"]["forceApply"] == enabled
 
+    client.call("config.patch", key="mod.MediaScreen.Resolution", value={"width": 1536, "height": 864})
+    client.call("config.patch", key="mod.MediaScreen.Window", value={"handle": 4294967297, "pid": 123})
+    client.call("config.patch", key="mod.MediaScreen.ImagePaths", value="a.png|b.jpg")
+    media = client.call("config.get")["mod"]["mediaScreen"]
+    assert (media["width"], media["height"]) == (1536, 864)
+    assert (media["windowHandle"], media["windowPid"]) == (4294967297, 123)
+    assert media["imagePaths"] == "a.png|b.jpg"
+
     pack = root / "test.bevoice"
     with zipfile.ZipFile(pack, "w") as archive:
         archive.writestr("manifest.json", json.dumps({
@@ -78,6 +86,42 @@ def check_desktop_settings(client, root):
     assert client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
     client.call("voice.removePack", id="test")
     assert not catalog.exists() and not client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
+
+
+def check_display_files(client, root):
+    game = root / "game"
+    game.mkdir()
+    exe = game / "Endfield.exe"
+    exe.touch()
+    client.call("config.patch", key="app.GameExecutablePath", value=str(exe))
+    opt = game / "OptiScaler.ini"
+    original = b"\xef\xbb\xbf[Menu]\r\nShortcutKey = 0x7b ; menu\r\n[Other]\r\nShortcutKey=0x20\r\n"
+    opt.write_bytes(original)
+    (game / "OptiScaler.dll").touch()
+    (game / "dxgi.dll").write_bytes(b"unrelated")
+    args = dict(directory=str(game), component="OptiScaler")
+    state = client.call("display.files")
+    assert state["optiScaler"]["settings"] == {"Menu.ShortcutKey": "0x7b"}
+    assert [dll["name"] for dll in state["optiScaler"]["files"]] == ["OptiScaler.dll"]
+    client.call("display.setOptions", **args, changes=[dict(key="Menu.ShortcutKey", value="0x2D", previous="0x7b")])
+    assert opt.read_bytes() == original.replace(b"0x7b", b"0x2D")
+    client.call("display.setOptions", **args, changes=[dict(key="Plugins.LoadReshade", value="true")])
+    assert opt.read_bytes().endswith(b"[Plugins]\r\nLoadReshade=true\r\n")
+    for before, after in [("OptiScaler.dll", "OptiScaler.dll.bak"), ("OptiScaler.dll.bak", "OptiScaler.dll")]:
+        state = client.call("display.rename", **args, **{"from": before, "to": after})
+        assert state["optiScaler"]["files"][0]["name"] == after and not (game / before).exists()
+    try:
+        client.call("display.rename", **args, **{"from": "OptiScaler.dll", "to": "dxgi.dll"})
+    except AssertionError as error:
+        assert "目标文件名已被占用" in str(error)
+    else:
+        raise AssertionError("Overwrote another component")
+    assert (game / "dxgi.dll").read_bytes() == b"unrelated"
+    ini = game / "ReShade.ini"
+    ini.write_bytes(b"[GENERAL]\nPerformanceMode=0\n; preserve\n")
+    client.call("display.setOptions", directory=str(game), component="ReShade",
+                changes=[dict(key="GENERAL.PerformanceMode", previous="0", value="1")])
+    assert ini.read_bytes() == b"[GENERAL]\nPerformanceMode=1\n; preserve\n"
 
 
 def main():
@@ -139,13 +183,28 @@ def main():
 
             combat = profile / "combat-sessions"
             combat.mkdir()
-            (combat / "combat-test.json").write_text(
-                '{"schemaVersion":15,"battle":{"durationSeconds":60},"summary":{},"actions":[],"effects":[]}',
-                encoding="utf-8",
-            )
-            assert desktop.call("combat.list")[0]["id"] == "combat-test.json"
+            (combat / "combat-test.json").write_text(json.dumps({
+                "schemaVersion": 15, "battle": {"durationSeconds": 60, "dungeonName": "Test stage"},
+                "summary": {"rdps": 20}, "actions": [],
+                "squad": [{"charId": "chr_0013_aglina"}, {"charId": "chr_0004_pelica"}],
+                "effects": [{"type": "damage", "sourceId": "chr_0013_aglina_7", "value": 1200,
+                             "critical": True, "rdpsShares": [{"sourceId": "chr_0004_pelica",
+                                                              "fraction": 0.25, "contributionType": 2}]}]
+            }), encoding="utf-8")
             assert desktop.call("combat.get", id="combat-test.json")["schemaVersion"] == 15
-            assert desktop.call("combat.analyze", id="combat-test.json")["durationSeconds"] == 60
+            for rdps in (False, True):
+                row, = desktop.call("combat.list", useRdps=rdps)
+                assert row["id"] == "combat-test.json" and row["usesRdps"] is rdps
+                assert row["dungeonName"] == "Test stage" and row["squad"] == ["chr_0013_aglina", "chr_0004_pelica"]
+                assert row["totalDamage"] == 1200 and row["dps"] == 20
+                detail = desktop.call("combat.analyze", id=row["id"], useRdps=rdps)
+                assert detail["durationSeconds"] == row["durationSeconds"] == 60
+                assert [c["damage"] for c in row["characters"]] == ([900, 300] if rdps else [1200])
+                assert row["characters"][0]["criticalHits"] == 1
+                for member, full in zip(row["characters"], detail["characters"], strict=True):
+                    assert all(full[key] == value for key, value in member.items())
+                if rdps:
+                    assert row["characters"][1]["damageByCategory"][2] == 300
             desktop.call("combat.remove", id="combat-test.json")
             assert desktop.call("combat.list") == []
 
@@ -153,6 +212,30 @@ def main():
             assert exported.is_file()
             assert desktop.call("gacha.import", path=str(exported))["totalCount"] == 0
             assert desktop.call("gacha.getRecords") == {"records": [], "pools": {}}
+            # Old exports may lack pool metadata. A weapon banner must not reset limited pity.
+            limited = {"poolType": "E_CharacterGachaPoolType_Special", "poolId": "special_1_0_3"}
+            pulls = [
+                {"poolId": "special_1_0_1", "seqId": "0", "rarity": 6,
+                 "charId": "chr_0013_aglina", "charName": "Angelina"},
+                {**limited, "poolId": "special_1_0_1", "seqId": "1", "rarity": 4},
+                {"poolType": "weapon", "poolId": "weponbox_1_0_2", "seqId": "2", "rarity": 6,
+                 "weaponName": "Weapon", "weaponId": "wpn_sword_0006"},
+                {**limited, "seqId": "3", "rarity": 4, "isFree": True},
+                {**limited, "seqId": "4", "rarity": 6, "charId": "chr_0013_aglina", "charName": "Angelina"},
+                {**limited, "seqId": "5", "rarity": 4},
+            ]
+            exported.write_text(json.dumps({"records": pulls + pulls[:1]}), encoding="utf-8")
+            assert desktop.call("gacha.import", path=str(exported))["totalCount"] == len(pulls)
+            snapshot = desktop.call("gacha.webSnapshot")
+            assert [c["id"] for c in snapshot["categories"]] == ["limited", "weapon"]
+            summary = snapshot["categories"][0]
+            assert summary["upCount"] == summary["offRateCount"] == 1 and summary["upAveragePaidPulls"] == 4
+            latest = snapshot["pools"][0]
+            assert latest["poolName"] == "轻飘飘的信使" and latest["currentPity"] == 1
+            assert latest["freePulls"] == 1 and latest["freeSixStars"] == []
+            star, = latest["sixStars"]
+            assert star["isUp"] and star["pity"] == 2 and star["carryPity"] == 1
+            assert all(not r.get("poolName") for r in desktop.call("gacha.getRecords")["records"])
             vmd = root / "fixture.vmd"
             vmd.write_bytes(b"Vocaloid Motion Data 0002".ljust(30, b"\0") + bytes(44))
             work = desktop.call("mmd.import", name="RPC fixture", motionPath=str(vmd),
@@ -187,11 +270,38 @@ def main():
                 desktop.call("model.disableAll")
                 assert not desktop.call("model.listPackages")["packages"][0]["enabled"]
 
+            steam = root / "Steam"
+            (steam / "steamapps").mkdir(parents=True)
+            (steam / "steam.exe").touch()
+            desktop.call("config.patch", key="app.SteamIntegration.SteamExecutablePath", value=str(steam / "steam.exe"))
+            desktop.call("config.patch", key="app.SteamIntegration.AutoUpdateMetadata", value=False)
+            metadata = root / "metadata.json"
+            metadata.write_text(json.dumps({"BuildId": "12345", "InstallDirectory": "Sample",
+                                            "Executable": "Game.exe", "Depots": [{"Id": "60001", "Manifest": "123"}]}))
+            desktop.call("steam.importMetadata", path=str(metadata))
+            status = desktop.call("steam.getStatus")
+            assert status["cache"]["Metadata"]["BuildId"] == "12345" and status["libraries"] == [str(steam)]
+            assert not status["autoUpdateMetadata"] and not status["updatePending"]
+            assert "12345" in desktop.call("steam.previewAcf")["acf"]
+            desktop.call("steam.updateAcf")
+            assert not list((steam / "steamapps").iterdir())
+            check_display_files(desktop, root)
+            receipt = profile / "steam/installed.json"
+            previous = dict(status["cache"]["Metadata"], BuildId="12344")
+            receipt.write_text(json.dumps({"LibraryPath": str(steam), "Metadata": previous}), encoding="utf-8")
+            assert desktop.call("steam.getStatus")["updatePending"]
+            desktop.call("config.patch", key="app.SteamIntegration.AutoUpdateMetadata", value=True)
+            desktop.call("steam.updateAcf")
+            assert not desktop.call("steam.getStatus")["updatePending"]
+            assert "12345" in (steam / "steamapps/appmanifest_4732690.acf").read_text()
+            assert not (profile / "steam/launch-options.json").exists()
+            (profile / "steam/metadata.json").unlink()
+            assert "12345" in desktop.call("steam.previewAcf")["acf"]
             hud.pipe.close()
             assert desktop.call("system.ping")["pong"]
             desktop.call("system.shutdown")
             assert process.wait(timeout=8) == 0
-            print("Two concurrent clients, config events and slot isolation, combat and gacha storage, and desktop queries passed.")
+            print("Two concurrent clients, config events and slot isolation, combat and gacha storage, Steam metadata, display files, and desktop queries passed.")
         finally:
             for client in clients:
                 client.pipe.close()

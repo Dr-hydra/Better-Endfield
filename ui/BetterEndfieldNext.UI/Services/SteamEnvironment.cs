@@ -1,7 +1,5 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Microsoft.Win32;
-using Microsoft.Win32.SafeHandles;
 
 namespace BetterEndfieldNext.UI.Services;
 
@@ -70,33 +68,13 @@ internal static class SteamEnvironment
         return key?.GetValue("ActiveUser") is int value && value != 0 ? unchecked((uint)value) : null;
     }
 
-    public static bool? IsRunningElevated()
-    {
-        var processes = Process.GetProcessesByName("steam");
-        try
-        {
-            if (processes.Length == 0) return null;
-            foreach (var process in processes)
-            {
-                using var handle = OpenProcess(0x1000, false, process.Id);
-                if (handle.IsInvalid || !OpenProcessToken(handle, 8, out var token)) return null;
-                using (token)
-                {
-                    if (!GetTokenInformation(token, 20, out int elevated, sizeof(int), out _)) return null;
-                    if (elevated != 0) return true;
-                }
-            }
-            return false;
-        }
-        finally { foreach (var process in processes) process.Dispose(); }
-    }
-
     public static void Launch(string executable, bool administrator, bool game)
     {
         executable = Path.GetFullPath(executable);
         if (!File.Exists(executable) || !Path.GetFileName(executable).Equals("steam.exe", StringComparison.OrdinalIgnoreCase))
             throw new SteamIntegrationException("invalid_steam_path");
-        if (administrator && IsRunning() && IsRunningElevated() != true) throw new SteamIntegrationException("restart_elevated");
+        // An existing Steam instance handles the request with its current privileges.
+        if (IsRunning()) administrator = false;
         Process.Start(new ProcessStartInfo(executable)
         {
             UseShellExecute = true,
@@ -105,11 +83,4 @@ internal static class SteamEnvironment
             WorkingDirectory = Path.GetDirectoryName(executable)!
         });
     }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int processId);
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int informationClass, out int information, int size, out int returned);
 }

@@ -23,6 +23,9 @@
             </DrawingGroup>
         </DrawingBrush.Drawing>
     </DrawingBrush>
+    <SolidColorBrush x:Key="UiHistoryLine" Color="#BAD8EB"/>
+    <SolidColorBrush x:Key="UiHistorySurface" Color="#F2F9FF"/>
+    <SolidColorBrush x:Key="UiHistoryHover" Color="#DDF3FF"/>
     <Style x:Key="UiSettingToggle" TargetType="CheckBox">
         <Setter Property="MinHeight" Value="40"/>
         <Setter Property="Padding" Value="12,7"/>
@@ -62,6 +65,18 @@
                         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiSettingRadio" TargetType="RadioButton" BasedOn="{StaticResource UiSettingRadioBase}">
+        <Setter Property="Padding" Value="3"/>
+        <Setter Property="Background">
+            <Setter.Value>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#C6F6FF" Offset="0"/>
+                    <GradientStop Color="#72DAFF" Offset="0.48"/>
+                    <GradientStop Color="#37B8EE" Offset="1"/>
+                </LinearGradientBrush>
             </Setter.Value>
         </Setter>
     </Style>
@@ -190,6 +205,12 @@
                             <Setter TargetName="Face" Property="BorderBrush" Value="#178EC4"/>
                             <Setter TargetName="Accent" Property="Background" Value="{StaticResource BaSky}"/>
                         </Trigger>
+                        <Trigger Property="AcceptsReturn" Value="True">
+                            <Setter TargetName="PART_ContentHost" Property="VerticalAlignment" Value="Stretch"/>
+                            <Setter TargetName="PART_ContentHost" Property="Margin" Value="8,6,6,6"/>
+                            <Setter TargetName="labHint" Property="VerticalAlignment" Value="Top"/>
+                            <Setter TargetName="labHint" Property="Margin" Value="10,6,5,0"/>
+                        </Trigger>
                         <Trigger Property="IsValidated" Value="False">
                             <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource ColorBrushRedDark}"/>
                             <Setter TargetName="Accent" Property="Background" Value="{DynamicResource ColorBrushRedDark}"/>
@@ -226,9 +247,12 @@
                             <Grid x:Name="PanPopup" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
                                 <Border Background="White" CornerRadius="6" Padding="4" BorderThickness="1,1,1,3"
                                         BorderBrush="{StaticResource BaFieldLine}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                                    <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto">
-                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
-                                    </ScrollViewer>
+                                    <DockPanel>
+                                        <ContentPresenter DockPanel.Dock="Top" Content="{Binding DropDownHeader, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                        <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto">
+                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </DockPanel>
                                 </Border>
                             </Grid>
                         </Popup>

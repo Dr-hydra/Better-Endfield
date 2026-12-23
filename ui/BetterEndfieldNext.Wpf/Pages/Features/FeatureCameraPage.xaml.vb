@@ -109,6 +109,7 @@ Partial Public Class FeatureCameraPage
             slot.Enabled = New CheckBox With {.Content = TrSource("启用"), .VerticalAlignment = VerticalAlignment.Center}
             slot.Enabled.SetResourceReference(StyleProperty, "UiCompactToggle")
             slot.Color = New BeColorSwatch With {.Margin = New Thickness(0, 0, 18, 0)}
+            Automation.AutomationProperties.SetName(slot.Color, Tr("Outline.Color"))
             slot.Width = New BeSlider(0, 1, 0.0001, 0.06, "", breakpoint:=0.1, upperStep:=0.001)
             slot.Intensity = New BeSlider(1, 100, 0.1, 8.3, "")
             slot.Opacity = New BeSlider(0, 100, 1, 1, "ratio-percent")

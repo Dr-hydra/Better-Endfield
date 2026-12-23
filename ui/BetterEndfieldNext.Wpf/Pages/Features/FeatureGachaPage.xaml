@@ -1,48 +1,49 @@
 <Grid x:Class="FeatureGachaPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
-    <!-- 分区层级对齐 WinUI3 版 Views/GachaPage：操作栏 / 启用开关 / 分类汇总 / 分类切换 / 卡池明细。 -->
-    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" Background="{DynamicResource UiPageSurface}">
+    <StackPanel Margin="{DynamicResource UiPageMargin}">
+        <ContentControl Content="寻访查询" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                        Template="{DynamicResource UiPageHeading}"/>
 
-        <TextBlock Text="寻访查询" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Margin="2,0,0,4" Foreground="{DynamicResource ColorBrush1}" />
-        <TextBlock x:Name="StatusText" TextWrapping="Wrap" FontSize="13" Margin="2,0,0,14"
-                   Foreground="{DynamicResource UiSecondaryForeground}" Text="等待连接游戏" />
-
-        <local:MyCard Title="寻访模块" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+        <local:MyCard Title="寻访记录" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="EnabledToggle" Text="启用寻访模块（开启后允许从游戏同步记录）"
-                                  Margin="0,0,0,12" />
-                <WrapPanel>
-                    <local:MyButton x:Name="ImportButton" Text="导入 JSON" Height="34" MinWidth="110"
-                                    Padding="14,0,14,0" Margin="0,0,10,8" />
-                    <local:MyButton x:Name="ExportButton" Text="导出 JSON" Height="34" MinWidth="110"
-                                    Padding="14,0,14,0" Margin="0,0,10,8" />
-                    <local:MyButton x:Name="WebButton" Text="上传云端" Height="34" MinWidth="110"
-                                    Padding="14,0,14,0" Margin="0,0,10,8" />
-                    <local:MyButton x:Name="SyncButton" Text="同步" ColorType="Highlight" Height="34" MinWidth="84"
-                                    Padding="14,0,14,0" Margin="0,0,10,8" />
-                </WrapPanel>
+                <StackPanel x:Name="Toolbar">
+                    <local:MyCheckBox x:Name="EnabledToggle" Text="启用寻访模块" Margin="0,0,0,10"/>
+                    <UniformGrid Columns="4" Margin="-3,0">
+                        <Button x:Name="SyncButton" Content="同步记录" Height="34" Margin="3,0" Style="{DynamicResource UiPrimaryButton}"/>
+                        <Button x:Name="ImportButton" Content="导入" Height="34" Margin="3,0" Style="{DynamicResource UiActionButton}"/>
+                        <Button x:Name="ExportButton" Content="导出" Height="34" Margin="3,0" Style="{DynamicResource UiActionButton}"/>
+                        <Button x:Name="WebButton" Content="上传云端" Height="34" Margin="3,0" Style="{DynamicResource UiActionButton}"
+                                ToolTip="{DynamicResource Loc.Gacha.WebHint}"/>
+                    </UniformGrid>
+                </StackPanel>
+                <TextBlock x:Name="StatusText" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                           Foreground="{DynamicResource UiSecondaryForeground}"/>
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="分类汇总" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+        <local:MyCard x:Name="SummaryCard" Title="寻访统计" CanSwap="True" Margin="{DynamicResource UiCardMargin}" Visibility="Collapsed">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <TextBlock x:Name="SummaryEmptyHint" TextWrapping="Wrap" Visibility="Collapsed"
-                           Foreground="{DynamicResource UiSecondaryForeground}" Text="尚无寻访记录。" />
-                <WrapPanel x:Name="SummaryPanel" />
+                <UniformGrid Columns="6" Margin="4,0,4,6" TextBlock.TextAlignment="Center"
+                             TextElement.Foreground="{DynamicResource UiSecondaryForeground}" TextElement.FontSize="12">
+                    <TextBlock Text="卡池类型" TextAlignment="Left" Margin="8,0,0,0"/>
+                    <TextBlock Text="付费抽数"/>
+                    <TextBlock Text="六星"/>
+                    <TextBlock Text="UP"/>
+                    <TextBlock Text="歪"/>
+                    <TextBlock Text="UP 均抽"/>
+                </UniformGrid>
+                <StackPanel x:Name="SummaryPanel"/>
             </StackPanel>
         </local:MyCard>
 
         <local:MyCard Title="卡池明细" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <!-- 六个分类切换按钮由 code-behind 按固定顺序生成。 -->
-                <WrapPanel x:Name="CategoryPanel" Margin="0,0,0,12" />
-                <TextBlock x:Name="PoolsEmptyHint" TextWrapping="Wrap" Visibility="Collapsed"
-                           Foreground="{DynamicResource UiSecondaryForeground}" Text="该分类下没有卡池记录。" />
-                <StackPanel x:Name="PoolsPanel" />
+                <UniformGrid x:Name="CategoryPanel" Columns="6" Margin="-2,0"/>
+                <StackPanel x:Name="PoolsPanel" Grid.IsSharedSizeScope="True"/>
+                <TextBlock x:Name="PoolsEmptyHint" Text="暂无寻访记录，可同步或导入本地记录。" Margin="0,20,0,8"
+                           TextAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource UiSecondaryForeground}"/>
             </StackPanel>
         </local:MyCard>
-
     </StackPanel>
 </Grid>

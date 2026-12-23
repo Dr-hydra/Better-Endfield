@@ -11,6 +11,7 @@ Partial Public Class DesktopSidebar
             Case "appearance" : Menu = AppearanceMenu
             Case "settings" : Menu = SettingsMenu
             Case "about" : Menu = AboutMenu
+            Case "features" : Menu = ModuleList
             Case "camera" : Menu = CameraMenu
             Case Else : Throw New ArgumentException(NameOf(section))
         End Select
@@ -49,8 +50,8 @@ Partial Public Class DesktopSidebar
     End Property
 
     Friend Sub SelectItem(route As String)
-        Dim item = Menu.Children.OfType(Of MyListItem)().First(Function(entry) CStr(entry.Tag) = route)
-        item.SetChecked(True, False, False)
+        Dim item = Menu.Children.OfType(Of MyListItem)().FirstOrDefault(Function(entry) CStr(entry.Tag) = route)
+        item?.SetChecked(True, False, False)
     End Sub
 
     Private Sub ItemChecked(sender As Object, e As RouteEventArgs)

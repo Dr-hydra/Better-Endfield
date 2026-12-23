@@ -22,10 +22,10 @@ Partial Public Class FeaturePage
     ''' 切换到指定模块页。只负责挂载布局，<b>不依赖 RPC 连接</b>——后端没起来时也要能看到页面骨架。
     ''' </summary>
     Friend Sub Show(moduleId As String)
+        Dim page = Resolve(moduleId)
+        If page IsNot Nothing Then PageTheme.Apply(page)
         If ActiveModule = moduleId Then Return
         ActiveModule = moduleId
-
-        Dim page = Resolve(moduleId)
         Host.Children.Clear()
         If page IsNot Nothing Then Host.Children.Add(page)
         PanBack.ScrollToTop()
@@ -56,6 +56,8 @@ Partial Public Class FeaturePage
                 Await Backend.RunAsync(AddressOf DirectCast(Pages(ActiveModule), FeatureModelPage).LoadAsync)
             Case "combat"
                 Await Backend.RunAsync(AddressOf DirectCast(Pages(ActiveModule), FeatureCombatPage).LoadAsync)
+            Case "steam"
+                Await Backend.RunAsync(AddressOf DirectCast(Pages(ActiveModule), FeatureSteamPage).LoadAsync)
             Case "workshop"
                 Await DirectCast(Pages(ActiveModule), FeatureWorkshopPage).LoadAsync()
             Case "gacha"
@@ -79,6 +81,7 @@ Partial Public Class FeaturePage
             Case "music" : page = New FeatureMusicPage(Backend)
             Case "model" : page = New FeatureModelPage(Backend)
             Case "combat" : page = New FeatureCombatPage(Backend)
+            Case "steam" : page = New FeatureSteamPage(Backend)
             Case "workshop" : page = New FeatureWorkshopPage()
             Case "gacha" : page = New FeatureGachaPage(Backend)
             Case "media-screen" : page = New FeatureMediaScreenPage(Backend)

@@ -1,31 +1,26 @@
 <Grid x:Class="FeatureActionsPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
-    <!-- 分区层级对齐 WinUI3 版 ActionsPageScrollViewer：洁尔佩塔 / 梨诺 / 祀。 -->
-    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" Background="{DynamicResource UiPageSurface}">
+    <StackPanel Margin="{DynamicResource UiPageMargin}">
+        <ContentControl Content="持续冲刺" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                        Template="{DynamicResource UiPageHeading}"/>
 
-        <TextBlock Text="冲刺持续" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
-
-        <local:MyCard Title="洁尔佩塔" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="AglinaToggle" Text="持续特殊冲刺" />
-            </StackPanel>
+        <local:MyCard x:Name="AglinaCard" Title="洁尔佩塔" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <local:MyCheckBox x:Name="AglinaToggle" Text="持续特殊冲刺" Margin="{DynamicResource UiCardContentMargin}"/>
         </local:MyCard>
 
-        <local:MyCard Title="梨诺" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="LiinoToggle" Text="持续特殊冲刺" Margin="0,0,0,10" />
-                <local:MyCheckBox x:Name="LiinoCleanDashToggle" Text="隐藏机甲与光效" Margin="28,0,0,0" />
-            </StackPanel>
+        <local:MyCard x:Name="LiinoCard" Title="梨诺" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <UniformGrid Columns="2" Margin="{DynamicResource UiCardContentMargin}">
+                <local:MyCheckBox x:Name="LiinoToggle" Text="持续特殊冲刺" Margin="0,0,5,0"/>
+                <local:MyCheckBox x:Name="LiinoCleanDashToggle" Text="隐藏机甲与光效" Margin="5,0,0,0"/>
+            </UniformGrid>
         </local:MyCard>
 
-        <local:MyCard Title="祀" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="JsspsiToggle" Text="持续特殊冲刺" Margin="0,0,0,10" />
-                <local:MyCheckBox x:Name="JsspsiQualityToggle" Text="高质量过渡" Margin="28,0,0,0" />
-            </StackPanel>
+        <local:MyCard x:Name="JsspsiCard" Title="祀" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+            <UniformGrid Columns="2" Margin="{DynamicResource UiCardContentMargin}">
+                <local:MyCheckBox x:Name="JsspsiToggle" Text="持续特殊冲刺" Margin="0,0,5,0"/>
+                <local:MyCheckBox x:Name="JsspsiQualityToggle" Text="高质量过渡" Margin="5,0,0,0"/>
+            </UniformGrid>
         </local:MyCard>
-
     </StackPanel>
 </Grid>

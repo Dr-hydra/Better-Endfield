@@ -1,57 +1,53 @@
 <Grid x:Class="FeatureVoicePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
-    <!-- 分区层级对齐 WinUI3 版 VoicePageScrollViewer：启用开关 / 设置角色语言 / 已配置角色。 -->
-    <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
-
-        <TextBlock Text="配音语言" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" Background="{DynamicResource UiPageSurface}">
+    <StackPanel Margin="{DynamicResource UiPageMargin}">
+        <ContentControl Content="配音语言" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                        Template="{DynamicResource UiPageHeading}"/>
 
         <local:MyCard Title="按角色配音" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="RouterToggle" Text="启用按角色配音" Margin="0,0,0,10" />
-                <local:MyCheckBox x:Name="NarrativeToggle" Text="替换剧情语音与口型" />
-            </StackPanel>
-        </local:MyCard>
+            <StackPanel x:Name="RuleSection" Margin="{DynamicResource UiCardContentMargin}">
+                <UniformGrid Columns="2" Margin="0,0,-10,14">
+                    <local:MyCheckBox x:Name="RouterToggle" Text="启用按角色配音" Margin="0,0,10,0"/>
+                    <local:MyCheckBox x:Name="NarrativeToggle" Text="替换剧情语音与口型" Margin="0,0,10,0"
+                                      IsEnabled="{Binding Checked, ElementName=RouterToggle}"/>
+                </UniformGrid>
 
-        <local:MyCard Title="设置角色语言" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <Grid Margin="0,0,0,12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="VoiceRowLabel" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="角色" VerticalAlignment="Center" Margin="0,0,16,0" />
-                    <local:MyComboBox x:Name="CharacterCombo" Grid.Column="1" Height="32"
-                                      HorizontalAlignment="Left" MinWidth="240" />
-                </Grid>
-                <TextBlock Text="配音语言" Margin="0,0,0,8" />
-                <WrapPanel x:Name="LanguagePanel" Margin="0,0,0,14">
-                    <local:MyRadioBox x:Name="LangChinese" Text="中文" Tag="Chinese" Margin="0,0,18,8" />
-                    <local:MyRadioBox x:Name="LangEnglish" Text="English" Tag="English" Margin="0,0,18,8" />
-                    <local:MyRadioBox x:Name="LangJapanese" Text="日本語" Tag="Japanese" Margin="0,0,18,8" />
-                    <local:MyRadioBox x:Name="LangKorean" Text="한국어" Tag="Korean" Margin="0,0,18,8" />
-                    <local:MyRadioBox x:Name="LangFollow" Text="跟随游戏" Tag="FollowGlobal" Margin="0,0,18,8" />
-                </WrapPanel>
-                <local:MyButton x:Name="AddRuleButton" Text="添加或更新规则" ColorType="Highlight"
-                                Height="34" MinWidth="140" Padding="14,0,14,0" HorizontalAlignment="Left" />
-            </StackPanel>
-        </local:MyCard>
+                <StackPanel IsEnabled="{Binding Checked, ElementName=RouterToggle}">
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock Text="角色" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                        <Button x:Name="AddRuleButton" DockPanel.Dock="Right" Content="添加或更新规则"
+                                Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="18,0" Margin="12,0,0,0"/>
+                        <local:MyComboBox x:Name="CharacterCombo" SelectedValuePath="Tag" Height="32"/>
+                    </DockPanel>
+                    <WrapPanel x:Name="LanguagePanel" Margin="0,0,-16,0">
+                        <RadioButton Tag="Chinese" Content="{DynamicResource Loc.Voice.Chinese}" Style="{DynamicResource UiSettingRadio}"/>
+                        <RadioButton Tag="English" Content="{DynamicResource Loc.Voice.English}" Style="{DynamicResource UiSettingRadio}"/>
+                        <RadioButton Tag="Japanese" Content="{DynamicResource Loc.Voice.Japanese}" Style="{DynamicResource UiSettingRadio}"/>
+                        <RadioButton Tag="Korean" Content="{DynamicResource Loc.Voice.Korean}" Style="{DynamicResource UiSettingRadio}"/>
+                        <RadioButton Tag="FollowGlobal" Content="{DynamicResource Loc.Voice.FollowGlobal}" Style="{DynamicResource UiSettingRadio}"/>
+                    </WrapPanel>
+                </StackPanel>
 
-        <local:MyCard Title="已配置角色" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Foreground="{DynamicResource UiSecondaryForeground}"
-                           Text="尚未配置角色，将全部跟随游戏全局语言。" />
-                <StackPanel x:Name="RulesPanel" />
+                <local:MyCard x:Name="ConfiguredCard" Title="已配置角色" CanSwap="True" IsSwapped="True" Margin="0,12,0,0">
+                    <StackPanel Margin="16,42,16,12" Visibility="Collapsed">
+                        <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Foreground="{DynamicResource UiSecondaryForeground}"
+                                   Text="尚未配置角色，将全部跟随游戏全局语言。"/>
+                        <StackPanel x:Name="RulesPanel"/>
+                    </StackPanel>
+                </local:MyCard>
             </StackPanel>
         </local:MyCard>
 
         <local:MyCard Title="自定义语音包" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel x:Name="PackSection" Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyButton x:Name="ImportPackButton" Text="导入 .bevoice" Height="34"
-                                MinWidth="140" HorizontalAlignment="Left" Margin="0,0,0,12" />
-                <TextBlock x:Name="EmptyPacks" Text="暂无自定义语音包。" Foreground="{DynamicResource UiSecondaryForeground}" />
-                <StackPanel x:Name="PackRows" />
+                <DockPanel>
+                    <Button x:Name="ImportPackButton" Content="导入 .bevoice" Style="{DynamicResource UiPrimaryButton}"
+                            DockPanel.Dock="Right" Height="34" Padding="18,0" Margin="10,0,0,0"/>
+                    <TextBlock x:Name="EmptyPacks" Text="暂无自定义语音包。" TextWrapping="Wrap" VerticalAlignment="Center"
+                               Foreground="{DynamicResource UiSecondaryForeground}"/>
+                </DockPanel>
+                <StackPanel x:Name="PackRows"/>
             </StackPanel>
         </local:MyCard>
     </StackPanel>

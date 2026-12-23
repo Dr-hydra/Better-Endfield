@@ -1,3 +1,4 @@
+Imports System.Windows.Media.Imaging
 Imports System.Text.Json
 Imports BetterEndfieldNext.Core.Rpc
 
@@ -6,6 +7,8 @@ Friend NotInheritable Class DesktopRpc
     Private ReadOnly Lifetime As New CancellationTokenSource()
     Private ReadOnly ConnectGate As New SemaphoreSlim(1)
     Private Client As NamedPipeRpcClient
+    Private ReadOnly Icons As New Dictionary(Of String, Task(Of ImageSource))(StringComparer.OrdinalIgnoreCase)
+
 
     Friend ReadOnly Property Connected As Boolean
         Get
@@ -45,6 +48,38 @@ Friend NotInheritable Class DesktopRpc
         Dim payload As JsonElement? = Nothing
         If arguments IsNot Nothing Then payload = JsonSerializer.SerializeToElement(arguments, JsonOptions)
         Return Client.CallAsync(method, payload, Lifetime.Token)
+    End Function
+
+    Friend Function GetIconAsync(id As String) As Task(Of ImageSource)
+        If String.IsNullOrWhiteSpace(id) OrElse Not (id.StartsWith("chr_", StringComparison.OrdinalIgnoreCase) OrElse
+            id.StartsWith("wpn_", StringComparison.OrdinalIgnoreCase)) Then Return Task.FromResult(Of ImageSource)(Nothing)
+        Dim cached As Task(Of ImageSource) = Nothing
+        If Not Icons.TryGetValue(id, cached) Then
+            cached = LoadIconAsync(id)
+            Icons(id) = cached
+        End If
+        Return cached
+    End Function
+
+    Private Async Function LoadIconAsync(id As String) As Task(Of ImageSource)
+        Try
+            Dim result = Await CallAsync("assets.getIcon", New With {.id = id})
+            Dim data = DesktopRpc.ValueText(result, "pngBase64")
+            If String.IsNullOrWhiteSpace(data) Then Return Nothing
+            Using stream As New MemoryStream(Convert.FromBase64String(data))
+                Dim icon As New BitmapImage()
+                icon.BeginInit()
+                icon.CacheOption = BitmapCacheOption.OnLoad
+                icon.DecodePixelWidth = 80
+                icon.StreamSource = stream
+                icon.EndInit()
+                icon.Freeze()
+                Return icon
+            End Using
+        Catch ex As Exception
+            If Not Closing Then Trace.TraceWarning(ex.Message)
+            Return Nothing
+        End Try
     End Function
 
     Friend Function PatchAsync(key As String, value As Object) As Task(Of JsonElement)

@@ -45,7 +45,21 @@ Partial Public Class OverviewPage
             Return
         End Try
 
-        For Each feature In snapshot.ActiveFeatures.Where(Function(item) item.Enabled)
+        ' 显示组件由游戏目录管理，旧版 display-settings.json 不再反映启停状态。
+        Dim displayNames As New List(Of String)
+        Try
+            Dim files = (Await Backend.CallAsync("display.files")).Deserialize(Of BetterEndfieldNext.Core.Services.DisplayFilesState)(DesktopRpc.JsonOptions)
+            If files.OptiScaler.Files.Any(Function(dll) dll.Name.EndsWith(".dll") AndAlso dll.Name <> "OptiScaler.dll") Then displayNames.Add("OptiScaler")
+            If files.ReShade.Files.Any(Function(dll) dll.Name.EndsWith(".dll")) Then displayNames.Add("ReShade")
+        Catch ex As OperationCanceledException When Backend.Closing
+            Return
+        Catch ex As Exception
+            Trace.TraceWarning(ex.Message)
+        End Try
+        If displayNames.Count > 0 Then
+            ActiveFeatures.Children.Add(BuildFeatureItem(TrSource("显示增强"), String.Join(" · ", displayNames), "display", TrSource("需重启")))
+        End If
+        For Each feature In snapshot.ActiveFeatures.Where(Function(item) item.Enabled AndAlso item.ModuleId <> "display")
             ActiveFeatures.Children.Add(BuildFeatureItem(feature.Title, feature.Summary, feature.ModuleId, feature.Pill))
         Next
         If packages > 0 Then
@@ -72,6 +86,14 @@ Partial Public Class OverviewPage
     End Function
 
     Private Function BuildFeatureItem(title As String, summary As String, route As String, pill As String) As FrameworkElement
+        Select Case route
+            Case "music" : title = TrSource("音乐更换")
+            Case "actions" : title = TrSource("持续冲刺")
+            Case "ui"
+                If IsEnglish AndAlso Not String.IsNullOrWhiteSpace(summary) Then
+                    summary = String.Join(" · ", summary.Split(" "c, StringSplitOptions.RemoveEmptyEntries).Select(AddressOf TrSource))
+                End If
+        End Select
         Dim item As New MyListItem With {
             .Title = title,
             .Info = If(summary, ""),

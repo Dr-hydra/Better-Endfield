@@ -67,6 +67,9 @@
         <Setter Property="IsHitTestVisible" Value="False"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
+    <SolidColorBrush x:Key="UiHistoryLine" Color="#DFE6EF"/>
+    <SolidColorBrush x:Key="UiHistorySurface" Color="#F9FBFD"/>
+    <SolidColorBrush x:Key="UiHistoryHover" Color="#EDF4FC"/>
     <Style x:Key="UiSettingToggle" TargetType="CheckBox">
         <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
         <Setter Property="MinHeight" Value="40"/>
@@ -123,6 +126,77 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <Style x:Key="UiDatePicker" TargetType="DatePicker">
+        <Setter Property="Height" Value="32"/>
+        <Setter Property="Background" Value="{DynamicResource ColorBrushHalfWhite}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush5}"/>
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="FontSize" Value="{DynamicResource UiBodySize}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="DatePicker">
+                    <Border x:Name="PART_Root" CornerRadius="{DynamicResource UiControlRadius}" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                        <DockPanel>
+                            <Button x:Name="PART_Button" DockPanel.Dock="Right" Width="26" Cursor="Hand" Focusable="False"
+                                    Background="Transparent" BorderThickness="0" AutomationProperties.Name="{DynamicResource Loc.Combat.Calendar}">
+                                <Path Stroke="{DynamicResource ColorBrush2}" StrokeThickness="1.3" Data="M1,3 H14 V14 H1 Z M1,6 H14 M4,1 V5 M11,1 V5"/>
+                            </Button>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" StaysOpen="False" AllowsTransparency="True"/>
+                            <DatePickerTextBox x:Name="PART_TextBox" Background="Transparent" BorderThickness="0"
+                                               Foreground="{TemplateBinding Foreground}" Padding="6,0" VerticalContentAlignment="Center">
+                                <DatePickerTextBox.Template>
+                                    <ControlTemplate TargetType="DatePickerTextBox">
+                                        <Grid Margin="{TemplateBinding Padding}" Background="Transparent">
+                                            <TextBlock x:Name="Hint" Text="{DynamicResource Loc.Combat.Any}" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource UiSecondaryForeground}" IsHitTestVisible="False" Visibility="Collapsed"/>
+                                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Style="{DynamicResource ScrollViewerNoMargin}"/>
+                                        </Grid>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="Text" Value=""><Setter TargetName="Hint" Property="Visibility" Value="Visible"/></Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </DatePickerTextBox.Template>
+                            </DatePickerTextBox>
+                        </DockPanel>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiSettingRadioBase" TargetType="RadioButton">
+        <Setter Property="Background" Value="{DynamicResource ColorBrush2}"/>
+        <Setter Property="Padding" Value="5"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Margin" Value="0,0,16,0"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <DockPanel Background="Transparent">
+                        <Grid Width="19" Height="19" Margin="0,0,7,0">
+                            <Ellipse x:Name="Ring" Stroke="{DynamicResource ColorBrush1}" Fill="{DynamicResource ColorBrushHalfWhite}"/>
+                            <Ellipse x:Name="Dot" Margin="{TemplateBinding Padding}" Visibility="Hidden" Fill="{TemplateBinding Background}"/>
+                        </Grid>
+                        <TextBlock Text="{TemplateBinding Content}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource ColorBrush2}"/>
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource ColorBrush3}"/>
+                            <Setter TargetName="Ring" Property="StrokeThickness" Value="1.5"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiSettingRadio" TargetType="RadioButton" BasedOn="{StaticResource UiSettingRadioBase}"/>
     <Style x:Key="UiActionButton" TargetType="Button">
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>

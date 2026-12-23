@@ -80,7 +80,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 战斗数据网页分析与 BEM 模型预览都在进程内 WebView2 里跑。 -->
+    <!-- BEM 模型预览使用进程内 WebView2。 -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3967.48" />
   </ItemGroup>
 
@@ -92,6 +92,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Localization\ActionTerms.tsv" LogicalName="BetterEndfieldNext.Wpf.ActionTerms.tsv" />
     <Resource Include="Images\**\*" />
     <Resource Include="Resources\Font.ttf" />
   </ItemGroup>

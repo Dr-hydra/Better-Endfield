@@ -23,20 +23,23 @@ Partial Public Class FeatureWeaponAppearancePage
     Friend Sub New(backend As DesktopRpc)
         Me.Backend = backend
         InitializeComponent()
-        WeaponModeCombo.SelectedValuePath = "Tag"
-        CharacterModeCombo.SelectedValuePath = "Tag"
-        For Each item In WeaponModes
-            WeaponModeCombo.Items.Add(New MyComboBoxItem With {.Content = item.Name, .Tag = item.Value})
-        Next
-        For Each item In CharacterModes
-            CharacterModeCombo.Items.Add(New MyComboBoxItem With {.Content = item.Name, .Tag = item.Value})
-        Next
+        SetModes(WeaponModeCombo, WeaponModes)
+        SetModes(CharacterModeCombo, CharacterModes)
         BindToggle(EnabledToggle, "mod.WeaponAppearance.Enabled")
         BindToggle(ReplaceWeaponToggle, "mod.WeaponAppearance.ReplaceWeapon")
         BindToggle(ReplaceCharacterToggle, "mod.WeaponAppearance.ReplaceCharacter")
         BindToggle(ReplaceEffectsToggle, "mod.WeaponAppearance.ReplaceEffects")
         AddHandler WeaponModeCombo.SelectionChanged, Async Sub(sender, e) Await CommitComboAsync(WeaponModeCombo, "mod.WeaponAppearance.WeaponMode")
         AddHandler CharacterModeCombo.SelectionChanged, Async Sub(sender, e) Await CommitComboAsync(CharacterModeCombo, "mod.WeaponAppearance.CharacterMode")
+    End Sub
+
+    Private Shared Sub SetModes(combo As MyComboBox, modes As (Name As String, Value As String)())
+        combo.SelectedValuePath = "Tag"
+        For Each mode In modes
+            Dim item As New MyComboBoxItem With {.Content = TrSource(mode.Name), .Tag = mode.Value}
+            item.SetResourceReference(StyleProperty, "MyComboBoxItem")
+            combo.Items.Add(item)
+        Next
     End Sub
 
     Private Sub BindToggle(box As MyCheckBox, key As String)

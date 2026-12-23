@@ -1,0 +1,66 @@
+<Border x:Class="CombatSessionRow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Margin="0,8,0,0"
+        CornerRadius="{DynamicResource UiCardRadius}" BorderThickness="1" BorderBrush="{DynamicResource UiHistoryLine}">
+    <StackPanel>
+        <ToggleButton x:Name="Header" Cursor="Hand" HorizontalContentAlignment="Stretch">
+            <ToggleButton.Template>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Surface" CornerRadius="{DynamicResource UiCardRadius}" Background="{DynamicResource UiHistorySurface}" Padding="10,9">
+                        <DockPanel>
+                            <Path x:Name="Arrow" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,4,0"
+                                  Data="M0,0 L5,5 L10,0" Stroke="{DynamicResource ColorBrush2}" StrokeThickness="1.6"
+                                  StrokeLineJoin="Round" RenderTransformOrigin="0.5,0.5"/>
+                            <ContentPresenter/>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Surface" Property="Background" Value="{DynamicResource UiHistoryHover}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Arrow" Property="RenderTransform">
+                                <Setter.Value><RotateTransform Angle="180"/></Setter.Value>
+                            </Setter>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </ToggleButton.Template>
+            <DockPanel>
+                <StackPanel x:Name="Portraits" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <StackPanel DockPanel.Dock="Right" Margin="10,0,0,0">
+                    <TextBlock x:Name="Total" FontWeight="Bold" TextAlignment="Right" Foreground="{DynamicResource ColorBrush2}"/>
+                    <TextBlock x:Name="Rate" FontSize="{DynamicResource UiHintSize}" Margin="0,3,0,0"
+                               Foreground="{DynamicResource UiSecondaryForeground}" TextAlignment="Right"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="Caption" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="DateLine" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"
+                               Foreground="{DynamicResource UiSecondaryForeground}" FontSize="{DynamicResource UiHintSize}"/>
+                </StackPanel>
+            </DockPanel>
+        </ToggleButton>
+
+        <StackPanel x:Name="Detail" Margin="12,12,12,10" Visibility="Collapsed">
+            <WrapPanel x:Name="Legend" Margin="0,0,0,4"/>
+            <StackPanel x:Name="Ranking"/>
+            <TextBlock x:Name="NoDamage" Visibility="Collapsed" TextWrapping="Wrap" Text="这条记录没有角色伤害明细。"
+                       Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,10"/>
+            <DockPanel>
+                <Button x:Name="DeleteButton" DockPanel.Dock="Right" Style="{DynamicResource UiDangerButton}"
+                        Content="删除" Height="30" Padding="14,0" Margin="8,0,0,0"/>
+                <Button x:Name="LocateButton" DockPanel.Dock="Right" Style="{DynamicResource UiActionButton}"
+                        Content="定位文件" Height="30" Padding="14,0" Margin="8,0,0,0"/>
+                <TextBlock x:Name="FileLabel" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           FontSize="{DynamicResource UiHintSize}" Foreground="{DynamicResource UiSecondaryForeground}"/>
+            </DockPanel>
+            <StackPanel x:Name="Confirmation" Visibility="Collapsed">
+                <TextBlock Text="确定删除这条本地战斗记录？" TextWrapping="Wrap" Margin="0,12,0,8"/>
+                <WrapPanel HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="取消" Style="{DynamicResource UiActionButton}" Height="30" Padding="14,0"/>
+                    <Button x:Name="ConfirmButton" Content="确认删除" Style="{DynamicResource UiDangerButton}"
+                            Height="30" Padding="14,0" Margin="8,0,0,0"/>
+                </WrapPanel>
+            </StackPanel>
+        </StackPanel>
+    </StackPanel>
+</Border>
