@@ -36,6 +36,9 @@
         End Get
     End Property
     Public Overrides Sub OnApplyTemplate()
+        ' 切换主题后，旧模板中的提示与校验文本已脱离控件。
+        _labHint = Nothing
+        _labWrong = Nothing
         MyBase.OnApplyTemplate()
         If HintText = "" OrElse labHint.Text <> "" Then Return
         labHint.Text = If(Text = "", HintText, "")

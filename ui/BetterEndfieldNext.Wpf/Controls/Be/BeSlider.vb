@@ -18,9 +18,7 @@ Public Class BeSlider
     Private ReadOnly Slider As MySlider
     Private ReadOnly LabValue As New TextBlock With {
         .MinWidth = 62,
-        .Margin = New Thickness(12, 0, 0, 0),
-        .VerticalAlignment = VerticalAlignment.Center,
-        .TextAlignment = TextAlignment.Right
+        .VerticalAlignment = VerticalAlignment.Center
     }
     Private ReadOnly CommitDelay As New DispatcherTimer With {.Interval = TimeSpan.FromMilliseconds(220)}
     Private ReadOnly Breakpoint As Double
@@ -58,9 +56,12 @@ Public Class BeSlider
             .VerticalAlignment = VerticalAlignment.Center
         }
         Slider.GetHintText = Function(index As Integer) FormatValue(index)
-        Grid.SetColumn(LabValue, 1)
+        Dim readout As New Border With {.Child = LabValue, .Margin = New Thickness(12, 0, 0, 0)}
+        readout.SetResourceReference(StyleProperty, "UiSliderReadout")
+        LabValue.SetResourceReference(TextBlock.TextAlignmentProperty, "UiSliderValueAlignment")
+        Grid.SetColumn(readout, 1)
         Children.Add(Slider)
-        Children.Add(LabValue)
+        Children.Add(readout)
 
         AddHandler Slider.Change, Sub(sender, user) OnSliderChanged()
         AddHandler CommitDelay.Tick, Sub(sender, e) CommitPending()

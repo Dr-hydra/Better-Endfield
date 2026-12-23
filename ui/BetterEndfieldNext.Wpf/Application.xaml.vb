@@ -30,7 +30,7 @@ Public Class Application
 
         ' 启动期禁用控件动画，避免属性初始化时逐个触发动画。
         ' 必须在主窗口 Loaded 后配对减回去：AniControlEnabled 是全局计数器，
-        ' 而 MyCheckBox.SyncUI / MyComboBox 等的视觉刷新条件是 AniControlEnabled = 0。
+        ' 而 MyRadioBox / MyComboBox 等的视觉刷新条件是 AniControlEnabled = 0。
         ' 只加不减会让计数永久停在 1，所有控件状态改了但画面不刷新（点了没反应）。
         AniControlEnabled += 1
         AddHandler MainWindowLoaded, Sub() AniControlEnabled = Math.Max(0, AniControlEnabled - 1)

@@ -70,7 +70,7 @@
                         <Border x:Name="Sample" Width="28" Height="22" CornerRadius="{DynamicResource UiControlRadius}"
                                 BorderBrush="{DynamicResource UiDisabledBorder}" BorderThickness="1"/>
                         <TextBlock x:Name="HexLabel" VerticalAlignment="Center" Margin="8,0"/>
-                        <local:MyButton DockPanel.Dock="Right" Text="应用" Height="28" Width="64" Click="ApplyColor" ColorType="Highlight"/>
+                        <Button Style="{DynamicResource UiPrimaryButton}" DockPanel.Dock="Right" Content="应用" Height="28" Width="64" Click="ApplyColor"/>
                     </DockPanel>
                 </StackPanel>
             </Border>

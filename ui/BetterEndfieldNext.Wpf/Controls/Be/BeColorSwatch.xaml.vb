@@ -57,7 +57,7 @@ Public Class BeColorSwatch
         HexLabel.Text = $"#{selected.R:X2}{selected.G:X2}{selected.B:X2}"
     End Sub
 
-    Private Sub ApplyColor(sender As Object, e As MouseButtonEventArgs)
+    Private Sub ApplyColor(sender As Object, e As RoutedEventArgs)
         Flyout.IsOpen = False
         RaiseEvent ColorSelected(HexLabel.Text.Substring(1))
     End Sub

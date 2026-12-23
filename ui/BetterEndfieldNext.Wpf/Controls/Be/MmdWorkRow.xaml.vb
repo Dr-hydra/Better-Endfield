@@ -30,7 +30,7 @@ Partial Public Class MmdWorkRow
         End Sub
         OffsetBox.ToolTip = TrSource("正数让音乐提前，负数让音乐延后")
         If String.Equals(folder, defaultFolder, StringComparison.OrdinalIgnoreCase) Then
-            DefaultButton.Text = TrSource("当前默认")
+            DefaultButton.Content = TrSource("当前默认")
             DefaultButton.IsEnabled = False
         End If
         AddHandler DefaultButton.Click, Async Sub(sender, e)

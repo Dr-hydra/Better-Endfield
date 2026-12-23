@@ -6,6 +6,7 @@
     <sys:Double x:Key="UiBodySize">13</sys:Double>
     <sys:Double x:Key="UiTitleSize">26</sys:Double>
     <sys:Double x:Key="UiHintSize">12</sys:Double>
+    <Thickness x:Key="UiSidebarMenuMargin">20,18,28,12</Thickness>
     <Thickness x:Key="UiPageMargin">28,24,28,14</Thickness>
     <Thickness x:Key="UiCardMargin">0,0,0,15</Thickness>
     <Thickness x:Key="UiCardContentMargin">20,40,20,18</Thickness>
@@ -53,4 +54,123 @@
             </Trigger>
         </Style.Triggers>
     </Style>
+    <!-- 页面可覆盖这些资源，切换外观时保留同一个控件实例。 -->
+    <SolidColorBrush x:Key="UiPageSurface" Color="Transparent"/>
+    <ControlTemplate x:Key="UiSidebarFooter" TargetType="ContentControl"/>
+    <!-- 普通开关使用字符串，旧页面还支持包含行内元素的 TextBlock。 -->
+    <Style x:Key="UiToggleLabel" TargetType="ContentPresenter">
+        <Style.Resources>
+            <DataTemplate DataType="{x:Type sys:String}">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+            </DataTemplate>
+        </Style.Resources>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="UiSettingToggle" TargetType="CheckBox">
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
+        <Setter Property="MinHeight" Value="40"/>
+        <Setter Property="Padding" Value="12,7"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Grid>
+                        <Border x:Name="Row" IsHitTestVisible="False" Background="{TemplateBinding Background}"
+                                CornerRadius="{DynamicResource UiControlRadius}" BorderThickness="1" BorderBrush="Transparent"/>
+                        <Border Padding="{TemplateBinding Padding}" Margin="1">
+                            <DockPanel>
+                                <Border x:Name="Track" Cursor="Hand" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                        Width="38" Height="20" CornerRadius="10" Padding="3"
+                                        BorderThickness="1" BorderBrush="{DynamicResource ColorBrushGray3}"
+                                        Background="{DynamicResource ColorBrushHalfWhite}">
+                                    <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="{DynamicResource ColorBrushGray2}"
+                                             HorizontalAlignment="Left"/>
+                                </Border>
+                                <ContentPresenter x:Name="Label" Style="{StaticResource UiToggleLabel}" Margin="0,0,14,0"/>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Content" Value="{x:Null}">
+                            <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                            <Setter TargetName="Thumb" Property="Fill" Value="White"/>
+                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource ColorBrush2}"/>
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource ColorBrush2}"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource ColorBrush3}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource ColorBrush3}"/>
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsMouseOver" Value="True"/>
+                                <Condition Property="IsChecked" Value="True"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource ColorBrush3}"/>
+                        </MultiTrigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Thumb" Property="Width" Value="15"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiActionButton" TargetType="Button">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
+        <Setter Property="Background" Value="{DynamicResource ColorBrushHalfWhite}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush1}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="{DynamicResource UiControlRadius}" />
+                        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource ColorBrush8}"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource ColorBrush7}"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiPrimaryButton" TargetType="Button" BasedOn="{StaticResource UiActionButton}">
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrush2}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush2}"/>
+    </Style>
+    <Style x:Key="UiCompactToggle" TargetType="CheckBox" BasedOn="{StaticResource UiSettingToggle}">
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Padding" Value="3,0"/>
+    </Style>
+    <ControlTemplate x:Key="UiPageHeading" TargetType="ContentControl">
+        <TextBlock Text="{TemplateBinding Content}" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" Margin="2,0,0,0"/>
+    </ControlTemplate>
+    <Style x:Key="UiDangerButton" TargetType="Button" BasedOn="{StaticResource UiActionButton}">
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrushRedDark}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ColorBrushRedDark}"/>
+    </Style>
+    <Thickness x:Key="UiNavTitlePadding">0</Thickness>
+    <SolidColorBrush x:Key="UiSidebarSurface" Color="Transparent"/>
+    <Style x:Key="UiSliderProgress" TargetType="Line">
+        <Setter Property="Stroke" Value="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=Border}}"/>
+    </Style>
+    <Style x:Key="UiSliderThumb" TargetType="Ellipse">
+        <Setter Property="Width" Value="10"/>
+        <Setter Property="Height" Value="10"/>
+        <Setter Property="Stroke" Value="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=Border}}"/>
+        <Setter Property="StrokeThickness" Value="1.2"/>
+    </Style>
+    <Style x:Key="UiSliderReadout" TargetType="Border"/>
+    <TextAlignment x:Key="UiSliderValueAlignment">Right</TextAlignment>
 </ResourceDictionary>

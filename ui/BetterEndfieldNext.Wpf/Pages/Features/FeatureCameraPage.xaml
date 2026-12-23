@@ -4,16 +4,17 @@
     <!-- 顶级标签页（Tag=2）：体量最大，独立成页而不放在「增强功能」侧栏。
          五个分区各自由侧栏（DesktopSidebar 的 camera 组）切换，同一时刻只显示一个。
          分区层级对齐 WinUI3 版 CameraPageScrollViewer：反虚化 / 角色描边 / 自由视角 / 运镜与镜头导入 / MMD。 -->
+    <Grid x:Name="PageSurface" Background="{DynamicResource UiPageSurface}">
     <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
 
-        <TextBlock Text="相机增强" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
+        <ContentControl Content="相机增强" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                        Template="{DynamicResource UiPageHeading}"/>
 
         <StackPanel x:Name="SectionVisual">
         <local:MyCard Title="反虚化" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="DisableDitherToggle" Text="移除角色近距离虚化" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="DisableDitherToggle" Content="移除角色近距离虚化" />
             </StackPanel>
         </local:MyCard>
         </StackPanel>
@@ -21,7 +22,7 @@
         <StackPanel x:Name="SectionOutline" Visibility="Collapsed">
         <local:MyCard Title="角色描边" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="OutlineToggle" Text="启用角色描边" Margin="0,0,0,10" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="OutlineToggle" Content="启用角色描边" Margin="0,0,0,10" />
                 <Grid Margin="0,0,0,12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="CameraRowLabel" />
@@ -40,20 +41,20 @@
         <StackPanel x:Name="SectionFree" Visibility="Collapsed">
         <local:MyCard Title="自由视角" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="FreeCameraToggle" Text="启用自由视角功能" Margin="0,0,0,6" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="FreeCameraToggle" Content="启用自由视角功能" Margin="0,0,0,6" />
                 <TextBlock Text="{DynamicResource Loc.Camera.Controls}" FontSize="12" TextWrapping="Wrap"
                            Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
                 <StackPanel x:Name="FreeCameraRows" />
-                <local:MyCheckBox x:Name="FollowCharacterToggle" Text="自由镜头跟随人物移动" Margin="0,2,0,6" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="FollowCharacterToggle" Content="自由镜头跟随人物移动" Margin="0,2,0,6" />
                 <TextBlock Text="{DynamicResource Loc.Camera.Follow}" FontSize="12" TextWrapping="Wrap"
                            Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
-                <local:MyCheckBox x:Name="PauseGameToggle" Text="启用时间冻结功能" Margin="0,0,0,10" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="PauseGameToggle" Content="启用时间冻结功能" Margin="0,0,0,10" />
                 <StackPanel x:Name="PauseRows" />
             </StackPanel>
         </local:MyCard>
         <local:MyCard Title="全局视野" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="GlobalFovToggle" Text="修改全局视野" Margin="0,0,0,10" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="GlobalFovToggle" Content="修改全局视野" Margin="0,0,0,10" />
                 <StackPanel x:Name="GlobalFovRows" />
                 <TextBlock Text="{DynamicResource Loc.Camera.Global}" FontSize="12" TextWrapping="Wrap"
                            Foreground="{DynamicResource UiSecondaryForeground}" />
@@ -66,8 +67,8 @@
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <TextBlock Text="{DynamicResource Loc.Motion.Controls}" TextWrapping="Wrap" FontSize="12"
                            Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,0,0,12" />
-                <local:MyCheckBox x:Name="MouseLookToggle" Text="鼠标转向" Margin="0,0,0,10" />
-                <local:MyCheckBox x:Name="MouseInvertYToggle" Text="反转鼠标上下" Margin="0,0,0,12" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MouseLookToggle" Content="鼠标转向" Margin="0,0,0,10" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MouseInvertYToggle" Content="反转鼠标上下" Margin="0,0,0,12" />
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="CameraRowLabel" />
@@ -93,7 +94,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="运镜类型" VerticalAlignment="Center" Margin="0,0,16,0" />
                     <local:MyComboBox x:Name="MotionPresetCombo" Grid.Column="1" Height="32"
-                                      HorizontalAlignment="Left" MinWidth="240" />
+                                      HorizontalAlignment="Stretch" />
                 </Grid>
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
@@ -140,7 +141,7 @@
                     <local:MyTextBox x:Name="KeyframeSegmentBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
                                      MinWidth="120" />
                 </Grid>
-                <local:MyCheckBox x:Name="KeyframeLoopToggle" Text="关键帧循环播放" Margin="0,0,0,12" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="KeyframeLoopToggle" Content="关键帧循环播放" Margin="0,0,0,12" />
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="CameraRowLabel" />
@@ -149,7 +150,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="VMD 镜头文件" VerticalAlignment="Center" Margin="0,0,16,0" />
                     <local:MyTextBox x:Name="VmdCameraFileBox" Grid.Column="1" Height="32" />
-                    <local:MyButton x:Name="VmdBrowseButton" Grid.Column="2" Text="浏览" Height="32" MinWidth="64"
+                    <Button Style="{DynamicResource UiActionButton}" x:Name="VmdBrowseButton" Grid.Column="2" Content="浏览" Height="32" MinWidth="64"
                                     Padding="12,0,12,0" Margin="8,0,0,0" />
                 </Grid>
                 <Grid Margin="0,0,0,10">
@@ -170,26 +171,26 @@
                     <local:MyTextBox x:Name="VmdFovBiasBox" Grid.Column="1" Height="32" HorizontalAlignment="Left"
                                      MinWidth="120" />
                 </Grid>
-                <local:MyCheckBox x:Name="VmdLoopToggle" Text="VMD 镜头循环播放" />
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="VmdLoopToggle" Content="VMD 镜头循环播放" />
             </StackPanel>
         </local:MyCard>
         </StackPanel>
 
-        <StackPanel x:Name="SectionMmd" Visibility="Collapsed">
+        <StackPanel x:Name="SectionMmd" Grid.IsSharedSizeScope="True" Visibility="Collapsed">
         <local:MyCard Title="MMD" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                <local:MyCheckBox x:Name="MmdEnabledToggle" Text="启用 MMD 播放" Margin="0,0,0,12" />
-                <WrapPanel Margin="0,0,0,12">
-                    <local:MyCheckBox x:Name="MmdBodyToggle" Text="身体动作" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdTerrainToggle" Text="地形贴合（实验）" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdFaceToggle" Text="表情" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdMusicToggle" Text="音乐" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdOverlayToggle" Text="悬浮窗" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdOverlayVisibleToggle" Text="进入游戏时显示悬浮窗" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdLoopToggle" Text="循环播放" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdPerActorAnchorToggle" Text="各自原地" Margin="0,0,24,10" />
-                    <local:MyCheckBox x:Name="MmdSquadFollowToggle" Text="队友跟跳" Margin="0,0,24,10" />
-                </WrapPanel>
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdEnabledToggle" Content="启用 MMD 播放" Margin="0,0,0,12" />
+                <UniformGrid Columns="2" Margin="0,0,-10,0">
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdBodyToggle" Content="身体动作" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdTerrainToggle" Content="地形贴合（实验）" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdFaceToggle" Content="表情" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdMusicToggle" Content="音乐" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdOverlayToggle" Content="悬浮窗" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdLoopToggle" Content="循环播放" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdPerActorAnchorToggle" Content="各自原地" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdSquadFollowToggle" Content="队友跟跳" Margin="0,0,10,8" />
+                </UniformGrid>
+                <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdOverlayVisibleToggle" Content="进入游戏时显示悬浮窗" Margin="0,0,0,12" />
 
                 <local:MyCard Title="MMD 快捷键" CanSwap="True" IsSwapped="True" Margin="0,0,0,12">
                     <StackPanel x:Name="MmdHotkeysPanel" Margin="16,46,6,4" Visibility="Collapsed" />
@@ -197,17 +198,17 @@
 
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="CameraRowLabel" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="BeRowLabel" />
                         <ColumnDefinition Width="1*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="衣物物理" VerticalAlignment="Center" Margin="0,0,16,0" />
                     <local:MyComboBox x:Name="MmdClothCombo" Grid.Column="1" Height="32"
-                                      HorizontalAlignment="Left" MinWidth="300" />
+                                      HorizontalAlignment="Stretch" />
                 </Grid>
                 <StackPanel x:Name="MmdSliderRows" />
                 <Grid Margin="0,0,0,14">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="CameraRowLabel" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="BeRowLabel" />
                         <ColumnDefinition Width="1*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="快进/快退（秒）" VerticalAlignment="Center" Margin="0,0,16,0" />
@@ -216,11 +217,11 @@
                 </Grid>
 
                 <WrapPanel>
-                    <local:MyButton x:Name="MmdImportButton" Text="导入作品" ColorType="Highlight"
+                    <Button Style="{DynamicResource UiPrimaryButton}" x:Name="MmdImportButton" Content="导入作品"
                                     Height="34" MinWidth="120" Padding="6,0" Margin="0,0,10,10" />
-                    <local:MyButton x:Name="MmdOpenFolderButton" Text="打开文件夹"
+                    <Button Style="{DynamicResource UiActionButton}" x:Name="MmdOpenFolderButton" Content="打开文件夹"
                                     Height="34" MinWidth="120" Padding="6,0" Margin="0,0,10,10" />
-                    <local:MyButton x:Name="MmdRefreshButton" Text="刷新"
+                    <Button Style="{DynamicResource UiActionButton}" x:Name="MmdRefreshButton" Content="刷新"
                                     Height="34" MinWidth="120" Padding="6,0" Margin="0,0,10,10" />
                 </WrapPanel>
                 <local:MyCard Title="作品库" CanSwap="True" IsSwapped="True">
@@ -236,4 +237,5 @@
 
     </StackPanel>
     </local:MyScrollViewer>
+    </Grid>
 </local:MyPageRight>

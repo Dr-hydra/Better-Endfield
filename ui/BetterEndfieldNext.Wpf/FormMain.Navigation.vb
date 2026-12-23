@@ -100,6 +100,7 @@ Public Partial Class FormMain
             Case 2
                 If Camera Is Nothing Then Camera = New FeatureCameraPage(Backend)
                 If CameraMenu Is Nothing Then CameraMenu = New DesktopSidebar("camera", AddressOf SelectCamera)
+                PageTheme.Apply(Camera, CameraMenu)
                 left = CameraMenu
                 right = Camera
                 Camera.ShowSection(CameraMenu.Selected)

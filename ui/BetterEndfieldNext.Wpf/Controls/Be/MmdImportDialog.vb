@@ -58,9 +58,11 @@ Public Class MmdImportDialog
 
         Dim actions As New StackPanel With {.Orientation = Orientation.Horizontal, .HorizontalAlignment = HorizontalAlignment.Right,
                                             .Margin = New Thickness(0, 12, 0, 0)}
-        Dim cancel As New MyButton With {.Text = TrSource("取消"), .Height = 32, .Width = 86}
-        Dim submit As New MyButton With {.Text = TrSource("导入"), .Height = 32, .Width = 86,
-                                         .Margin = New Thickness(10, 0, 0, 0), .ColorType = MyButton.ColorState.Highlight}
+        Dim cancel As New Button With {.Content = TrSource("取消"), .Height = 32, .Width = 86}
+        Dim submit As New Button With {.Content = TrSource("导入"), .Height = 32, .Width = 86,
+                                         .Margin = New Thickness(10, 0, 0, 0)}
+        cancel.SetResourceReference(StyleProperty, "UiActionButton")
+        submit.SetResourceReference(StyleProperty, "UiPrimaryButton")
         AddHandler cancel.Click, Sub(sender, e) Close()
         AddHandler submit.Click, Async Sub(sender, e) Await SubmitWorkAsync()
         actions.Children.Add(cancel)
@@ -81,7 +83,8 @@ Public Class MmdImportDialog
         Dim row As New DockPanel()
         Dim box As New MyTextBox With {.Height = 32, .HintText = placeholder}
         Automation.AutomationProperties.SetName(box, label)
-        Dim browse As New MyButton With {.Text = TrSource("浏览"), .Height = 32, .Width = 76, .Margin = New Thickness(8, 0, 0, 0)}
+        Dim browse As New Button With {.Content = TrSource("浏览"), .Height = 32, .Width = 76, .Margin = New Thickness(8, 0, 0, 0)}
+        browse.SetResourceReference(StyleProperty, "UiActionButton")
         DockPanel.SetDock(browse, Dock.Right)
         row.Children.Add(browse)
         row.Children.Add(box)

@@ -138,4 +138,17 @@
     <sys:String x:Key="Loc.Mmd.Dancers">{0}-dancer motion</sys:String>
     <sys:String x:Key="Loc.Source.动作">Motion</sys:String>
     <sys:String x:Key="Loc.Source.镜头">Camera</sys:String>
+    <sys:String x:Key="Loc.Sidebar.Motion">Motion &amp; Import</sys:String>
+    <sys:String x:Key="Loc.Settings.ThemeScope">Blue Archive currently applies only to Camera. Other pages use the default theme.</sys:String>
+    <sys:String x:Key="Loc.Source.设置">Settings</sys:String>
+    <sys:String x:Key="Loc.Source.个性化">Personalization</sys:String>
+    <sys:String x:Key="Loc.Source.主题">Theme</sys:String>
+    <sys:String x:Key="Loc.Source.原版">Default</sys:String>
+    <sys:String x:Key="Loc.Source.明暗模式">Color mode</sys:String>
+    <sys:String x:Key="Loc.Source.外观与语言">Appearance and language</sys:String>
+    <sys:String x:Key="Loc.Source.界面语言">Language</sys:String>
+    <sys:String x:Key="Loc.Source.跟随系统">Use system setting</sys:String>
+    <sys:String x:Key="Loc.Source.浅色">Light</sys:String>
+    <sys:String x:Key="Loc.Source.深色">Dark</sys:String>
+    <sys:String x:Key="Loc.Source.主题配色">Accent color</sys:String>
 </ResourceDictionary>

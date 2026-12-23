@@ -67,6 +67,10 @@ Public Class MySlider
             End Try
         End Set
     End Property
+    Private Sub ThumbSizeChanged() Handles ShapeDot.SizeChanged
+        RefreshWidth(Nothing, Nothing)
+    End Sub
+
     Private Sub RefreshWidth(sender As Object, e As SizeChangedEventArgs) Handles Me.SizeChanged
         If Not IsNothing(e) Then PanMain.Width = e.NewSize.Width
         AniStop("MySlider Progress " & Uuid)

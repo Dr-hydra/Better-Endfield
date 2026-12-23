@@ -1,15 +1,19 @@
 <local:MyPageLeft x:Class="DesktopSidebar" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" AnimatedControl="PanAnimated" Width="228">
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" AnimatedControl="PanAnimated">
     <Grid x:Name="PanAnimated">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
         <local:MyScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <Grid Margin="17,18,17,12">
+            <Grid Margin="{DynamicResource UiSidebarMenuMargin}">
                 <StackPanel x:Name="AppearanceMenu" Visibility="Collapsed">
                     <local:MyListItem Title="模型包" Tag="packages" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
                     <local:MyListItem Title="外观设置" Tag="model-settings" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                     <local:MyListItem Title="获取模型" Tag="sources" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                 </StackPanel>
-                <!-- 分区与 SettingsPage 的五个 SectionXxx 一一对应；个性化三项已合并成一页。 -->
+                <!-- 分区与 SettingsPage 的五个 SectionXxx 一一对应。 -->
                 <StackPanel x:Name="SettingsMenu" Visibility="Collapsed">
                     <local:MyListItem Title="运行路径" Tag="paths" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
                     <local:MyListItem Title="加载方式" Tag="loader" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
@@ -26,10 +30,11 @@
                     <local:MyListItem Title="反虚化" Tag="visual" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
                     <local:MyListItem Title="角色描边" Tag="outline" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                     <local:MyListItem Title="自由视角和FOV" Tag="free" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="运镜与镜头导入" Tag="motion" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="{DynamicResource Loc.Sidebar.Motion}" Tag="motion" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                     <local:MyListItem Title="MMD" Tag="mmd" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                 </StackPanel>
             </Grid>
         </local:MyScrollViewer>
+        <ContentControl Grid.Row="1" Template="{DynamicResource UiSidebarFooter}" Focusable="False" IsHitTestVisible="False"/>
     </Grid>
 </local:MyPageLeft>

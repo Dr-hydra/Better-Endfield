@@ -15,6 +15,7 @@ Public Class Settings
         New Setting("HintCustomCommand", False),
         New Setting("UiLanguage", "auto", Source:=Sources.Registry),
         New Setting("UiLauncherTransparent", 100, OnChanged:=Sub(Value As Integer) If FrmMain IsNot Nothing Then FrmMain.UpdateWindowOpacity()),
+        New Setting("UiPageTheme", "Default"),
         New Setting("UiLauncherTheme", 15, OnChanged:=AddressOf ThemeRefresh),
         New Setting("UiLauncherThemeHue", 210),
         New Setting("UiLauncherThemeSat", 70),

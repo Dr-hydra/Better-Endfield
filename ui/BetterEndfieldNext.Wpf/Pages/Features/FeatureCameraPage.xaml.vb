@@ -64,7 +64,7 @@ Partial Public Class FeatureCameraPage
     ''' <summary>单个描边槽位的控件组；槽位号在 patch 时作为 <c>slot</c> 参数传给 Host。</summary>
     Private NotInheritable Class OutlineSlot
         Public Index As Integer
-        Public Enabled As MyCheckBox
+        Public Enabled As CheckBox
         Public Color As BeColorSwatch
         Public Width As BeSlider
         Public Intensity As BeSlider
@@ -106,13 +106,15 @@ Partial Public Class FeatureCameraPage
     Private Sub BuildOutlineSlots()
         For index = 0 To 3
             Dim slot As New OutlineSlot With {.Index = index}
-            slot.Enabled = New MyCheckBox With {.Text = "启用", .VerticalAlignment = VerticalAlignment.Center}
+            slot.Enabled = New CheckBox With {.Content = TrSource("启用"), .VerticalAlignment = VerticalAlignment.Center}
+            slot.Enabled.SetResourceReference(StyleProperty, "UiCompactToggle")
             slot.Color = New BeColorSwatch With {.Margin = New Thickness(0, 0, 18, 0)}
             slot.Width = New BeSlider(0, 1, 0.0001, 0.06, "", breakpoint:=0.1, upperStep:=0.001)
             slot.Intensity = New BeSlider(1, 100, 0.1, 8.3, "")
             slot.Opacity = New BeSlider(0, 100, 1, 1, "ratio-percent")
 
             Dim header As New StackPanel With {
+                .Background = Brushes.Transparent,
                 .Orientation = Orientation.Horizontal, .HorizontalAlignment = HorizontalAlignment.Right,
                 .VerticalAlignment = VerticalAlignment.Top, .Height = MyCard.SwapedHeight,
                 .Margin = New Thickness(0, 0, 46, 0)}
@@ -145,7 +147,7 @@ Partial Public Class FeatureCameraPage
         Next
     End Sub
 
-    ''' <summary>21 个快捷键按三列网格排布；每个输入框失焦即提交。</summary>
+    ''' <summary>21 个快捷键按三列网格排布；捕获组合键后提交。</summary>
     Private Sub BuildHotkeyGrid()
         Dim grid As New Grid
         For column = 0 To 2
@@ -158,9 +160,10 @@ Partial Public Class FeatureCameraPage
             Dim entry = MmdHotkeys(index)
             Dim box As New MyHotkeyBox With {.MinWidth = 0, .HorizontalAlignment = HorizontalAlignment.Stretch, .Padding = New Thickness(4, 2, 4, 2)}
             Automation.AutomationProperties.SetName(box, TrSource(entry.Title))
-            Dim cell As New StackPanel With {.Margin = New Thickness(0, 0, 10, 10)}
+            Dim cell As New DockPanel With {.Margin = New Thickness(0, 0, 10, 10)}
             Dim label As New TextBlock With {.Text = TrSource(entry.Title), .TextWrapping = TextWrapping.Wrap, .FontSize = 12, .Margin = New Thickness(0, 0, 0, 4)}
             label.SetResourceReference(TextBlock.ForegroundProperty, "UiSecondaryForeground")
+            DockPanel.SetDock(label, Dock.Top)
             cell.Children.Add(label)
             cell.Children.Add(box)
             Grid.SetColumn(cell, index Mod 3)
@@ -171,12 +174,18 @@ Partial Public Class FeatureCameraPage
         MmdHotkeysPanel.Children.Add(grid)
     End Sub
 
+    Private Shared Function ChoiceItem(label As String, value As String) As MyComboBoxItem
+        Dim item As New MyComboBoxItem With {.Content = TrSource(label), .Tag = value}
+        item.SetResourceReference(StyleProperty, "MyComboBoxItem")
+        Return item
+    End Function
+
     Private Sub BuildCombos()
         For Each preset In MotionPresets
-            MotionPresetCombo.Items.Add(New MyComboBoxItem With {.Content = TrSource(preset.Name), .Tag = preset.Value})
+            MotionPresetCombo.Items.Add(ChoiceItem(preset.Name, preset.Value))
         Next
         For Each mode In ClothModes
-            MmdClothCombo.Items.Add(New MyComboBoxItem With {.Content = TrSource(mode.Name), .Tag = mode.Value})
+            MmdClothCombo.Items.Add(ChoiceItem(mode.Name, mode.Value))
         Next
     End Sub
 
@@ -206,8 +215,8 @@ Partial Public Class FeatureCameraPage
         Next
     End Sub
 
-    Private Sub BindToggle(box As MyCheckBox, key As String, Optional slot As Integer = -1)
-        AddHandler box.Change, Async Sub(sender, user) Await OnToggleAsync(user, key, box, slot)
+    Private Sub BindToggle(box As CheckBox, key As String, Optional slot As Integer = -1)
+        AddHandler box.Click, Async Sub(sender, e) Await OnToggleAsync(key, box, slot)
     End Sub
 
     Private Sub BindNumbers()
@@ -285,23 +294,23 @@ Partial Public Class FeatureCameraPage
             Dim modSection = DesktopRpc.Field(snapshot, "mod")
             Dim extras = DesktopRpc.Field(modSection, "freeCameraExtras")
 
-            DisableDitherToggle.SetChecked(IsTrue(modSection, "disableDitherEnabled"), False)
-            FreeCameraToggle.SetChecked(IsTrue(modSection, "freeCameraEnabled"), False)
-            PauseGameToggle.SetChecked(IsTrue(modSection, "pauseGameInFreeCamera"), False)
+            DisableDitherToggle.IsChecked = IsTrue(modSection, "disableDitherEnabled")
+            FreeCameraToggle.IsChecked = IsTrue(modSection, "freeCameraEnabled")
+            PauseGameToggle.IsChecked = IsTrue(modSection, "pauseGameInFreeCamera")
             MovementSpeedSlider.ApplyValue(DesktopRpc.Field(modSection, "freeCameraMovementSpeed").GetDouble())
             FieldOfViewSlider.ApplyValue(DesktopRpc.Field(modSection, "freeCameraFieldOfView").GetDouble())
             FreeCameraHotkeyBox.Hotkey = DesktopRpc.ValueText(modSection, "freeCameraToggleHotkey")
             PauseWorldHotkeyBox.Hotkey = DesktopRpc.ValueText(modSection, "worldPauseToggleHotkey")
 
-            OutlineToggle.SetChecked(IsTrue(extras, "characterOutlineEnabled"), False)
+            OutlineToggle.IsChecked = IsTrue(extras, "characterOutlineEnabled")
             OutlineHotkeyBox.Hotkey = DesktopRpc.ValueText(extras, "characterOutlineHotkey")
             LoadSlots(extras)
 
-            FollowCharacterToggle.SetChecked(IsTrue(extras, "followCharacter"), False)
-            GlobalFovToggle.SetChecked(IsTrue(extras, "globalFovEnabled"), False)
+            FollowCharacterToggle.IsChecked = IsTrue(extras, "followCharacter")
+            GlobalFovToggle.IsChecked = IsTrue(extras, "globalFovEnabled")
             GlobalFieldOfViewSlider.ApplyValue(DesktopRpc.Field(extras, "globalFieldOfView").GetDouble())
-            MouseLookToggle.SetChecked(IsTrue(extras, "mouseLook"), False)
-            MouseInvertYToggle.SetChecked(IsTrue(extras, "mouseInvertY"), False)
+            MouseLookToggle.IsChecked = IsTrue(extras, "mouseLook")
+            MouseInvertYToggle.IsChecked = IsTrue(extras, "mouseInvertY")
             MouseSensitivityBox.Text = NumberText(extras, "mouseSensitivity")
             SmoothingBox.Text = NumberText(extras, "smoothing", 100)
             MotionSpeedBox.Text = NumberText(extras, "motionSpeed")
@@ -309,23 +318,23 @@ Partial Public Class FeatureCameraPage
             MotionDurationBox.Text = NumberText(extras, "motionDuration")
             MotionTargetHeightBox.Text = NumberText(extras, "motionTargetHeight")
             KeyframeSegmentBox.Text = NumberText(extras, "keyframeSegmentSeconds")
-            KeyframeLoopToggle.SetChecked(IsTrue(extras, "keyframeLoop"), False)
+            KeyframeLoopToggle.IsChecked = IsTrue(extras, "keyframeLoop")
             SavedCameraFile = DesktopRpc.ValueText(extras, "vmdCameraFile")
             VmdCameraFileBox.Text = SavedCameraFile
             VmdScaleBox.Text = NumberText(extras, "vmdCameraScale")
             VmdFovBiasBox.Text = NumberText(extras, "vmdCameraFovBias")
-            VmdLoopToggle.SetChecked(IsTrue(extras, "vmdCameraLoop"), False)
+            VmdLoopToggle.IsChecked = IsTrue(extras, "vmdCameraLoop")
 
-            MmdEnabledToggle.SetChecked(IsTrue(extras, "mmdEnabled"), False)
-            MmdBodyToggle.SetChecked(IsTrue(extras, "vmdBodyEnabled"), False)
-            MmdTerrainToggle.SetChecked(IsTrue(extras, "vmdTerrainEnabled"), False)
-            MmdFaceToggle.SetChecked(IsTrue(extras, "vmdFaceEnabled"), False)
-            MmdMusicToggle.SetChecked(IsTrue(extras, "mmdMusicEnabled"), False)
-            MmdOverlayToggle.SetChecked(IsTrue(extras, "mmdOverlayEnabled"), False)
-            MmdOverlayVisibleToggle.SetChecked(IsTrue(extras, "mmdOverlayVisible"), False)
-            MmdLoopToggle.SetChecked(IsTrue(extras, "mmdLoop"), False)
-            MmdPerActorAnchorToggle.SetChecked(IsTrue(extras, "vmdPerActorAnchor"), False)
-            MmdSquadFollowToggle.SetChecked(IsTrue(extras, "vmdSquadFollow"), False)
+            MmdEnabledToggle.IsChecked = IsTrue(extras, "mmdEnabled")
+            MmdBodyToggle.IsChecked = IsTrue(extras, "vmdBodyEnabled")
+            MmdTerrainToggle.IsChecked = IsTrue(extras, "vmdTerrainEnabled")
+            MmdFaceToggle.IsChecked = IsTrue(extras, "vmdFaceEnabled")
+            MmdMusicToggle.IsChecked = IsTrue(extras, "mmdMusicEnabled")
+            MmdOverlayToggle.IsChecked = IsTrue(extras, "mmdOverlayEnabled")
+            MmdOverlayVisibleToggle.IsChecked = IsTrue(extras, "mmdOverlayVisible")
+            MmdLoopToggle.IsChecked = IsTrue(extras, "mmdLoop")
+            MmdPerActorAnchorToggle.IsChecked = IsTrue(extras, "vmdPerActorAnchor")
+            MmdSquadFollowToggle.IsChecked = IsTrue(extras, "vmdSquadFollow")
             MotionScaleSlider.ApplyValue(DesktopRpc.Field(extras, "vmdMotionScale").GetDouble())
             MusicGainSlider.ApplyValue(DesktopRpc.Field(extras, "mmdMusicGain").GetDouble())
             MmdSeekBox.Text = NumberText(extras, "mmdSeekSeconds")
@@ -356,7 +365,7 @@ Partial Public Class FeatureCameraPage
             If index >= slots.Count Then Exit For
             Dim slot = SlotControls(index)
             Dim source = slots(index)
-            slot.Enabled.SetChecked(IsTrue(source, "enabled"), False)
+            slot.Enabled.IsChecked = IsTrue(source, "enabled")
             slot.Color.SetColor(DesktopRpc.ValueText(source, "color"))
             slot.Width.ApplyValue(DesktopRpc.Field(source, "width").GetDouble())
             slot.Intensity.ApplyValue(DesktopRpc.Field(source, "intensity").GetDouble())
@@ -381,7 +390,7 @@ Partial Public Class FeatureCameraPage
 
     ''' <summary>未启用对应总开关时，下方控件整体不可用（对齐 WinUI3 的 IsEnabled 绑定）。</summary>
     Private Sub SyncEnabledState()
-        Dim free = FreeCameraToggle.Checked
+        Dim free = FreeCameraToggle.IsChecked.GetValueOrDefault()
         MouseLookToggle.IsEnabled = free
         MouseInvertYToggle.IsEnabled = free
         MouseSensitivityBox.IsEnabled = free
@@ -399,7 +408,7 @@ Partial Public Class FeatureCameraPage
         VmdFovBiasBox.IsEnabled = free
         VmdLoopToggle.IsEnabled = free
 
-        Dim mmd = MmdEnabledToggle.Checked
+        Dim mmd = MmdEnabledToggle.IsChecked.GetValueOrDefault()
         MmdBodyToggle.IsEnabled = mmd
         MmdTerrainToggle.IsEnabled = mmd
         MmdFaceToggle.IsEnabled = mmd
@@ -446,15 +455,15 @@ Partial Public Class FeatureCameraPage
         Return Backend.CallAsync("config.patch", New With {.key = key, .value = value, .slot = slot})
     End Function
 
-    Private Async Function OnToggleAsync(user As Boolean, key As String, box As MyCheckBox, slot As Integer) As Task
-        If Not user OrElse Loading Then Return
+    Private Async Function OnToggleAsync(key As String, box As CheckBox, slot As Integer) As Task
+        If Loading Then Return
         SyncEnabledState()
-        Dim desired = box.Checked
+        Dim desired = box.IsChecked.GetValueOrDefault()
         Await Backend.RunAsync(Async Function()
             Try
                 Await PatchSlotAsync(key, desired, slot)
             Catch
-                box.SetChecked(Not desired, False)
+                box.IsChecked = Not desired
                 SyncEnabledState()
                 Throw
             End Try
@@ -524,6 +533,7 @@ Partial Public Class FeatureCameraPage
 
     Private Async Function ImportWorkAsync() As Task
         Dim dialog As New MmdImportDialog(Backend) With {.Owner = Window.GetWindow(Me)}
+        PageTheme.Apply(dialog)
         If dialog.ShowDialog().GetValueOrDefault() Then
             Hint(TrSource("作品已导入。"), HintType.Green)
             Await Backend.RunAsync(AddressOf LoadWorksAsync)

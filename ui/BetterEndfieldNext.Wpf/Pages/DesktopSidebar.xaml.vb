@@ -20,6 +20,28 @@ Partial Public Class DesktopSidebar
         Next
     End Sub
 
+    Private ActiveTheme As ResourceDictionary
+
+    Friend Sub ApplyTheme(theme As ResourceDictionary)
+        If ActiveTheme Is theme Then Return
+        If ActiveTheme IsNot Nothing Then Resources.MergedDictionaries.Remove(ActiveTheme)
+        ActiveTheme = theme
+        If theme IsNot Nothing Then Resources.MergedDictionaries.Add(theme)
+        SetResourceReference(BackgroundProperty, "UiSidebarSurface")
+        For Each item In Menu.Children.OfType(Of MyListItem)()
+            item.LabTitle.SetResourceReference(TextBlock.PaddingProperty, "UiNavTitlePadding")
+            RemoveHandler item.Changed, AddressOf RefreshItemSurface
+            If theme IsNot Nothing Then AddHandler item.Changed, AddressOf RefreshItemSurface
+            RefreshItemSurface(item, Nothing)
+        Next
+    End Sub
+
+    Private Sub RefreshItemSurface(sender As Object, e As RouteEventArgs)
+        Dim item = DirectCast(sender, MyListItem)
+        item.SetResourceReference(BackgroundProperty, If(ActiveTheme IsNot Nothing AndAlso item.Checked,
+                                                       "UiNavSelected", "ColorBrushSemiTransparent"))
+    End Sub
+
     Friend ReadOnly Property Selected As String
         Get
             Return CStr(Menu.Children.OfType(Of MyListItem)().First(Function(item) item.Checked).Tag)

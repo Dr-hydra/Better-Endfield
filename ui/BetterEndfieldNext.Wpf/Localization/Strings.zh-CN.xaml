@@ -18,4 +18,6 @@
     <sys:String x:Key="Loc.Mmd.Squad">第 1 人是当前操控角色，第 2–4 人按小队顺序对应场上的队员。所有人以第 1 人的位置和朝向为舞台原点。</sys:String>
     <sys:String x:Key="Loc.Mmd.Delete">确认删除作品文件夹「{0}」及其中所有文件？此操作无法撤销。</sys:String>
     <sys:String x:Key="Loc.Mmd.Dancers">{0} 人动作</sys:String>
+    <sys:String x:Key="Loc.Sidebar.Motion">运镜与镜头导入</sys:String>
+    <sys:String x:Key="Loc.Settings.ThemeScope">Blue Archive 目前仅用于相机增强，其他页面沿用原版。</sys:String>
 </ResourceDictionary>

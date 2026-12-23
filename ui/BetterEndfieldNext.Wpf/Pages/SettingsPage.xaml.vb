@@ -6,8 +6,8 @@ Imports Microsoft.Win32
 ''' 「设置」页右页。原先走 <c>schema.getPage</c> 动态渲染，现已改为固定页面。
 ''' <para>
 ''' 五个分区走侧栏：运行路径 / 加载方式 / Steam 集成 / 桌面快捷方式 / 个性化。
-''' 「个性化」把原先分散的「外观与语言」「配色自定义」「窗口与背景」三页合并成一页，
-''' 其中配色与背景走本地 <c>Settings</c>（不经 RPC），语言与主题走 <c>app.Language</c> / <c>app.Theme</c>。
+''' 「个性化」中的页面主题、配色与背景走本地 Settings。
+''' 语言与明暗模式走 <c>app.Language</c> / <c>app.Theme</c>。
 ''' </para>
 ''' </summary>
 Partial Public Class SettingsPage
@@ -27,6 +27,11 @@ Partial Public Class SettingsPage
         ThemeCombo.SelectedValuePath = "Tag"
         LauncherCombo.SelectedValuePath = "Tag"
         SteamLibraryCombo.SelectedValuePath = "Tag"
+        If PageTheme.UseBA Then
+            BaPageTheme.Checked = True
+        Else
+            DefaultPageTheme.Checked = True
+        End If
         BindEvents()
     End Sub
 
@@ -69,7 +74,9 @@ Partial Public Class SettingsPage
         AddHandler LanguageCombo.SelectionChanged, Async Sub(sender, e) Await OnLanguageChangedAsync()
         AddHandler ThemeCombo.SelectionChanged, Async Sub(sender, e) Await OnThemeChangedAsync()
 
-        '配色与背景走本地 Settings，不经 RPC。
+        AddHandler DefaultPageTheme.Check, Sub() Settings.Set("UiPageTheme", "Default")
+        AddHandler BaPageTheme.Check, Sub() Settings.Set("UiPageTheme", "BA")
+
         AddHandler RadioTheme15.Check, Sub(sender, e) OnPresetChecked(15)
         AddHandler RadioTheme0.Check, Sub(sender, e) OnPresetChecked(0)
         AddHandler RadioTheme1.Check, Sub(sender, e) OnPresetChecked(1)
@@ -91,7 +98,7 @@ Partial Public Class SettingsPage
 
 #Region "分区切换与加载"
 
-    ''' <summary>侧栏切分区。个性化三项已合并到同一页，所以 colors / background 也指向这一页。</summary>
+    ''' <summary>侧栏切分区。个性化各项共用一页， colors / background 也指向这一页。</summary>
     Friend Sub ShowSection(section As String)
         SectionPaths.Visibility = If(section = "paths", Visibility.Visible, Visibility.Collapsed)
         SectionLoader.Visibility = If(section = "loader", Visibility.Visible, Visibility.Collapsed)
