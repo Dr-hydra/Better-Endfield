@@ -14,7 +14,12 @@ Public Class Settings
         New Setting("SystemSystemTelemetry", False, Source:=Sources.Registry),
         New Setting("HintCustomCommand", False),
         New Setting("UiLauncherTransparent", 100, OnChanged:=Sub(Value As Integer) If FrmMain IsNot Nothing Then FrmMain.UpdateWindowOpacity()),
-        New Setting("UiPageTheme", "Default"),
+        New Setting("UiPageTheme", ""),
+        New Setting("UiRotateTheme", True),
+        New Setting("UiRotationThemes", String.Join(",", PageTheme.Choices.Select(Function(item) item.Key))),
+        New Setting("UiRotationUsed", ""),
+        New Setting("UiStartupAnimation", True),
+        New Setting("UiBaStartup", "Random"),
         New Setting("UiOverviewLinks", "free,music,combat,media-screen"),
         New Setting("UiLauncherTheme", 15, OnChanged:=AddressOf ThemeRefresh),
         New Setting("UiLauncherThemeHue", 210),
@@ -24,7 +29,7 @@ Public Class Settings
         New Setting("UiPlainBackground", False, OnChanged:=Sub() If FrmMain IsNot Nothing Then FrmMain.LoadBackgroundImage()),
         New Setting("UiBackgroundOpacity", 42, OnChanged:=Sub() If FrmMain IsNot Nothing Then FrmMain.UpdateBackgroundEffects()),
         New Setting("UiBackgroundClarity", 100, OnChanged:=Sub() If FrmMain IsNot Nothing Then FrmMain.UpdateBackgroundEffects()),
-        New Setting("UiBackgroundImagePath", "", OnChanged:=AddressOf FormMain.UpdateBackgroundAndTitleBar)
+        New Setting("UiBackgroundLibrary", "")
     }).ToDictionary(Function(e) e.Key)
 
     Public Enum Sources

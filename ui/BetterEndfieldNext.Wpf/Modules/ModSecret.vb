@@ -67,12 +67,17 @@ Friend Module ModSecret
 
     Public Sub ThemeRefresh(Optional NewTheme As Integer = -1)
         Try
-            If PageTheme.UseBA Then
-                ' 局部主题以外的标题栏等共用晴空色阶，保留原版自己的配色选择。
-                NewTheme = 15
-            ElseIf NewTheme < 0 Then
-                NewTheme = Settings.Get(Of Integer)("UiLauncherTheme")
-            End If
+            ' 独立主题不覆盖用户保存的原版配色。
+            Select Case PageTheme.Current
+                Case "BA"
+                    NewTheme = 15
+                Case "Endfield"
+                    NewTheme = 16
+                Case "Rhine"
+                    NewTheme = 17
+                Case Else
+                    If NewTheme < 0 Then NewTheme = Settings.Get(Of Integer)("UiLauncherTheme")
+            End Select
             If ThemeNow = NewTheme AndAlso NewTheme <> 14 Then Return
             ThemeNow = NewTheme
             ApplyThemePalette(ThemeNow)
@@ -126,6 +131,10 @@ Friend Module ModSecret
         ColorHueLight = -1
         ColorSatLight = -1
         Select Case ThemeId
+            Case 16, 17
+                ColorHue = If(ThemeId = 16, 60, 35)
+                ColorSat = If(ThemeId = 16, 0, 8)
+                ColorLightAdjust = -20
             Case 1
                 ColorHue = 175
                 ColorSat = 72

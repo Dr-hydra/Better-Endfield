@@ -1,0 +1,356 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Visibility x:Key="UiCardShadow">Collapsed</Visibility>
+    <CornerRadius x:Key="UiCardRadius">0</CornerRadius>
+    <CornerRadius x:Key="UiControlRadius">0</CornerRadius>
+    <CornerRadius x:Key="UiOverviewRadius">0</CornerRadius>
+    <CornerRadius x:Key="UiLinkRadius">0</CornerRadius>
+    <Thickness x:Key="UiCardContentMargin">20,44,20,18</Thickness>
+    <Thickness x:Key="UiCardTitleMargin">20,12,32,0</Thickness>
+    <Thickness x:Key="UiSidebarMenuMargin">10,22,12,8</Thickness>
+    <Thickness x:Key="UiNavTitlePadding">30,0,14,0</Thickness>
+    <SolidColorBrush x:Key="ColorBrush1" Color="#161616"/>
+    <SolidColorBrush x:Key="ColorBrush2" Color="#242424"/>
+    <SolidColorBrush x:Key="ColorBrush3" Color="#161616"/>
+    <SolidColorBrush x:Key="ColorBrush4" Color="#444440"/>
+    <SolidColorBrush x:Key="ColorBrush5" Color="#A5A59F"/>
+    <SolidColorBrush x:Key="ColorBrush6" Color="#D9D9D6"/>
+    <SolidColorBrush x:Key="ColorBrush7" Color="#E4E4E0"/>
+    <SolidColorBrush x:Key="ColorBrush8" Color="#F4F4F2"/>
+    <SolidColorBrush x:Key="ColorBrushBg0" Color="#222320"/>
+    <SolidColorBrush x:Key="ColorBrushBg1" Color="#80E4E4E0"/>
+    <SolidColorBrush x:Key="UiDisabledForeground" Color="#777771"/>
+    <SolidColorBrush x:Key="UiSecondaryForeground" Color="#5C5C58"/>
+    <SolidColorBrush x:Key="UiHistoryLine" Color="#D9D9D6"/>
+    <SolidColorBrush x:Key="UiHistorySurface" Color="#F4F4F2"/>
+    <SolidColorBrush x:Key="UiHistoryHover" Color="#E9E9E5"/>
+    <SolidColorBrush x:Key="UiField" Color="#F5F5F3"/>
+    <Style x:Key="UiNavIndex" TargetType="TextBlock">
+        <Setter Property="Margin" Value="3,0,0,0"/>
+        <Setter Property="Foreground" Value="{DynamicResource UiSecondaryForeground}"/>
+        <Setter Property="FontFamily" Value="{DynamicResource UiDisplayFont}"/>
+        <Setter Property="FontWeight" Value="Bold"/>
+        <Setter Property="FontSize" Value="10"/>
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+    </Style>
+    <Style TargetType="local:MyListItem">
+        <Setter Property="Margin" Value="0,0,0,4"/>
+        <Setter Property="TextElement.FontWeight" Value="SemiBold"/>
+    </Style>
+
+    <Style x:Key="UiActionButton" TargetType="Button">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
+        <Setter Property="Background" Value="{DynamicResource ColorBrush7}"/>
+        <Setter Property="Padding" Value="10,3"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <local:CutBorder Cut="{DynamicResource UiCut}" Background="{TemplateBinding Background}">
+                        <Grid>
+                            <Border x:Name="Sweep" Background="{DynamicResource UiSignal}" RenderTransformOrigin="0,0.5">
+                                <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+                            </Border>
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <ContentPresenter.Resources>
+                                    <DataTemplate DataType="{x:Type sys:String}">
+                                        <TextBlock Text="{Binding}" Style="{x:Null}" FontSize="{DynamicResource UiBodySize}"
+                                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                    </DataTemplate>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                            <Border x:Name="Focus" BorderBrush="{DynamicResource ColorBrush1}"/>
+                        </Grid>
+                    </local:CutBorder>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="#161616"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimationUsingKeyFrames Storyboard.TargetName="Sweep" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)">
+                                            <SplineDoubleKeyFrame KeyTime="0:0:0.16" Value="1" KeySpline="0.7,0 0.2,1"/>
+                                        </DoubleAnimationUsingKeyFrames>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Sweep" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                         To="0" Duration="0:0:0.1"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource TemplatedParent}}" Value="True"/>
+                                <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="False"/>
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Background" Value="{DynamicResource UiSignal}"/>
+                        </MultiDataTrigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Focus" Property="BorderThickness" Value="2"/>
+                            <Setter Property="Background" Value="{DynamicResource UiSignal}"/>
+                            <Setter Property="Foreground" Value="#161616"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Focus" Property="Background" Value="#24000000"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.48"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiPrimaryButton" TargetType="Button" BasedOn="{StaticResource UiActionButton}">
+        <Setter Property="Foreground" Value="White"/>
+        <Setter Property="Background" Value="{DynamicResource ColorBrush1}"/>
+    </Style>
+    <Style x:Key="OverviewLaunch" TargetType="Button" BasedOn="{StaticResource UiPrimaryButton}"/>
+    <Style x:Key="UiDangerButton" TargetType="Button" BasedOn="{StaticResource UiActionButton}">
+        <Setter Property="Foreground" Value="#A1251F"/>
+        <Setter Property="Background" Value="#FBECEB"/>
+    </Style>
+
+    <Style x:Key="UiSettingToggle" TargetType="CheckBox">
+        <Setter Property="MinHeight" Value="38"/>
+        <Setter Property="Padding" Value="8,6"/>
+        <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <DockPanel Margin="{TemplateBinding Padding}">
+                        <local:CutBorder x:Name="Track" DockPanel.Dock="Right" Cursor="Hand" Width="44" Height="22"
+                                         VerticalAlignment="Center" Background="#868780" Cut="{DynamicResource UiSmallCut}" Padding="3">
+                            <Grid>
+                                <Border x:Name="Thumb" HorizontalAlignment="Left" Width="16" Background="White"
+                                        CornerRadius="{DynamicResource UiThumbRadius}"/>
+                                <Path x:Name="Off" HorizontalAlignment="Right" Margin="0,0,5,0" VerticalAlignment="Center"
+                                      Stroke="White" StrokeThickness="1.5" Data="M0,0H8"/>
+                                <Path x:Name="On" HorizontalAlignment="Left" Margin="4,0,0,0" VerticalAlignment="Center"
+                                      Stroke="#161616" StrokeThickness="2" Data="M0,4L3,7 10,0" Visibility="Hidden"/>
+                            </Grid>
+                        </local:CutBorder>
+                        <ContentPresenter Margin="0,0,8,0" Style="{DynamicResource UiToggleLabel}"/>
+                    </DockPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                            <Setter TargetName="Thumb" Property="Background" Value="#161616"/>
+                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource UiSignal}"/>
+                            <Setter TargetName="On" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Off" Property="Visibility" Value="Hidden"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Track" Property="BorderThickness" Value="1"/>
+                            <Setter TargetName="Track" Property="BorderBrush" Value="Black"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Thumb" Property="Width" Value="13"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiCompactToggle" TargetType="CheckBox" BasedOn="{StaticResource UiSettingToggle}">
+        <Setter Property="MinHeight" Value="26"/>
+        <Setter Property="Padding" Value="2,0"/>
+    </Style>
+    <Style x:Key="UiSettingRadio" TargetType="RadioButton">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Margin" Value="0,0,6,4"/>
+        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="Background" Value="{DynamicResource ColorBrush8}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <local:CutBorder Cut="{DynamicResource UiCut}" Background="{TemplateBinding Background}" Padding="10,4,15,4">
+                        <DockPanel VerticalAlignment="Center">
+                            <Path x:Name="Mark" Data="M0,4L4,8 11,0" Stroke="#161616" StrokeThickness="2"
+                                  VerticalAlignment="Center" Visibility="Hidden" Margin="0,0,7,0"/>
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </local:CutBorder>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource ColorBrush7}"/></Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource UiSignal}"/>
+                            <Setter Property="FontWeight" Value="Bold"/>
+                            <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="local:MyTextBox" BasedOn="{StaticResource {x:Type local:MyTextBox}}">
+        <Setter Property="CaretBrush" Value="#161616"/>
+        <Setter Property="SelectionBrush" Value="{DynamicResource UiSignal}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="local:MyTextBox">
+                    <Grid SnapsToDevicePixels="True">
+                        <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Border x:Name="Face" Background="{DynamicResource UiField}"
+                                BorderBrush="{DynamicResource ColorBrush5}" BorderThickness="0,0,0,1">
+                            <Grid>
+                                <Border x:Name="Accent" HorizontalAlignment="Left" Width="3" Margin="0,6,0,6"
+                                         Background="Transparent"/>
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="8,0,6,0" Style="{StaticResource ScrollViewerNoMargin}"
+                                              VerticalAlignment="Center" Cursor="IBeam"/>
+                                <TextBlock x:Name="labHint" Margin="10,0,5,0" VerticalAlignment="Center"
+                                           IsHitTestVisible="False" Foreground="#6A6A64" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                        </Border>
+                        <TextBlock x:Name="labWrong" Grid.Row="1" Height="0" Foreground="{DynamicResource ColorBrushRedDark}"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Face" Property="BorderBrush" Value="#161616"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Face" Property="Background" Value="White"/>
+                            <Setter TargetName="Face" Property="BorderBrush" Value="#161616"/>
+                            <Setter TargetName="Accent" Property="Background" Value="{DynamicResource UiSignal}"/>
+                        </Trigger>
+                        <Trigger Property="AcceptsReturn" Value="True">
+                            <Setter TargetName="PART_ContentHost" Property="VerticalAlignment" Value="Stretch"/>
+                            <Setter TargetName="PART_ContentHost" Property="Margin" Value="8,6,6,6"/>
+                            <Setter TargetName="labHint" Property="VerticalAlignment" Value="Top"/>
+                            <Setter TargetName="labHint" Property="Margin" Value="10,6,5,0"/>
+                        </Trigger>
+                        <Trigger Property="IsValidated" Value="False">
+                            <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource ColorBrushRedDark}"/>
+                            <Setter TargetName="Accent" Property="Background" Value="{DynamicResource ColorBrushRedDark}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="local:MyComboBox" BasedOn="{StaticResource {x:Type local:MyComboBox}}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="local:MyComboBox">
+                    <Grid>
+                        <Border x:Name="Face" Background="{DynamicResource UiField}"
+                                BorderBrush="{DynamicResource ColorBrush5}" BorderThickness="0,0,0,1"/>
+                        <ToggleButton Focusable="False" ClickMode="Press" IsTabStop="False"
+                                      IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter Margin="12,0,45,0" IsHitTestVisible="False" VerticalAlignment="Center"
+                                          Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                          TextElement.Foreground="{StaticResource ColorBrush1}"/>
+                        <Grid Width="30" Margin="0,0,0,1" HorizontalAlignment="Right" IsHitTestVisible="False">
+                            <Path x:Name="Tab" Fill="{DynamicResource ColorBrush7}" Stretch="Fill" Data="M0,0H30V30H0Z"/>
+                            <Path x:Name="Arrow" Data="M0,0L5,5 10,0" Stroke="#161616" StrokeThickness="2"
+                                  StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="3,0,0,0"/>
+                        </Grid>
+                        <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
+                               AllowsTransparency="True" VerticalOffset="3" PopupAnimation="Fade">
+                            <Grid x:Name="PanPopup" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                                <Border Background="White"  Padding="4" BorderThickness="1"
+                                        BorderBrush="{DynamicResource ColorBrush5}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <DockPanel>
+                                        <ContentPresenter DockPanel.Dock="Top" Content="{Binding DropDownHeader, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                        <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto">
+                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </DockPanel>
+                                </Border>
+                            </Grid>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tab" Property="Fill" Value="{DynamicResource UiSignal}"/></Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#161616"/></Trigger>
+                        <Trigger Property="IsDropDownOpen" Value="True">
+                            <Setter TargetName="Tab" Property="Fill" Value="{DynamicResource UiSignal}"/>
+                            <Setter TargetName="Arrow" Property="Data" Value="M0,5L5,0 10,5"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="MyComboBoxItem" TargetType="ComboBoxItem" BasedOn="{StaticResource MyComboBoxItem}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border x:Name="ItemBorder" Background="Transparent" Padding="10,7" Margin="0,1">
+                        <DockPanel>
+                            <Path x:Name="Tick" DockPanel.Dock="Right" Visibility="Hidden" Data="M0,4L4,8 12,0"
+                                  VerticalAlignment="Center" StrokeThickness="2" Stroke="#161616" Margin="10,0,0,0"/>
+                            <ContentPresenter TextElement.Foreground="{StaticResource ColorBrush1}"/>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource ColorBrush7}"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource UiSignal}"/>
+                            <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="UiHotkeyStyle" TargetType="ToggleButton">
+        <Setter Property="HorizontalAlignment" Value="Left"/>
+        <Setter Property="MinWidth" Value="162"/>
+        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="Background" Value="{DynamicResource UiField}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <local:CutBorder Background="{TemplateBinding Background}" Cut="{DynamicResource UiCut}"
+                                     BorderBrush="{DynamicResource ColorBrush1}" BorderThickness="0,0,0,2">
+                        <DockPanel Margin="10,3,12,3">
+                            <Path VerticalAlignment="Center" Stroke="#161616" StrokeThickness="1.2"
+                                  Data="M0,0H16V11H0Z M3,3H5 M7,3H9 M11,3H13 M3,6H5 M7,6H9 M11,6H13 M5,8.5H11"/>
+                            <ContentPresenter Margin="8,0,0,0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </local:CutBorder>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource ColorBrush7}"/></Trigger>
+                        <Trigger Property="IsChecked" Value="True"><Setter Property="Background" Value="{DynamicResource UiSignal}"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <sys:Double x:Key="UiSliderTrackWidth">2</sys:Double>
+    <sys:Double x:Key="UiSliderFillWidth">4</sys:Double>
+    <Style x:Key="UiSliderProgress" TargetType="Line">
+        <Setter Property="Stroke" Value="{DynamicResource ColorBrush1}"/>
+    </Style>
+    <Style x:Key="UiSliderThumb" TargetType="Ellipse">
+        <Setter Property="Width" Value="14"/>
+        <Setter Property="Height" Value="14"/>
+        <Setter Property="Stroke" Value="{DynamicResource UiSignal}"/>
+        <Setter Property="StrokeThickness" Value="3"/>
+    </Style>
+    <Style x:Key="UiSliderReadout" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource UiField}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush5}"/>
+        <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        <Setter Property="Padding" Value="3,4"/>
+    </Style>
+    <TextAlignment x:Key="UiSliderValueAlignment">Center</TextAlignment>
+</ResourceDictionary>

@@ -5,6 +5,7 @@
       中文是源码内的硬编码原文（XAML 与 schema 下发的 label 都是中文），
       因此本文件只需要 Loc.* 显式键；Loc.Source.* 原文映射表仅英文资源需要。
     -->
+    <sys:String x:Key="Loc.Settings.RotationThemes">选择主题  {0}/{1}</sys:String>
     <sys:String x:Key="Loc.Title.Pin">窗口置顶</sys:String>
     <sys:String x:Key="Loc.Title.Unpin">取消置顶</sys:String>
     <sys:String x:Key="Loc.Title.Minimize">最小化</sys:String>
@@ -89,6 +90,12 @@
     <sys:String x:Key="Loc.Media.NoWindows">没有可选窗口</sys:String>
     <sys:String x:Key="Loc.Media.ChooseWindow">选择窗口</sys:String>
     <sys:String x:Key="Loc.Media.WindowGone">原窗口已关闭，请重新选择</sys:String>
+    <sys:String x:Key="Loc.Settings.BackgroundLibrary">图片库  {0}</sys:String>
+    <sys:String x:Key="Loc.Settings.ShuffleBackground">{0} · 启动时随机轮换背景</sys:String>
+    <sys:String x:Key="Loc.Settings.ImageUnavailable">无法读取</sys:String>
+    <sys:String x:Key="Loc.Settings.CurrentBackground">使用中</sys:String>
+    <sys:String x:Key="Loc.Settings.UseBackground">设为当前</sys:String>
+    <sys:String x:Key="Loc.Settings.RemoveBackground">移出列表</sys:String>
     <sys:String x:Key="Loc.Settings.BackgroundFilter">图像文件 (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp|所有文件 (*.*)|*.*</sys:String>
 
     <sys:String x:Key="Loc.Appearance.WeaponStyle">武器样式</sys:String>

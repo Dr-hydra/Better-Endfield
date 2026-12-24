@@ -220,7 +220,7 @@ Friend Class BemPreviewView
             End Sub
 
             View.Source = New Uri("https://" & HostName & "/index.html?lang=" & If(IsEnglish, "en", "zh") &
-                                  "&theme=" & If(PageTheme.UseBA, "ba", "wpf") &
+                                  "&theme=" & If(PageTheme.Current = "Default", "wpf", PageTheme.Current.ToLowerInvariant()) &
                                   If(SaveDraft Is Nothing, "", "&mode=composition"))
         Catch ex As Exception
             If IsClosed Then Return
@@ -322,11 +322,11 @@ Friend Class BemPreviewView
             failure = ex.Message
         End Try
 
+        If failure Is Nothing AndAlso SaveDraft Is Nothing Then RaiseEvent Saved()
         If IsClosed OrElse View Is Nothing Then Return
         If failure IsNot Nothing Then
             Await View.ExecuteScriptAsync("window.bemPreviewSaveError(" & JsonSerializer.Serialize(failure) & ")")
         Else
-            If SaveDraft Is Nothing Then RaiseEvent Saved()
             Dim message = If(SaveDraft IsNot Nothing,
                              TrSource("已应用到组合默认值；生成组合包后生效。"),
                              TrSource("设置已保存；游戏中的生效时机遵循当前热切换设置。"))
@@ -372,8 +372,6 @@ Friend Class BemPreviewView
                 Dim result = Await Backend.CallAsync("model.previewPackage", arguments).WaitAsync(token)
                 If IsClosed OrElse View Is Nothing Then Return
 
-                Selection = DesktopRpc.ValueText(result, "selection")
-                ParameterValues = DesktopRpc.ValueText(result, "parameters")
                 Dim resolved = DesktopRpc.ValueText(result, "packagePath")
                 If Not String.IsNullOrWhiteSpace(resolved) Then PackagePath = resolved
 
@@ -382,6 +380,9 @@ Friend Class BemPreviewView
                 If SourceStamp IsNot Nothing AndAlso Not stamp.SequenceEqual(SourceStamp) Then
                     Throw New IOException(TrSource("源包已更新，请重新打开预览。"))
                 End If
+                ' 保存的是转换器实际加载的选项和参数，输入值可能为空或已被规范化。
+                Me.Selection = DesktopRpc.ValueText(result, "selection")
+                Me.ParameterValues = DesktopRpc.ValueText(result, "parameters")
                 SourceStamp = stamp
 
                 Dim previous = SceneId

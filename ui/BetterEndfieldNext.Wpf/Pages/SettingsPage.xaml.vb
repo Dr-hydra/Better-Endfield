@@ -44,15 +44,28 @@ Partial Public Class SettingsPage
         AddHandler LanguageCombo.SelectionChanged, Async Sub(sender, e) Await OnLanguageChangedAsync()
         AddHandler ThemeCombo.SelectionChanged, Async Sub(sender, e) Await OnThemeChangedAsync()
 
-        AddHandler DefaultPageTheme.Checked, AddressOf OnPageThemeChecked
-        AddHandler BaPageTheme.Checked, AddressOf OnPageThemeChecked
+        For Each optionButton As RadioButton In PageThemes.Children
+            AddHandler optionButton.Checked, AddressOf OnPageThemeChecked
+        Next
+        AddHandler RotationButton.Click, Sub()
+            SetPanelExpanded(RotationOptions, RotationArrow, RotationOptions.Visibility <> Visibility.Visible)
+        End Sub
+        AddHandler RotateTheme.Change, Sub(sender, user)
+            If user Then Settings.Set("UiRotateTheme", RotateTheme.Checked)
+        End Sub
+        AddHandler StartupAnimation.Change, Sub(sender, user)
+            If user Then Settings.Set("UiStartupAnimation", StartupAnimation.Checked)
+        End Sub
+        AddHandler BaStartupChoice.SelectionChanged, Sub()
+            Dim choice = TryCast(BaStartupChoice.SelectedValue, String)
+            If choice IsNot Nothing Then Settings.Set("UiBaStartup", choice)
+        End Sub
+        AddHandler PreviewStartup.Click, Sub() FrmMain.PlayStartup(True)
         AddHandler PlainBackground.Change, Sub(sender, user)
             If Not user Then Return
             Settings.Set("UiPlainBackground", PlainBackground.Checked)
             UpdateBackgroundLabel()
         End Sub
-        AddHandler BtnSelectBg.Click, Sub(sender, e) SelectBackgroundImage()
-        AddHandler BtnResetBg.Click, Sub(sender, e) ResetBackgroundImage()
     End Sub
 
 #Region "分区切换与加载"
@@ -341,12 +354,30 @@ Partial Public Class SettingsPage
         AddOption(ThemeCombo, "浅色", "Light")
         AddOption(ThemeCombo, "深色", "Dark")
 
-        If PageTheme.UseBA Then
-            BaPageTheme.IsChecked = True
-        Else
-            DefaultPageTheme.IsChecked = True
-        End If
-        AccentPanel.Visibility = If(PageTheme.UseBA, Visibility.Collapsed, Visibility.Visible)
+        Dim selectedThemes = PageTheme.RotationThemes()
+        For Each choice In PageTheme.Choices
+            Dim optionButton As New RadioButton With {
+                .Content = TrSource(choice.Title), .Tag = choice.Key, .IsChecked = choice.Key = PageTheme.Current
+            }
+            optionButton.SetResourceReference(StyleProperty, "UiSettingRadio")
+            PageThemes.Children.Add(optionButton)
+
+            Dim member As New MyCheckBox With {
+                .Text = TrSource(choice.Title), .Tag = choice.Key, .Checked = selectedThemes.Contains(choice.Key),
+                .Margin = New Thickness(4, 4, 4, 0)
+            }
+            AddHandler member.Change, AddressOf RotationMemberChanged
+            RotationOptions.Children.Add(member)
+        Next
+        UpdateRotationSummary(selectedThemes.Length)
+        RotateTheme.Checked = Settings.Get(Of Boolean)("UiRotateTheme")
+        AddOption(BaStartupChoice, "随机", "Random")
+        AddOption(BaStartupChoice, "阿罗娜", "Arona")
+        AddOption(BaStartupChoice, "普拉娜", "Plana")
+        BaStartupChoice.SelectedValue = Settings.Get(Of String)("UiBaStartup")
+        If BaStartupChoice.SelectedIndex < 0 Then BaStartupChoice.SelectedIndex = 0
+        StartupAnimation.Checked = Settings.Get(Of Boolean)("UiStartupAnimation")
+        UpdateThemeOptions()
         Dim saved = Settings.Get(Of Integer)("UiLauncherTheme")
         For Each choice As RadioButton In ThemePresetPanel.Children
             If CInt(choice.Tag) = saved Then
@@ -381,16 +412,35 @@ Partial Public Class SettingsPage
         panel.Children.Add(New BeRow(TrSource(label), slider) With {.Margin = New Thickness(0, 6, 0, 0), .MinHeight = 28})
     End Sub
 
+    Private Sub RotationMemberChanged(sender As Object, user As Boolean)
+        If Not user Then Return
+        Dim selected = RotationOptions.Children.OfType(Of MyCheckBox)().
+            Where(Function(box) box.Checked).Select(Function(box) CStr(box.Tag)).ToArray()
+        Settings.Set("UiRotationThemes", String.Join(",", selected))
+        UpdateRotationSummary(selected.Length)
+    End Sub
+
+    Private Sub UpdateRotationSummary(count As Integer)
+        RotationSummary.Text = TrFormat("Settings.RotationThemes", count, PageTheme.Choices.Length)
+        System.Windows.Automation.AutomationProperties.SetName(RotationButton, RotationSummary.Text)
+    End Sub
+
     Private Sub OnPageThemeChecked(sender As Object, e As RoutedEventArgs)
         Settings.Set("UiPageTheme", CStr(DirectCast(sender, RadioButton).Tag))
         PageTheme.Apply(Me)
-        AccentPanel.Visibility = If(PageTheme.UseBA, Visibility.Collapsed, Visibility.Visible)
+        UpdateThemeOptions()
         RaiseEvent PageThemeChanged()
         UpdateBackgroundLabel()
     End Sub
 
+    Private Sub UpdateThemeOptions()
+        AccentPanel.Visibility = If(PageTheme.Current = "Default", Visibility.Visible, Visibility.Collapsed)
+        BaStartupChoice.Visibility = If(PageTheme.Current = "BA", Visibility.Visible, Visibility.Collapsed)
+        PreviewStartup.Visibility = If(PageTheme.ActiveResources?.Contains("UiStartup") = True, Visibility.Visible, Visibility.Collapsed)
+    End Sub
+
     Private Sub OnPresetChecked(sender As Object, e As RoutedEventArgs)
-        If PageTheme.UseBA Then Return
+        If PageTheme.Current <> "Default" Then Return
         Dim choice = DirectCast(sender, RadioButton)
         Settings.Set("UiLauncherTheme", CInt(choice.Tag))
         ShowPreset(choice)
@@ -417,35 +467,6 @@ Partial Public Class SettingsPage
         If tag Is Nothing Then Return
         Await PatchAsync("app.Theme", tag)
     End Function
-
-    Private Sub UpdateBackgroundLabel()
-        BackgroundImageRow.Visibility = If(PlainBackground.Checked, Visibility.Collapsed, Visibility.Visible)
-        ImageEffects.Visibility = BackgroundImageRow.Visibility
-        Dim path = Settings.Get(Of String)("UiBackgroundImagePath")
-        LabImagePath.Text = If(FrmMain?.HasCustomBackground = True, IO.Path.GetFileName(path), TrSource("主题默认背景"))
-        LabImagePath.ToolTip = If(String.IsNullOrEmpty(path), Nothing, path)
-        BtnResetBg.IsEnabled = Not String.IsNullOrEmpty(path)
-    End Sub
-
-    Private Sub SelectBackgroundImage()
-        Dim picker As New OpenFileDialog With {
-            .Filter = Tr("Settings.BackgroundFilter"),
-            .Title = TrSource("选择背景图片")
-        }
-        If Not picker.ShowDialog(Window.GetWindow(Me)).GetValueOrDefault() Then Return
-        If picker.FileName = Settings.Get(Of String)("UiBackgroundImagePath") Then
-            FrmMain.LoadBackgroundImage()
-        Else
-            Settings.Set("UiBackgroundImagePath", picker.FileName)
-        End If
-        UpdateBackgroundLabel()
-        If Not FrmMain.HasCustomBackground Then Hint(TrSource("无法读取图片，已使用主题默认背景。"), HintType.Red)
-    End Sub
-
-    Private Sub ResetBackgroundImage()
-        Settings.Set("UiBackgroundImagePath", "")
-        UpdateBackgroundLabel()
-    End Sub
 
 #End Region
 

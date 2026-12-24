@@ -278,6 +278,12 @@
     <sys:String x:Key="Loc.Media.NoWindows">No windows available</sys:String>
     <sys:String x:Key="Loc.Media.ChooseWindow">Select a window</sys:String>
     <sys:String x:Key="Loc.Media.WindowGone">Window unavailable. Select another window.</sys:String>
+    <sys:String x:Key="Loc.Settings.BackgroundLibrary">Gallery  {0}</sys:String>
+    <sys:String x:Key="Loc.Settings.ShuffleBackground">{0} · Shuffle backgrounds on startup</sys:String>
+    <sys:String x:Key="Loc.Settings.ImageUnavailable">Unavailable</sys:String>
+    <sys:String x:Key="Loc.Settings.CurrentBackground">In use</sys:String>
+    <sys:String x:Key="Loc.Settings.UseBackground">Use now</sys:String>
+    <sys:String x:Key="Loc.Settings.RemoveBackground">Remove</sys:String>
     <sys:String x:Key="Loc.Settings.BackgroundFilter">Image files (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp|All files (*.*)|*.*</sys:String>
     <sys:String x:Key="Loc.Source.移动端 UI 模式">Mobile UI Mode</sys:String>
     <sys:String x:Key="Loc.Source.UID 水印">UID Watermark</sys:String>
@@ -416,6 +422,15 @@
     <sys:String x:Key="Loc.Source.个性化">Personalization</sys:String>
     <sys:String x:Key="Loc.Source.主题">Theme</sys:String>
     <sys:String x:Key="Loc.Source.原版">Default</sys:String>
+    <sys:String x:Key="Loc.Source.终末地">Endfield</sys:String>
+    <sys:String x:Key="Loc.Source.莱茵生命">Rhine Lab</sys:String>
+    <sys:String x:Key="Loc.Source.启动时随机轮换主题">Shuffle themes on startup</sys:String>
+    <sys:String x:Key="Loc.Settings.RotationThemes">Choose themes  {0}/{1}</sys:String>
+    <sys:String x:Key="Loc.Source.启动动画">Startup animation</sys:String>
+    <sys:String x:Key="Loc.Source.预览动画">Preview animation</sys:String>
+    <sys:String x:Key="Loc.Source.随机">Random</sys:String>
+    <sys:String x:Key="Loc.Source.阿罗娜">Arona</sys:String>
+    <sys:String x:Key="Loc.Source.普拉娜">Plana</sys:String>
     <sys:String x:Key="Loc.Source.明暗模式">Color mode</sys:String>
     <sys:String x:Key="Loc.Source.外观与语言">Appearance and language</sys:String>
     <sys:String x:Key="Loc.Source.界面语言">Language</sys:String>
@@ -436,13 +451,15 @@
     <sys:String x:Key="Loc.Source.控件不透明度">Control opacity</sys:String>
     <sys:String x:Key="Loc.Source.背景不透明度">Background opacity</sys:String>
     <sys:String x:Key="Loc.Source.清晰度">Sharpness</sys:String>
-    <sys:String x:Key="Loc.Source.选择图片">Choose image</sys:String>
+    <sys:String x:Key="Loc.Source.添加图片">Add images</sys:String>
+    <sys:String x:Key="Loc.Source.换一张">Next image</sys:String>
+    <sys:String x:Key="Loc.Source.全部主题">All themes</sys:String>
     <sys:String x:Key="Loc.Source.恢复默认">Reset</sys:String>
     <sys:String x:Key="Loc.Source.背景">Background</sys:String>
     <sys:String x:Key="Loc.Source.使用纯色背景">Use a solid background</sys:String>
     <sys:String x:Key="Loc.Source.主题默认背景">Theme default</sys:String>
-    <sys:String x:Key="Loc.Source.无法读取图片，已使用主题默认背景。">Could not load the image. Using the theme default.</sys:String>
-    <sys:String x:Key="Loc.Source.选择背景图片">Choose a background image</sys:String>
+    <sys:String x:Key="Loc.Source.无法读取所选背景图片。">Could not load the selected background.</sys:String>
+    <sys:String x:Key="Loc.Source.选择背景图片">Choose background images</sys:String>
     <sys:String x:Key="Loc.Source.界面语言将在重启后生效。">Restart the app to apply the language change.</sys:String>
     <sys:String x:Key="Loc.Source.主题配色">Accent color</sys:String>
 

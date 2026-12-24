@@ -785,7 +785,10 @@ class Stage {
       canvas.height = height
     }
     gl.viewport(0, 0, width, height)
-    if (globalThis.document?.documentElement?.dataset?.theme === 'ba') gl.clearColor(0.78, 0.88, 0.95, 1)
+    const theme = globalThis.document?.documentElement?.dataset?.theme
+    if (theme === 'ba') gl.clearColor(0.78, 0.88, 0.95, 1)
+    else if (theme === 'endfield') gl.clearColor(0.84, 0.84, 0.83, 1)
+    else if (theme === 'rhine') gl.clearColor(0.9, 0.88, 0.85, 1)
     else gl.clearColor(0.09, 0.095, 0.11, 1)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     if (this.meshes.length === 0) return

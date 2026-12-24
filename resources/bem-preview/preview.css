@@ -24,3 +24,12 @@ html[data-theme="ba"] { --ink:#2d4664; --accent:#08769e; --line:#bad8eb; --muted
 [data-theme="ba"] #save:not(:disabled) { background:#ffed63; color:#49391a; }
 [data-theme="ba"] :is(.setting>span,#resourceLabel) { border-left:3px solid #72daff; padding-left:8px; font-weight:600; }
 [data-theme="ba"] select { background:#f2f9ff; }
+
+html[data-theme="endfield"] { --ink:#161616; --line:#d9d9d6; --accent:#161616; --muted:#5c5c5c; --signal:#fffa00; --chip:#e4e4e0; }
+html[data-theme="rhine"] { --ink:#171916; --line:#cccac2; --accent:#1c1f1a; --muted:#595b55; --signal:#c1e04d; --chip:#ebe8e2; --paper:#faf9f6; }
+[data-theme="endfield"] header { background:var(--ink); color:white; }
+[data-theme="endfield"] header #saveStatus { color:#e4e4e0; }
+[data-theme="endfield"] :is(button,select) { clip-path:polygon(0 0,100% 0,100% calc(100% - 7px),calc(100% - 7px) 100%,0 100%); }
+[data-theme="rhine"] header { border-bottom:1px solid var(--ink); }
+:is([data-theme="endfield"],[data-theme="rhine"]) :is(button,select,.slider output) { background:var(--chip); color:var(--ink); border-radius:0; }
+:is([data-theme="endfield"],[data-theme="rhine"]) :is(button:not(:disabled):hover,#save:not(:disabled)) { background:var(--signal); color:var(--ink); }

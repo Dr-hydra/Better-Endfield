@@ -116,10 +116,28 @@
             <StackPanel x:Name="SectionPersonalization" Visibility="Collapsed">
                 <local:MyCard Title="主题" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
                     <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <StackPanel Orientation="Horizontal">
-                            <RadioButton x:Name="DefaultPageTheme" Content="原版" Tag="Default" Style="{DynamicResource UiSettingRadio}" Margin="0,0,32,0"/>
-                            <RadioButton x:Name="BaPageTheme" Content="Blue Archive" Tag="BA" Style="{DynamicResource UiSettingRadio}"/>
-                        </StackPanel>
+                        <WrapPanel x:Name="PageThemes"/>
+                        <DockPanel Margin="0,8,0,0">
+                            <Button x:Name="RotationButton" DockPanel.Dock="Right" Style="{DynamicResource UiActionButton}"
+                                    Margin="12,0,0,0" Padding="16,0" Height="32">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="RotationSummary" VerticalAlignment="Center"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                    <Path x:Name="RotationArrow" Data="M0,0L5,5 10,0" Margin="10,0,0,0" VerticalAlignment="Center"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"/>
+                                </StackPanel>
+                            </Button>
+                            <local:MyCheckBox x:Name="RotateTheme" Text="启动时随机轮换主题"/>
+                        </DockPanel>
+                        <UniformGrid x:Name="RotationOptions" Columns="2" Margin="-4,4,-4,0" Visibility="Collapsed"/>
+                        <DockPanel Margin="0,8,0,0">
+                            <Button x:Name="PreviewStartup" DockPanel.Dock="Right" Content="预览动画" MinWidth="92" Height="32" Padding="16,0"
+                                    Style="{DynamicResource UiActionButton}" Margin="12,0,0,0"/>
+                            <local:MyComboBox x:Name="BaStartupChoice" DockPanel.Dock="Right" Visibility="Collapsed"
+                                              SelectedValuePath="Tag" Width="128" Height="32" Margin="12,0,0,0"
+                                              AutomationProperties.Name="{Binding Text, ElementName=StartupAnimation}"/>
+                            <local:MyCheckBox x:Name="StartupAnimation" Text="启动动画"/>
+                        </DockPanel>
                         <StackPanel x:Name="AccentPanel">
                             <DockPanel Margin="0,8,0,0">
                                 <TextBlock Text="主题配色" VerticalAlignment="Center" Margin="0,0,16,0"/>
@@ -194,17 +212,97 @@
                 <local:MyCard Title="背景" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
                     <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <local:MyCheckBox x:Name="PlainBackground" Text="使用纯色背景" Margin="0,0,0,8"/>
-                        <DockPanel x:Name="BackgroundImageRow" Margin="0,0,0,6">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button x:Name="BtnSelectBg" Content="选择图片" Style="{DynamicResource UiPrimaryButton}"
-                                        MinWidth="100" Height="34" Padding="14,0" Margin="12,0,8,0"/>
-                                <Button x:Name="BtnResetBg" Content="恢复默认" Style="{DynamicResource UiActionButton}"
-                                        MinWidth="100" Height="34" Padding="14,0"/>
-                            </StackPanel>
-                            <Border x:Name="BackgroundPreview" Width="72" Height="42" CornerRadius="5" Margin="0,0,12,0"
-                                    BorderBrush="{DynamicResource ColorBrush6}" BorderThickness="1"/>
-                            <TextBlock x:Name="LabImagePath" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                        </DockPanel>
+                        <StackPanel x:Name="BackgroundImageRow">
+                            <DockPanel Margin="0,0,0,8">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="BtnSelectBg" Content="添加图片" Style="{DynamicResource UiPrimaryButton}"
+                                            Height="34" Padding="14,0" Margin="8,0"/>
+                                    <Button x:Name="BtnGallery" Style="{DynamicResource UiActionButton}" Height="34" Padding="14,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="GallerySummary" VerticalAlignment="Center"
+                                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                            <Path x:Name="GalleryArrow" Data="M0,0L5,5 10,0" StrokeThickness="1.5" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnResetBg" Content="恢复默认" Style="{DynamicResource UiActionButton}"
+                                            Height="34" Padding="14,0" Margin="8,0,0,0"/>
+                                </StackPanel>
+                                <Border x:Name="BackgroundPreview" Width="66" Height="40" CornerRadius="{DynamicResource UiCardRadius}" Margin="0,0,10,0"
+                                        BorderBrush="{DynamicResource ColorBrush6}" BorderThickness="1"/>
+                                <TextBlock x:Name="LabImagePath" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <DockPanel x:Name="BackgroundRotationRow" Margin="0,0,0,6">
+                                <Button x:Name="BtnNextBg" DockPanel.Dock="Right" Content="换一张" Style="{DynamicResource UiActionButton}"
+                                        Height="32" MinWidth="82" Padding="14,0" Margin="10,0,0,0"/>
+                                <local:MyCheckBox x:Name="ShuffleBackground"/>
+                            </DockPanel>
+                            <ItemsControl x:Name="BackgroundGallery" Visibility="Collapsed" Margin="0,0,0,8">
+                                <ItemsControl.Resources>
+                                    <Style x:Key="ThemeTag" TargetType="ToggleButton">
+                                        <Setter Property="Cursor" Value="Hand"/>
+                                        <Setter Property="Margin" Value="0,3,5,0"/>
+                                        <Setter Property="FontSize" Value="12"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ToggleButton">
+                                                    <Border x:Name="Tile" BorderThickness="1" CornerRadius="{DynamicResource UiControlRadius}"
+                                                            BorderBrush="{DynamicResource UiHistoryLine}" Background="{DynamicResource UiHistorySurface}" Padding="7,4">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <Path x:Name="Tick" VerticalAlignment="Center" Visibility="Hidden" Data="M0,3L3,6 9,0"
+                                                                  StrokeThickness="1.6" Stroke="{DynamicResource ColorBrush2}" Margin="0,0,5,0"/>
+                                                            <TextBlock Text="{TemplateBinding Content}" FontSize="12" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Tile" Property="Background" Value="{DynamicResource UiHistoryHover}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsChecked" Value="True">
+                                                            <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                                                            <Setter TargetName="Tile" Property="Background" Value="{DynamicResource ColorBrush8}"/>
+                                                            <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource ColorBrush2}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ItemsControl.Resources>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource UiHistoryLine}" Padding="0,9">
+                                            <DockPanel>
+                                                <Grid Width="98" Height="62" Margin="0,0,12,0" Background="{DynamicResource UiHistorySurface}">
+                                                    <TextBlock x:Name="Unavailable" Text="{DynamicResource Loc.Settings.ImageUnavailable}" Visibility="Collapsed" FontSize="11" HorizontalAlignment="Center"
+                                                               VerticalAlignment="Center" Foreground="{DynamicResource UiSecondaryForeground}"/>
+                                                    <Image Loaded="LoadBackgroundThumbnail" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                </Grid>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <DockPanel>
+                                                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                                                            <Button x:Name="UsePicture" Content="{DynamicResource Loc.Settings.UseBackground}" Style="{DynamicResource UiActionButton}"
+                                                                    Padding="13,0" Height="28" Margin="6,0" Click="UseBackground"/>
+                                                            <Button Content="{DynamicResource Loc.Settings.RemoveBackground}" Style="{DynamicResource UiDangerButton}"
+                                                                    Padding="13,0" Height="28" Click="RemoveBackground"/>
+                                                        </StackPanel>
+                                                        <TextBlock Text="{Binding FileName}" ToolTip="{Binding FilePath}" FontWeight="SemiBold"
+                                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                    </DockPanel>
+                                                    <WrapPanel Loaded="LoadBackgroundThemes"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                                <Setter TargetName="UsePicture" Property="Content" Value="{DynamicResource Loc.Settings.CurrentBackground}"/>
+                                                <Setter TargetName="UsePicture" Property="IsEnabled" Value="False"/>
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
                         <StackPanel x:Name="BackgroundOptions"/>
                         <StackPanel x:Name="ImageEffects"/>
                     </StackPanel>

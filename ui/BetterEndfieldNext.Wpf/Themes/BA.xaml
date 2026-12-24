@@ -25,6 +25,9 @@
             </DrawingGroup>
         </DrawingBrush.Drawing>
     </DrawingBrush>
+    <DataTemplate x:Key="UiStartup">
+        <local:BaStartupView Background="{StaticResource UiPlainBackground}"/>
+    </DataTemplate>
     <!-- 顶栏的装饰和导航底板独立于图标与文字，保留空白区域拖动。 -->
     <ControlTemplate x:Key="UiTitleBackdrop" TargetType="ContentControl">
         <Grid Background="#FAFDFF" ClipToBounds="True">
@@ -37,9 +40,12 @@
             <Border Height="1" Background="White" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
         </Grid>
     </ControlTemplate>
+    <SolidColorBrush x:Key="UiTabInk" Color="#2D4664"/>
+    <SolidColorBrush x:Key="UiTabSelectedInk" Color="#2D4664"/>
+    <SolidColorBrush x:Key="UiTabHoverInk" Color="#086895"/>
     <SolidColorBrush x:Key="UiPinInk" Color="#718DA9"/>
     <SolidColorBrush x:Key="UiPinActive" Color="#AFE8FF"/>
-    <ControlTemplate x:Key="BaTitleFace" TargetType="ContentControl">
+    <ControlTemplate x:Key="UiTitleFace" TargetType="ContentControl">
         <!-- 倾斜只作用于底板，不随标题宽度缩放。 -->
         <Grid Margin="4,0" RenderTransformOrigin="0.5,0.5">
             <Grid.RenderTransform><SkewTransform AngleX="-11"/></Grid.RenderTransform>

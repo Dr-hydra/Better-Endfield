@@ -43,7 +43,13 @@ Partial Public Class OverviewPage
         LoaderMode.IsEnabled = ready
         SteamLaunch.IsEnabled = ready AndAlso HasGamePath AndAlso Not GameRunning
         LaunchGame.IsEnabled = ready
-        StatusDot.Fill = If(GameRunning, Brushes.DodgerBlue, If(HasGamePath, Brushes.MediumSeaGreen, Brushes.DarkOrange))
+        If PageTheme.UsesTechnicalControls Then
+            StatusDot.SetResourceReference(Shapes.Shape.FillProperty, If(HasGamePath, "ColorBrush1", "UiSignal"))
+            StatusDot.SetResourceReference(Shapes.Shape.StrokeProperty, "ColorBrush1")
+        Else
+            StatusDot.Stroke = Nothing
+            StatusDot.Fill = If(GameRunning, Brushes.DodgerBlue, If(HasGamePath, Brushes.MediumSeaGreen, Brushes.DarkOrange))
+        End If
         StatusText.Text = TrSource(If(Launching, "正在启动…", If(GameRunning, "游戏运行中", If(HasGamePath, "可以启动", "未找到游戏程序"))))
         LaunchLabel.Text = TrSource(If(GameRunning, "返回游戏", If(HasGamePath, "启动游戏", "设置游戏路径")))
     End Sub

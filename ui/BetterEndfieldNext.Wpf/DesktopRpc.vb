@@ -6,6 +6,7 @@ Friend NotInheritable Class DesktopRpc
     Friend Shared ReadOnly JsonOptions As New JsonSerializerOptions(JsonSerializerDefaults.Web)
     Private ReadOnly Lifetime As New CancellationTokenSource()
     Private ReadOnly ConnectGate As New SemaphoreSlim(1)
+    Private PipeName As String
     Private Client As NamedPipeRpcClient
     Friend Event ResourceProgress(kind As String, received As Long, total As Long)
     Private ReadOnly Icons As New Dictionary(Of String, Task(Of ImageSource))(StringComparer.OrdinalIgnoreCase)
@@ -30,15 +31,24 @@ Friend NotInheritable Class DesktopRpc
             Dim host = If(Environment.GetEnvironmentVariable("BE_RPC_HOST_PATH"),
                           Path.Combine(AppContext.BaseDirectory, "BetterEndfieldNext.Host.exe"))
             If File.Exists(host) Then
-                Dim start As New ProcessStartInfo(host, "--shared") With {.CreateNoWindow = True}
+                ' 同一个窗口的主请求和后台更新共用端点，独立安装的管理器互不影响。
+                PipeName = $"BetterEndfieldNext.Desktop.{Environment.ProcessId}"
+                Dim start As New ProcessStartInfo(host, $"--desktop --pipe {PipeName} --parent-pid {Environment.ProcessId}") With {.CreateNoWindow = True}
                 Dim rootFile = Path.Combine(AppContext.BaseDirectory, "preview-install-root.txt")
                 If Not start.Environment.ContainsKey("BE_HUD_INSTALL_ROOT") AndAlso File.Exists(rootFile) Then
                     start.Environment("BE_HUD_INSTALL_ROOT") = File.ReadAllText(rootFile).Trim()
                 End If
                 Using startedHost = Process.Start(start)
                 End Using
+            Else
+                PipeName = NamedPipeRpcClient.SharedPipeName()
             End If
-            Client = Await NamedPipeRpcClient.ConnectAsync(NamedPipeRpcClient.SharedPipeName(), Lifetime.Token)
+            Dim connectedClient = Await NamedPipeRpcClient.ConnectAsync(PipeName, Lifetime.Token)
+            If Closing Then
+                ReleaseConnection(connectedClient)
+                Lifetime.Token.ThrowIfCancellationRequested()
+            End If
+            Client = connectedClient
             AddHandler Client.NotificationReceived, AddressOf OnNotification
         Finally
             ConnectGate.Release()
@@ -99,7 +109,7 @@ Friend NotInheritable Class DesktopRpc
 
     ' 版本查询可能等待网络超时，单独连接以免阻塞主窗口保存配置。
     Friend Async Function CheckSoftwareAsync(refresh As Boolean) As Task(Of JsonElement)
-        Dim background = Await NamedPipeRpcClient.ConnectAsync(NamedPipeRpcClient.SharedPipeName(), Lifetime.Token)
+        Dim background = Await NamedPipeRpcClient.ConnectAsync(PipeName, Lifetime.Token)
         Try
             Return Await background.CallAsync("updates.check", JsonSerializer.SerializeToElement(New With {.refresh = refresh}), Lifetime.Token)
         Finally

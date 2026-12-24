@@ -1,5 +1,14 @@
 # Third-Party Notices
 
+## Saira Expanded Bold
+
+Copyright 2020 The Saira Project Authors (https://github.com/Omnibus-Type/Saira).
+
+The WPF Endfield theme uses a static Latin subset of Saira (width 125, weight 700).
+The font and the design reference came from [endfield-ui](https://github.com/hhikr/endfield-ui-skill).
+The SIL Open Font License 1.1 is included in [Saira-OFL.txt](ui/BetterEndfieldNext.Wpf/Resources/Saira-OFL.txt)
+and distributed with the Windows build in `docs/Saira-OFL.txt`.
+
 ## SkiaSharp 4.159.0
 
 - Copyright (c) 2015-2016 Xamarin, Inc. and 2017-2018 Microsoft Corporation.

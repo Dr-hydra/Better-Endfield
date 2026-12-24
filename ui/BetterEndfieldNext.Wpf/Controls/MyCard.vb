@@ -67,6 +67,7 @@ Public Class MyCard
     Public Sub New()
         MainChrome = New MyDropShadow With {
             .Margin = New Thickness(-3, -3, -3, -3 - GetWPFSize(1)), .ShadowRadius = 3, .Opacity = DropShadowIdleOpacity}
+        MainChrome.SetResourceReference(VisibilityProperty, "UiCardShadow")
         MainChrome.SetResourceReference(MyDropShadow.CornerRadiusProperty, "UiCardRadius")
         MainChrome.SetResourceReference(MyDropShadow.ColorProperty, "ColorObject1")
         Children.Insert(0, MainChrome)
@@ -76,6 +77,9 @@ Public Class MyCard
         Children.Insert(1, MainBorder)
         MainGrid = New Grid
         Children.Add(MainGrid)
+        Dim marker As New ContentControl With {.Focusable = False, .IsHitTestVisible = False}
+        marker.SetResourceReference(Control.TemplateProperty, "UiCardMarker")
+        MainGrid.Children.Add(marker)
     End Sub
     Private IsLoad As Boolean = False
     Private Sub Init() Handles Me.Loaded

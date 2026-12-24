@@ -1,6 +1,8 @@
 # WPF 桌面 RPC
 
-共享模式由 `BetterEndfieldNext.Host.exe --shared` 启动。WPF 引用 `BetterEndfieldNext.Core`，用 `NamedPipeRpcClient.SharedPipeName()` 获取端点，再用 `NamedPipeRpcClient.ConnectAsync` 连接。隔离测试使用独立 `--pipe`，通过 `BE_HUD_SETTINGS_ROOT` 和 `BE_HUD_INSTALL_ROOT` 指定测试配置及安装目录。
+WPF 使用 `--desktop --pipe <窗口专用端点> --parent-pid <管理器进程号>` 启动 Host。主连接和更新检查使用同一端点。管理器进程退出后，Host 取消服务并释放媒体采集助手。只有未找到本地 Host 时才尝试连接已有的共享服务。
+
+独立的共享模式由 `BetterEndfieldNext.Host.exe --shared` 启动。共享客户端引用 `BetterEndfieldNext.Core`，用 `NamedPipeRpcClient.SharedPipeName()` 获取端点，再用 `NamedPipeRpcClient.ConnectAsync` 连接。隔离测试使用独立 `--pipe`，通过 `BE_HUD_SETTINGS_ROOT` 和 `BE_HUD_INSTALL_ROOT` 指定测试配置及安装目录。
 
 `config.get` 返回 `app`、`mod` 和 `display` 配置，`config.getDefaults` 返回初始值。用 `config.patch` 提交设置变化。描边项可显式传入数字 `slot`，范围为 0 至 3。旧 HUD 的槽位切换继续按连接保存。配置写入后 Host 会推送 `event.configChanged`。WPF 的通知处理函数在管道读取线程上运行，更新控件时需使用 WPF Dispatcher。
 

@@ -130,6 +130,37 @@ Public Module LocalizationManager
         End While
     End Sub
 
+    ' WPF 会跳过没有 Loaded 订阅的子树。首次装入页面时补齐静态标签，
+    ' 不改写绑定、动态资源、输入框或后续由用户填入的内容。
+    Friend Sub TranslatePageLabels(root As FrameworkElement)
+        If Not IsEnglish OrElse CBool(root.GetValue(LabelsTranslatedProperty)) Then Return
+        root.SetValue(LabelsTranslatedProperty, True)
+        TranslateLabels(root)
+    End Sub
+
+    Private ReadOnly LabelsTranslatedProperty As DependencyProperty =
+        DependencyProperty.RegisterAttached("LabelsTranslated", GetType(Boolean), GetType(LocalizationManager), New PropertyMetadata(False))
+
+    Private Sub TranslateLabels(element As DependencyObject)
+        If TypeOf element Is TextBlock Then
+            TranslateLiteral(element, TextBlock.TextProperty)
+        ElseIf TypeOf element Is MyCheckBox Then
+            TranslateLiteral(element, MyCheckBox.TextProperty)
+        ElseIf TypeOf element Is ContentControl Then
+            TranslateLiteral(element, ContentControl.ContentProperty)
+        End If
+        For Each child In LogicalTreeHelper.GetChildren(element).OfType(Of FrameworkElement)()
+            TranslateLabels(child)
+        Next
+    End Sub
+
+    Private Sub TranslateLiteral(element As DependencyObject, prop As DependencyProperty)
+        Dim source = TryCast(element.ReadLocalValue(prop), String)
+        If String.IsNullOrEmpty(source) Then Return
+        Dim translated = TrSource(source)
+        If translated <> source Then element.SetCurrentValue(prop, translated)
+    End Sub
+
     Private Sub PrepareElement(Element As FrameworkElement)
         TranslateElement(Element)
         If Not CBool(Element.GetValue(TranslationWatcherProperty)) Then

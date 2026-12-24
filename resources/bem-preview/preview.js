@@ -3,7 +3,7 @@
 const composition=new URLSearchParams(location.search).get('mode')==='composition';
 const english=new URLSearchParams(location.search).get('lang')==='en';
 const desktopTheme=new URLSearchParams(location.search).get('theme');
-if(desktopTheme==='ba'||desktopTheme==='wpf')document.documentElement.dataset.theme=desktopTheme;
+if(['ba','wpf','endfield','rhine'].includes(desktopTheme))document.documentElement.dataset.theme=desktopTheme;
 document.documentElement.lang=english?'en':'zh-CN';
 const t=(zh,en)=>english?en:zh;
 const $=id=>document.getElementById(id);

@@ -44,6 +44,15 @@ Partial Public Class DesktopSidebar
         For Each route In Routes.Where(Function(r) r.Section = section)
             Dim item As New MyListItem With {.Tag = route.Key, .Title = RouteTitle(route.Key),
                 .Type = MyListItem.CheckType.RadioBox, .Height = 36, .IsScaleAnimationEnabled = False}
+            Dim number As New TextBlock With {
+                .Text = (Menu.Children.Count + 1).ToString("00", CultureInfo.InvariantCulture),
+                .HorizontalAlignment = HorizontalAlignment.Left, .VerticalAlignment = VerticalAlignment.Center,
+                .IsHitTestVisible = False
+            }
+            number.SetResourceReference(StyleProperty, "UiNavIndex")
+            Grid.SetColumn(number, 3)
+            Grid.SetRowSpan(number, 4)
+            item.Children.Add(number)
             Menu.Children.Add(item)
             If Menu.Children.Count = 1 Then item.SetChecked(True, False, False)
             AddHandler item.Check, AddressOf ItemChecked

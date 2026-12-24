@@ -104,8 +104,14 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Localization\ActionTerms.tsv" LogicalName="BetterEndfieldNext.Wpf.ActionTerms.tsv" />
+    <EmbeddedResource Include="Resources\Startup\*.webp;Resources\Startup\*.wav"
+                      LogicalName="BetterEndfieldNext.Startup.%(Filename)%(Extension)" />
     <Resource Include="Images\**\*" />
     <Resource Include="Resources\Font.ttf" />
+    <Resource Include="Resources\Saira-ExpandedBold.ttf" />
+    <Resource Include="Resources\Saira-OFL.txt" />
+    <Content Include="Resources\Saira-OFL.txt" Link="docs\Saira-OFL.txt" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
   <!-- The native package includes a 100 MB symbol file alongside the runtime DLL. -->

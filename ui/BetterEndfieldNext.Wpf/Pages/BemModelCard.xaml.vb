@@ -28,30 +28,8 @@ Partial Public Class BemModelCard
         If EnableModel.Checked Then Target.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrush2")
     End Sub
 
-    Private Shared Function LoadCover(path As String, maxEdge As Integer) As SKBitmap
-        ' SKImage honors the encoded orientation before reporting the frame size.
-        Using input = File.OpenRead(path), photo = SKImage.FromEncodedData(input)
-            If photo Is Nothing Then Throw New InvalidDataException()
-            Dim scale = Math.Min(1.0, maxEdge / Math.Max(photo.Width, photo.Height))
-            Dim width = Math.Max(1, CInt(photo.Width * scale))
-            Dim height = Math.Max(1, CInt(photo.Height * scale))
-            Dim bitmap As New SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul)
-            Try
-                Using pixels = bitmap.PeekPixels()
-                    If Not photo.ScalePixels(pixels, New SKSamplingOptions(SKFilterMode.Linear)) Then
-                        Throw New InvalidDataException()
-                    End If
-                End Using
-                Return bitmap
-            Catch
-                bitmap.Dispose()
-                Throw
-            End Try
-        End Using
-    End Function
-
     Friend Shared Function EncodeCover(path As String) As String
-        Using photo = LoadCover(path, 1280), data = photo.Encode(SKEncodedImageFormat.Webp, 90)
+        Using photo = LocalImage.Decode(path, 1280), data = photo.Encode(SKEncodedImageFormat.Webp, 90)
             If data Is Nothing Then Throw New InvalidDataException()
             Return Convert.ToBase64String(data.ToArray())
         End Using
@@ -62,12 +40,7 @@ Partial Public Class BemModelCard
             Dim path = IO.Path.Combine(directory, filename)
             If Not File.Exists(path) Then Continue For
             Try
-                Using photo = LoadCover(path, 500)
-                    Dim bitmap = BitmapSource.Create(photo.Width, photo.Height, 96, 96, PixelFormats.Pbgra32,
-                                                     Nothing, photo.GetPixels(), photo.ByteCount, photo.RowBytes)
-                    bitmap.Freeze()
-                    Return bitmap
-                End Using
+                Return LocalImage.Read(path, 500)
             Catch ex As Exception
                 Logger.Warn(ex, "BEM cover: " & path)
             End Try

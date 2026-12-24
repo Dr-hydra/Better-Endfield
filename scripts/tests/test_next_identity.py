@@ -66,11 +66,15 @@ class NextIdentityTests(unittest.TestCase):
             self.assertNotIn('third_party_modules',(ROOT/relative).read_text(encoding='utf-8'))
         configs=(ROOT/'android/app/src/main/java/dev/betterendfield/next/ModuleConfigurations.java').read_text(encoding='utf-8')
         self.assertNotIn('thirdParty',configs)
-        self.assertIn('setupWorkshopPage();',main)
-        self.assertIn('findViewById(R.id.workshop_section)',main)
+        self.assertIn('this::openWorkshop',main)
+        self.assertIn('new Intent(this, WorkshopActivity.class)',main)
+        workshop=(ROOT/'android/app/src/main/kotlin/dev/betterendfield/next/WorkshopActivity.kt').read_text(encoding='utf-8')
+        self.assertIn('web.loadUrl(',workshop)
         manifest=ET.parse(ROOT/'android/app/src/main/AndroidManifest.xml')
         ns='{http://schemas.android.com/apk/res/android}'
-        self.assertFalse(any('ThirdParty' in node.get(ns+'name','') for node in manifest.iter('activity')))
+        activities={node.get(ns+'name','') for node in manifest.iter('activity')}
+        self.assertIn('.WorkshopActivity',activities)
+        self.assertFalse(any('ThirdParty' in name for name in activities))
 
     def test_new_signing_pins_are_distinct_and_private_paths_are_ignored(self):
         policy=json.loads((ROOT/'config/workspace.defaults.json').read_text(encoding='utf-8-sig'))

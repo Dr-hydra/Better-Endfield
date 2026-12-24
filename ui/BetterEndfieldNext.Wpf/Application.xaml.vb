@@ -28,6 +28,7 @@ Public Class Application
         ' 必须在窗口创建前完成：它会设定 CurrentUICulture、装载 Strings.*.xaml
         ' 并注册 FrameworkElement.Loaded 的整树翻译处理器。
         LocalizationManager.Initialize()
+        PageTheme.SelectForStartup()
 
         ' 启动期禁用控件动画，避免属性初始化时逐个触发动画。
         ' 必须在主窗口 Loaded 后配对减回去：AniControlEnabled 是全局计数器，

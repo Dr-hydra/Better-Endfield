@@ -23,6 +23,7 @@ Public Partial Class FormMain
     Private Async Sub StartBackend(sender As Object, e As RoutedEventArgs) Handles Me.Loaded
         AddHandler RefreshTimer.Tick, AddressOf RefreshGameStatus
         Await ConnectBackendAsync()
+        If Backend.Closing Then Return
         RefreshTimer.Start()
         If Backend.Connected Then Await CheckStartupUpdatesAsync()
     End Sub
@@ -46,7 +47,7 @@ Public Partial Class FormMain
             Await RefreshCurrentAsync()
         Catch ex As OperationCanceledException When Backend.Closing
         Catch ex As Exception
-            Hint("RPC 连接失败：" & ex.Message, HintType.Red)
+            If Not Backend.Closing Then Hint("RPC 连接失败：" & ex.Message, HintType.Red)
         End Try
     End Function
 
@@ -113,6 +114,7 @@ Public Partial Class FormMain
                     AddHandler Preferences.PageThemeChanged, Sub()
                         SettingsMenu.ApplyTheme(PageTheme.ActiveResources)
                         ThemeRefresh()
+                        RectLeftShadow.Visibility = If(PageTheme.UsesTechnicalControls, Visibility.Collapsed, Visibility.Visible)
                         ApplyTitleTheme()
                         LoadBackgroundImage()
                     End Sub
@@ -130,7 +132,7 @@ Public Partial Class FormMain
                 right = About
         End Select
 
-        RectLeftShadow.Visibility = If(left Is Nothing, Visibility.Collapsed, Visibility.Visible)
+        RectLeftShadow.Visibility = If(left Is Nothing OrElse PageTheme.UsesTechnicalControls, Visibility.Collapsed, Visibility.Visible)
         PageLeft = left
         PanMainLeft.Child = left
         AttachRightPage(right)

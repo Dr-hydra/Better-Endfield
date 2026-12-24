@@ -4,21 +4,23 @@ using BetterEndfieldNext.Host.Rpc;
 string pipeName = $"BetterEndfieldNext.Core.{Environment.ProcessId}";
 int? parentPid = null;
 bool shared = false;
+bool desktop = false;
 
 for (int i = 0; i < args.Length; i++)
 {
     if (args[i] == "--pipe" && i + 1 < args.Length) pipeName = args[++i];
     else if (args[i] == "--parent-pid" && i + 1 < args.Length && int.TryParse(args[++i], out int pid)) parentPid = pid;
     else if (args[i] == "--shared") shared = true;
+    else if (args[i] == "--desktop") desktop = true;
 }
 
-string? mutexName = null;
 if (shared)
 {
     pipeName = NamedPipeRpcClient.SharedPipeName();
-    mutexName = $@"Local\{pipeName}";
     parentPid = null;
 }
+bool manageDesktopServices = shared || desktop;
+string? mutexName = manageDesktopServices ? $@"Local\{pipeName}" : null;
 bool ownsEndpoint = true;
 using var endpoint = mutexName is null ? null : new Mutex(false, mutexName, out ownsEndpoint);
 if (!ownsEndpoint) return 0;
@@ -26,7 +28,7 @@ if (!ownsEndpoint) return 0;
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
-// Backup lifecycle guard alongside Windows Job Object from C++ frontend.
+// The UI can exit before the pipe connects, including during startup maintenance.
 if (parentPid.HasValue)
 {
     _ = Task.Run(async () =>
@@ -37,13 +39,14 @@ if (parentPid.HasValue)
             await parent.WaitForExitAsync(cts.Token);
         }
         catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
         catch (OperationCanceledException) { return; }
         cts.Cancel();
     });
 }
 
 // Local cleanup also runs when the user has disabled online update checks.
-if (shared)
+if (manageDesktopServices)
 {
     try { await BetterEndfieldNext.Core.Services.DistributionService.SyncBundledCoreAsync(cts.Token); }
     catch (Exception ex) { Console.Error.WriteLine($"[BetterEndfieldNext.Host] Resource maintenance: {ex.Message}"); }
@@ -52,7 +55,7 @@ if (shared)
 var dispatcher = new BeRpcDispatcher(() => cts.Cancel(),
     Environment.GetEnvironmentVariable("BE_HUD_INSTALL_ROOT"));
 var server = new NamedPipeRpcServer(pipeName, dispatcher);
-Task mediaCapture = shared ? dispatcher.RunMediaCaptureAsync(cts.Token) : Task.CompletedTask;
+Task mediaCapture = manageDesktopServices ? dispatcher.RunMediaCaptureAsync(cts.Token) : Task.CompletedTask;
 
 Console.Error.WriteLine($"[BetterEndfieldNext.Host] Listening on pipe: \\\\.\\pipe\\{pipeName}");
 try

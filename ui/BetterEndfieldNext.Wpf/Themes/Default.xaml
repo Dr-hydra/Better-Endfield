@@ -11,6 +11,12 @@
     <Thickness x:Key="UiCardMargin">0,0,0,15</Thickness>
     <Thickness x:Key="UiCardContentMargin">20,40,20,18</Thickness>
     <Thickness x:Key="UiCardTitleMargin">15,12,32,0</Thickness>
+    <Visibility x:Key="UiCardShadow">Visible</Visibility>
+    <ControlTemplate x:Key="UiTitleBrand" TargetType="ContentControl"/>
+    <ControlTemplate x:Key="UiCardMarker" TargetType="ContentControl"/>
+    <ControlTemplate x:Key="UiOverviewArt" TargetType="ContentControl"/>
+    <CornerRadius x:Key="UiOverviewRadius">10</CornerRadius>
+    <CornerRadius x:Key="UiLinkRadius">6</CornerRadius>
     <CornerRadius x:Key="UiCardRadius">5</CornerRadius>
     <CornerRadius x:Key="UiControlRadius">3</CornerRadius>
     <SolidColorBrush x:Key="UiDisabledForeground" Color="#77818E" />
@@ -269,6 +275,9 @@
     <Style x:Key="UiDangerButton" TargetType="Button" BasedOn="{StaticResource UiActionButton}">
         <Setter Property="Foreground" Value="{DynamicResource ColorBrushRedDark}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource ColorBrushRedDark}"/>
+    </Style>
+    <Style x:Key="UiNavIndex" TargetType="TextBlock">
+        <Setter Property="Visibility" Value="Collapsed"/>
     </Style>
     <Thickness x:Key="UiNavTitlePadding">0</Thickness>
     <SolidColorBrush x:Key="UiSidebarSurface" Color="Transparent"/>

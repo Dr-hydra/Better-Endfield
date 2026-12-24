@@ -806,13 +806,14 @@ Public Module ModAnimation
         '初始化计时器
         AniLastTick = GetTimeMs()
         AniFPSTimer = AniLastTick
-        AniRunning = True '标记动画执行开始
+        Dim dispatcher = Application.Current.Dispatcher
+        AniRunning = True
 
         RunInNewThread(
         Sub()
             Try
                 Logger.Info("动画线程开始")
-                Do While True
+                Do Until dispatcher.HasShutdownStarted
                     '两帧之间的间隔时间
                     Dim DeltaTime As Long = (GetTimeMs() - AniLastTick).Clamp(0, 100000)
                     If DeltaTime < 3 Then GoTo Sleeper
@@ -827,7 +828,7 @@ Public Module ModAnimation
                         AniFPSCounter += 2
                     End If
                     '执行动画
-                    RunInUiWait(
+                    dispatcher.Invoke(
                     Sub()
                         AniCount = 0
                         AniTimer(DeltaTime * AniSpeed)
@@ -839,8 +840,11 @@ Sleeper:
                     '控制 FPS
                     Thread.Sleep(1)
                 Loop
+            Catch ex As OperationCanceledException When dispatcher.HasShutdownStarted
             Catch ex As Exception
                 Logger.Error(ex, "动画帧执行失败", LogBehavior.AlertThenCrash)
+            Finally
+                AniRunning = False
             End Try
         End Sub, "Animation", ThreadPriority.AboveNormal)
     End Sub

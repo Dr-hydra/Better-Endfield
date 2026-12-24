@@ -127,7 +127,7 @@ Public Class MyRadioButton
     Public Enum ColorState
         White
         Highlight
-        BlueArchive
+        Themed
     End Enum
     Private _ColorType As ColorState = ColorState.White
     Public Property ColorType As ColorState
@@ -170,10 +170,10 @@ Public Class MyRadioButton
     Private Const AnimationTimeOfCheck As Integer = 120 '勾选状态变更动画长度
     Private Sub RefreshColor(Optional obj = Nothing, Optional e = Nothing) Handles Me.MouseEnter, Me.MouseLeave, Me.Loaded
         Try
-            If ColorType = ColorState.BlueArchive Then
+            If ColorType = ColorState.Themed Then
                 AniStop("MyRadioButton Checked " & Uuid)
                 AniStop("MyRadioButton Color " & Uuid)
-                Dim ink = If(IsMouseOver AndAlso Not Checked, "ColorBrush2", "ColorBrush1")
+                Dim ink = If(Checked OrElse IsMouseDown, "UiTabSelectedInk", If(IsMouseOver, "UiTabHoverInk", "UiTabInk"))
                 ShapeLogo.SetResourceReference(Shapes.Path.FillProperty, ink)
                 LabText.SetResourceReference(TextBlock.ForegroundProperty, ink)
                 Background = Brushes.Transparent

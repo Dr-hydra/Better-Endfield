@@ -4,7 +4,7 @@
              HorizontalAlignment="Center" VerticalAlignment="Center" Background="{StaticResource ColorBrushSemiTransparent}" CornerRadius="13.5" MinHeight="27" MaxHeight="27">
     <Grid>
         <ContentControl x:Name="TabFace" IsHitTestVisible="False" Focusable="False" Visibility="Collapsed"
-                        Template="{DynamicResource BaTitleFace}"/>
+                        Template="{DynamicResource UiTitleFace}"/>
         <StackPanel Orientation="Horizontal">
             <Path x:Name="ShapeLogo" HorizontalAlignment="Left" RenderTransformOrigin="0.5,0.5" Margin="9,0,0,0" Stretch="Uniform" Fill="White" MaxHeight="16" MaxWidth="16" VerticalAlignment="Center" />
             <TextBlock x:Name="LabText" VerticalAlignment="Center" Grid.Column="1" Foreground="White" Margin="6,0,10,0" Grid.ColumnSpan="2" SnapsToDevicePixels="False" UseLayoutRounding="False" />

@@ -44,35 +44,27 @@ Public Class FormMain
         IsSizeSaveable = True
         ShowWindowToTop()
 
-        AniStart({
-            AaCode(Sub() AniControlEnabled = 0, 50),
-            AaOpacity(Me, (Settings.Get(Of Integer)("UiLauncherTransparent") / 100.0) * 0.6 + 0.4, 250, 100),
-            AaDouble(Sub(i) TransformPos.Y += i, -TransformPos.Y, 600, 100, New AniEaseOutBack(AniEasePower.Weak)),
-            AaDouble(Sub(i) TransformRotate.Angle += i, -TransformRotate.Angle, 500, 100, New AniEaseOutBack(AniEasePower.Weak)),
-            AaCode(Sub()
-                       PanBack.RenderTransform = Nothing
-                   End Sub, , True)
-        }, "Form Show")
-
-        '必须起动画线程：上面的 AniStart(组) 只是把动画放进 AniGroups 队列，
-        '没有这个后台线程消费，入场动画（PanBack 的 -4° 旋转与 Y=60 位移归零）和所有控件的
-        'hover / 勾选动画都不会执行 —— 窗口会停在歪着的初始态。OmniMix 原版就在这一行。
+        ' 通用控件也依赖动画时钟。关闭开场不影响按钮、滑条和折叠面板。
+        AniControlEnabled = 0
         AniStart()
-
+        PlayStartup(False)
     End Sub
 
-    Public Shared Sub UpdateBackgroundAndTitleBar(value)
-        If FrmMain Is Nothing OrElse Not FrmMain.IsLoaded Then Return
-        FrmMain.UpdateBackgroundAndTitleBar()
-    End Sub
-
-    Public Sub UpdateBackgroundAndTitleBar()
-        LoadBackgroundImage()
+    Private Sub UpdateBackgroundAndTitleBar()
+        LoadBackgroundImage(advance:=Backgrounds.ForTheme(PageTheme.Current).Shuffle)
         UpdateWindowOpacity()
         UpdateControlOpacity()
     End Sub
 
+    Friend ReadOnly Property Backgrounds As BackgroundLibrary = BackgroundLibrary.Load()
     Private LoadedImagePath As String
+    Private LoadedImageStamp As DateTime
+    Friend ReadOnly Property ActiveBackgroundPath As String
+        Get
+            Return LoadedImagePath
+        End Get
+    End Property
+
     Friend ReadOnly Property HasCustomBackground As Boolean
         Get
             Return LoadedImagePath IsNot Nothing
@@ -104,7 +96,7 @@ Public Class FormMain
         End Try
     End Function
 
-    Public Sub LoadBackgroundImage()
+    Public Sub LoadBackgroundImage(Optional advance As Boolean = False)
         ' 窗口只绘制一层背景。拖动透明度或清晰度滑块时复用已解码的画刷。
         If Settings.Get(Of Boolean)("UiPlainBackground") Then
             LoadedImagePath = Nothing
@@ -119,25 +111,34 @@ Public Class FormMain
             Return
         End If
 
-        Dim path = Settings.Get(Of String)("UiBackgroundImagePath")
-        If IO.File.Exists(path) Then
-            If Not String.Equals(path, LoadedImagePath, StringComparison.OrdinalIgnoreCase) Then
-                Try
-                    ImgBack.Background = ImageBackground(New Uri(path, UriKind.Absolute))
-                    LoadedImagePath = path
-                Catch ex As Exception
-                    Logger.Warn(ex, "无法读取自定义背景图，使用主题默认背景")
-                    LoadedImagePath = Nothing
-                End Try
-            End If
-        Else
-            LoadedImagePath = Nothing
-        End If
+        LoadedImagePath = Backgrounds.Resolve(PageTheme.Current, advance, AddressOf TryLoadBackground)
+        If Backgrounds.Pictures.Count > 0 OrElse Settings.Get(Of String)("UiBackgroundLibrary") <> "" Then Backgrounds.Save()
         If LoadedImagePath Is Nothing Then ImgBack.Background = DefaultBackground()
         UpdateBackgroundEffects()
     End Sub
 
+    Private Function TryLoadBackground(path As String) As Boolean
+        Try
+            Dim file As New FileInfo(path)
+            If Not file.Exists Then Return False
+            If String.Equals(path, LoadedImagePath, StringComparison.OrdinalIgnoreCase) AndAlso
+               LoadedImageStamp = file.LastWriteTimeUtc Then Return True
+            Dim brush As New ImageBrush(LocalImage.Read(path)) With {.Stretch = Stretch.UniformToFill}
+            brush.Freeze()
+            ImgBack.Background = brush
+            LoadedImageStamp = file.LastWriteTimeUtc
+            Return True
+        Catch ex As Exception
+            Logger.Warn(ex, "无法读取自定义背景图，尝试下一张")
+            Return False
+        End Try
+    End Function
+
     Public Sub UpdateBackgroundEffects()
+        If Overview IsNot Nothing Then
+            Overview.ThemeArt.Visibility = If(HasCustomBackground OrElse Settings.Get(Of Boolean)("UiPlainBackground"),
+                                              Visibility.Collapsed, Visibility.Visible)
+        End If
         ImgBack.Opacity = Settings.Get(Of Integer)("UiBackgroundOpacity") / 100.0
         Dim radius = (100 - Settings.Get(Of Integer)("UiBackgroundClarity")) * 0.3
         If radius <= 0 OrElse Settings.Get(Of Boolean)("UiPlainBackground") Then
@@ -183,23 +184,28 @@ Public Class FormMain
 
     Private Sub ApplyTitleTheme()
         PageTheme.Apply(PanTitle)
-        Dim ba = PageTheme.UseBA
-        Dim ink = DirectCast(PanTitle.FindResource("ColorBrush1"), SolidColorBrush)
-        LabTitleLogo.Margin = New Thickness(18, 0, If(ba, 24, 12), 0)
-        LabTitleLogo.Foreground = If(ba, ink, Brushes.White)
-        LabTitleLogo.FontWeight = If(ba, FontWeights.Bold, FontWeights.SemiBold)
-        LabTitleInner.SetResourceReference(TextBlock.ForegroundProperty, If(ba, "ColorBrush1", "ColorBrush8"))
+        Dim themed = PageTheme.ActiveResources IsNot Nothing
+        Dim lightHeader = PageTheme.Current = "BA" OrElse PageTheme.Current = "Rhine"
+        Dim ink = If(lightHeader, DirectCast(PanTitle.FindResource("ColorBrush1"), SolidColorBrush), Brushes.White)
+        Dim square = PageTheme.UsesTechnicalControls
+        RectForm.RadiusX = If(square, 0, 6)
+        RectForm.RadiusY = RectForm.RadiusX
+        LabTitleLogo.Margin = New Thickness(18, 0, If(themed, 24, 12), 0)
+        LabTitleLogo.Foreground = ink
+        LabTitleLogo.FontWeight = If(themed, FontWeights.Bold, FontWeights.SemiBold)
+        LabTitleLogo.Visibility = If(square, Visibility.Collapsed, Visibility.Visible)
+        LabTitleInner.SetResourceReference(TextBlock.ForegroundProperty, If(lightHeader, "ColorBrush1", "ColorBrush8"))
         For Each button As MyIconButton In {BtnTitleMin, BtnTitleClose, BtnTitleInner}
-            button.Theme = If(ba, MyIconButton.Themes.Custom, MyIconButton.Themes.White)
-            button.Foreground = If(ba, ink, Brushes.White)
+            button.Theme = If(lightHeader, MyIconButton.Themes.Custom, MyIconButton.Themes.White)
+            button.Foreground = ink
         Next
         For Each tab As MyRadioButton In PanTitleSelect.Children
-            tab.MaxHeight = If(ba, 34, 27)
+            tab.MaxHeight = If(themed, 34, 27)
             tab.MinHeight = tab.MaxHeight
-            tab.CornerRadius = New CornerRadius(If(ba, 0, 13.5))
-            tab.Margin = New Thickness(If(ba, 2, 5), 0, If(ba, 2, 5), 0)
-            tab.LabText.FontWeight = If(ba, FontWeights.Bold, FontWeights.Normal)
-            tab.ColorType = If(ba, MyRadioButton.ColorState.BlueArchive, MyRadioButton.ColorState.White)
+            tab.CornerRadius = New CornerRadius(If(themed, 0, 13.5))
+            tab.Margin = New Thickness(If(themed, 2, 5), 0, If(themed, 2, 5), 0)
+            tab.LabText.FontWeight = If(themed, FontWeights.Bold, FontWeights.Normal)
+            tab.ColorType = If(themed, MyRadioButton.ColorState.Themed, MyRadioButton.ColorState.White)
         Next
     End Sub
 

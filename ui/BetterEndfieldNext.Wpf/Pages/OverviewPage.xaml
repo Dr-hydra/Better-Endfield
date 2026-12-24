@@ -6,7 +6,7 @@
             <Setter Property="Background" Value="{DynamicResource ColorBrushCardBackground}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource UiHistoryLine}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="CornerRadius" Value="{DynamicResource UiOverviewRadius}"/>
             <Setter Property="Padding" Value="6"/>
         </Style>
         <Style x:Key="LinkButton" TargetType="Button">
@@ -18,7 +18,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource UiLinkRadius}" Padding="{TemplateBinding Padding}">
                             <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -48,7 +48,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
-                        <Border x:Name="Tile" CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource UiHistoryLine}"
+                        <Border x:Name="Tile" CornerRadius="{DynamicResource UiLinkRadius}" BorderThickness="1" BorderBrush="{DynamicResource UiHistoryLine}"
                                 Background="{DynamicResource UiHistorySurface}">
                             <ContentPresenter Margin="8,0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
@@ -79,6 +79,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
+            <ContentControl x:Name="ThemeArt" Grid.RowSpan="2" Template="{DynamicResource UiOverviewArt}" Focusable="False" IsHitTestVisible="False"/>
             <Border HorizontalAlignment="Right" Style="{StaticResource PanelSurface}" Padding="4">
                 <StackPanel Orientation="Horizontal">
                     <Button x:Name="FeaturesButton" Style="{StaticResource LinkButton}">
