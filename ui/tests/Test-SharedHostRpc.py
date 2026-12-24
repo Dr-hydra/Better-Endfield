@@ -128,7 +128,9 @@ def main():
     host = str(Path(sys.argv[1]).resolve(strict=True))
     name = f"BetterEndfield.RpcTest.{uuid.uuid4().hex}"
     with tempfile.TemporaryDirectory() as work:
-        root = Path(work)
+        # Windows runners can expose TEMP through an 8.3 alias such as RUNNER~1.
+        # Use the long path throughout the fixture, as Path.GetFullPath does in Host.
+        root = Path(work).resolve(strict=True)
         profile = root / "profile"
         profile.mkdir()
         install = root / "install"
@@ -312,7 +314,8 @@ def main():
                                             "Executable": "Game.exe", "Depots": [{"Id": "60001", "Manifest": "123"}]}))
             desktop.call("steam.importMetadata", path=str(metadata))
             status = desktop.call("steam.getStatus")
-            assert status["cache"]["Metadata"]["BuildId"] == "12345" and status["libraries"] == [str(steam)]
+            assert status["cache"]["Metadata"]["BuildId"] == "12345"
+            assert status["libraries"] == [str(steam)], (status["libraries"], str(steam))
             assert not status["autoUpdateMetadata"] and not status["updatePending"]
             assert "12345" in desktop.call("steam.previewAcf")["acf"]
             desktop.call("steam.updateAcf")
