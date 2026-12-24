@@ -1,5 +1,7 @@
 # Better Endfield Next 4.4.0
 
+**Windows 用户请注意**，本版使用系统的 [.NET 10 桌面运行时（x64）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。如果电脑尚未安装，请在微软下载页选择「.NET Desktop Runtime」下的 Windows x64 安装程序。
+
 ## 创意工坊
 
 - Windows 和 Android 都能在应用中浏览工坊。查看作品时，点击「用系统浏览器打开」可在浏览器中继续查看该作品。

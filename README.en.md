@@ -41,7 +41,9 @@ The Windows app includes Chinese/English localization, light/dark themes, runtim
 
 ### Windows
 
-Download the Windows installer from [Releases](https://github.com/Dr-hydra/Better-Endfield/releases), open Better Endfield Next, check the game path, enable the features you need and launch the game. Windows 10/11 x64 is required.
+Windows 10/11 x64 requires the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Install it once if it is missing.
+
+Download the Windows installer from [Releases](https://github.com/Dr-hydra/Better-Endfield/releases), open Better Endfield Next, check the game path, enable the features you need and launch the game.
 
 - **Built-in injector:** the default mode. Better Endfield Next launches the game and loads Host/modules from the application directory, without deploying Better Endfield Next runtime files into the game directory.
 - **XInput autostart:** optionally install the `xinput1_4.dll` proxy in Settings to load through the official launcher or a game shortcut. Installation/removal checks ownership and does not overwrite another tool's existing file.

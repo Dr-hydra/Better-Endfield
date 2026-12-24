@@ -116,7 +116,7 @@ try {
         Where-Object { $_.Extension -in @(".pdb", ".log") } |
         Remove-Item -Force
 
-    # Both executables are self-contained. Keep payload directories even when
+    # Both executables use the system .NET runtime. Keep payload directories even when
     # Windows accepts their names as culture tags.
     foreach ($name in @('BetterEndfieldNext.exe', 'BetterEndfieldNext.Host.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $stagingDir $name) -PathType Leaf)) {

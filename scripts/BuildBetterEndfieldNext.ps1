@@ -161,10 +161,12 @@ if ($obfuscate -and !(Test-Path -LiteralPath $obfuscar -PathType Leaf)) {
     Write-Warning "Obfuscar not found at $obfuscar. Publishing without obfuscation."
     $obfuscate = $false
 }
+# The WPF app and RPC Host share the installed .NET 10 Desktop Runtime.
+# Keep each app's assemblies and native libraries in its own executable.
 foreach ($project in @($uiProject, $hostProject)) {
     & $dotnet publish $project -c $Configuration -r win-x64 -o $publishDir `
-        --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-        -p:EnableCompressionInSingleFile=true -p:PublishDocumentationFiles=false -p:DebugType=None -p:DebugSymbols=false `
+        --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:PublishDocumentationFiles=false -p:DebugType=None -p:DebugSymbols=false `
         "-p:BEObfuscate=$obfuscate" "-p:BEObfuscarPath=$obfuscar" "-p:BEWorkspaceBuildRoot=$($ws.paths.build)"
     if ($LASTEXITCODE -ne 0) {
         throw "Publish failed for $project with exit code $LASTEXITCODE."

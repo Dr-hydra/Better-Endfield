@@ -13,6 +13,7 @@
 - PC 发布目录：`build/next/windows/win-x64/Release/publish/`。
 - 所有发行文件统一存放于 `releases/<软件版本>/`，不再按平台或工具分散目录。
 - PC 安装包：`BetterEndfieldNext-<version>-Setup.exe`；本地完整目录 ZIP：`BetterEndfieldNext-<version>-win-x64.zip`，不上传 Windows 应用 ZIP。
+- WPF 管理器和 RPC Host 均为依赖框架的单文件应用，共用系统的 .NET 10 桌面运行时（Windows x64）。安装器在未检测到运行时时提供微软下载入口。
 - 独立工具：`BEM-Tools-<工具版本>-win-x64.zip`，完整解压后运行 `BetterEndfieldNext.BemTools.exe`。
 
 需要 VS 2022 C++、CMake 3.25 以上，以及 `global.json` 指定的 .NET SDK。BEM 构建 Python 环境按 `tools/CustomModel/requirements-build.txt` 安装依赖。可以在 `toolchains` 中单独配置这些环境，不必全局安装。PC 安装包另外通过 `scripts/BuildInstaller.ps1` 构建，需要 Inno Setup。

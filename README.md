@@ -41,7 +41,9 @@ Windows 提供中文/英文界面、明暗主题、运行状态和日志、游�
 
 ### Windows
 
-从 [Releases](https://github.com/Dr-hydra/Better-Endfield/releases) 下载 Windows 安装包，启动 Better Endfield Next，检查游戏路径并开启需要的功能，然后保存并启动游戏。运行环境为 Windows 10/11 x64。
+Windows 10/11 x64 需要 [.NET 10 桌面运行时（x64）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。已安装的电脑无需重复安装。
+
+从 [Releases](https://github.com/Dr-hydra/Better-Endfield/releases) 下载 Windows 安装包，启动 Better Endfield Next，检查游戏路径并开启需要的功能，然后保存并启动游戏。
 
 - **内置注入器**：默认方式，由 Better Endfield Next 启动游戏，Host 和模块从软件目录加载，不把 Better Endfield Next 运行文件写入游戏目录。
 - **XInput 自启动**：设置页可安装可选的 `xinput1_4.dll` 代理，此后从官方启动器或游戏快捷方式启动也能加载。安装与卸载核对归属记录；已有其他工具的同名文件时不会覆盖。

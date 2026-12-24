@@ -58,6 +58,8 @@ Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"; InfoBefore
 [CustomMessages]
 en.LaunchProgram=Launch Better Endfield Next
 chinesesimp.LaunchProgram=启动 Better Endfield Next
+en.GetDesktopRuntime=Open Microsoft's download page for .NET 10 Desktop Runtime (Windows x64)
+chinesesimp.GetDesktopRuntime=打开微软下载页，获取 .NET 10 桌面运行时（Windows x64）
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -81,9 +83,28 @@ Name: "{autoprograms}\Better Endfield Next"; Filename: "{app}\BetterEndfieldNext
 Name: "{autodesktop}\Better Endfield Next"; Filename: "{app}\BetterEndfieldNext.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\BetterEndfieldNext.exe"; Description: "{cm:LaunchProgram}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "https://dotnet.microsoft.com/download/dotnet/10.0"; Description: "{cm:GetDesktopRuntime}"; Flags: shellexec nowait postinstall skipifsilent; Check: not HasDesktopRuntime
+Filename: "{app}\BetterEndfieldNext.exe"; Description: "{cm:LaunchProgram}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: HasDesktopRuntime
 
 [UninstallRun]
 ; 清理写入游戏目录的全部文件：XInput 代理与显示增强组件。旧安装记录的是
 ; --uninstall-xinput-silent，程序仍接受该参数。
 Filename: "{app}\BetterEndfieldNext.exe"; Parameters: "--uninstall-game-files-silent"; WorkingDir: "{app}"; RunOnceId: "RemoveGameDirectoryFiles"; Flags: runhidden waituntilterminated skipifdoesntexist
+
+[Code]
+// The x64 runtime installer records its shared frameworks in the 32-bit view.
+// This only selects the optional finish-page action. Installation always proceeds.
+function HasDesktopRuntime: Boolean;
+var
+  Versions: TArrayOfString;
+  I: Integer;
+begin
+  Result := False;
+  if RegGetValueNames(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App', Versions) then
+    for I := 0 to GetArrayLength(Versions) - 1 do
+      if (Pos('10.0.', Versions[I]) = 1) and (Pos('-', Versions[I]) = 0) then
+      begin
+        Result := True;
+        Exit;
+      end;
+end;
