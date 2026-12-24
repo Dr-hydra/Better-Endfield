@@ -190,6 +190,7 @@ Public Class FormMain
         Dim square = PageTheme.UsesTechnicalControls
         RectForm.RadiusX = If(square, 0, 6)
         RectForm.RadiusY = RectForm.RadiusX
+        WindowShadow.CornerRadius = New CornerRadius(RectForm.RadiusX)
         LabTitleLogo.Margin = New Thickness(18, 0, If(themed, 24, 12), 0)
         LabTitleLogo.Foreground = ink
         LabTitleLogo.FontWeight = If(themed, FontWeights.Bold, FontWeights.SemiBold)

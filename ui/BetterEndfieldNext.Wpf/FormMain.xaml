@@ -30,46 +30,23 @@
             </TransformGroup>
         </Grid.RenderTransform>
 
-        <Rectangle x:Name="ResizerT" Height="8" VerticalAlignment="Top" Margin="13,0" Cursor="SizeNS" Stroke="{x:Null}" StrokeThickness="0.0001">
-            <Rectangle.Fill>
-                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                    <GradientStop Color="#00000000" Offset="0" />
-                    <GradientStop Color="#11000000" Offset="0.7" />
-                    <GradientStop Color="#21000000" Offset="1" />
-                </LinearGradientBrush>
-            </Rectangle.Fill>
-        </Rectangle>
-        <Rectangle x:Name="ResizerB" Height="8" VerticalAlignment="Bottom" Margin="13,0" Cursor="SizeNS" Stroke="{x:Null}" StrokeThickness="0.0001">
-            <Rectangle.Fill>
-                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                    <GradientStop Color="#21000000" Offset="0" />
-                    <GradientStop Color="#11000000" Offset="0.3" />
-                    <GradientStop Color="#00000000" Offset="1" />
-                </LinearGradientBrush>
-            </Rectangle.Fill>
-        </Rectangle>
-        <Rectangle x:Name="ResizerR" Width="8" HorizontalAlignment="Right" Margin="0,13" Cursor="SizeWE" Stroke="{x:Null}" StrokeThickness="0.0001">
-            <Rectangle.Fill>
-                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
-                    <GradientStop Color="#21000000" Offset="0" />
-                    <GradientStop Color="#11000000" Offset="0.3" />
-                    <GradientStop Color="#00000000" Offset="1" />
-                </LinearGradientBrush>
-            </Rectangle.Fill>
-        </Rectangle>
-        <Rectangle x:Name="ResizerL" Width="8" HorizontalAlignment="Left" Margin="0,13" Cursor="SizeWE" Stroke="{x:Null}" StrokeThickness="0.0001">
-            <Rectangle.Fill>
-                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
-                    <GradientStop Color="#00000000" Offset="0" />
-                    <GradientStop Color="#11000000" Offset="0.7" />
-                    <GradientStop Color="#21000000" Offset="1" />
-                </LinearGradientBrush>
-            </Rectangle.Fill>
-        </Rectangle>
-        <Rectangle x:Name="ResizerLT" Width="13" Height="13" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" Stroke="{x:Null}" StrokeThickness="0.0001" />
-        <Rectangle x:Name="ResizerLB" Width="13" Height="13" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" Stroke="{x:Null}" StrokeThickness="0.0001" />
-        <Rectangle x:Name="ResizerRB" Width="13" Height="13" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" Stroke="{x:Null}" StrokeThickness="0.0001" />
-        <Rectangle x:Name="ResizerRT" Width="13" Height="13" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" Stroke="{x:Null}" StrokeThickness="0.0001" />
+        <!-- 阴影按窗口轮廓绘制，近乎透明的填充让四边和四角都能响应缩放。 -->
+        <local:MyDropShadow x:Name="WindowShadow" ShadowRadius="8" Color="#21000000" IsHitTestVisible="False" />
+        <Grid>
+            <Grid.Resources>
+                <Style TargetType="Rectangle">
+                    <Setter Property="Fill" Value="{StaticResource ColorBrushSemiTransparent}" />
+                </Style>
+            </Grid.Resources>
+            <Rectangle x:Name="ResizerT" Height="8" VerticalAlignment="Top" Margin="13,0" Cursor="SizeNS" />
+            <Rectangle x:Name="ResizerB" Height="8" VerticalAlignment="Bottom" Margin="13,0" Cursor="SizeNS" />
+            <Rectangle x:Name="ResizerR" Width="8" HorizontalAlignment="Right" Margin="0,13" Cursor="SizeWE" />
+            <Rectangle x:Name="ResizerL" Width="8" HorizontalAlignment="Left" Margin="0,13" Cursor="SizeWE" />
+            <Rectangle x:Name="ResizerLT" Width="13" Height="13" HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="SizeNWSE" />
+            <Rectangle x:Name="ResizerLB" Width="13" Height="13" HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" />
+            <Rectangle x:Name="ResizerRB" Width="13" Height="13" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" />
+            <Rectangle x:Name="ResizerRT" Width="13" Height="13" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="SizeNESW" />
+        </Grid>
 
         <Border Margin="8" x:Name="BorderForm">
             <Border.Clip>
