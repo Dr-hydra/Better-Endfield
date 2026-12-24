@@ -96,7 +96,7 @@ internal static class Program
         status=await XInputDeploymentService.InspectAsync(game,injector);
         Check(status.State==XInputDeploymentState.UpdateAvailable && status.CanInstall && status.CanUninstall,"owned old proxy manifest could not be deserialized");
         await XInputDeploymentService.InstallAsync(game,injector);
-        Check((await File.ReadAllBytesAsync(source)).SequenceEqual(await File.ReadAllBytesAsync(target)),"proxy update failed");
+        Check(Enumerable.SequenceEqual(await File.ReadAllBytesAsync(source), await File.ReadAllBytesAsync(target)),"proxy update failed");
         await XInputDeploymentService.UninstallAsync(game,injector);
         status=await XInputDeploymentService.InspectAsync(game,injector);
         Check(status.State==XInputDeploymentState.NotInstalled && !File.Exists(manifest),"post-uninstall state incorrect");
@@ -114,7 +114,7 @@ internal static class Program
             Check(status.State == XInputDeploymentState.UpdateAvailable && status.CanInstall && status.CanUninstall,
                 "official 4.0.0 proxy without ownership record was treated as unknown");
             await XInputDeploymentService.InstallAsync(game, injector);
-            Check(File.Exists(manifest) && (await File.ReadAllBytesAsync(target)).SequenceEqual(await File.ReadAllBytesAsync(source)),
+            Check(File.Exists(manifest) && Enumerable.SequenceEqual(await File.ReadAllBytesAsync(target), await File.ReadAllBytesAsync(source)),
                 "upgrade did not replace the released 4.0.0 proxy and repair its manifest");
             File.Delete(manifest);
             byte[] tampered = (byte[])previous.Clone(); tampered[^1] ^= 1;

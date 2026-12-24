@@ -17,7 +17,7 @@
                 <StackPanel x:Name="SettingsMenu" Visibility="Collapsed">
                     <local:MyListItem Title="运行路径" Tag="paths" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
                     <local:MyListItem Title="加载方式" Tag="loader" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="桌面快捷方式" Tag="shortcuts" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="快捷方式" Tag="shortcuts" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                     <local:MyListItem Title="个性化" Tag="personalization" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                 </StackPanel>
                 <StackPanel x:Name="AboutMenu" Visibility="Collapsed">

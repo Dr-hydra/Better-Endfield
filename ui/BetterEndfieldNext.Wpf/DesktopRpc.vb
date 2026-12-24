@@ -7,6 +7,7 @@ Friend NotInheritable Class DesktopRpc
     Private ReadOnly Lifetime As New CancellationTokenSource()
     Private ReadOnly ConnectGate As New SemaphoreSlim(1)
     Private Client As NamedPipeRpcClient
+    Friend Event ResourceProgress(kind As String, received As Long, total As Long)
     Private ReadOnly Icons As New Dictionary(Of String, Task(Of ImageSource))(StringComparer.OrdinalIgnoreCase)
 
 
@@ -38,10 +39,20 @@ Friend NotInheritable Class DesktopRpc
                 End Using
             End If
             Client = Await NamedPipeRpcClient.ConnectAsync(NamedPipeRpcClient.SharedPipeName(), Lifetime.Token)
+            AddHandler Client.NotificationReceived, AddressOf OnNotification
         Finally
             ConnectGate.Release()
         End Try
     End Function
+
+    Private Sub OnNotification(notification As RpcNotification)
+        If notification.Method <> "event.resourceProgress" OrElse Not notification.Params.HasValue Then Return
+        Dim data = notification.Params.Value
+        Dim kind = ValueText(data, "packageType")
+        Dim received = Field(data, "received").GetInt64()
+        Dim total = Field(data, "total").GetInt64()
+        Application.Current.Dispatcher.InvokeAsync(Sub() RaiseEvent ResourceProgress(kind, received, total))
+    End Sub
 
     Friend Function CallAsync(method As String, Optional arguments As Object = Nothing) As Task(Of JsonElement)
         If Client Is Nothing Then Throw New InvalidOperationException("RPC 尚未连接。")
@@ -87,10 +98,10 @@ Friend NotInheritable Class DesktopRpc
     End Function
 
     ' 版本查询可能等待网络超时，单独连接以免阻塞主窗口保存配置。
-    Friend Async Function CheckStartupUpdatesAsync() As Task(Of JsonElement)
+    Friend Async Function CheckSoftwareAsync(refresh As Boolean) As Task(Of JsonElement)
         Dim background = Await NamedPipeRpcClient.ConnectAsync(NamedPipeRpcClient.SharedPipeName(), Lifetime.Token)
         Try
-            Return Await background.CallAsync("updates.check", Nothing, Lifetime.Token)
+            Return Await background.CallAsync("updates.check", JsonSerializer.SerializeToElement(New With {.refresh = refresh}), Lifetime.Token)
         Finally
             ReleaseConnection(background)
         End Try
@@ -122,7 +133,10 @@ Friend NotInheritable Class DesktopRpc
         Lifetime.Cancel()
         Dim connectedClient = Client
         Client = Nothing
-        If connectedClient IsNot Nothing Then ReleaseConnection(connectedClient)
+        If connectedClient IsNot Nothing Then
+            RemoveHandler connectedClient.NotificationReceived, AddressOf OnNotification
+            ReleaseConnection(connectedClient)
+        End If
     End Sub
 
     Private Shared Sub ReleaseConnection(connection As NamedPipeRpcClient)

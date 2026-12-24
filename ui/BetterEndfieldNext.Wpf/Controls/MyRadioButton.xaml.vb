@@ -127,6 +127,7 @@ Public Class MyRadioButton
     Public Enum ColorState
         White
         Highlight
+        BlueArchive
     End Enum
     Private _ColorType As ColorState = ColorState.White
     Public Property ColorType As ColorState
@@ -135,7 +136,7 @@ Public Class MyRadioButton
         End Get
         Set(value As ColorState)
             _ColorType = value
-            RefreshColor()
+            RefreshColor(Nothing, False)
         End Set
     End Property '颜色类别
 
@@ -169,6 +170,18 @@ Public Class MyRadioButton
     Private Const AnimationTimeOfCheck As Integer = 120 '勾选状态变更动画长度
     Private Sub RefreshColor(Optional obj = Nothing, Optional e = Nothing) Handles Me.MouseEnter, Me.MouseLeave, Me.Loaded
         Try
+            If ColorType = ColorState.BlueArchive Then
+                AniStop("MyRadioButton Checked " & Uuid)
+                AniStop("MyRadioButton Color " & Uuid)
+                Dim ink = If(IsMouseOver AndAlso Not Checked, "ColorBrush2", "ColorBrush1")
+                ShapeLogo.SetResourceReference(Shapes.Path.FillProperty, ink)
+                LabText.SetResourceReference(TextBlock.ForegroundProperty, ink)
+                Background = Brushes.Transparent
+                TabFace.Tag = If(Checked OrElse IsMouseDown, "selected", "hover")
+                TabFace.Visibility = If(Checked OrElse IsMouseOver OrElse IsMouseDown, Visibility.Visible, Visibility.Collapsed)
+                Return
+            End If
+            TabFace.Visibility = Visibility.Collapsed
             If IsLoaded AndAlso AniControlEnabled = 0 AndAlso Not False.Equals(e) Then '防止默认属性变更触发动画，若强制不执行动画，则 e 为 False
 
                 Select Case ColorType

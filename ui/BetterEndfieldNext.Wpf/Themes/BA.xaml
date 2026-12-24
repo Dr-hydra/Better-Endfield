@@ -5,14 +5,13 @@
     <SolidColorBrush x:Key="ColorBrush1" Color="#2D4664"/>
     <SolidColorBrush x:Key="ColorBrush2" Color="#086895"/>
     <SolidColorBrush x:Key="ColorBrush3" Color="#1188BD"/>
-    <SolidColorBrush x:Key="ColorBrushCardBackground" Color="#FCFFFFFF"/>
     <SolidColorBrush x:Key="UiSecondaryForeground" Color="#506A85"/>
     <SolidColorBrush x:Key="BaSky" Color="#72DAFF"/>
     <SolidColorBrush x:Key="BaIce" Color="#EAF4FF"/>
     <CornerRadius x:Key="UiCardRadius">9</CornerRadius>
     <Thickness x:Key="UiCardContentMargin">20,45,20,14</Thickness>
     <Thickness x:Key="UiCardTitleMargin">20,12,32,0</Thickness>
-    <DrawingBrush x:Key="UiPageSurface" TileMode="Tile" Viewport="0,0,144,144" ViewportUnits="Absolute"
+    <DrawingBrush x:Key="UiDefaultBackground" TileMode="Tile" Viewport="0,0,144,144" ViewportUnits="Absolute"
                   Viewbox="0,0,144,144" ViewboxUnits="Absolute">
         <DrawingBrush.Drawing>
             <DrawingGroup>
@@ -23,6 +22,37 @@
             </DrawingGroup>
         </DrawingBrush.Drawing>
     </DrawingBrush>
+    <!-- 顶栏的装饰和导航底板独立于图标与文字，保留空白区域拖动。 -->
+    <ControlTemplate x:Key="UiTitleBackdrop" TargetType="ContentControl">
+        <Grid Background="#FAFDFF" ClipToBounds="True">
+            <Path Fill="#E4F4FE" Data="M0,0H182L154,48H0Z"/>
+            <Path Fill="#C9E9FE" Data="M0,0H58L30,48H0Z M96,0H121L149,48H124Z"/>
+            <Path Fill="#70FFFFFF" Data="M0,0H20L48,48H28Z M58,0H102L74,48H30Z"/>
+            <Path Fill="#62CFF8" Data="M170,0H175L147,48H142Z" Opacity="0.65"/>
+            <Path HorizontalAlignment="Right" Fill="#E8F5FF" Data="M0,48L28,0H120V48Z"/>
+            <Border Height="2" Background="#B9DDEA" VerticalAlignment="Bottom"/>
+            <Border Height="1" Background="White" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
+        </Grid>
+    </ControlTemplate>
+    <SolidColorBrush x:Key="UiPinInk" Color="#718DA9"/>
+    <SolidColorBrush x:Key="UiPinActive" Color="#AFE8FF"/>
+    <ControlTemplate x:Key="BaTitleFace" TargetType="ContentControl">
+        <!-- 倾斜只作用于底板，不随标题宽度缩放。 -->
+        <Grid Margin="4,0" RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform><SkewTransform AngleX="-11"/></Grid.RenderTransform>
+            <Border x:Name="Base" Background="#D9F2FF" CornerRadius="4"/>
+            <Grid x:Name="Accent" Visibility="Collapsed">
+                <Border CornerRadius="4" Background="#92E1FF" BorderBrush="#87C9E7" BorderThickness="0,0,0,2"/>
+                <Path Fill="#53FFFFFF" HorizontalAlignment="Right" Margin="0,0,4,0" Data="M12,0 H40 L28,32 H0 Z"/>
+                <Border Width="38" Height="4" Background="#FFD340" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
+            </Grid>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="Tag" Value="selected">
+                <Setter TargetName="Accent" Property="Visibility" Value="Visible"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
     <SolidColorBrush x:Key="UiHistoryLine" Color="#BAD8EB"/>
     <SolidColorBrush x:Key="UiHistorySurface" Color="#F2F9FF"/>
     <SolidColorBrush x:Key="UiHistoryHover" Color="#DDF3FF"/>

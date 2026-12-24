@@ -15,6 +15,7 @@ Public Class FormMain
         ThemeRefresh(Settings.Get(Of Integer)("UiLauncherTheme"))
 
         InitializeComponent()
+        ApplyTitleTheme()
         Opacity = 0
         ShowPrimary(0)
     End Sub
@@ -71,66 +72,70 @@ Public Class FormMain
         UpdateControlOpacity()
     End Sub
 
-    ''' <summary>当前已解码进 ImgBack 的图片来源键；路径没变就不重新解码。</summary>
-    Private BackgroundKey As String = Nothing
+    Private LoadedImagePath As String
+    Friend ReadOnly Property HasCustomBackground As Boolean
+        Get
+            Return LoadedImagePath IsNot Nothing
+        End Get
+    End Property
+
+    Private Shared Function ImageBackground(uri As Uri) As Brush
+        Dim image As New BitmapImage()
+        image.BeginInit()
+        image.CacheOption = BitmapCacheOption.OnLoad
+        image.UriSource = uri
+        image.EndInit()
+        image.Freeze()
+        Dim brush As New ImageBrush(image) With {.Stretch = Stretch.UniformToFill}
+        brush.Freeze()
+        Return brush
+    End Function
+
+    Private Shared Function DefaultBackground() As Brush
+        Dim theme = PageTheme.ActiveResources
+        If theme IsNot Nothing AndAlso theme.Contains("UiDefaultBackground") Then
+            Return DirectCast(theme("UiDefaultBackground"), Brush)
+        End If
+        Try
+            Return ImageBackground(New Uri("pack://application:,,,/BetterEndfieldNext.Wpf;component/Images/Backgrounds/default.webp"))
+        Catch ex As Exception
+            Logger.Warn(ex, "加载内置背景图失败")
+            Return Brushes.Transparent
+        End Try
+    End Function
 
     Public Sub LoadBackgroundImage()
-        Dim opacityVal = Settings.Get(Of Integer)("UiBackgroundOpacity")
-
-        If opacityVal <= 0 Then
-            ImgBack.Visibility = Visibility.Collapsed
-            ImgBack.Source = Nothing
-            ImgBack.Effect = Nothing
-            BackgroundKey = Nothing
-            Return
-        End If
-
-        '只有来源变了才重新解码。拖滑条时本方法每帧都会被调到，
-        '而 2048×1024 的图完整解码约 8 MB（CacheOption.OnLoad 会真的解到内存），
-        '不缓存的话一秒能解二十来张——既卡顿又会吃爆内存。
+        ' 窗口只绘制一层背景。拖动透明度或清晰度滑块时复用已解码的画刷。
         Dim path = Settings.Get(Of String)("UiBackgroundImagePath")
-        Dim useCustom = Not String.IsNullOrWhiteSpace(path) AndAlso IO.File.Exists(path)
-        Dim key = If(useCustom, path, "<default>")
-
-        If key <> BackgroundKey Then
-            Try
-                Dim image As New BitmapImage()
-                image.BeginInit()
-                image.CacheOption = BitmapCacheOption.OnLoad
-                If useCustom Then
-                    image.UriSource = New Uri(path)
-                Else
-                    '内置默认背景图。webp 走 WIC 解码（Win10 1809+ / Win11 自带编解码器），
-                    '与 WinUI3 的 BitmapImage 同一条链路，不需要转成 png/jpg。
-                    image.UriSource = New Uri("pack://application:,,,/BetterEndfieldNext.Wpf;component/Images/Backgrounds/default.webp")
-                End If
-                image.EndInit()
-                image.Freeze()
-                ImgBack.Source = image
-                BackgroundKey = key
-            Catch ex As Exception
-                Logger.Warn(ex, "加载背景图失败")
-                ImgBack.Source = Nothing
-                ImgBack.Visibility = Visibility.Collapsed
-                ImgBack.Effect = Nothing
-                BackgroundKey = Nothing
-                Return
-            End Try
-        End If
-
-        ImgBack.Visibility = Visibility.Visible
-        ImgBack.Opacity = opacityVal / 100.0
-
-        '清晰度（模糊半径的倒数）。模糊半径为 0 时直接摘掉 Effect，避免无谓的离屏渲染。
-        Dim clarityVal = Settings.Get(Of Integer)("UiBackgroundClarity")
-        Dim blurRadius = (100 - clarityVal) * 0.3
-        If blurRadius > 0 Then
-            Dim blur As New System.Windows.Media.Effects.BlurEffect()
-            blur.Radius = blurRadius
-            blur.KernelType = System.Windows.Media.Effects.KernelType.Gaussian
-            ImgBack.Effect = blur
+        If IO.File.Exists(path) Then
+            If Not String.Equals(path, LoadedImagePath, StringComparison.OrdinalIgnoreCase) Then
+                Try
+                    ImgBack.Background = ImageBackground(New Uri(path, UriKind.Absolute))
+                    LoadedImagePath = path
+                Catch ex As Exception
+                    Logger.Warn(ex, "无法读取自定义背景图，使用主题默认背景")
+                    LoadedImagePath = Nothing
+                End Try
+            End If
         Else
+            LoadedImagePath = Nothing
+        End If
+        If LoadedImagePath Is Nothing Then ImgBack.Background = DefaultBackground()
+        UpdateBackgroundEffects()
+    End Sub
+
+    Public Sub UpdateBackgroundEffects()
+        ImgBack.Opacity = Settings.Get(Of Integer)("UiBackgroundOpacity") / 100.0
+        Dim radius = (100 - Settings.Get(Of Integer)("UiBackgroundClarity")) * 0.3
+        If radius <= 0 Then
             ImgBack.Effect = Nothing
+        Else
+            Dim blur = TryCast(ImgBack.Effect, System.Windows.Media.Effects.BlurEffect)
+            If blur Is Nothing Then
+                blur = New System.Windows.Media.Effects.BlurEffect With {.KernelType = System.Windows.Media.Effects.KernelType.Gaussian}
+                ImgBack.Effect = blur
+            End If
+            blur.Radius = radius
         End If
     End Sub
 
@@ -161,6 +166,28 @@ Public Class FormMain
         Catch ex As Exception
             Logger.Error(ex, "更新控件不透明度失败")
         End Try
+    End Sub
+
+    Private Sub ApplyTitleTheme()
+        PageTheme.Apply(PanTitle)
+        Dim ba = PageTheme.UseBA
+        Dim ink = DirectCast(PanTitle.FindResource("ColorBrush1"), SolidColorBrush)
+        LabTitleLogo.Margin = New Thickness(18, 0, If(ba, 24, 12), 0)
+        LabTitleLogo.Foreground = If(ba, ink, Brushes.White)
+        LabTitleLogo.FontWeight = If(ba, FontWeights.Bold, FontWeights.SemiBold)
+        LabTitleInner.SetResourceReference(TextBlock.ForegroundProperty, If(ba, "ColorBrush1", "ColorBrush8"))
+        For Each button As MyIconButton In {BtnTitleMin, BtnTitleClose, BtnTitleInner}
+            button.Theme = If(ba, MyIconButton.Themes.Custom, MyIconButton.Themes.White)
+            button.Foreground = If(ba, ink, Brushes.White)
+        Next
+        For Each tab As MyRadioButton In PanTitleSelect.Children
+            tab.MaxHeight = If(ba, 34, 27)
+            tab.MinHeight = tab.MaxHeight
+            tab.CornerRadius = New CornerRadius(If(ba, 0, 13.5))
+            tab.Margin = New Thickness(If(ba, 2, 5), 0, If(ba, 2, 5), 0)
+            tab.LabText.FontWeight = If(ba, FontWeights.Bold, FontWeights.Normal)
+            tab.ColorType = If(ba, MyRadioButton.ColorState.BlueArchive, MyRadioButton.ColorState.White)
+        Next
     End Sub
 
     Private Sub BtnTitleClose_Click(sender As Object, e As EventArgs) Handles BtnTitleClose.Click
@@ -202,8 +229,10 @@ Public Class FormMain
         Visibility = Visibility.Visible
         ShowInTaskbar = True
         WindowState = WindowState.Normal
-        Topmost = True
-        Topmost = False
+        If Not Topmost Then
+            Topmost = True
+            Topmost = False
+        End If
         Activate()
         Focus()
     End Sub

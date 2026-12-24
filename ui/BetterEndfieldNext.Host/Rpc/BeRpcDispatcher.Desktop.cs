@@ -62,14 +62,21 @@ public sealed partial class BeRpcDispatcher
         JsonElement? parameters = request.Params;
         switch (request.Method)
         {
+            case "loader.sync":
             case "deployment.getStatus":
                 await _configurationGate.WaitAsync(ct);
                 try
                 {
                     var app = await ConfigurationService.LoadAppSettingsAsync();
+                    var xinput = await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath);
+                    if (request.Method == "loader.sync")
+                    {
+                        await SyncXInputModeAsync(app, xinput);
+                        return DesktopResult(new { app.LoaderMode, xinput });
+                    }
                     return DesktopResult(new
                     {
-                        xinput = await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath),
+                        xinput,
                         optiScaler = await OptiScalerDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath)
                     });
                 }
@@ -90,7 +97,7 @@ public sealed partial class BeRpcDispatcher
             case "paths.discover":
                 var paths = await ConfigurationService.LoadAppSettingsAsync();
                 return DesktopResult(await RuntimePathDiscoveryService.DiscoverAsync(
-                    paths.GameExecutablePath, paths.OfficialLauncherPath));
+                    paths.GameExecutablePath, paths.OfficialLauncherPath, paths.SteamIntegration.SteamExecutablePath));
             case "paths.info":
                 //设置页「运行路径」分区要展示的只读信息：注入器、当前配置文件、日志，
                 //以及官方启动器历史（WinUI3 用下拉 + 浏览添加 + 从列表移除）。
@@ -141,33 +148,32 @@ public sealed partial class BeRpcDispatcher
                 }
                 finally { _configurationGate.Release(); }
             case "updates.check":
-                return DesktopResult(await UpdateService.CheckAsync(ct));
+                return DesktopResult(await UpdateService.CheckAsync(ct, OptionalFlag(parameters, "refresh")));
             case "resources.getStatus":
+            {
+                var core = GameResourceStore.Resolve("core");
+                var preview = GameResourceStore.Resolve("preview");
                 return DesktopResult(new
                 {
                     root = GameResourceStore.Root,
-                    coreVersion = GameResourceStore.Resolve("core")?.Version,
-                    // 预览器要靠 preview 资源才能出图；界面需要知道它到底装没装。
-                    previewVersion = GameResourceStore.Resolve("preview")?.Version,
-                    previewRoot = GameResourceStore.Resolve("preview")?.Root
+                    coreVersion = core?.Version,
+                    previewVersion = preview?.Version,
+                    previewRoot = preview?.Root,
+                    corePinned = DistributionService.IsPinned("core"),
+                    previewPinned = DistributionService.IsPinned("preview")
                 });
+            }
             case "resources.cancelUpdate":
                 lock (_resourceUpdateLock)
                 {
                     _resourceUpdate?.Cancel();
                     return DesktopResult(new { cancelled = _resourceUpdate is not null });
                 }
+            case "resources.check":
+            case "resources.setPinned":
             case "resources.import":
             case "resources.update":
-                await _resourceGate.WaitAsync(ct);
-                try
-                {
-                    string version = request.Method == "resources.import"
-                        ? await DistributionService.ImportAsync(RequiredText(parameters, "path"), ct)
-                        : await UpdateResourcesAsync(parameters, ct);
-                    return DesktopResult(new { result = version });
-                }
-                finally { _resourceGate.Release(); }
+                return await RunResourceOperationAsync(request.Method, parameters, ct);
             case "omnimix.getStatus":
                 return DesktopResult(await OmniMixRegistrationService.QueryAsync());
             case "omnimix.register":
@@ -333,18 +339,52 @@ public sealed partial class BeRpcDispatcher
         }
     }
 
-    private async Task<string> UpdateResourcesAsync(JsonElement? parameters, CancellationToken ct)
+    private async Task<JsonElement> RunResourceOperationAsync(string method, JsonElement? parameters, CancellationToken ct)
     {
+        string? type = OptionalText(parameters, "packageType");
+        if (type is not (null or "core" or "preview")) throw new ArgumentException("Unknown resource type.");
+        if (!await _resourceGate.WaitAsync(0, ct)) throw new InvalidOperationException("A resource update is already running.");
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lock (_resourceUpdateLock) _resourceUpdate = operation;
         try
         {
-            return await DistributionService.UpdateResourcesAsync(OptionalFlag(parameters, "includePreview"),
-                OptionalFlag(parameters, "resumeAutomatic"), operation.Token);
+            var token = operation.Token;
+            if (method == "resources.check")
+            {
+                var index = await DistributionService.IndexAsync(token, refresh: true)
+                    ?? throw new IOException("Resource release is not available yet.");
+                string? Latest(string name) => DistributionService.SelectLatestCandidate(index, name)?.GetProperty("version").GetString();
+                return DesktopResult(new { core = Latest("core"), preview = Latest("preview") });
+            }
+            if (method == "resources.setPinned")
+            {
+                if (type is null) throw new ArgumentException("Missing resource type.");
+                await Task.Run(() => DistributionService.SetPinnedAsync(type, RequiredText(parameters, "version"),
+                    OptionalFlag(parameters, "pinned"), token), token);
+                return DesktopResult(new { ok = true });
+            }
+            if (method == "resources.import")
+            {
+                var imported = await Task.Run(() => DistributionService.ImportAsync(RequiredText(parameters, "path"), token), token);
+                return DesktopResult(new { result = imported });
+            }
+            var results = await DistributionService.UpdatePackagesAsync(type, OptionalFlag(parameters, "includePreview"),
+                OptionalFlag(parameters, "resumeAutomatic"), token, (packageType, received, total) =>
+                    NotificationProduced?.Invoke(new RpcNotification
+                    {
+                        Method = "event.resourceProgress",
+                        Params = DesktopResult(new { packageType, received, total })
+                    }));
+            return DesktopResult(new { result = DistributionService.Describe(results), packages = results });
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            return DesktopResult(new { cancelled = true });
         }
         finally
         {
             lock (_resourceUpdateLock) _resourceUpdate = null;
+            _resourceGate.Release();
         }
     }
 
@@ -900,7 +940,9 @@ public sealed partial class BeRpcDispatcher
         // 预览页面从 capabilities 里取原生资源目录；这个只有服务端知道。
         var capabilities = JsonNode.Parse(gpu) as JsonObject
             ?? throw new ArgumentException("Invalid RPC parameter: gpu");
-        capabilities["nativeAssets"] = GameResourceStore.Resolve("preview")?.Root ?? "";
+        var preview = GameResourceStore.Resolve("preview");
+        using var previewLease = preview?.Hold();
+        capabilities["nativeAssets"] = preview?.Root ?? "";
         capabilities["desktop"] = true;
 
         var startInfo = new ProcessStartInfo(ResolveComposeExecutable(installRoot))

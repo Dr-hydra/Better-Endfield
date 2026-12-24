@@ -5,8 +5,9 @@ namespace BetterEndfieldNext.UI.Services;
 internal sealed record RuntimePathDiscoveryResult(
     string GameExecutablePath,
     string InjectorPath,
-    string OfficialLauncherPath = "",
-    List<string>? DiscoveredOfficialLaunchers = null);
+    string OfficialLauncherPath,
+    List<string> DiscoveredOfficialLaunchers,
+    List<string> DiscoveredGameExecutables);
 
 internal static class RuntimePathDiscoveryService
 {
@@ -28,7 +29,8 @@ internal static class RuntimePathDiscoveryService
 
     public static Task<RuntimePathDiscoveryResult> DiscoverAsync(
         string preferredGamePath,
-        string preferredOfficialLauncherPath = "") => Task.Run(() =>
+        string preferredOfficialLauncherPath = "",
+        string steamExecutablePath = "") => Task.Run(() =>
     {
         var discoveredLaunchers = DiscoverAllOfficialLauncherPaths();
         string bestLauncher = "";
@@ -45,24 +47,14 @@ internal static class RuntimePathDiscoveryService
             bestLauncher = discoveredLaunchers[0];
         }
 
+        preferredGamePath = (preferredGamePath ?? "").Trim().Trim('"');
+        var games = EnumerateGameCandidates(steamExecutablePath)
+            .Where(IsGameExecutable).ToList();
         return new RuntimePathDiscoveryResult(
-            DiscoverGamePath(preferredGamePath),
-            BundledInjectorPath,
-            bestLauncher,
-            discoveredLaunchers);
+            IsGameExecutable(preferredGamePath) ? Path.GetFullPath(preferredGamePath) : games.FirstOrDefault() ?? string.Empty,
+            BundledInjectorPath, bestLauncher,
+            discoveredLaunchers, games);
     });
-
-    public static string DiscoverGamePath(string preferredPath)
-    {
-        foreach (string candidate in EnumerateGameCandidates(preferredPath))
-        {
-            if (IsGameExecutable(candidate))
-            {
-                return Path.GetFullPath(candidate);
-            }
-        }
-        return string.Empty;
-    }
 
     public static bool IsGameExecutable(string path) =>
         !string.IsNullOrWhiteSpace(path) &&
@@ -71,13 +63,9 @@ internal static class RuntimePathDiscoveryService
             GameExecutableName,
             StringComparison.OrdinalIgnoreCase);
 
-    private static IEnumerable<string> EnumerateGameCandidates(string preferredPath)
+    private static IEnumerable<string> EnumerateGameCandidates(string steamExecutablePath)
     {
         var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string candidate in AddCandidate(preferredPath, emitted))
-        {
-            yield return candidate;
-        }
         foreach (string candidate in ReadUninstallRegistryCandidates())
         {
             foreach (string path in AddCandidate(candidate, emitted))
@@ -136,6 +124,28 @@ internal static class RuntimePathDiscoveryService
                         yield return path;
                     }
                 }
+            }
+        }
+
+        // Steam libraries can be outside the usual install roots.
+        IReadOnlyList<string> libraries;
+        try
+        {
+            libraries = SteamEnvironment.DiscoverLibraries(File.Exists(steamExecutablePath)
+                ? steamExecutablePath : SteamEnvironment.DiscoverExecutable());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+            or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            // An unreadable libraryfolders.vdf must not discard non-Steam results.
+            yield break;
+        }
+        foreach (string library in libraries)
+        {
+            foreach (string candidate in FindNamedGameDirectories(Path.Combine(library, "steamapps", "common")))
+            {
+                foreach (string path in AddCandidate(candidate, emitted))
+                    yield return path;
             }
         }
     }

@@ -48,7 +48,7 @@ public sealed partial class BeRpcDispatcher
                 "schema.getPage" => await HandleGetPageAsync(req.Params, session, ct),
                 "config.get" => await GetConfigurationAsync(ct),
                 "config.getDefaults" => JsonSerializer.SerializeToElement(
-                    new ConfigurationSnapshotDto(new AppSettings(), ModConfiguration.CreateDefaults(), new DisplayConfiguration()),
+                    new ConfigurationSnapshotDto(new AppSettings { AutoUpdateResources = true }, ModConfiguration.CreateDefaults(), new DisplayConfiguration()),
                     BeJsonContext.Default.ConfigurationSnapshotDto),
                 "config.patch" => await HandleConfigPatchAsync(req.Params, session, ct),
                 "action.run" => await HandleActionAsync(req.Params, ct),
@@ -93,6 +93,7 @@ public sealed partial class BeRpcDispatcher
             LoaderMode = app.LoaderMode,
             Language = app.Language,
             AutoCheckUpdates = app.AutoCheckUpdates,
+            AutoUpdateResources = app.AutoUpdateResources ?? app.AutoCheckUpdates,
             ActiveFeatures = BePageSchemaBuilder.BuildActiveFeatureCards(app, mod, display)
         };
         return JsonSerializer.SerializeToElement(dto, BeJsonContext.Default.AppBootstrapDto);
@@ -336,6 +337,9 @@ public sealed partial class BeRpcDispatcher
 
         bool saved = ApplyKnownPatch(key, value, app, mod, display, outlineSlot);
         if (!saved) throw new ArgumentException($"Unsupported config key: {key}");
+        if (key == "app.LoaderMode" && !string.Equals(app.LoaderMode, "xinput", StringComparison.OrdinalIgnoreCase)
+            && (await XInputDeploymentService.InspectAsync(app.GameExecutablePath, injectorPath)).LocksLoaderMode)
+            throw new InvalidOperationException("请先卸载 XInput 自启动，再切换加载方式。");
         if (key is "mod.MobileUiEnabled" or "mod.HideUidEnabled" or "mod.HideHudEnabled")
             mod.UiEnhancementEnabled = mod.MobileUiEnabled || mod.HideUidEnabled || mod.HideHudEnabled;
 
@@ -354,6 +358,16 @@ public sealed partial class BeRpcDispatcher
         EmitModuleStateChanged(app, mod, display);
         EmitConfigChanged(key);
         return JsonSerializer.SerializeToElement(new OkResultDto(true, Key: key), BeJsonContext.Default.OkResultDto);
+    }
+
+    // Called under _configurationGate. An installed proxy loads even if an older
+    // configuration still says "none" or "injector".
+    private async Task SyncXInputModeAsync(AppSettings app, XInputDeploymentStatus status)
+    {
+        if (!status.LocksLoaderMode || app.LoaderMode == "xinput") return;
+        app.LoaderMode = "xinput";
+        await ConfigurationService.SaveAppSettingsAsync(app);
+        EmitConfigChanged("app.LoaderMode");
     }
 
     private void EmitConfigChanged(string key)
@@ -399,13 +413,37 @@ public sealed partial class BeRpcDispatcher
                 EmitToast("显示配置已应用");
                 break;
             case "paths.scan":
-                var paths = await RuntimePathDiscoveryService.DiscoverAsync(app.GameExecutablePath, app.OfficialLauncherPath);
+                var paths = await RuntimePathDiscoveryService.DiscoverAsync(
+                    app.GameExecutablePath, app.OfficialLauncherPath, app.SteamIntegration.SteamExecutablePath);
                 app.GameExecutablePath = paths.GameExecutablePath;
                 app.OfficialLauncherPath = paths.OfficialLauncherPath;
                 await ConfigurationService.SaveAppSettingsAsync(app);
                 EmitConfigChanged("app.GameExecutablePath");
                 EmitConfigChanged("app.OfficialLauncherPath");
+                return DesktopResult(new { ok = true, actionId, paths });
+            case "paths.removeGame":
+            case "paths.removeLauncher":
+            {
+                bool game = actionId == "paths.removeGame";
+                var history = game ? app.GameExecutableHistory : app.OfficialLauncherHistory;
+                string selected = game ? app.GameExecutablePath : app.OfficialLauncherPath;
+                string path = parameters?.GetProperty("path").GetString() ?? "";
+                if (string.IsNullOrWhiteSpace(path)) break;
+                // A second client may have rescanned since this picker was populated.
+                var detected = await RuntimePathDiscoveryService.DiscoverAsync(
+                    app.GameExecutablePath, app.OfficialLauncherPath, app.SteamIntegration.SteamExecutablePath);
+                var automatic = game ? detected.DiscoveredGameExecutables : detected.DiscoveredOfficialLaunchers;
+                if (automatic.Contains(path, StringComparer.OrdinalIgnoreCase)) break;
+                history.RemoveAll(item => string.Equals(item, path, StringComparison.OrdinalIgnoreCase));
+                if (string.Equals(selected, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (game) app.GameExecutablePath = "";
+                    else app.OfficialLauncherPath = "";
+                }
+                await ConfigurationService.SaveAppSettingsAsync(app);
+                EmitConfigChanged(game ? "app.GameExecutablePath" : "app.OfficialLauncherPath");
                 break;
+            }
             case "gacha.export":
                 EmitToast(await ExportGachaAsync(ct));
                 break;
@@ -444,7 +482,8 @@ public sealed partial class BeRpcDispatcher
                 EmitToast("OptiScaler 已卸载");
                 break;
             case "xinput.install":
-                await XInputDeploymentService.InstallAsync(app.GameExecutablePath, injectorPath);
+                var installed = await XInputDeploymentService.InstallAsync(app.GameExecutablePath, injectorPath);
+                await SyncXInputModeAsync(app, installed);
                 EmitToast("XInput 自启动已安装");
                 break;
             case "xinput.uninstall":
@@ -456,6 +495,10 @@ public sealed partial class BeRpcDispatcher
         }
         return JsonSerializer.SerializeToElement(new OkResultDto(true, ActionId: actionId), BeJsonContext.Default.OkResultDto);
     }
+
+    private static List<string> MergePaths(string previous, string selected, List<string> history) =>
+        history.Prepend(previous).Prepend(selected).Where(path => !string.IsNullOrWhiteSpace(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     private async Task<JsonElement> HandleGachaSyncAsync(CancellationToken ct)
     {
@@ -643,12 +686,15 @@ public sealed partial class BeRpcDispatcher
             case "mod.LoopStart": mod.LoopStart = value.GetDouble(); return true;
             case "mod.LoopEnd": mod.LoopEnd = value.GetDouble(); return true;
             case "mod.CrossfadeDuration": mod.CrossfadeDuration = value.GetDouble(); return true;
-            case "app.GameExecutablePath": app.GameExecutablePath = value.GetString() ?? ""; return true;
+            case "app.GameExecutablePath":
+                string game = value.GetString() ?? "";
+                app.GameExecutableHistory = MergePaths(app.GameExecutablePath, game, app.GameExecutableHistory);
+                app.GameExecutablePath = game;
+                return true;
             case "app.OfficialLauncherPath":
-                app.OfficialLauncherPath = value.GetString() ?? "";
-                if (app.OfficialLauncherPath.Length > 0 &&
-                    !app.OfficialLauncherHistory.Contains(app.OfficialLauncherPath, StringComparer.OrdinalIgnoreCase))
-                    app.OfficialLauncherHistory.Insert(0, app.OfficialLauncherPath);
+                string launcher = value.GetString() ?? "";
+                app.OfficialLauncherHistory = MergePaths(app.OfficialLauncherPath, launcher, app.OfficialLauncherHistory);
+                app.OfficialLauncherPath = launcher;
                 return true;
             case "app.Language": app.Language = value.GetString() ?? "System"; return true;
             case "app.Theme": app.Theme = value.GetString() ?? "Default"; return true;
@@ -668,6 +714,7 @@ public sealed partial class BeRpcDispatcher
             case "app.BypassOfficialLauncher": app.BypassOfficialLauncher = value.GetBoolean(); return true;
             case "app.GameLaunchArguments": app.GameLaunchArguments = value.GetString() ?? ""; return true;
             case "app.GachaEnabled": app.GachaEnabled = value.GetBoolean(); mod.GachaEnabled = app.GachaEnabled; return true;
+            case "app.AutoUpdateResources": app.AutoUpdateResources = value.GetBoolean(); return true;
             case "app.AutoCheckUpdates": app.AutoCheckUpdates = value.GetBoolean(); return true;
             case "mod.MediaScreen.Enabled": mod.MediaScreen.Enabled = value.GetBoolean(); return true;
             case "mod.MediaScreen.WallScreenEnabled": mod.MediaScreen.WallScreenEnabled = value.GetBoolean(); return true;

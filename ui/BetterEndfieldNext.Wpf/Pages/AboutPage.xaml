@@ -2,107 +2,108 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
     <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <!-- 分区结构对齐 WinUI3 版 AboutPageScrollViewer：头部 / 软件更新 / 项目 / 作者与交流 / 免责声明。 -->
         <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
-
             <StackPanel x:Name="SectionProject">
-                <TextBlock Text="关于" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                           Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
-
-                <!-- 头部：图标 + 标题 + 版本 -->
-                <local:MyCard Margin="0,0,0,15">
+                <ContentControl Content="关于项目" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                                Template="{DynamicResource UiPageHeading}"/>
+                <local:MyCard Title="软件更新" UseAnimation="False" Margin="{DynamicResource UiCardMargin}" CanSwap="True">
                     <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <StackPanel Orientation="Horizontal">
-                            <Border Width="64" Height="64" CornerRadius="8" VerticalAlignment="Center">
-                                <Image Source="/Images/gilberta.png" Stretch="UniformToFill" />
-                            </Border>
-                            <StackPanel Margin="16,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="Better Endfield Next" FontSize="22" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource ColorBrush3}" />
-                                <TextBlock x:Name="VersionText" FontFamily="Consolas" FontSize="13" Margin="0,4,0,0"
-                                           Foreground="{DynamicResource UiSecondaryForeground}" />
+                        <DockPanel Margin="0,0,0,10">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="CheckUpdates" Content="检查更新" Style="{DynamicResource UiPrimaryButton}"
+                                        Height="34" MinWidth="110" Padding="14,0" Margin="8,0"/>
+                                <Button x:Name="OpenReleases" Content="正式版下载页" Style="{DynamicResource UiActionButton}"
+                                        Height="34" MinWidth="96" Padding="14,0"/>
                             </StackPanel>
+                            <Image Source="/BetterEndfieldNext.Wpf;component/Images/gilberta.png" Width="48" Height="48" Margin="0,0,12,0"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="Better Endfield Next" FontSize="18" FontWeight="Bold" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="VersionText" FontFamily="Consolas" Foreground="{DynamicResource ColorBrush2}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <local:MyCheckBox x:Name="AutoCheckUpdates" Text="启动时检查软件更新"/>
+                        <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                </local:MyCard>
+
+                <local:MyCard Title="游戏资源" UseAnimation="False" Margin="{DynamicResource UiCardMargin}" CanSwap="True">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
+                        <local:MyCheckBox x:Name="AutoResources" Text="启动时更新未固定的资源" Margin="0,0,0,10"/>
+                        <StackPanel x:Name="PackageRows">
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="ResourceLabel"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="基础资源" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,16,0"/>
+                                <TextBlock x:Name="CoreVersion" Grid.Column="1" VerticalAlignment="Center" FontFamily="Consolas" Foreground="{DynamicResource ColorBrush2}"/>
+                                <local:MyCheckBox x:Name="CorePinned" Grid.Column="2" Text="固定版本" Width="172" Margin="12,0"/>
+                                <Button x:Name="CoreAction" Grid.Column="3" Content="更新" Style="{DynamicResource UiActionButton}" Width="108" Height="34"/>
+                            </Grid>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="ResourceLabel"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="预览资源" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,16,0"/>
+                                <TextBlock x:Name="PreviewVersion" Grid.Column="1" VerticalAlignment="Center" FontFamily="Consolas" Foreground="{DynamicResource ColorBrush2}"/>
+                                <local:MyCheckBox x:Name="PreviewPinned" Grid.Column="2" Text="固定版本" Width="172" Margin="12,0"/>
+                                <Button x:Name="PreviewAction" Grid.Column="3" Content="更新" Style="{DynamicResource UiActionButton}" Width="108" Height="34"/>
+                            </Grid>
                         </StackPanel>
-                        <StackPanel x:Name="ProjectFacts" Margin="0,14,0,0" />
+                        <UniformGrid Columns="3" Margin="-4,0">
+                            <Button x:Name="CheckResources" Content="检查更新" Style="{DynamicResource UiPrimaryButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="ImportResources" Content="导入 ZIP / 回退" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="OpenResources" Content="资源目录" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                        </UniformGrid>
+                        <DockPanel x:Name="ResourceActivity" Visibility="Collapsed" Margin="0,10,0,0">
+                            <Button x:Name="CancelResources" DockPanel.Dock="Right" Content="取消" Style="{DynamicResource UiActionButton}"
+                                    Height="32" MinWidth="96" Margin="12,0,0,0" Visibility="Collapsed"/>
+                            <TextBlock x:Name="ResourceStatus" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
                     </StackPanel>
                 </local:MyCard>
 
-                <!-- 软件更新 -->
-                <local:MyCard Title="软件更新" Margin="0,0,0,15">
+                <local:MyCard Title="项目与交流" Margin="{DynamicResource UiCardMargin}" CanSwap="True">
                     <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <local:MyCheckBox x:Name="AutoCheckUpdates" Text="启动时自动检查更新" Margin="0,0,0,10" />
-                        <WrapPanel>
-                            <local:MyButton x:Name="CheckUpdates" Text="检查更新" ColorType="Highlight"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="OpenReleases" Text="打开下载页"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8"
-                                            Visibility="Collapsed" />
-                        </WrapPanel>
-                        <local:MyHint x:Name="UpdateStatus" Visibility="Collapsed" HasBorder="True"
-                                      Theme="Blue" Margin="0,6,0,0" />
-                    </StackPanel>
-                </local:MyCard>
-
-                <!-- 项目：资源动作 + 仓库 / 全部版本 / 许可 -->
-                <local:MyCard Title="项目" Margin="0,0,0,15">
-                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <StackPanel x:Name="ResourceFacts" Margin="0,0,0,12" />
-                        <WrapPanel>
-                            <local:MyButton x:Name="UpdateResources" Text="更新基础资源"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="PreviewResources" Text="下载预览资源"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="ImportResources" Text="导入资源包 / 回退"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="ResumeResources" Text="恢复资源自动更新"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="CancelResources" Text="取消下载" ColorType="Red"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8"
-                                            IsEnabled="False" />
-                        </WrapPanel>
-                        <local:MyHint x:Name="ResourceStatus" Visibility="Collapsed" HasBorder="True"
-                                      Theme="Blue" Margin="0,6,0,0" />
-                        <WrapPanel Margin="0,10,0,0">
-                            <local:MyButton x:Name="OpenRepository" Text="GitHub 仓库"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="OpenAllReleases" Text="全部版本"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="OpenLicense" Text="GNU AGPL v3.0 开源许可"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                        </WrapPanel>
-                    </StackPanel>
-                </local:MyCard>
-
-                <!-- 作者与交流 -->
-                <local:MyCard Title="作者与交流" Margin="0,0,0,15">
-                    <StackPanel x:Name="ContactRows" Margin="{DynamicResource UiCardContentMargin}" />
-                </local:MyCard>
-
-                <!-- 风险与免责声明 -->
-                <local:MyCard Title="风险与免责声明" Margin="0,0,0,15">
-                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <local:MyButton x:Name="ViewDisclaimer" Text="查看完整说明" Height="34" MinWidth="120"
-                                        Padding="14,0,14,0" HorizontalAlignment="Left" />
+                        <UniformGrid Columns="4" Margin="-4,0,-4,8">
+                            <Button x:Name="OpenRepository" Content="GitHub 仓库" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="OpenAllReleases" Content="全部版本" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="OpenLicense" Content="AGPL v3.0" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="ViewDisclaimer" Content="免责声明" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                        </UniformGrid>
+                        <UniformGrid Columns="4" Margin="-4,0">
+                            <Button x:Name="OpenBilibili" Content="哔哩哔哩" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="OpenXiaoheihe" Content="小黑盒" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="OpenDiscord" Content="Discord" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="CopyGroup" Content="复制 QQ 群号" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                        </UniformGrid>
                     </StackPanel>
                 </local:MyCard>
             </StackPanel>
 
             <StackPanel x:Name="SectionSupport" Visibility="Collapsed">
-                <TextBlock Text="给作者充一点token" FontSize="{DynamicResource UiTitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"
-                           Margin="2,0,0,14" Foreground="{DynamicResource ColorBrush1}" />
-                <local:MyCard Title="微信赞赏" Margin="0,0,0,15">
+                <ContentControl Content="支持项目" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
+                                Template="{DynamicResource UiPageHeading}"/>
+                <local:MyCard Title="微信赞赏" Margin="{DynamicResource UiCardMargin}" CanSwap="True">
                     <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <Image Source="/Images/wechat-appreciation.png" Width="360"
-                               HorizontalAlignment="Left" Stretch="Uniform" />
-                        <local:MyButton x:Name="SaveAppreciation" Text="保存赞赏码" Height="34" MinWidth="120"
-                                        Padding="14,0,14,0" HorizontalAlignment="Left" Margin="0,12,0,0" />
+                        <Image Source="/BetterEndfieldNext.Wpf;component/Images/wechat-appreciation.png" Width="240" Stretch="Uniform"/>
+                        <Button x:Name="SaveAppreciation" Content="保存赞赏码" Style="{DynamicResource UiPrimaryButton}" Height="34"
+                                Width="180" HorizontalAlignment="Center" Margin="0,12,0,0"/>
                     </StackPanel>
                 </local:MyCard>
-                <local:MyCard Title="其他渠道" Margin="0,0,0,15">
-                    <StackPanel x:Name="SponsorLinks" Margin="{DynamicResource UiCardContentMargin}" />
+                <local:MyCard Title="其他渠道" Margin="{DynamicResource UiCardMargin}" CanSwap="True">
+                    <UniformGrid Columns="3" Margin="{DynamicResource UiCardContentMargin}">
+                        <Button x:Name="OpenAfdian" Content="爱发电" Style="{DynamicResource UiActionButton}" Margin="4,0" Height="34"/>
+                        <Button x:Name="OpenPaypal" Content="PayPal" Style="{DynamicResource UiActionButton}" Margin="4,0" Height="34"/>
+                        <Button x:Name="OpenKofi" Content="Ko-fi" Style="{DynamicResource UiActionButton}" Margin="4,0" Height="34"/>
+                    </UniformGrid>
                 </local:MyCard>
             </StackPanel>
-
         </StackPanel>
     </local:MyScrollViewer>
 </local:MyPageRight>

@@ -5,6 +5,13 @@
       中文是源码内的硬编码原文（XAML 与 schema 下发的 label 都是中文），
       因此本文件只需要 Loc.* 显式键；Loc.Source.* 原文映射表仅英文资源需要。
     -->
+    <sys:String x:Key="Loc.Title.Pin">窗口置顶</sys:String>
+    <sys:String x:Key="Loc.Title.Unpin">取消置顶</sys:String>
+    <sys:String x:Key="Loc.Title.Minimize">最小化</sys:String>
+    <sys:String x:Key="Loc.Title.Close">关闭</sys:String>
+    <sys:String x:Key="Loc.Title.Back">返回</sys:String>
+    <sys:String x:Key="Loc.Title.Downloads">下载管理</sys:String>
+
     <sys:String x:Key="Loc.Camera.Controls">按设定的热键进入或退出自由视角。进入时记录主相机的位置、朝向和视野，退出时恢复。鼠标转向，方向键移动，Page Up / Page Down 升降，Shift 加速，Ctrl 减速。冻结时间后仍可移动。切换场景或主相机时自动退出。</sys:String>
     <sys:String x:Key="Loc.Camera.Follow">跟随人物移动时保持镜头方向。切换角色或传送后重新定位，运镜播放时暂停跟随。</sys:String>
     <sys:String x:Key="Loc.Camera.Global">仅影响普通主相机。自由视角和导入运镜保留各自的视野。关闭后，游戏会在下次更新相机时恢复原视野。</sys:String>
@@ -82,7 +89,7 @@
     <sys:String x:Key="Loc.Media.NoWindows">没有可选窗口</sys:String>
     <sys:String x:Key="Loc.Media.ChooseWindow">选择窗口</sys:String>
     <sys:String x:Key="Loc.Media.WindowGone">原窗口已关闭，请重新选择</sys:String>
-    <sys:String x:Key="Loc.Settings.ThemeScope">Blue Archive 已适配相机增强和增强功能的全部页面。</sys:String>
+    <sys:String x:Key="Loc.Settings.BackgroundFilter">图像文件 (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp|所有文件 (*.*)|*.*</sys:String>
 
     <sys:String x:Key="Loc.Appearance.WeaponStyle">武器样式</sys:String>
     <sys:String x:Key="Loc.Appearance.CharacterStyle">角色形态</sys:String>
@@ -107,4 +114,18 @@
     <sys:String x:Key="Loc.Steam.Build">版本 {0}  ·  {1} 个资源清单</sys:String>
     <sys:String x:Key="Loc.Steam.Files">{0:N0} 个文件  ·  {1:N0} 字节</sys:String>
     <sys:String x:Key="Loc.Steam.Filter">Steam 元数据 (*.json)|*.json|所有文件 (*.*)|*.*</sys:String>
+    <sys:String x:Key="Loc.Settings.ShortcutCreated">已创建快捷方式：{0}</sys:String>
+    <sys:String x:Key="Loc.Settings.XInputError">无法检查 XInput 状态：{0}</sys:String>
+
+    <sys:String x:Key="Loc.About.Downloading">正在下载{0}  {1:P0}</sys:String>
+    <sys:String x:Key="Loc.About.Copied">已复制 QQ 群号 {0}</sys:String>
+    <sys:String x:Key="Loc.About.NewVersion">发现新正式版 {0}，可前往下载页。</sys:String>
+    <sys:String x:Key="Loc.About.Stable">最新正式版 {0}</sys:String>
+    <sys:String x:Key="Loc.About.Latest">{0}可下载 {1}</sys:String>
+    <sys:String x:Key="Loc.About.Updated">{0}已更新至 {1}</sys:String>
+    <sys:String x:Key="Loc.About.Current">{0}已是最新版本</sys:String>
+    <sys:String x:Key="Loc.About.Pinned">{0}已固定</sys:String>
+    <sys:String x:Key="Loc.About.Unavailable">{0}暂无兼容版本</sys:String>
+    <sys:String x:Key="Loc.About.PackFilter">资源包 (*.zip)|*.zip</sys:String>
+    <sys:String x:Key="Loc.About.PngFilter">PNG 图片 (*.png)|*.png</sys:String>
 </ResourceDictionary>

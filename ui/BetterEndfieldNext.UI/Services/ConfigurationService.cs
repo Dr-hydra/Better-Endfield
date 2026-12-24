@@ -42,6 +42,7 @@ internal static class ConfigurationService
                     JsonOptions);
                 if (settings is not null)
                 {
+                    settings.AutoUpdateResources ??= settings.AutoCheckUpdates;
                     return settings;
                 }
             }
@@ -53,7 +54,7 @@ internal static class ConfigurationService
         {
         }
 
-        return new AppSettings();
+        return new AppSettings { AutoUpdateResources = true };
     }
 
     public static async Task<AppSettings> LoadAppSettingsAsync()
@@ -68,6 +69,7 @@ internal static class ConfigurationService
                     JsonOptions);
                 if (settings is not null)
                 {
+                    settings.AutoUpdateResources ??= settings.AutoCheckUpdates;
                     return settings;
                 }
             }
@@ -79,7 +81,7 @@ internal static class ConfigurationService
         {
         }
 
-        return new AppSettings();
+        return new AppSettings { AutoUpdateResources = true };
     }
 
     public static async Task SaveAppSettingsAsync(AppSettings settings)

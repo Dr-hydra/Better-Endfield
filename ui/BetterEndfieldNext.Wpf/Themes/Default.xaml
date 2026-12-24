@@ -19,6 +19,42 @@
     <SolidColorBrush x:Key="UiPopupBackground" Color="White" />
     <sys:Double x:Key="UiSliderTrackWidth">1</sys:Double>
     <sys:Double x:Key="UiSliderFillWidth">2</sys:Double>
+    <SolidColorBrush x:Key="UiPinInk" Color="#F4FCFF"/>
+    <SolidColorBrush x:Key="UiPinActive" Color="White"/>
+    <Style x:Key="UiTitlePin" TargetType="ToggleButton">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Foreground" Value="{DynamicResource UiPinInk}"/>
+        <Setter Property="ToolTip" Value="{DynamicResource Loc.Title.Pin}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Face" CornerRadius="14" Background="{TemplateBinding Foreground}" Opacity="0"/>
+                        <Path x:Name="Pin" Width="16" Height="16" Stretch="None" RenderTransformOrigin="0.5,0.5"
+                              Data="M4,1.5 H12 M5,1.5 L4.5,7 2.5,9 V10 H13.5 V9 L11.5,7 11,1.5 Z M8,10 V15"
+                              Stroke="{TemplateBinding Foreground}" StrokeThickness="1.55" StrokeLineJoin="Round"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                            <Path.RenderTransform><RotateTransform Angle="38"/></Path.RenderTransform>
+                        </Path>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.2"/></Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Face" Property="Opacity" Value="1"/>
+                            <Setter TargetName="Face" Property="Background" Value="{DynamicResource UiPinActive}"/>
+                            <Setter TargetName="Pin" Property="RenderTransform" Value="{x:Static Transform.Identity}"/>
+                            <Setter TargetName="Pin" Property="Fill" Value="{DynamicResource ColorBrush2}"/>
+                            <Setter TargetName="Pin" Property="Stroke" Value="{DynamicResource ColorBrush2}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter Property="ToolTip" Value="{DynamicResource Loc.Title.Unpin}"/></Trigger>
+        </Style.Triggers>
+    </Style>
     <Style x:Key="UiHotkeyStyle" TargetType="ToggleButton">
         <Setter Property="HorizontalAlignment" Value="Left" />
         <Setter Property="MinWidth" Value="168" />

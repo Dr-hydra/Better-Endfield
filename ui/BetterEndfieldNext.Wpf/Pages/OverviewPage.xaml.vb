@@ -9,6 +9,7 @@ Partial Public Class OverviewPage
     Inherits MyPageRight
 
     Private ReadOnly Backend As DesktopRpc
+    Private LoaderValue As TextBlock
     Private ReadOnly Navigate As Func(Of String, Task)
 
     Friend Sub New(backend As DesktopRpc, navigate As Func(Of String, Task))
@@ -26,7 +27,9 @@ Partial Public Class OverviewPage
         GameStatus.Children.Clear()
         Dim path = If(String.IsNullOrWhiteSpace(snapshot.GameExecutablePath), "尚未设置", snapshot.GameExecutablePath)
         GameStatus.Children.Add(New BeRow("游戏路径", ValueText(path)))
-        GameStatus.Children.Add(New BeRow("启动方式", ValueText(LoaderLabel(snapshot.LoaderMode))))
+        LoaderValue = ValueText("")
+        ShowLoaderMode(snapshot.LoaderMode)
+        GameStatus.Children.Add(New BeRow(TrSource("启动方式"), LoaderValue))
         GameStatus.Children.Add(New BeRow("界面语言", ValueText(
             If(String.IsNullOrWhiteSpace(snapshot.Language), "自动", snapshot.Language))))
         GameStatus.Children.Add(New BeRow("版本", ValueText(snapshot.Version)))
@@ -114,7 +117,7 @@ Partial Public Class OverviewPage
         Return host
     End Function
 
-    Private Shared Function ValueText(text As String) As FrameworkElement
+    Private Shared Function ValueText(text As String) As TextBlock
         Dim block As New TextBlock With {
             .Text = text,
             .TextWrapping = TextWrapping.Wrap,
@@ -123,8 +126,12 @@ Partial Public Class OverviewPage
         Return block
     End Function
 
+    Friend Sub ShowLoaderMode(mode As String)
+        If LoaderValue IsNot Nothing Then LoaderValue.Text = TrSource(LoaderLabel(mode))
+    End Sub
+
     Private Shared Function LoaderLabel(mode As String) As String
-        Select Case mode
+        Select Case If(mode, "").ToLowerInvariant()
             Case "injector" : Return "内置注入器"
             Case "xinput" : Return "XInput 自启动"
             Case "none" : Return "不注入"

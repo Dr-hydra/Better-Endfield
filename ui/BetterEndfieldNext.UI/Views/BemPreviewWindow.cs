@@ -31,6 +31,7 @@ internal sealed class BemPreviewView : Grid, IDisposable
     private string? _scene;
     private string? _draftSource;
     private string _nativeAssets = "";
+    private FileStream? _previewLease;
     public async Task HighlightSegmentAsync(string id)
     {
         if (!_closed && _ready && _view is not null)
@@ -74,6 +75,7 @@ internal sealed class BemPreviewView : Grid, IDisposable
     {
         if (_closed) return;
         _closed = true; _lifetime.Cancel(); _view?.Close();
+        _previewLease?.Dispose();
         _ = CleanupAsync();
     }
     public async Task SetDraftAsync(string file, Func<string, string, Task> save, string selection = "")
@@ -110,7 +112,9 @@ internal sealed class BemPreviewView : Grid, IDisposable
         if (_initialized || _closed) return; _initialized = true;
         try
         {
-            _nativeAssets = GameResourceStore.Resolve("preview")?.Root ?? "";
+            var preview = GameResourceStore.Resolve("preview");
+            _previewLease = preview?.Hold();
+            _nativeAssets = preview?.Root ?? "";
             if (string.IsNullOrEmpty(_nativeAssets))
             {
                 Children.Add(new InfoBar

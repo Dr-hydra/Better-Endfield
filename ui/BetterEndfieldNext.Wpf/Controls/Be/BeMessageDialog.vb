@@ -5,6 +5,7 @@ Public Class BeMessageDialog
     Inherits Window
 
     Public Sub New(title As String, paragraphs As IEnumerable(Of String))
+        PageTheme.Apply(Me)
         Title = title
         Width = 640
         MinHeight = 260
@@ -22,7 +23,7 @@ Public Class BeMessageDialog
             .BorderThickness = New Thickness(1),
             .Padding = New Thickness(22, 18, 22, 18)
         }
-        surface.SetResourceReference(Border.BackgroundProperty, "ColorBrushBg0")
+        surface.SetResourceReference(Border.BackgroundProperty, "UiPopupBackground")
         surface.SetResourceReference(Border.BorderBrushProperty, "ColorBrush1")
         AddHandler surface.MouseLeftButtonDown, Sub(sender, e)
             If e.ButtonState = MouseButtonState.Pressed Then DragMove()
@@ -47,19 +48,19 @@ Public Class BeMessageDialog
                 .FontSize = 13,
                 .Margin = New Thickness(0, 0, 0, 12)
             }
-            block.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrushGray3")
+            block.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrush1")
             body.Children.Add(block)
         Next
         layout.Children.Add(body)
 
-        Dim closeButton As New MyButton With {
-            .Text = "关闭",
-            .ColorType = MyButton.ColorState.Highlight,
+        Dim closeButton As New Button With {
+            .Content = Tr("Title.Close"),
             .Height = 34,
             .Width = 96,
             .HorizontalAlignment = HorizontalAlignment.Right,
             .Margin = New Thickness(0, 6, 0, 0)
         }
+        closeButton.SetResourceReference(StyleProperty, "UiPrimaryButton")
         AddHandler closeButton.Click, Sub(sender, e) Close()
         layout.Children.Add(closeButton)
 

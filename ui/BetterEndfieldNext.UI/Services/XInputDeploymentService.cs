@@ -16,7 +16,10 @@ internal sealed record XInputDeploymentStatus(
     XInputDeploymentState State,
     string Message,
     bool CanInstall,
-    bool CanUninstall);
+    bool CanUninstall)
+{
+    public bool LocksLoaderMode => State is XInputDeploymentState.Installed or XInputDeploymentState.UpdateAvailable;
+}
 
 internal static class XInputDeploymentService
 {

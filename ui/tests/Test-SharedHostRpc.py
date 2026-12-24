@@ -137,8 +137,9 @@ def main():
         core = install / "resources/core/windows/1.0.0.0"
         (core / "voice").mkdir(parents=True)
         (core / "model").mkdir()
-        shutil.copy2(Path(__file__).resolve().parents[1] / "BetterEndfieldNext.UI/Assets/model/character-presets.json",
-                     core / "model")
+        assets = Path(__file__).resolve().parents[1] / "BetterEndfieldNext.UI/Assets/model"
+        for filename in ("character-presets.json", "character-names.json"):
+            shutil.copy2(assets / filename, core / "model")
         (core / "voice/voice-catalog-index.json").write_text(json.dumps({
             "schemaVersion": 2, "kind": "betterendfield-voice-catalog-index",
             "catalogs": [{"characterId": "chr_test", "language": 0, "routes": [0, 1, 2],
@@ -167,6 +168,15 @@ def main():
             clients.append(desktop)
             assert hud.call("system.ping")["pid"] == desktop.call("system.ping")["pid"]
             assert desktop.call("system.getCapabilities")["multipleClients"]
+            prefs = profile / "ui-settings.json"
+            assert desktop.call("app.bootstrap")["autoUpdateResources"]
+            prefs.write_text('{"AutoCheckUpdates":false}', encoding="utf-8")
+            assert not desktop.call("app.bootstrap")["autoUpdateResources"]
+            desktop.call("config.patch", key="app.AutoCheckUpdates", value=True)
+            startup = hud.call("app.bootstrap")
+            assert startup["autoCheckUpdates"] and not startup["autoUpdateResources"]
+            desktop.call("config.patch", key="app.AutoUpdateResources", value=True)
+            assert hud.call("app.bootstrap")["autoUpdateResources"]
             desktop.call("config.patch", key="app.Theme", value="Dark")
             assert hud.call("config.get")["app"]["theme"] == "Dark"
             assert any(event.get("method") == "event.configChanged" for event in hud.events)
@@ -253,11 +263,19 @@ def main():
             desktop.call("mmd.remove", folder=work["folder"])
             assert desktop.call("mmd.list") == []
             assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == ""
+            resources = desktop.call("resources.getStatus")
+            assert resources["coreVersion"] == core.name and not resources["corePinned"]
+            desktop.call("resources.setPinned", packageType="core", version=core.name, pinned=True)
+            assert hud.call("resources.getStatus")["corePinned"]
+            assert desktop.call("resources.update")["packages"][0]["status"] == "pinned"
+            assert not hud.call("resources.cancelUpdate")["cancelled"]
+            desktop.call("resources.setPinned", packageType="core", version=core.name, pinned=False)
+            assert not hud.call("resources.getStatus")["corePinned"]
             deployment = desktop.call("deployment.getStatus")
             for component in ("xinput", "optiScaler"):
                 assert deployment[component]["state"] == "Unavailable"
             for method in ("game.getStatus", "mmd.list",
-                           "model.listPackages", "resources.getStatus", "omnimix.getStatus", "steam.getStatus",
+                           "model.listPackages", "omnimix.getStatus", "steam.getStatus",
                            "actions.listPresets"):
                 desktop.call(method)
             if len(sys.argv) > 2:
@@ -286,6 +304,58 @@ def main():
             desktop.call("steam.updateAcf")
             assert not list((steam / "steamapps").iterdir())
             check_display_files(desktop, root)
+            # Discover two installations without changing the active game.
+            current = root / "game/Endfield.exe"
+            other = steam / "steamapps/common/Arknights Endfield/Endfield.exe"
+            other.parent.mkdir(parents=True)
+            other.touch()
+            scan = desktop.call("action.run", actionId="paths.scan")["paths"]
+            assert scan["gameExecutablePath"] == str(current)
+            assert str(other) in scan["discoveredGameExecutables"] and str(current) not in scan["discoveredGameExecutables"]
+            assert str(other) not in desktop.call("config.get")["app"]["gameExecutableHistory"]
+            desktop.call("config.patch", key="app.GameExecutablePath", value=str(other))
+            desktop.call("config.patch", key="app.GameExecutablePath", value=str(other).upper())
+            desktop.call("action.run", actionId="paths.removeGame", path=str(other))
+            assert desktop.call("app.bootstrap")["gameExecutablePath"] == str(other).upper()
+            history = desktop.call("config.get")["app"]["gameExecutableHistory"]
+            assert sum(path.lower() == str(other).lower() for path in history) == 1
+            desktop.call("config.patch", key="app.GameExecutablePath", value=str(current))
+            desktop.call("action.run", actionId="paths.removeGame", path=str(current))
+            app = desktop.call("config.get")["app"]
+            assert not app["gameExecutablePath"] and str(current) not in app["gameExecutableHistory"] and current.exists()
+            assert str(other) in desktop.call("paths.discover")["discoveredGameExecutables"]
+            desktop.call("config.patch", key="app.GameExecutablePath", value=str(current))
+            launcher = str(root / "launcher.exe")
+            desktop.call("config.patch", key="app.OfficialLauncherPath", value=launcher)
+            desktop.call("action.run", actionId="paths.removeLauncher", path=launcher)
+            assert launcher not in desktop.call("paths.info")["officialLauncherHistory"]
+            # A recognized XInput proxy owns the loading mode only in its own game directory.
+            payload = install / "payloads/xinput1_4.dll"
+            payload.parent.mkdir(exist_ok=True)
+            payload.write_bytes(b"proxy fixture")
+            desktop.call("config.patch", key="app.LoaderMode", value="injector")
+            desktop.call("action.run", actionId="xinput.install")
+            assert hud.call("app.bootstrap")["loaderMode"] == "xinput"
+            payload.write_bytes(b"updated proxy fixture")
+            assert desktop.call("loader.sync")["xinput"]["state"] == "UpdateAvailable"
+            for mode in ("none", "injector"):
+                try:
+                    hud.call("config.patch", key="app.LoaderMode", value=mode)
+                except AssertionError as exc:
+                    assert "请先卸载 XInput 自启动" in str(exc)
+                else:
+                    raise AssertionError(f"installed XInput accepted {mode}")
+            desktop.call("config.patch", key="app.GameExecutablePath", value=str(other))
+            (other.parent / "xinput1_4.dll").write_bytes(b"foreign file")
+            assert not desktop.call("loader.sync")["xinput"]["locksLoaderMode"]
+            desktop.call("config.patch", key="app.LoaderMode", value="none")
+            desktop.call("config.patch", key="app.GameExecutablePath", value=str(current))
+            assert desktop.call("loader.sync")["loaderMode"] == "xinput"
+            assert hud.call("config.get")["app"]["loaderMode"] == "xinput"
+            desktop.call("action.run", actionId="xinput.uninstall")
+            assert not desktop.call("loader.sync")["xinput"]["locksLoaderMode"]
+            desktop.call("config.patch", key="app.LoaderMode", value="injector")
+            assert hud.call("app.bootstrap")["loaderMode"] == "injector"
             receipt = profile / "steam/installed.json"
             previous = dict(status["cache"]["Metadata"], BuildId="12344")
             receipt.write_text(json.dumps({"LibraryPath": str(steam), "Metadata": previous}), encoding="utf-8")
@@ -301,7 +371,7 @@ def main():
             assert desktop.call("system.ping")["pong"]
             desktop.call("system.shutdown")
             assert process.wait(timeout=8) == 0
-            print("Two concurrent clients, config events and slot isolation, combat and gacha storage, Steam metadata, display files, and desktop queries passed.")
+            print("Two concurrent clients, config events and slot isolation, combat and gacha storage, Steam metadata, display files, runtime paths, XInput mode locking and desktop queries passed.")
         finally:
             for client in clients:
                 client.pipe.close()

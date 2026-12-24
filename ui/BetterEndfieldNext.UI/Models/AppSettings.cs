@@ -7,6 +7,8 @@ internal sealed class AppSettings
 {
     public string GameExecutablePath { get; set; } = string.Empty;
 
+    public List<string> GameExecutableHistory { get; set; } = new();
+
     public string OfficialLauncherPath { get; set; } = string.Empty;
 
     public List<string> OfficialLauncherHistory { get; set; } = new();
@@ -24,6 +26,9 @@ internal sealed class AppSettings
     public bool GachaEnabled { get; set; } = false;
 
     public bool AutoCheckUpdates { get; set; } = true;
+
+    // Older settings used AutoCheckUpdates for both preferences.
+    public bool? AutoUpdateResources { get; set; }
 
     public string DisclaimerAcceptedVersion { get; set; } = string.Empty;
 

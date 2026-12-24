@@ -79,5 +79,6 @@ public sealed class AppBootstrapDto
     public string Language { get; init; } = "zh-CN";
     /// <summary>启动时是否自动检查更新（关于页开关的初值）。</summary>
     public bool AutoCheckUpdates { get; init; } = true;
+    public bool AutoUpdateResources { get; init; } = true;
     public List<OverviewJumpCardDto> ActiveFeatures { get; init; } = [];
 }

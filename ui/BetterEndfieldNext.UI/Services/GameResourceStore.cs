@@ -10,6 +10,9 @@ internal static class GameResourceStore
 {
     internal sealed record Snapshot(string Root, string Version, JsonElement Manifest)
     {
+        // A preview can read files lazily. Hold the manifest open until it is done.
+        public FileStream Hold() => System.IO.File.OpenRead(Path.Combine(Root, "manifest.json"));
+
         public string File(string relative)
         {
             if (relative.Contains('\\') || relative.Contains(':') || relative.Split('/').Any(x => x is "" or "." or ".."))
@@ -94,12 +97,20 @@ internal static class GameResourceStore
         {
             selected = marker.Version;
         }
+        return Installed(type, baseRoot, selected).FirstOrDefault();
+    }
+
+    internal static IEnumerable<Snapshot> Installed(string type, string? resourceRoot = null, string? selected = null)
+    {
+        string directory = Path.Combine(resourceRoot ?? Root, type, "windows");
+        if (!Directory.Exists(directory)) yield break;
         var candidates = Directory.GetDirectories(directory)
             .Select(p => (Path: p, Version: ParseVersion(Path.GetFileName(p))))
             .Where(x => x.Version is not null && (selected is null || Path.GetFileName(x.Path) == selected))
             .OrderByDescending(x => x.Version);
         foreach (var candidate in candidates)
         {
+            Snapshot snapshot;
             try
             {
                 using var doc = JsonDocument.Parse(System.IO.File.ReadAllText(Path.Combine(candidate.Path, "manifest.json")));
@@ -108,16 +119,17 @@ internal static class GameResourceStore
                     m.GetProperty("packageType").GetString() != type || m.GetProperty("platform").GetString() != "windows" ||
                     m.GetProperty("version").GetString() != Path.GetFileName(candidate.Path) || m.GetProperty("files").ValueKind != JsonValueKind.Object)
                     continue;
-                return new Snapshot(candidate.Path, Path.GetFileName(candidate.Path), m.Clone());
+                snapshot = new Snapshot(candidate.Path, Path.GetFileName(candidate.Path), m.Clone());
             }
-            catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException or KeyNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException or KeyNotFoundException) { continue; }
+            yield return snapshot;
         }
-        return null;
     }
     private static Version? ParseVersion(string value) => value.Split('.').Length == 4 &&
         Version.TryParse(value, out var version) && version.Revision >= 0 ? version : null;
 
-    private static readonly Lazy<Snapshot?> Core = new(() => Resolve("core"));
+    private static Lazy<Snapshot?> Core = new(() => Resolve("core"));
+    internal static void RefreshCore() => Interlocked.Exchange(ref Core, new Lazy<Snapshot?>(() => Resolve("core")));
     public static Stream? OpenCore(string path)
     {
         try { return Core.Value is { } core ? System.IO.File.OpenRead(core.File(path)) : null; }

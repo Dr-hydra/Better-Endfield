@@ -20,3 +20,10 @@ internal sealed class LocalizationService
     public static LocalizationService Instance { get; } = new();
     public bool IsChinese => true;
 }
+
+internal static class GameResourceStore
+{
+    public static Stream? OpenCore(string path) =>
+        typeof(GameResourceStore).Assembly.GetManifestResourceStream(
+            "BetterEndfieldNext.UI.Assets." + path.Replace('/', '.'));
+}

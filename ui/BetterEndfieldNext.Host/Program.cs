@@ -42,6 +42,13 @@ if (parentPid.HasValue)
     });
 }
 
+// Local cleanup also runs when the user has disabled online update checks.
+if (shared)
+{
+    try { await BetterEndfieldNext.UI.Services.DistributionService.SyncBundledCoreAsync(cts.Token); }
+    catch (Exception ex) { Console.Error.WriteLine($"[BetterEndfieldNext.Host] Resource maintenance: {ex.Message}"); }
+}
+
 var dispatcher = new BeRpcDispatcher(() => cts.Cancel(),
     Environment.GetEnvironmentVariable("BE_HUD_INSTALL_ROOT"));
 var server = new NamedPipeRpcServer(pipeName, dispatcher);

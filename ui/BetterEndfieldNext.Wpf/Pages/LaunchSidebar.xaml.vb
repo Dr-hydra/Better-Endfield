@@ -12,6 +12,7 @@ Partial Public Class LaunchSidebar
     Private GamePath As String
     Private HasGamePath As Boolean
     Private LoadingMode As Boolean
+    Friend Event LoaderModeChanged(mode As String)
     Private LastMode As String
     Private Launching As Boolean
 
@@ -23,14 +24,23 @@ Partial Public Class LaunchSidebar
 
     Friend Async Function LoadAsync(snapshot As AppBootstrapDto) As Task
         LoadingMode = True
+        LoaderMode.IsEnabled = False
         Try
             HasGamePath = snapshot.GamePathValid
             GamePath = snapshot.GameExecutablePath
-            LastMode = snapshot.LoaderMode
+            Dim status = Await Backend.CallAsync("loader.sync")
+            Dim locked = DesktopRpc.Field(DesktopRpc.Field(status, "xinput"), "locksLoaderMode").ValueKind = JsonValueKind.True
+            LastMode = DesktopRpc.ValueText(status, "loaderMode").ToLowerInvariant()
             LoaderMode.SelectedValue = LastMode
+            For Each item As MyComboBoxItem In LoaderMode.Items
+                item.IsEnabled = Not locked OrElse CStr(item.Tag) = "xinput"
+            Next
+            LoaderMode.ToolTip = If(locked, TrSource("请先卸载 XInput 自启动，再切换加载方式。"), Nothing)
+            RaiseEvent LoaderModeChanged(LastMode)
             ConfigureGame.Visibility = If(HasGamePath, Visibility.Collapsed, Visibility.Visible)
             PathText.Text = If(String.IsNullOrWhiteSpace(GamePath), "尚未设置游戏路径", GamePath)
         Finally
+            LoaderMode.IsEnabled = True
             LoadingMode = False
         End Try
         Await RefreshStatusAsync()
@@ -51,12 +61,14 @@ Partial Public Class LaunchSidebar
             Try
                 Await Backend.PatchAsync("app.LoaderMode", selection)
                 LastMode = selection
-            Catch
+            Catch ex As Exception
                 LoadingMode = True
                 LoaderMode.SelectedValue = LastMode
                 LoadingMode = False
-                Throw
+                Hint(TrSource(ex.Message), HintType.Red)
+                Return
             End Try
+            RaiseEvent LoaderModeChanged(selection)
         End Function, LoaderMode)
     End Sub
 

@@ -67,10 +67,13 @@ Friend Module ModSecret
 
     Public Sub ThemeRefresh(Optional NewTheme As Integer = -1)
         Try
-            If NewTheme < 0 Then
+            If PageTheme.UseBA Then
+                ' 局部主题以外的标题栏等共用晴空色阶，保留原版自己的配色选择。
+                NewTheme = 15
+            ElseIf NewTheme < 0 Then
                 NewTheme = Settings.Get(Of Integer)("UiLauncherTheme")
             End If
-            If ThemeNow = NewTheme AndAlso NewTheme >= 0 Then Return
+            If ThemeNow = NewTheme AndAlso NewTheme <> 14 Then Return
             ThemeNow = NewTheme
             ApplyThemePalette(ThemeNow)
 

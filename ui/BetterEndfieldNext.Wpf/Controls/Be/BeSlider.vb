@@ -15,6 +15,7 @@ Public Class BeSlider
     ''' <summary>用户停止拖动约 220ms 后触发，参数为要写进配置的数值。</summary>
     Public Event ValueCommitted(value As Double)
 
+    Public Property IsLive As Boolean
     Private ReadOnly Slider As MySlider
     Private ReadOnly LabValue As New TextBlock With {
         .MinWidth = 62,
@@ -119,7 +120,11 @@ Public Class BeSlider
         LabValue.Text = FormatValue(Slider.Value)
         If Suppress OrElse Not Slider.IsLoaded Then Return
         CommitDelay.Stop()
-        CommitDelay.Start()
+        If IsLive Then
+            CommitPending()
+        Else
+            CommitDelay.Start()
+        End If
     End Sub
 
     Private Sub CommitPending()

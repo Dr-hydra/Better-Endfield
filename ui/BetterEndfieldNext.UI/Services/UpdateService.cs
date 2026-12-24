@@ -38,16 +38,32 @@ internal static partial class UpdateService
         }
     }
 
-    public static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken)
+    internal static UpdateCheckResult? ReadRelease(string? tag, string? url)
     {
-        if (await DistributionService.IndexAsync(cancellationToken) is { } distribution)
+        if (string.IsNullOrWhiteSpace(tag) || !VersionPattern().IsMatch(tag)
+            || url is null || !url.StartsWith(ReleasesUrl + "/tag/", StringComparison.Ordinal)
+            || !Uri.TryCreate(url, UriKind.Absolute, out var link)
+            || !link.AbsoluteUri.StartsWith(ReleasesUrl + "/tag/", StringComparison.Ordinal)) return null;
+        return new UpdateCheckResult(CurrentVersion, tag, link.AbsoluteUri, true, CompareVersions(tag, CurrentVersion) > 0);
+    }
+
+    public static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken, bool refresh = false)
+    {
+        try
         {
-            var software = distribution.GetProperty("software");
-            string version = software.GetProperty("version").GetString() ?? string.Empty;
-            string link = software.GetProperty("releaseUrl").GetString() ?? ReleasesUrl;
-            if (!link.StartsWith(ReleasesUrl + "/", StringComparison.Ordinal)) throw new JsonException("Invalid release URL.");
-            return new UpdateCheckResult(CurrentVersion, version, link, !string.IsNullOrWhiteSpace(version), CompareVersions(version, CurrentVersion) > 0);
+            if (await DistributionService.IndexAsync(cancellationToken, refresh) is { } index &&
+                index.TryGetProperty("software", out var software) && software.ValueKind == JsonValueKind.Object &&
+                software.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.String &&
+                software.TryGetProperty("releaseUrl", out var url) && url.ValueKind == JsonValueKind.String &&
+                ReadRelease(version.GetString(), url.GetString()) is { } release)
+                return release;
         }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+            ex is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
+        {
+            // The software release is still available when the resource index is offline.
+        }
+        cancellationToken.ThrowIfCancellationRequested();
         using HttpResponseMessage response = await Client.GetAsync(
             "https://api.github.com/repos/Dr-hydra/Better-Endfield/releases/latest",
             cancellationToken);
@@ -71,12 +87,8 @@ internal static partial class UpdateService
         string releasesUrl = root.TryGetProperty("html_url", out JsonElement htmlUrl)
             ? htmlUrl.GetString() ?? ReleasesUrl
             : ReleasesUrl;
-        return new UpdateCheckResult(
-            CurrentVersion,
-            latestVersion,
-            releasesUrl,
-            HasRelease: !string.IsNullOrWhiteSpace(latestVersion),
-            IsUpdateAvailable: CompareVersions(latestVersion, CurrentVersion) > 0);
+        return ReadRelease(latestVersion, releasesUrl)
+            ?? throw new InvalidDataException("Invalid software release metadata.");
     }
 
     private static HttpClient CreateClient()
@@ -114,7 +126,7 @@ internal static partial class UpdateService
     {
         public static SemanticVersion Parse(string value)
         {
-            Match match = VersionPattern().Match(value);
+            Match match = VersionPattern().Match(value.Split('+')[0]);
             if (!match.Success)
             {
                 return new SemanticVersion(new Version(), true, 0);
@@ -130,12 +142,12 @@ internal static partial class UpdateService
             return new SemanticVersion(
                 new Version(major, minor, patch),
                 !string.IsNullOrWhiteSpace(suffix),
-                suffixNumber.Success ? int.Parse(suffixNumber.Value) : 0);
+                int.TryParse(suffixNumber.Value, out int number) ? number : 0);
         }
     }
 
     [GeneratedRegex(
-        @"^[vV]?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?(?<suffix>[-+].*)?$",
+        @"^[vV]?(?<major>\d{1,9})\.(?<minor>\d{1,9})(?:\.(?<patch>\d{1,9}))?(?<suffix>[-+].*)?$",
         RegexOptions.CultureInvariant)]
     private static partial Regex VersionPattern();
 

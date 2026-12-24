@@ -70,7 +70,7 @@ public sealed class NamedPipeRpcServer(string pipeName, BeRpcDispatcher dispatch
                     continue;
                 }
                 if (request is null || string.IsNullOrWhiteSpace(request.Method)) continue;
-                if (request.Method == "resources.update")
+                if (request.Method is "resources.update" or "resources.check" or "resources.import" or "resources.setPinned")
                 {
                     if (resourceUpdate is { IsCompleted: false })
                     {

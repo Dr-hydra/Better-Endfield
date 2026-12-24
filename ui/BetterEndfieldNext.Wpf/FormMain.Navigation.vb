@@ -13,7 +13,7 @@ Public Partial Class FormMain
     ''' <summary>「相机增强」顶级页。体量最大，独立成页；五个分区由 <see cref="CameraMenu"/> 切换。</summary>
     Private Camera As FeatureCameraPage
     Private CameraMenu As DesktopSidebar
-    ''' <summary>「设置」右页。五个分区走侧栏；个性化（配色 + 窗口背景 + 语言主题）已合并成一页。</summary>
+    ''' <summary>「设置」右页。四个分区走侧栏；个性化（配色 + 窗口背景 + 语言主题）已合并成一页。</summary>
     Private Preferences As SettingsPage
     Private SettingsMenu As DesktopSidebar
     Private About As AboutPage
@@ -30,19 +30,15 @@ Public Partial Class FormMain
 
     Private Async Function CheckStartupUpdatesAsync() As Task
         Try
-            Dim config = Await Backend.CallAsync("config.get")
-            If DesktopRpc.Field(DesktopRpc.Field(config, "app"), "autoCheckUpdates").ValueKind <> JsonValueKind.True Then Return
-            Await Task.WhenAll(CheckVersionAsync(), Backend.CallAsync("resources.update"))
+            Dim snapshot = (Await Backend.CallAsync("app.bootstrap")).Deserialize(Of BetterEndfieldNext.Core.Schema.AppBootstrapDto)(DesktopRpc.JsonOptions)
+            Dim software = snapshot.AutoCheckUpdates
+            Dim resources = snapshot.AutoUpdateResources
+            If Not software AndAlso Not resources Then Return
+            If About Is Nothing Then About = New AboutPage(Backend)
+            Await About.CheckOnStartupAsync(software, resources)
         Catch ex As Exception
             If Not Backend.Closing Then Trace.TraceWarning(ex.Message)
         End Try
-    End Function
-
-    Private Async Function CheckVersionAsync() As Task
-        Dim result = Await Backend.CheckStartupUpdatesAsync()
-        If Not Backend.Closing AndAlso DesktopRpc.Field(result, "isUpdateAvailable").ValueKind = JsonValueKind.True Then
-            Hint("发现新版本 " & DesktopRpc.ValueText(result, "latestVersion") & "，可在「关于」中查看。", HintType.Green)
-        End If
     End Function
 
     Private Async Function ConnectBackendAsync() As Task
@@ -89,7 +85,10 @@ Public Partial Class FormMain
         Select Case index
             Case 0
                 If Overview Is Nothing Then Overview = New OverviewPage(Backend, AddressOf NavigateToAsync)
-                If Launch Is Nothing Then Launch = New LaunchSidebar(Backend, AddressOf NavigateToAsync)
+                If Launch Is Nothing Then
+                    Launch = New LaunchSidebar(Backend, AddressOf NavigateToAsync)
+                    AddHandler Launch.LoaderModeChanged, AddressOf Overview.ShowLoaderMode
+                End If
                 left = Launch
                 right = Overview
             Case 1
@@ -113,14 +112,24 @@ Public Partial Class FormMain
                 '先挂载布局，RPC 未连接时也能看到页面骨架
                 FeaturePage.Show(Features.Selected)
             Case 4
-                If Preferences Is Nothing Then Preferences = New SettingsPage(Backend)
+                If Preferences Is Nothing Then
+                    Preferences = New SettingsPage(Backend)
+                    AddHandler Preferences.PageThemeChanged, Sub()
+                        SettingsMenu.ApplyTheme(PageTheme.ActiveResources)
+                        ThemeRefresh()
+                        ApplyTitleTheme()
+                        LoadBackgroundImage()
+                    End Sub
+                End If
                 If SettingsMenu Is Nothing Then SettingsMenu = New DesktopSidebar("settings", AddressOf SelectSetting)
+                SettingsMenu.ApplyTheme(PageTheme.ActiveResources)
                 left = SettingsMenu
                 right = Preferences
                 Preferences.ShowSection(SettingsMenu.Selected)
             Case Else
                 If About Is Nothing Then About = New AboutPage(Backend)
                 If AboutMenu Is Nothing Then AboutMenu = New DesktopSidebar("about", AddressOf About.ShowSection)
+                PageTheme.Apply(About, AboutMenu)
                 left = AboutMenu
                 right = About
         End Select
@@ -140,10 +149,11 @@ Public Partial Class FormMain
         BtnExtraBack.ShowRefresh()
     End Sub
 
-    ''' <summary>设置侧栏点选：只切分区，不重新拉数据（数据在进入标签页时已加载）。</summary>
-    Private Sub SelectSetting(section As String)
+    Private Async Sub SelectSetting(section As String)
         If Primary <> 4 Then Return
+        SettingsMenu.ApplyTheme(PageTheme.ActiveResources)
         Preferences.ShowSection(section)
+        If section = "loader" AndAlso Backend.Connected Then Await Preferences.RefreshLoaderAsync()
     End Sub
 
     ''' <summary>相机侧栏点选：只切分区，不重新拉数据（数据在进入标签页时已加载）。</summary>
