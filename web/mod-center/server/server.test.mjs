@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -6,8 +7,8 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createApp, makeSession, validateDraft } from './server.mjs';
 
-const minimum = { name: '测试模型', type: 'bem', url: 'https://example.com/model.zip' };
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfuQAAAAASUVORK5CYII=', 'base64');
+const minimum = { name: '测试模型', type: 'character', url: 'https://example.com/model.zip' };
+const png = await sharp({ create: { width: 1280, height: 800, channels: 3, background: '#efcd45' } }).png().toBuffer();
 const uploadHeaders = name => ({ 'Content-Type': 'application/octet-stream', 'X-Upload-Name': encodeURIComponent(name) });
 async function fixture(extra = {}) {
   const uploadDirectory = await mkdtemp(path.join(tmpdir(), 'endfield-upload-test-'));
@@ -28,7 +29,7 @@ async function fixture(extra = {}) {
 }
 
 test('only name, type and link are required; dangerous URLs and unknown types are rejected', () => {
-  assert.deepEqual(validateDraft(minimum), { ...minimum, version: '', cover: '', description: '', notes: '', file_id: '', image_ids: undefined });
+  assert.deepEqual(validateDraft(minimum), { ...minimum, version: '', cover: '', description: '', notes: '', file_id: '', image_ids: undefined, target_ids: undefined });
   for (const key of ['name', 'type', 'url']) assert.throws(() => validateDraft({ ...minimum, [key]: '' }), { status: 400 });
   for (const url of ['javascript:alert(1)', 'data:text/html,hello', 'file:///etc/passwd', 'https://user:pass@example.com/']) assert.throws(() => validateDraft({ ...minimum, url }), { status: 400 });
   assert.throws(() => validateDraft({ ...minimum, type: 'invalid' }), { status: 400 });
@@ -47,13 +48,47 @@ test('publish minimal resource, filter by type and search author without login',
   try {
     const created = await app.call('api/resources', { method: 'POST', body: minimum });
     assert.equal(created.status, 201); assert.equal(created.data.latest.number, 1); assert.equal(created.data.latest.version, '');
-    const list = await app.call('api/resources?type=bem&q=creator', { anonymous: true });
-    assert.equal(list.data.total, 1); assert.equal(list.data.counts.bem, 1); assert.equal(list.data.items[0].author.id, 'author');
-    assert.equal((await app.call('api/resources?type=skin', { anonymous: true })).data.total, 0);
+    const list = await app.call('api/resources?type=character&q=creator', { anonymous: true });
+    assert.equal(list.data.total, 1); assert.equal(list.data.counts.character, 1); assert.equal(list.data.items[0].author.id, 'author');
+    assert.equal((await app.call('api/resources?type=weapon', { anonymous: true })).data.total, 0);
     assert.equal((await app.call('api/resources?type=unknown', { anonymous: true })).status, 400);
     assert.equal((await app.call('api/resources?mine=1', { anonymous: true })).status, 401);
   } finally { await app.close(); }
 });
+test('character and weapon filters, admin recategorization, and one-time legacy migration', async () => {
+  const app = await fixture({ adminGithubIds: '456' });
+  try {
+    const ids = ['chr_0016_laevat', 'chr_0004_pelica'];
+    const item = (await app.call('api/resources', { method: 'POST', body: { ...minimum, target_ids: ids } })).data;
+    assert.deepEqual(item.target_ids, ids);
+    const total = async params => (await app.call('api/resources?' + params, { anonymous: true })).data.total;
+    assert.equal(await total('target=' + ids[1]), 1);
+    assert.equal(await total('target=unassigned'), 0);
+    assert.equal(await total('type=weapon&target=' + ids[1]), 0);
+    const path = 'api/resources/' + item.id + '/category';
+    assert.equal((await app.call(path, { method: 'PUT', body: { type: 'weapon', target_ids: ids } })).status, 400);
+    const updated = await app.call(path, { method: 'PUT', who: app.other, body: { type: 'weapon', target_ids: ['wpn_sword_0003'] } });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.data.releases.length, 1);
+    assert.equal(await total('weaponGroup=sword'), 1);
+    assert.equal(await total('weaponGroup=lance'), 0);
+    assert.equal(await total('target=wpn_sword_0003'), 1);
+    assert.equal(await total('target=' + ids[0]), 0);
+    const another = (await app.call('api/resources', { method: 'POST', who: app.other, body: minimum })).data;
+    assert.equal((await app.call('api/resources/' + another.id + '/category', { method: 'PUT', body: { type: 'module' } })).status, 403);
+    app.db.exec("DROP TABLE resource_targets");
+    app.db.prepare("UPDATE resources SET type='skin', name=? WHERE id=?").run('诀  服装', item.id);
+    app.db.prepare("UPDATE resources SET type='bem', name=? WHERE id=?").run('莱万汀 熔铸火焰', another.id);
+    const { createCategories } = await import('./categories.mjs');
+    const legacy = createCategories(app.db, run => run());
+    assert.deepEqual(legacy.list(item.id), ['chr_0032_lizhiyan']);
+    assert.equal(await total('weaponGroup=sword'), 1);
+    legacy.save(item.id, 'character', ['universal']);
+    assert.deepEqual(createCategories(app.db, run => run()).list(item.id), ['universal']);
+    assert.equal(await total('target=universal'), 1);
+  } finally { await app.close(); }
+});
+
 test('ownership, origin and CSRF are enforced', async () => {
   const app = await fixture();
   try {
@@ -129,8 +164,8 @@ test('authors hide their own works; hidden works leave public listings, counts a
     assert.equal((await app.call(endpoint, { method: 'PUT', body: { hidden: 'yes' } })).status, 400);
     const hidden = await app.call(endpoint, { method: 'PUT', body: { hidden: true } });
     assert.equal(hidden.data.visibility, 'author-hidden');
-    const list = (await app.call('api/resources?type=bem&q=测试', { anonymous: true })).data;
-    assert.equal(list.total, 0); assert.equal(list.counts.bem, 0);
+    const list = (await app.call('api/resources?type=character&q=测试', { anonymous: true })).data;
+    assert.equal(list.total, 0); assert.equal(list.counts.character, 0);
     assert.equal((await app.call('api/resources?mine=1')).data.items[0].visibility, 'author-hidden');
     assert.equal((await app.call(`api/resources/${created.id}`, { who: app.other })).status, 403);
     assert.equal((await app.call(`api/resources/${created.id}`, { anonymous: true })).data.visibility, 'author-hidden');
@@ -161,7 +196,7 @@ test('administrator hiding overrides authors and survives edits/releases; only a
     const release = await app.call(`api/resources/${created.id}/releases`, { method: 'POST', body: { url: 'https://example.com/new.zip' } });
     assert.equal(release.data.visibility, 'admin-hidden'); assert.equal(release.data.releases.length, 2);
     const manage = (await app.call('api/resources?manage=1&visibility=admin-hidden', { who: app.other })).data;
-    assert.equal(manage.total, 1); assert.equal(manage.counts.bem, 1);
+    assert.equal(manage.total, 1); assert.equal(manage.counts.character, 1);
     assert.equal((await app.call('api/resources?manage=1&visibility=public', { who: app.other })).data.total, 0);
     const restored = await app.call(endpoint, { method: 'PUT', who: app.other, body: { hidden: false } });
     assert.equal(restored.data.author_hidden, false); assert.equal(restored.data.admin_hidden, false);
@@ -179,7 +214,7 @@ test('hidden works also protect comments, likes and hosted media while retaining
     await app.call(`api/resources/${created.id}/comments`, { method: 'POST', body: { body: 'Retained comment' } });
     await app.call(`api/resources/${created.id}/likes`, { method: 'PUT' });
     await app.call(`api/resources/${created.id}/visibility`, { method: 'PUT', body: { hidden: true }, who: app.other });
-    for (const route of [`api/resources/${created.id}/comments`, `media/${image.id}`, `media/${file.id}`]) {
+    for (const route of [`api/resources/${created.id}/comments`, `media/${image.id}`, `media/${image.id}?thumb`, `media/${file.id}`]) {
       assert.equal((await app.call(route, { anonymous: true })).status, 403);
       assert.equal((await app.call(route)).status, 200);
       assert.equal((await app.call(route, { who: app.other })).status, 200);
@@ -212,8 +247,8 @@ test('likes require login and CSRF, are unique per account, and can be cancelled
   } finally { await app.close(); }
 });
 
-test('comments remain plain text, enforce limits, pagination, and self/admin deletion', async () => {
-  const app = await fixture({ fileUploadGithubIds: '123' });
+test('comments remain plain text, enforce limits, pagination, and self/owner/admin deletion', async () => {
+  const app = await fixture({ adminGithubIds: '789' });
   try {
     const resource = (await app.call('api/resources', { method: 'POST', body: minimum })).data;
     const endpoint = `api/resources/${resource.id}/comments`;
@@ -231,6 +266,15 @@ test('comments remain plain text, enforce limits, pagination, and self/admin del
     const other = await app.call(endpoint, { method: 'POST', who: app.other, body: { body: 'other comment' } });
     assert.equal((await app.call(endpoint)).data.items[0].canDelete, true);
     assert.equal((await app.call(`${endpoint}/${other.data.id}`, { method: 'DELETE' })).status, 200);
+    app.db.prepare('INSERT INTO users (id,github_id,login,avatar,profile_url) VALUES (?,?,?,?,?)').run('staff', '789', 'staff', '', '');
+    const admin = makeSession(app.db, 'staff');
+    const second = (await app.call('api/resources', { method: 'POST', who: app.other, body: minimum })).data;
+    const secondEndpoint = 'api/resources/' + second.id + '/comments';
+    const comment = (await app.call(secondEndpoint, { method: 'POST', who: app.other, body: { body: 'different work' } })).data;
+    assert.equal((await app.call(secondEndpoint)).data.items[0].canDelete, false);
+    assert.equal((await app.call(endpoint + '/' + comment.id, { method: 'DELETE' })).status, 404);
+    assert.equal((await app.call(secondEndpoint + '/' + comment.id, { method: 'DELETE' })).status, 403);
+    assert.equal((await app.call(secondEndpoint + '/' + comment.id, { method: 'DELETE', who: admin })).status, 200);
     for (let index = 0; index < 25; index++) app.db.prepare('INSERT INTO comments VALUES (?,?,?,?,?)').run(`comment-${index}`, resource.id, 'other', 'comment', index);
     assert.equal((await app.call(endpoint)).data.items.length, 20);
     assert.equal((await app.call(`${endpoint}?page=2`)).data.items.length, 5);
@@ -321,6 +365,14 @@ test('image uploads enforce contents, ownership and six-image gallery limit', as
     const created = await app.call('api/resources', { method: 'POST', body: { ...minimum, image_ids: ids.slice(0, 6) } });
     assert.equal(created.data.images.length, 6); assert.match(created.data.cover, new RegExp(ids[0]));
     assert.equal((await app.call(`media/${ids[0]}`, { anonymous: true })).status, 200);
+    const thumbPath = 'media/' + ids[0] + '?thumb';
+    assert.equal(created.data.thumbnail, '/endfield/' + thumbPath);
+    const thumb = await app.call(thumbPath, { anonymous: true });
+    assert.equal(thumb.status, 200);
+    assert.equal(thumb.headers.get('content-type'), 'image/webp');
+    assert.ok(Number(thumb.headers.get('content-length')) < png.length);
+    assert.equal((await app.call(thumbPath, { headers: { 'If-None-Match': thumb.headers.get('etag') } })).status, 304);
+    assert.equal((await app.call('media/' + ids[6] + '?thumb', { anonymous: true })).status, 404);
     assert.equal((await app.call(`media/${ids[6]}`, { anonymous: true })).status, 404);
     const edited = await app.call(`api/resources/${created.data.id}`, { method: 'PUT', body: { ...minimum, image_ids: [ids[1]] } });
     assert.equal(edited.data.images.length, 1); assert.match(edited.data.cover, new RegExp(ids[1]));

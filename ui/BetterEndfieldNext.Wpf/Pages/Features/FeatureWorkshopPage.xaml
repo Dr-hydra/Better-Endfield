@@ -5,16 +5,6 @@
         <ContentControl Content="创意工坊" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
                         Template="{DynamicResource UiPageHeading}"/>
 
-        <local:MyCard Title="直连" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <DockPanel Margin="{DynamicResource UiCardContentMargin}">
-                <Button DockPanel.Dock="Right" x:Name="DirectCopyButton" Content="复制" Width="80" Height="34"
-                        Margin="6,0,0,0" Style="{DynamicResource UiActionButton}"/>
-                <Button DockPanel.Dock="Right" x:Name="DirectOpenButton" Content="打开" Width="80" Height="34"
-                        Margin="10,0,0,0" Style="{DynamicResource UiPrimaryButton}"/>
-                <local:MyTextBox x:Name="DirectUrlBox" Height="34" IsReadOnly="True"/>
-            </DockPanel>
-        </local:MyCard>
-
         <local:MyCard Title="域名" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <DockPanel Margin="{DynamicResource UiCardContentMargin}">
                 <Button DockPanel.Dock="Right" x:Name="DomainCopyButton" Content="复制" Width="80" Height="34"

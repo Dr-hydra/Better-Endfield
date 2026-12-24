@@ -25,7 +25,7 @@ export function Community({
   useEffect(() => { setStats({ likes: resource.likes, comments: resource.comments, liked: resource.liked }); }, [resource]);
   useEffect(() => {
     let stale = false; setLoading(true);
-    request<CommentPage>(`resources/${resource.id}/comments?page=${page}`).then(result => { if (!stale) { setComments(result); setStats(value => ({ ...value, comments: result.total })); } }).catch(reason => { if (!stale) setError(reason.message); }).finally(() => { if (!stale) setLoading(false); });
+    request<CommentPage>(`resources/${resource.id}/comments?page=${page}`).then(result => { if (!stale) { if (page > result.pages) setPage(result.pages); setComments(result); setStats(value => ({ ...value, comments: result.total })); } }).catch(reason => { if (!stale) setError(reason.message); }).finally(() => { if (!stale) setLoading(false); });
     return () => { stale = true; };
   }, [resource.id, page, revision, session.user?.id]);
   async function like() {
@@ -41,6 +41,7 @@ export function Community({
     catch (reason) { setError((reason as Error).message); } finally { setBusy(false); }
   }
   async function remove(id: string) {
+    if (!window.confirm(t('确定删除这条评论？', 'Delete this comment?'))) return;
     setBusy(true); setError('');
     try { setStats(await write<SocialStats>(`resources/${resource.id}/comments/${id}`, 'DELETE', {}, session.csrf)); setRevision(value => value + 1); }
     catch (reason) { setError((reason as Error).message); } finally { setBusy(false); }

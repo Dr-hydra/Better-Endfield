@@ -15,6 +15,7 @@ export function createSocial({ db, session, authorize, rate, json, text, bodyOf,
     const resource = db.prepare('SELECT * FROM resources WHERE id=?').get(id);
     if (!resource) fail(404, '作品不存在或已被删除。');
     visibility.requireReadable(resource, session(req));
+    const mayDelete = (user, commenterId) => Boolean(user && (user.id === commenterId || user.id === resource.owner_id || canAdmin(user)));
     if (operation === 'likes' && !commentId && ['PUT', 'DELETE'].includes(req.method)) {
       const user = authorize(req); rate(`like:${user.id}`, 120, 3600000);
       if (req.method === 'PUT') db.prepare('INSERT OR IGNORE INTO likes VALUES (?,?,?)').run(id, user.id, Date.now());
@@ -29,7 +30,7 @@ export function createSocial({ db, session, authorize, rate, json, text, bodyOf,
       const viewerIsAdmin = Boolean(user && canAdmin(user));
       json(res, 200, { items: rows.map(row => ({ id: row.id, body: row.body, created_at: row.created_at,
         author: { id: row.user_id, login: row.login, avatar: row.avatar, profile_url: row.profile_url },
-        canDelete: Boolean(user && (user.id === row.user_id || canAdmin(user))),
+        canDelete: mayDelete(user, row.user_id),
         ...(viewerIsAdmin ? { authorBanned: Boolean(row.author_banned_at), canBan: moderation.canBanTarget(user, { id: row.user_id, github_id: row.author_github_id }) } : {}) })), total, page, pages: Math.max(1, Math.ceil(total / 20)) }); return true;
     }
     if (operation === 'comments' && !commentId && req.method === 'POST') {
@@ -45,7 +46,7 @@ export function createSocial({ db, session, authorize, rate, json, text, bodyOf,
       const user = authorize(req);
       const comment = db.prepare('SELECT * FROM comments WHERE id=? AND resource_id=?').get(commentId, id);
       if (!comment) fail(404, '评论不存在或已被删除。');
-      if (comment.user_id !== user.id && !canAdmin(user)) fail(403, '只有评论者或管理员可以删除评论。');
+      if (!mayDelete(user, comment.user_id)) fail(403, '只有评论者、作品作者或管理员可以删除评论。');
       db.prepare('DELETE FROM comments WHERE id=?').run(commentId);
       json(res, 200, stats(id, user.id)); return true;
     }

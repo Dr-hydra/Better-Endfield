@@ -2,6 +2,11 @@ import { mkdir, open, unlink, stat, rename } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import sharp from 'sharp';
+
+// Keep thumbnail generation bounded on a cold cache, even for large PNGs.
+sharp.cache({ memory: 24 });
+sharp.concurrency(1);
 
 export const uploadLimits = { imageBytes: 10 * 1024 ** 2, fileBytes: 500 * 1024 ** 2, imagesPerWork: 6 };
 // Storage quotas for the whole site and for one account's images. Kept next to
@@ -40,9 +45,39 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
   const filenameOf = id => path.join(directory, id);
   const sessionFilenameOf = id => path.join(directory, `${id}.part`);
   const sessionsBusy = new Set();
+  const thumbnailFile = id => path.join(directory, '.thumbs', id + '.webp');
+  const running = new Map();
+  let queue = Promise.resolve();
+  async function thumbnail(id) {
+    const file = thumbnailFile(id);
+    if (await stat(file).catch(() => null)) return file;
+    if (!running.has(id)) {
+      const task = queue.then(async () => {
+        await mkdir(path.dirname(file), { recursive: true });
+        const temp = file + '.tmp';
+        try {
+          await sharp(filenameOf(id), { limitInputPixels: 64 * 1024 ** 2 })
+            .rotate().resize(640, 400, { fit: 'inside', withoutEnlargement: true })
+            .webp({ quality: 78 }).toFile(temp);
+          await rename(temp, file);
+          return file;
+        } finally {
+          await unlink(temp).catch(() => {});
+        }
+      }).finally(() => running.delete(id));
+      running.set(id, task);
+      queue = task.catch(() => {});
+    }
+    return running.get(id);
+  }
+  async function purgeFiles(id) {
+    await unlink(filenameOf(id)).catch(() => {});
+    await running.get(id)?.catch(() => {});
+    await unlink(thumbnailFile(id)).catch(() => {});
+  }
   // Site-root-relative so the same payload works behind every entry point
   // (IP:port and the Cloudflare domain); the browser resolves it per origin.
-  const view = row => ({ id: row.id, filename: row.filename, size: row.size, url: `${prefix}media/${row.id}` });
+  const view = row => ({ id: row.id, filename: row.filename, size: row.size, url: `${prefix}media/${row.id}`, ...(row.kind === "image" ? { thumbnail: `${prefix}media/${row.id}?thumb` } : {}) });
   const referenced = id => Boolean(db.prepare('SELECT 1 FROM resource_images WHERE upload_id=? UNION ALL SELECT 1 FROM releases WHERE file_id=? LIMIT 1').get(id, id));
   const getOwned = (id, user, kind) => {
     const row = db.prepare('SELECT * FROM uploads WHERE id=?').get(id);
@@ -173,15 +208,26 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
       return view(db.prepare('SELECT * FROM uploads WHERE id=?').get(idForFile));
     } catch (error) { await rename(filenameOf(idForFile), sessionFilenameOf(idForFile)).catch(() => {}); throw error; }
   }
-  async function serve(req, res, id, user) {
+  async function serve(req, res, id, user, thumb = false) {
     const row = db.prepare('SELECT * FROM uploads WHERE id=?').get(id);
     if (!row || (!referenced(id) && row.owner_id !== user?.id)) fail(404, '文件不存在或已被删除。');
     const resources = db.prepare('SELECT r.* FROM resources r JOIN resource_images i ON i.resource_id=r.id WHERE i.upload_id=? UNION SELECT r.* FROM resources r JOIN releases v ON v.resource_id=r.id WHERE v.file_id=?').all(id, id);
     if (resources.length && !resources.some(resource => visibility.canRead(resource, user))) visibility.requireReadable(resources.find(resource => resource.admin_hidden) || resources[0], user);
-    const file = filenameOf(row.id);
+    if (thumb && row.kind !== 'image') fail(404, '文件不存在或已被删除。');
+    // Authorization always precedes cache hits and revalidation.
+    const file = thumb ? await thumbnail(id).catch(() => null) : filenameOf(row.id);
+    if (!file) fail(404, '缩略图暂不可用。');
     const info = await stat(file).catch(() => null);
     if (!info) fail(404, '文件不存在或已被删除。');
-    const headers = { 'Content-Type': row.mime, 'Content-Length': info.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private,no-cache', 'Content-Disposition': `${row.kind === 'image' ? 'inline' : 'attachment'}; filename="download"; filename*=UTF-8''${encodeURIComponent(row.filename)}` };
+    const headers = { 'Content-Type': thumb ? 'image/webp' : row.mime, 'Content-Length': info.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private,no-cache', 'Content-Disposition': `${row.kind === 'image' ? 'inline' : 'attachment'}; filename="download"; filename*=UTF-8''${encodeURIComponent(row.filename)}` };
+    if (thumb) {
+      headers.ETag = '"' + id + '-640-v1"';
+      headers['Content-Disposition'] = 'inline';
+      if (req.headers['if-none-match'] === headers.ETag) {
+        res.writeHead(304, { ETag: headers.ETag, 'Cache-Control': headers['Cache-Control'] });
+        return res.end();
+      }
+    }
     if (row.kind === 'file') headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
     let start = 0, end = info.size - 1, status = 200;
     if (req.headers.range) {
@@ -208,7 +254,7 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
     if (!row || row.owner_id !== user.id) fail(403, '上传文件不存在或不属于当前账号。');
     if (referenced(id)) fail(409, '文件仍被作品或历史版本使用。');
     db.prepare('DELETE FROM uploads WHERE id=?').run(id);
-    await unlink(filenameOf(id)).catch(() => {});
+    await purgeFiles(id);
   }
   async function cleanup() {
     const expiredSessions = db.prepare('SELECT id FROM upload_sessions WHERE created_at<?').all(Date.now() - 86400000);
@@ -217,11 +263,11 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
       await unlink(sessionFilenameOf(row.id)).catch(() => {});
     }
     const rows = db.prepare('SELECT id FROM uploads u WHERE created_at<? AND NOT EXISTS(SELECT 1 FROM resource_images WHERE upload_id=u.id) AND NOT EXISTS(SELECT 1 FROM releases WHERE file_id=u.id)').all(Date.now() - 86400000);
-    for (const row of rows) { if (!referenced(row.id)) { db.prepare('DELETE FROM uploads WHERE id=?').run(row.id); await unlink(filenameOf(row.id)).catch(() => {}); } }
+    for (const row of rows) { if (!referenced(row.id)) { db.prepare('DELETE FROM uploads WHERE id=?').run(row.id); await purgeFiles(row.id); } }
   }
   async function purgeUnused(uploadIds) {
     for (const id of new Set((uploadIds || []).filter(Boolean))) {
-      if (!referenced(id)) { db.prepare('DELETE FROM uploads WHERE id=?').run(id); await unlink(filenameOf(id)).catch(() => {}); }
+      if (!referenced(id)) { db.prepare('DELETE FROM uploads WHERE id=?').run(id); await purgeFiles(id); }
     }
   }
   return { receive, beginFile, getSession, appendFileChunk, finishFile, serve, remove, cleanup, purgeUnused, view, getOwned, limits,

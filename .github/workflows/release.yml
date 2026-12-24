@@ -448,6 +448,22 @@ jobs:
               -H "X-Release-Token: $RELEASE_TOKEN" \
               -H "Content-Type: application/gzip" \
               --data-binary "@part-$n.tgz" \
-              "$RELEASE_ENDPOINT/sign?tag=v$version&part=$n&parts=3"
+              -o "result-$n.json" "$RELEASE_ENDPOINT/sign?tag=v$version&part=$n&parts=3" || {
+                cat "result-$n.json" || true
+                exit 1
+              }
+            cat "result-$n.json"
             echo
           done
+
+      # The host queues the exact published assets after GitHub succeeds.
+      # Neither runner credentials nor a second upload of unsigned files are needed.
+      - name: Check optional drive handoff
+        continue-on-error: true
+        run: |
+          state=$(jq -r '.drive // "disabled"' result-3.json)
+          case "$state" in
+            queued) echo 'Drive copies queued on the release host.' >> "$GITHUB_STEP_SUMMARY" ;;
+            disabled) echo 'Drive mirroring is disabled.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo '::warning::Drive handoff failed. The GitHub release is available.' ;;
+          esac

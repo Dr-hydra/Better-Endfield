@@ -76,9 +76,6 @@ public final class MainActivity extends ModuleActivity {
     private static final int ABOUT_PAGE = 5;
     private static final int WORKSHOP_PAGE = 6;
     private static final int VOICE_PACKAGE_PICK = 7413;
-    // The workshop has two entries to the same site; the client ships both so the
-    // direct address keeps working when the Cloudflare domain is unreachable.
-    private static final String WORKSHOP_DIRECT_URL = "https://146.235.16.65:8443/endfield/";
     private static final String WORKSHOP_DOMAIN_URL = "https://endfield.03250799.xyz/endfield/";
     private static final int[] SUB_PAGE_SECTIONS = {
             R.id.model_section, R.id.custom_model_section, R.id.voice_section
@@ -625,7 +622,6 @@ public final class MainActivity extends ModuleActivity {
         page.removeAllViews();
 
         List<BemRow> rows = new ArrayList<>();
-        workshopRows(rows, Text.of("直连"), WORKSHOP_DIRECT_URL);
         workshopRows(rows, Text.of("域名"), WORKSHOP_DOMAIN_URL);
 
         BemSettingsState state = new BemSettingsState();

@@ -1,2 +1,6 @@
 data/
+public/targets/
+sync/state/
+sync/config.json
+sync/__pycache__/
 .env

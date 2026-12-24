@@ -5,7 +5,7 @@ export interface Comment { id: string; body: string; created_at: number; author:
 export interface CommentPage { items: Comment[]; total: number; page: number; pages: number }
 export interface Release { id: string; number: number; url: string; version: string; notes: string; created_at: number; file: Upload | null }
 export interface Resource {
-  id: string; name: string; type: string; description: string; cover: string;
+  id: string; name: string; type: string; target_ids: string[]; thumbnail: string; description: string; cover: string;
   created_at: number; updated_at: number; author: User; latest: Release;
   releases?: Release[]; images: Upload[]; cover_link: string; likes: number; comments: number; downloads: number; liked: boolean;
   visibility: 'public' | 'author-hidden' | 'admin-hidden'; author_hidden: boolean; admin_hidden: boolean; hide_reason: string;
@@ -19,8 +19,8 @@ export interface AdminUser {
 export interface AdminUserPage { items: AdminUser[]; total: number; bannedTotal: number; page: number; pages: number }
 export interface Session { user: User | null; csrf: string; githubEnabled: boolean; emailEnabled: boolean; email: string; isAdmin: boolean; canUploadFiles: boolean; uploadLimits?: { imageBytes: number; fileBytes: number; imagesPerWork: number } }
 export interface Catalog { items: Resource[]; counts: Record<string, number>; total: number; page: number; pages: number }
-export interface Draft { name: string; type: string; url: string; version: string; cover: string; description: string; notes: string; file_id: string; image_ids: string[] }
-export const blankDraft = (): Draft => ({ name: "", type: "", url: "", version: "", cover: "", description: "", notes: "", file_id: "", image_ids: [] });
+export interface Draft { name: string; type: string; target_ids: string[]; url: string; version: string; cover: string; description: string; notes: string; file_id: string; image_ids: string[] }
+export const blankDraft = (): Draft => ({ name: "", type: "", target_ids: [], url: "", version: "", cover: "", description: "", notes: "", file_id: "", image_ids: [] });
 export const base = import.meta.env.BASE_URL;
 export class ApiError extends Error {
   constructor(message: string, public readonly details: { visibility?: string; reason?: string } = {}) { super(message); }

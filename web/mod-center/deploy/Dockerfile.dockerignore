@@ -1,0 +1,9 @@
+*
+!package.json
+!package-lock.json
+!mod-center
+mod-center/*
+!mod-center/dist
+!mod-center/shared
+!mod-center/server
+mod-center/server/*.test.mjs

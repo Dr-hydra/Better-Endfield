@@ -1,0 +1,8 @@
+FROM python:3.13-alpine
+WORKDIR /app
+COPY mod-center/shared/ shared/
+COPY mod-center/sync/ sync/
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER 10001:10001
+ENTRYPOINT ["python3", "sync/workshop.py"]
+CMD ["daemon"]

@@ -1,0 +1,20 @@
+[
+  {
+    "title": "按角色或武器找作品",
+    "titleEn": "Find mods by character or weapon",
+    "body": "选择角色 MOD 或武器 MOD，展开筛选即可按名称和图标查找。发布作品时也可以选择多个适用对象。",
+    "bodyEn": "Choose character or weapon mods, then filter by name or icon. Creators can select several targets for each work.",
+    "action": "浏览作品",
+    "actionEn": "Browse works",
+    "href": "#catalog"
+  },
+  {
+    "title": "模块开发迁移公告",
+    "titleEn": "Modules and first person have moved",
+    "body": "第三方模块与第一人称的源码和后续开发已转至 Endfield Mod Loader。你仍可以在这里浏览和发布第三方模块。",
+    "bodyEn": "Development continues in Endfield Mod Loader. You can still find and publish modules here.",
+    "action": "前往 E Mod Loader",
+    "actionEn": "Open E Mod Loader",
+    "href": "https://github.com/Dr-hydra/Endfield-Mod-Loader"
+  }
+]

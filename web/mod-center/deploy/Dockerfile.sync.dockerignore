@@ -1,0 +1,9 @@
+*
+!mod-center
+mod-center/*
+!mod-center/shared
+!mod-center/sync
+mod-center/sync/*
+!mod-center/sync/*.py
+mod-center/sync/test_*.py
+mod-center/sync/release_outbox.py

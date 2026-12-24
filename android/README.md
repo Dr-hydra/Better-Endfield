@@ -50,16 +50,9 @@ including import, per-character exclusive activation and expandable component
 options. The model download buttons open the author's Quark, Baidu and Katfile mirrors.
 The header's support button offers WeChat appreciation, Afdian and PayPal.
 
-The enhancement page contains the Third-party Modules manager and the Creative
-Workshop download entry. Import an author's ZIP, enable it and open its optional
-web UI in its own Activity. The Creative Workshop opens the maintained download
-site at https://146.235.16.65:8443/endfield/.
-The game Host loads ARM64 SO libraries; modules can also provide only an
-offline HTML/CSS/JS page. Configuration and already-loaded module activation
-can update at runtime. Binary updates, removal and order changes require a
-game restart; libraries remain resident for the game process. Retired
-installation directories and old ZIPs are retained without automatic cleanup.
-Authors maintain their game interfaces, thread handling and restoration.
+The Creative Workshop page opens or copies the current download site at
+https://endfield.03250799.xyz/endfield/. Third-party modules are maintained in
+[Endfield Mod Loader](https://github.com/Dr-hydra/Endfield-Mod-Loader).
 
 The optional PC layout uses the game's input-mode switch. It is off by default
 and does not change the account platform. Keyboard or controller input is

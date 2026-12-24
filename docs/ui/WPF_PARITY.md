@@ -28,7 +28,7 @@
 | 角色外观与创作 | AppearancePage、BemComposeWindow | 已用隔离副本核对卡片、封面、收藏、分组启停、冲突确认、组合来源分析与 WebView2 预览及保存 | WPF 目前打开创作者终端。WinUI 的工程、工作区、转换、解包、打包、合集向导仍有差距。实机热切换和组合产物的游戏内效果待验证 |
 | 寻访 | FeatureGachaPage | `gacha.import/export/webSnapshot` 空记录和合成非空记录均已测，重复导入按序号去重 | 联网同步 |
 | 战斗 | FeatureCombatPage | `combat.list/get/analyze/remove` 使用合成记录验证读取、时长分析及删除 | 实战数据、网页分析 |
-| 创意工坊 | FeatureWorkshopPage | 对照两个链接及打开、复制入口，页面不需要 RPC | 外部浏览器、剪贴板 |
+| 创意工坊 | FeatureWorkshopPage | 对照工坊域名及打开、复制入口，页面不需要 RPC | 外部浏览器、剪贴板 |
 | 设置 | SettingsPage | 路径、启动选项、语言、主题、Steam 偏好可重读。修正部署状态显示及语言设置与本地启动偏好脱节 | 英文词典为空。深浅色设置的应用和重启效果、Steam 操作仍需复测 |
 | 关于与资源 | AboutPage | `resources.getStatus` 可读。接入自动检查开关，版本查询使用单独连接 | 实际网络更新、取消、恢复。免责声明可查看，未增加强制首次确认 |
 

@@ -1,6 +1,6 @@
-PUBLIC_URL=https://146.235.16.65:8443/endfield/
+PUBLIC_URL=https://endfield.03250799.xyz/endfield/
 PORT=9017
-DATABASE_PATH=/var/lib/endfield-resource-center/catalog.sqlite
+DATABASE_PATH=/data/catalog.sqlite
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
 # Optional passwordless email sign-in. Use a dedicated mailbox's SMTP authorization code.
@@ -13,4 +13,4 @@ SMTP_FROM=
 FILE_UPLOAD_GITHUB_IDS=
 # Administrator IDs for visibility and comment management; set independently.
 ADMIN_GITHUB_IDS=
-UPLOAD_DIRECTORY=/var/lib/endfield-resource-center/uploads
+UPLOAD_DIRECTORY=/data/uploads

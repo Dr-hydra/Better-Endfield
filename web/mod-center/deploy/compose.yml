@@ -1,0 +1,86 @@
+name: endfield-workshop
+services:
+  app:
+    image: endfield-workshop:current
+    build:
+      context: ../..
+      dockerfile: mod-center/deploy/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: /etc/endfield-workshop/app.env
+        format: raw
+    environment:
+      HOST: 0.0.0.0
+      PORT: "9017"
+      DATABASE_PATH: /data/catalog.sqlite
+      UPLOAD_DIRECTORY: /data/uploads
+    volumes:
+      - /srv/endfield/data:/data
+    ports:
+      - "127.0.0.1:9017:9017"
+    mem_limit: 768m
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9017/endfield/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      start_period: 8s
+      start_interval: 1s
+      timeout: 5s
+      retries: 3
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    network_mode: "service:app"
+    command: tunnel --no-autoupdate --protocol http2 run --token-file /run/token
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /etc/endfield-cloudflared/token:/run/token:ro
+    depends_on:
+      app:
+        condition: service_healthy
+        restart: true
+
+  sync:
+    image: endfield-workshop-sync:current
+    build:
+      context: ../..
+      dockerfile: mod-center/deploy/Dockerfile.sync
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    env_file: [/etc/endfield-workshop/backup.env]
+    volumes:
+      - /srv/endfield/data:/data:ro
+      - /srv/endfield/sync:/state
+      - /srv/be-release/work/drive-outbox:/releases:ro
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 768m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [drives]
+
+  quark:
+    image: openlistteam/openlist:v4.2.9-lite
+    profiles: [quark]
+    restart: unless-stopped
+    entrypoint: ["./openlist", "server"]
+    volumes:
+      - /srv/endfield/openlist:/opt/openlist/data
+    tmpfs: [/tmp]
+    mem_limit: 512m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [drives]
+
+networks:
+  drives: {}

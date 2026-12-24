@@ -1,0 +1,14 @@
+{
+  "baidu": {
+    "enabled": false,
+    "root": "/apps/BetterEndfield",
+    "client_id": "",
+    "client_secret": "",
+    "refresh_token": ""
+  },
+  "quark": {
+    "enabled": false,
+    "parent_fid": "0",
+    "cookie": ""
+  }
+}

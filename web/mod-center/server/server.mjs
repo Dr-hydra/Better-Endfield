@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { createUploads, uploadLimits } from './uploads.mjs';
+import { applyTargetFilter, createCategories, validateTargets } from './categories.mjs';
 import { createSocial } from './social.mjs';
 import { createVisibility, visibilityOf } from './visibility.mjs';
 import { createModeration } from './moderation.mjs';
@@ -47,7 +48,7 @@ export function validateDraft(body) {
   const imageIds = body.image_ids;
   if (imageIds !== undefined && (!Array.isArray(imageIds) || imageIds.length > uploadLimits.imagesPerWork || new Set(imageIds).size !== imageIds.length || imageIds.some(id => typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)))) fail(400, '每个作品最多上传 6 张图片。');
   return {
-    name: text(body.name, 120, '名字', true), type: category,
+    name: text(body.name, 120, '名字', true), type: category, target_ids: validateTargets(category, body.target_ids),
     url: link(body.url, '下载链接', !fileId), file_id: fileId, image_ids: imageIds, version: text(body.version, 80, '版本'),
     cover: link(body.cover, '封面链接'), description: text(body.description, 16000, '作品介绍'),
     notes: text(body.notes, 4000, '更新说明'),
@@ -163,16 +164,17 @@ export function createApp(options = {}) {
   };
   const moderation = createModeration({ db, canAdmin, text, fail, rate, transaction });
   const uploads = createUploads({ db, directory: options.uploadDirectory || process.env.UPLOAD_DIRECTORY || path.join(path.dirname(databasePath === ':memory:' ? path.join(root, 'data/catalog.sqlite') : databasePath), 'uploads'), prefix, canUploadFiles, visibility, limits: options.uploadLimits || uploadLimits });
+  const categories = createCategories(db, transaction);
   const social = createSocial({ db, session, authorize, rate, json, text, bodyOf, canAdmin, visibility, moderation });
   const sessionView = user => ({ user: user ? userView(user) : null, csrf: user?.csrf || '', githubEnabled, emailEnabled, email: user?.email || '', isAdmin: canAdmin(user), canUploadFiles: canUploadFiles(user), uploadLimits: uploads.limits });
-  const releaseView = row => ({ id: row.id, number: row.number, url: row.url, version: row.version, notes: row.notes, created_at: row.created_at, file: uploads.file(row.file_id) });
+  const releaseView = row => ({ id: row.id, number: row.number, url: row.file_id ? `${prefix}media/${row.file_id}` : row.url, version: row.version, notes: row.notes, created_at: row.created_at, file: uploads.file(row.file_id) });
   const resourceView = (row, history = false, viewerOrId = null) => {
     const viewer = viewerOrId && typeof viewerOrId === 'object' ? viewerOrId : null;
     const userId = viewer ? viewer.id : viewerOrId;
     const author = db.prepare('SELECT * FROM users WHERE id=?').get(row.owner_id);
     const latest = db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC LIMIT 1').get(row.id);
     const images = uploads.gallery(row.id);
-    return { id: row.id, name: row.name, type: row.type, description: row.description, cover: images[0]?.url || row.cover, cover_link: row.cover, images, visibility: visibilityOf(row), author_hidden: Boolean(row.author_hidden), admin_hidden: Boolean(row.admin_hidden), hide_reason: row.hide_reason, ...social.stats(row.id, userId), downloads: uploads.downloadCount(row.id), created_at: row.created_at, updated_at: row.updated_at, author: userView(author), ...(canAdmin(viewer) ? { authorBanned: moderation.isBanned(author), authorBanReason: author.ban_reason || '', canBanAuthor: moderation.canBanTarget(viewer, author) } : {}), latest: releaseView(latest), ...(history ? { releases: db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC').all(row.id).map(releaseView) } : {}) };
+    return { id: row.id, name: row.name, type: row.type, target_ids: categories.list(row.id), thumbnail: images[0]?.thumbnail || "", description: row.description, cover: images[0]?.url || row.cover, cover_link: row.cover, images, visibility: visibilityOf(row), author_hidden: Boolean(row.author_hidden), admin_hidden: Boolean(row.admin_hidden), hide_reason: row.hide_reason, ...social.stats(row.id, userId), downloads: uploads.downloadCount(row.id), created_at: row.created_at, updated_at: row.updated_at, author: userView(author), ...(canAdmin(viewer) ? { authorBanned: moderation.isBanned(author), authorBanReason: author.ban_reason || '', canBanAuthor: moderation.canBanTarget(viewer, author) } : {}), latest: releaseView(latest), ...(history ? { releases: db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC').all(row.id).map(releaseView) } : {}) };
   };
   const prepareDraft = (body, user) => {
     const draft = validateDraft(body);
@@ -197,7 +199,7 @@ export function createApp(options = {}) {
   };
   const assets = path.resolve(options.assetsDir || path.join(root, 'dist'));
   const oauthFetch = options.oauthFetch || fetch;
-  const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+  const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -264,7 +266,7 @@ export function createApp(options = {}) {
       const uploadRoute = /^api\/uploads\/([a-f0-9-]{36})$/.exec(route);
       if (uploadRoute && req.method === 'DELETE') { await uploads.remove(uploadRoute[1], authorize(req)); return json(res, 200, { ok: true }); }
       const mediaRoute = /^media\/([a-f0-9-]{36})$/.exec(route);
-      if (mediaRoute && ['GET','HEAD'].includes(req.method)) return await uploads.serve(req, res, mediaRoute[1], session(req));
+      if (mediaRoute && ['GET','HEAD'].includes(req.method)) return await uploads.serve(req, res, mediaRoute[1], session(req), url.searchParams.has('thumb'));
       if (await social.handle(route, req, res, url)) return;
       if (route === 'api/logout' && req.method === 'POST') {
         authorize(req); db.prepare('DELETE FROM sessions WHERE token_hash=?').run(digest(cookies(req).be_session));
@@ -385,6 +387,7 @@ export function createApp(options = {}) {
         if (filterVisibility && !['public','author-hidden','admin-hidden'].includes(filterVisibility)) fail(400, '作品展示状态不正确。');
         const where = [], params = [];
         if (category) { where.push('r.type=?'); params.push(category); }
+        applyTargetFilter(url.searchParams, where, params);
         if (query) { where.push('(r.name LIKE ? OR r.description LIKE ? OR u.login LIKE ?)'); params.push(...Array(3).fill(`%${query}%`)); }
         if (mine) { where.push('r.owner_id=?'); params.push(user.id); }
         else if (!manage) where.push('r.author_hidden=0 AND r.admin_hidden=0');
@@ -405,8 +408,20 @@ export function createApp(options = {}) {
         const user = authorize(req); rate(`write:${user.id}`, 60, 3600000);
         const draft = prepareDraft(await bodyOf(req), user);
         const id = randomUUID(), now = Date.now();
-        transaction(() => { db.prepare('INSERT INTO resources(id,name,type,description,cover,owner_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)').run(id, draft.name, draft.type, draft.description, draft.cover, user.id, now, now); addRelease(id, draft); uploads.setGallery(id, draft.image_ids || []); });
+        transaction(() => { db.prepare('INSERT INTO resources(id,name,type,description,cover,owner_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)').run(id, draft.name, draft.type, draft.description, draft.cover, user.id, now, now); addRelease(id, draft); categories.save(id, draft.type, draft.target_ids || []); uploads.setGallery(id, draft.image_ids || []); });
         return json(res, 201, resourceView(db.prepare('SELECT * FROM resources WHERE id=?').get(id), true, user.id));
+      }
+      const categoryRoute = /^api\/resources\/([a-f0-9-]{36})\/category$/.exec(route);
+      if (categoryRoute && req.method === 'PUT') {
+        const user = authorize(req);
+        const body = await bodyOf(req);
+        const row = db.prepare('SELECT * FROM resources WHERE id=?').get(categoryRoute[1]);
+        if (!row) fail(404, '作品不存在或已被删除。');
+        if (row.owner_id !== user.id && !canAdmin(user)) fail(403, '只有发布者或管理员可以调整分类。');
+        if (!typeIds.has(body?.type)) fail(400, '资源类型不正确。');
+        const ids = validateTargets(body.type, body.target_ids);
+        transaction(() => categories.save(row.id, body.type, ids ?? (row.type === body.type ? categories.list(row.id) : [])));
+        return json(res, 200, resourceView(db.prepare('SELECT * FROM resources WHERE id=?').get(row.id), true, user));
       }
       const visibilityRoute = /^api\/resources\/([a-f0-9-]{36})\/visibility$/.exec(route);
       if (visibilityRoute && req.method === 'PUT') {
@@ -440,17 +455,18 @@ export function createApp(options = {}) {
         if (resourceRoute[2] && req.method === 'POST') {
           const user = authorize(req); rate(`write:${user.id}`, 60, 3600000); const row = owned(id, user);
           const body = await bodyOf(req);
-          const draft = prepareDraft({ ...body, name: row.name, type: row.type }, user);
+          const draft = prepareDraft({ ...body, name: row.name, type: row.type, target_ids: undefined }, user);
           transaction(() => { addRelease(id, draft); db.prepare('UPDATE resources SET updated_at=? WHERE id=?').run(Date.now(), id); });
           return json(res, 201, resourceView(db.prepare('SELECT * FROM resources WHERE id=?').get(id), true, user.id));
         }
         if (!resourceRoute[2] && req.method === 'PUT') {
-          const user = authorize(req); rate(`write:${user.id}`, 60, 3600000); owned(id, user);
+          const user = authorize(req); rate(`write:${user.id}`, 60, 3600000); const row = owned(id, user);
           const draft = prepareDraft(await bodyOf(req), user);
           const latest = db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC LIMIT 1').get(id);
           transaction(() => {
-            if (draft.url !== latest.url || draft.version !== latest.version) addRelease(id, draft);
-            db.prepare('UPDATE resources SET name=?,type=?,description=?,cover=?,updated_at=? WHERE id=?').run(draft.name, draft.type, draft.description, draft.cover, Date.now(), id);
+            if (draft.url !== releaseView(latest).url || draft.version !== latest.version) addRelease(id, draft);
+            db.prepare('UPDATE resources SET name=?,description=?,cover=?,updated_at=? WHERE id=?').run(draft.name, draft.description, draft.cover, Date.now(), id);
+            if (draft.type !== row.type || draft.target_ids !== undefined) categories.save(id, draft.type, draft.target_ids || []);
             if (draft.image_ids !== undefined) uploads.setGallery(id, draft.image_ids);
           });
           return json(res, 200, resourceView(db.prepare('SELECT * FROM resources WHERE id=?').get(id), true, user.id));

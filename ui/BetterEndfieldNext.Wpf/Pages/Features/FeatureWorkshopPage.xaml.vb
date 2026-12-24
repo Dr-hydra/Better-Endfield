@@ -1,23 +1,12 @@
-''' <summary>
-''' 创意工坊：直连与域名两个固定入口。
-''' <para>
-''' 分区层级与字段对齐 WinUI3 版 <c>Views/WorkshopPage</c>。两个地址都是常量
-''' （与创意工坊服务器 vps 的 <c>8443</c> 外网入口一致），不读后端配置。
-''' </para>
-''' </summary>
 Partial Public Class FeatureWorkshopPage
     Inherits Grid
 
-    Private Const DirectUrl As String = "https://146.235.16.65:8443/endfield/"
     Private Const DomainUrl As String = "https://endfield.03250799.xyz/endfield/"
 
     Friend Sub New()
         InitializeComponent()
-        DirectUrlBox.Text = DirectUrl
         DomainUrlBox.Text = DomainUrl
-        AddHandler DirectOpenButton.Click, Sub(sender, e) BeActions.OpenExternal(DirectUrl)
         AddHandler DomainOpenButton.Click, Sub(sender, e) BeActions.OpenExternal(DomainUrl)
-        AddHandler DirectCopyButton.Click, Sub(sender, e) Copy(DirectUrl, DirectCopyButton)
         AddHandler DomainCopyButton.Click, Sub(sender, e) Copy(DomainUrl, DomainCopyButton)
     End Sub
 
