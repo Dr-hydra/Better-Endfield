@@ -4,11 +4,11 @@
     <TargetFramework>net9.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../BetterEndfieldNext.UI/Services/BemRuntimeSettings.cs" Link="BemRuntimeSettings.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/HotkeyService.cs" Link="HotkeyService.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/BemPackageService.cs" Link="BemPackageService.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/BemBaselineTable.Generated.cs" Link="BemBaselineTable.Generated.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/BemOptionBindings.cs" Link="BemOptionBindings.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/BemToolService.cs" Link="BemToolService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/BemRuntimeSettings.cs" Link="BemRuntimeSettings.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/HotkeyService.cs" Link="HotkeyService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/BemPackageService.cs" Link="BemPackageService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/BemBaselineTable.Generated.cs" Link="BemBaselineTable.Generated.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/BemOptionBindings.cs" Link="BemOptionBindings.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/BemToolService.cs" Link="BemToolService.cs" />
   </ItemGroup>
 </Project>

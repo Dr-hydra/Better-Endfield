@@ -407,7 +407,6 @@ Partial Public Class SettingsPage
         If tag Is Nothing Then Return
         Await Backend.RunAsync(Async Function()
             Await Backend.PatchAsync("app.Language", tag)
-            Settings.Set("UiLanguage", If(tag = "System", LocalizationManager.AutomaticLanguage, tag))
             Hint(TrSource("界面语言将在重启后生效。"), HintType.Blue)
         End Function)
     End Function

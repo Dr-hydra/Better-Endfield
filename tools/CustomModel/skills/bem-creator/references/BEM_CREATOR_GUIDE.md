@@ -15,17 +15,17 @@ BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应
 
 | 工具 | 位置 | 用途 |
 | --- | --- | --- |
-| 独立创作者 GUI `BetterEndfieldNext.BemTools.exe` | 独立工具包 `BEM-Tools-win-x64.zip` 根目录，完整解压后双击使用 | 工程、工作区、转换、打包、解包与合集；无需安装主程序、Python 或 .NET |
+| 创作者终端 `BetterEndfieldNext.BemTools.exe` | 完整解压 Windows 独立工具包，双击启动 | 拖入工程导出，拖入模型包检查。无需另装运行环境。 |
 | BEM Tools 命令行 `BetterEndfieldNext.BemConverter.exe` | 程序目录 `tools/BemConverter/`，或独立工具包根目录 | 转换、打包、校验、解包、合集，所有功能的核心 |
-| 主程序创作者窗口 | 角色外观页 →“BEM 创作者工具…”；旧版入口为“其他来源 Mod 转换…” | 与独立 GUI 共用窗口代码，调用同一个命令行 |
+| 主程序入口 | 角色外观 → 设置 → 打开创作者工具终端 | 在 `tools/BemConverter/` 打开命令提示符 |
 | Blender 导出插件 | 独立工具包 `blender_addon/bem_exporter/` | 从带有 `BEM_C<number>` 对象的 Blender 工程导出可编辑 BEM 工程 |
 | 桌面模型管理页 | 角色外观页 | 导入、启用、选择外观和选项、调滑条 |
 | Android 模型页 | Better Endfield Next App | 导入、启用、选择，以及手机纹理转换 |
 | AI Skill `bem-creator` | 独立工具包 `skills/bem-creator` | 复制到 AI 工具的技能目录（Codex 为 `~/.codex/skills`），用 `$bem-creator` 调用。只辅助准备配方和解释报告，不能代替校验 |
 
-BEM Tools 1.7.5 支持写入和读取 BEM 1.0–1.6，并提供独立 GUI、Windows 工具包与 Android CLI。BEM 1.6 的完整骨架及动画映射契约见 [BEM 1.6 格式规范](../../../../../docs/custom_model/BEM_V1_6_SPEC.md)。工具版本与 BEM 格式版本不同，当前 `--version` 输出为 `BEM Tools 1.7.5 / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6`。从源码运行时，用 `python tools/CustomModel/bem_tool.py` 代替 exe。
+运行 `BetterEndfieldNext.BemConverter.exe --version` 查看工具版本和支持的 BEM 格式。从源码运行时用 `python tools/CustomModel/bem_tool.py` 代替可执行文件。 [BEM 1.6 格式规范](../../../../../docs/custom_model/BEM_V1_6_SPEC.md)
 
-独立工具请完整解压后运行 `BetterEndfieldNext.BemTools.exe`，保留同目录的命令行和支持文件。GUI 跟随系统语言；可将一个 `.bemproj.json` 工程拖到 EXE 图标上打开，或通过命令行传入该工程路径。主程序中的创作者窗口仍使用主程序的语言设置。
+运行 `BetterEndfieldNext.BemTools.exe --help` 查看命令。传入 `.bemproj.json` 工程会执行 `build`，传入 `.bem` 文件会执行 `inspect`。
 
 本树附带的目标数据更新昼雪的 Windows 1.6.3 原生合同与来源身份，并保留 1.5.3 新增的祀、明河资料，随工具附带在 catalog/ 和 profiles/。请以各资料的准备状态及缺项为准；运行时采集不等于源 Mod 可自动转换或替换模型已实测。本次不声明 Android 新版游戏兼容。
 
@@ -74,7 +74,7 @@ my-outfit/
 
 ## 导出工程
 
-桌面创作者窗口默认就是“创建 / 打开导出工程”：选择源 Mod 或可编辑项目，填写包名称、作者、版本和输出路径，保存为 `*.bemproj.json` 后导出。以后打开同一工程，改参数后点“保存参数并导出 BEM”。
+使用 `new-project` 创建 `*.bemproj.json` 工程。修改文件中的包名、作者、版本和输出路径后，用 `build` 重新导出。
 
 ```json
 {

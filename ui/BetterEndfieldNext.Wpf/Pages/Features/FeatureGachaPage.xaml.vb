@@ -1,5 +1,5 @@
 Imports System.Text.Json
-Imports BetterEndfieldNext.UI.Models
+Imports BetterEndfieldNext.Core.Models
 Imports Microsoft.Win32
 
 Partial Public Class FeatureGachaPage

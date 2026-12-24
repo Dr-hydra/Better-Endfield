@@ -1,4 +1,4 @@
-namespace BetterEndfieldNext.UI.Services;
+namespace BetterEndfieldNext.Core.Services;
 
 internal static class ConfigurationService
 {
@@ -25,5 +25,5 @@ internal static class GameResourceStore
 {
     public static Stream? OpenCore(string path) =>
         typeof(GameResourceStore).Assembly.GetManifestResourceStream(
-            "BetterEndfieldNext.UI.Assets." + path.Replace('/', '.'));
+            "BetterEndfieldNext.Core.Assets." + path.Replace('/', '.'));
 }

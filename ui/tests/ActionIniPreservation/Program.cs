@@ -1,4 +1,4 @@
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 static void Check(bool value) { if (!value) throw new Exception("Action INI preservation regression"); }
 string[] keys = ["external_loop", "jsspsi_quality", "verbose"];
 foreach (string newline in new[] { "\n", "\r\n" }) foreach (string key in keys)

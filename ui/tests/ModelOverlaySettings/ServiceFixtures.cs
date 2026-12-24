@@ -1,4 +1,4 @@
-namespace BetterEndfieldNext.UI.Services;
+namespace BetterEndfieldNext.Core.Services;
 
 // UI/profile dependencies are replaced; all model persistence runs in the real service.
 internal static class ConfigurationService

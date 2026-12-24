@@ -137,7 +137,7 @@ def main():
         core = install / "resources/core/windows/1.0.0.0"
         (core / "voice").mkdir(parents=True)
         (core / "model").mkdir()
-        assets = Path(__file__).resolve().parents[1] / "BetterEndfieldNext.UI/Assets/model"
+        assets = Path(__file__).resolve().parents[1] / "BetterEndfieldNext.Core/Assets/model"
         for filename in ("character-presets.json", "character-names.json"):
             shutil.copy2(assets / filename, core / "model")
         (core / "voice/voice-catalog-index.json").write_text(json.dumps({

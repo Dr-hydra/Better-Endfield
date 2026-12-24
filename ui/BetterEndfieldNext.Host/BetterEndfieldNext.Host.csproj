@@ -19,4 +19,5 @@
     <ProjectReference Include="..\BetterEndfieldNext.Core\BetterEndfieldNext.Core.csproj" />
     <Using Include="BetterEndfieldNext.Core.Rpc" />
   </ItemGroup>
+  <Import Project="..\DesktopObfuscation.targets" />
 </Project>

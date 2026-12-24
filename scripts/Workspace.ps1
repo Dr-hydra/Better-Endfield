@@ -37,3 +37,19 @@ function Set-BEWorkspaceEnvironment {
     $env:BE_WORKSPACE_DOBBY_ROOT = $Workspace.tools.android_dobby
     if ($Workspace.config_file) { $env:BE_WORKSPACE_CONFIG = $Workspace.config_file }
 }
+
+# Both desktop publishing and the standalone terminal build follow global.json.
+# A local override may still name an old SDK or a removed Visual Studio install.
+function Set-BEDesktopBuildTools {
+    param($Workspace)
+    $tools = $Workspace.tools
+    if (-not (Get-Command $tools.cmake -ErrorAction SilentlyContinue)) {
+        $tools.cmake = (Get-Command cmake -CommandType Application | Select-Object -First 1).Source
+    }
+    $sdk = ([IO.File]::ReadAllText((Join-Path $Workspace.repo_root 'global.json')) | ConvertFrom-Json).sdk.version
+    $dotnet = $tools.dotnet
+    if (-not (Get-Command $dotnet -ErrorAction SilentlyContinue) -or
+        -not (& $dotnet --list-sdks | Where-Object { $_.StartsWith(([version]$sdk).ToString(2) + '.') })) {
+        $tools.dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+    }
+}

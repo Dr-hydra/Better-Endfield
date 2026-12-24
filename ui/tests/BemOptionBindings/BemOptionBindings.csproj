@@ -4,6 +4,6 @@
     <TargetFramework>net9.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../BetterEndfieldNext.UI/Services/BemOptionBindings.cs" Link="BemOptionBindings.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/BemOptionBindings.cs" Link="BemOptionBindings.cs" />
   </ItemGroup>
 </Project>

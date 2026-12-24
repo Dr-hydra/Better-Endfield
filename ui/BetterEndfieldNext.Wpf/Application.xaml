@@ -11,7 +11,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <ResourceDictionary Source="/BetterEndfieldNext.Wpf;component/Themes/Default.xaml" />
+                <ResourceDictionary Source="/BetterEndfieldNext;component/Themes/Default.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
             <!-- Converter -->

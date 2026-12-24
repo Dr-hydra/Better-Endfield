@@ -17,6 +17,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'Workspace.ps1')
 $ws = Get-BEWorkspace -Config $WorkspaceConfig
 Set-BEWorkspaceEnvironment $ws
+Set-BEDesktopBuildTools $ws
 $repo = $ws.repo_root
 $python = $ws.tools.python
 $dotnet = $ws.tools.dotnet
@@ -106,20 +107,20 @@ try {
 } finally {
     Remove-Item -LiteralPath $smokeBem -Force -ErrorAction SilentlyContinue
 }
-$guiPublishDir = Join-Path $Destination 'gui-publish'
-& $dotnet publish (Join-Path $repo 'ui/BetterEndfieldNext.BemTools/BetterEndfieldNext.BemTools.csproj') `
+$cliPublishDir = Join-Path $Destination 'cli-publish'
+& $dotnet publish (Join-Path $repo 'ui/BetterEndfieldNext.BemTools.Cli/BetterEndfieldNext.BemTools.Cli.csproj') `
     -c Release -r win-x64 --self-contained true -p:Platform=x64 `
-    -p:DebugType=None -p:DebugSymbols=false "-p:PublishDir=$guiPublishDir\\" `
+    -p:DebugType=None -p:DebugSymbols=false "-p:PublishDir=$cliPublishDir\\" `
     "-p:BEWorkspaceBuildRoot=$($ws.paths.build)" `
     "-p:Version=$toolVersion" "-p:InformationalVersion=$toolVersion"
-if ($LASTEXITCODE -ne 0) { throw "BEM creator GUI build failed." }
+if ($LASTEXITCODE -ne 0) { throw "BEM creator CLI build failed." }
 if (-not $SkipSigning) {
-    & (Join-Path $PSScriptRoot 'SignNextRelease.ps1') -Path $guiPublishDir -WorkspaceConfig $WorkspaceConfig
+    & (Join-Path $PSScriptRoot 'SignNextRelease.ps1') -Path $cliPublishDir -WorkspaceConfig $WorkspaceConfig
     & (Join-Path $PSScriptRoot 'SignNextRelease.ps1') -Path (Join-Path $Destination 'dist\BetterEndfieldNext.BemConverter') -WorkspaceConfig $WorkspaceConfig
 }
 $packageArgs = @((Join-Path $repo 'tools\CustomModel\package_toolchain.py'),
     (Join-Path $Destination 'dist\BetterEndfieldNext.BemConverter'),
-    '--gui-directory', $guiPublishDir,
+    '--terminal', (Join-Path $cliPublishDir 'BetterEndfieldNext.BemTools.exe'),
     '--archive-backend', $ArchiveBackend,
     '--composer-directory', $composerDirectory)
 if ($ws.config_file) { $packageArgs += @('--workspace-config', $ws.config_file) }
@@ -135,7 +136,7 @@ if ([System.IO.Path]::GetFullPath($toolArchive) -ne [System.IO.Path]::GetFullPat
 Write-Host "BEM toolchain ZIP: $releaseArchive"
 
 # The DeepSeek Harness bundle carries the same skill the ZIP ships, packaged so
-# `dsh plugin add` can install it. It does not depend on the GUI, so it is built
+# `dsh plugin add` can install it. It does not depend on the Windows launcher, so it is built
 # beside the ZIP rather than inside it. It does need the Python CLI tree, which
 # is why the release pipeline builds this only in the job that owns that tree.
 if (-not $SkipDshPlugin) {
@@ -146,5 +147,5 @@ if (-not $SkipDshPlugin) {
     Write-Host "DSH plugin bundle: $(Join-Path $releaseDir "dsh-bem-creator-$toolVersion.tgz")"
 }
 
-Write-Host "BEM creator GUI: BEM-Tools/BetterEndfieldNext.BemTools.exe inside the ZIP"
+Write-Host "BEM creator CLI: BEM-Tools/BetterEndfieldNext.BemTools.exe inside the ZIP"
 Write-Host "BEM converter: $Destination\dist\BetterEndfieldNext.BemConverter"

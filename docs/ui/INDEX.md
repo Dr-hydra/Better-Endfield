@@ -24,4 +24,4 @@
 
 | 文档 | 用途 | 状态 | 游戏版本 |
 | --- | --- | --- | --- |
-| [Better Endfield Next UI](../../ui/BetterEndfieldNext.UI/README.md) | WinUI职责、资源布局、界面与构建说明 | 维护参考 | not_applicable |
+| [Better Endfield Next UI](../../ui/BetterEndfieldNext.Wpf/README.md) | WPF、Host、资源布局与升级说明 | 维护参考 | not_applicable |

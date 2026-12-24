@@ -1,6 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 string temp=Path.Combine(Path.GetTempPath(),"be-distribution-tests-"+Guid.NewGuid());Directory.CreateDirectory(temp);
 Environment.SetEnvironmentVariable("BE_HUD_INSTALL_ROOT",temp);

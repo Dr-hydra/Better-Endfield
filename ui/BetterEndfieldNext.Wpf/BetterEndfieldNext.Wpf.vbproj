@@ -7,7 +7,8 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>BetterEndfieldNext.Wpf</RootNamespace>
-    <AssemblyName>BetterEndfieldNext.Wpf</AssemblyName>
+    <AssemblyName>BetterEndfieldNext</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <MyType>Custom</MyType>
     <StartupObject>BetterEndfieldNext.Wpf.Application</StartupObject>
     <ApplicationIcon>Images\icon.ico</ApplicationIcon>
@@ -86,7 +87,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- BEM 预览器的本地 web 资源，与 WinUI3 版共用同一份（Android 也复用）。 -->
+    <!-- BEM 预览器的本地 web 资源，与 Android 共用。 -->
     <EmbeddedResource Include="..\..\resources\bem-preview\*" Exclude="..\..\resources\bem-preview\*.zip">
       <LogicalName>BetterEndfieldNext.BemPreview.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
@@ -98,4 +99,5 @@
     <Resource Include="Resources\Font.ttf" />
   </ItemGroup>
 
+  <Import Project="..\DesktopObfuscation.targets" />
 </Project>

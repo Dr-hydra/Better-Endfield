@@ -4,6 +4,6 @@
     <TargetFramework>net9.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../BetterEndfieldNext.UI/Services/GameResourceStore.cs" Link="GameResourceStore.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/GameResourceStore.cs" Link="GameResourceStore.cs" />
   </ItemGroup>
 </Project>

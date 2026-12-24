@@ -1,4 +1,4 @@
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 static void Check(bool ok, string why) { if (!ok) throw new InvalidOperationException(why); }
 var inspect = BemInspectionSummary.Read("""{"format":"component-n","analysis":{"components":[{},{}],"textures":24,"errors":[]}}""");
@@ -165,7 +165,7 @@ finally
         Directory.Delete(root, true);
 }
 
-namespace BetterEndfieldNext.UI.Services
+namespace BetterEndfieldNext.Core.Services
 {
     internal static class ConfigurationService
     {

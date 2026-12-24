@@ -1,4 +1,4 @@
-Imports BetterEndfieldNext.UI.Models
+Imports BetterEndfieldNext.Core.Models
 
 Partial Public Class GachaPullRow
     Inherits Grid

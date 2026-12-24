@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'config' / 'game-baseline-map.json'
-CSHARP = ROOT / 'ui' / 'BetterEndfieldNext.UI' / 'Services' / 'BemBaselineTable.Generated.cs'
+CSHARP = ROOT / 'ui' / 'BetterEndfieldNext.Core' / 'Services' / 'BemBaselineTable.Generated.cs'
 CPP = ROOT / 'native' / 'modules' / 'custom_model' / 'bem_baseline_table.generated.h'
 
 

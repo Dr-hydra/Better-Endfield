@@ -275,7 +275,7 @@ Partial Public Class AboutPage
             .FileName = "wechat-appreciation", .Filter = Tr("About.PngFilter"), .DefaultExt = ".png"}
         If Not picker.ShowDialog(Window.GetWindow(Me)).GetValueOrDefault() Then Return
         Try
-            Dim source As New Uri("/BetterEndfieldNext.Wpf;component/Images/wechat-appreciation.png", UriKind.Relative)
+            Dim source As New Uri("/BetterEndfieldNext;component/Images/wechat-appreciation.png", UriKind.Relative)
             Using input = Application.GetResourceStream(source).Stream, output = File.Create(picker.FileName)
                 input.CopyTo(output)
             End Using

@@ -6,7 +6,7 @@
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../BetterEndfieldNext.UI/Models/GachaModels.cs" Link="GachaModels.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/GachaRecordStore.cs" Link="GachaRecordStore.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/GachaModels.cs" Link="GachaModels.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/GachaRecordStore.cs" Link="GachaRecordStore.cs" />
   </ItemGroup>
 </Project>

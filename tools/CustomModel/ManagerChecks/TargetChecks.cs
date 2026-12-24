@@ -1,6 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 internal static class TargetChecks
 {
@@ -126,7 +126,7 @@ internal static class TargetChecks
                 Check(rejected, "malformed target accepted with skipValidation=" + skip);
             }
         }
-        Write(probe, multi, 5);
+        Write(probe, multi, 7);
         try { BemPackageService.ReadMetadata(probe, true); throw new Exception("future minor accepted"); }
         catch (InvalidDataException) { }
         Check(BemInspectionSummary.Read("""{"format":"BEMv1.4"}""").AlreadyPackaged, "v1.4 direct-import presentation");

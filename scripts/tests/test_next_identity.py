@@ -4,16 +4,19 @@ import hashlib,json,re,unittest,xml.etree.ElementTree as ET
 ROOT=Path(__file__).resolve().parents[2]
 
 class NextIdentityTests(unittest.TestCase):
-    def test_archive_preserves_source_and_is_not_linked_to_production(self):
+    def test_archive_not_linked_to_production(self):
+        for relative in ['native/CMakeLists.txt','android/app/src/main/cpp/CMakeLists.txt','ui/BetterEndfieldNext.Wpf/BetterEndfieldNext.Wpf.vbproj']:
+            self.assertNotIn('retired-before-next',(ROOT/relative).read_text(encoding='utf-8'))
+        self.assertFalse((ROOT/'native/modules/camera/first_person_runtime.inc').exists())
+
+    @unittest.skipUnless((ROOT/'legacy/retired-before-next').exists(), 'Optional local archive is not checked out')
+    def test_local_archive_preserves_source(self):
         archive=ROOT/'legacy/retired-before-next'
         manifest=json.loads((archive/'manifest.json').read_text(encoding='utf-8'))
         for item in manifest['files']:
             with self.subTest(source=item['source']):
                 content=(archive/item['archive']).read_bytes()
                 self.assertEqual(hashlib.sha256(content).hexdigest(),item['sha256'])
-        for relative in ['native/CMakeLists.txt','android/app/src/main/cpp/CMakeLists.txt','ui/BetterEndfieldNext.UI/BetterEndfieldNext.UI.csproj']:
-            self.assertNotIn('retired-before-next',(ROOT/relative).read_text(encoding='utf-8'))
-        self.assertFalse((ROOT/'native/modules/camera/first_person_runtime.inc').exists())
 
     def test_android_package_and_jni_bindings_match(self):
         gradle=(ROOT/'android/app/build.gradle.kts').read_text(encoding='utf-8')
@@ -46,10 +49,9 @@ class NextIdentityTests(unittest.TestCase):
     def test_third_party_runtime_removed_and_workshop_retained(self):
         main=(ROOT/'android/app/src/main/java/dev/betterendfield/next/MainActivity.java').read_text(encoding='utf-8')
         self.assertNotIn('ThirdPartyModulesActivity.class',main)
-        ui=ET.parse(ROOT/'ui/BetterEndfieldNext.UI/MainWindow.xaml')
-        tag='{http://schemas.microsoft.com/winfx/2006/xaml}Name'
-        self.assertFalse(any(node.get(tag)=='ThirdPartyModulesNavigationItem' for node in ui.iter()))
-        self.assertTrue(any(node.get(tag)=='WorkshopNavigationItem' for node in ui.iter()))
+        sidebar=(ROOT/'ui/BetterEndfieldNext.Wpf/Pages/DesktopSidebar.xaml.vb').read_text(encoding='utf-8')
+        self.assertNotIn('third-party',sidebar.lower())
+        self.assertIn('("features", "workshop",',sidebar)
         host=(ROOT/'native/shared/host/host_runtime.cpp').read_text(encoding='utf-8')
         self.assertNotIn('third_party_',host)
         self.assertIn('std::make_unique<HookBroker>',host)
@@ -64,7 +66,8 @@ class NextIdentityTests(unittest.TestCase):
             self.assertNotIn('third_party_modules',(ROOT/relative).read_text(encoding='utf-8'))
         configs=(ROOT/'android/app/src/main/java/dev/betterendfield/next/ModuleConfigurations.java').read_text(encoding='utf-8')
         self.assertNotIn('thirdParty',configs)
-        self.assertIn('enhancementButton("创意工坊")',main)
+        self.assertIn('setupWorkshopPage();',main)
+        self.assertIn('findViewById(R.id.workshop_section)',main)
         manifest=ET.parse(ROOT/'android/app/src/main/AndroidManifest.xml')
         ns='{http://schemas.android.com/apk/res/android}'
         self.assertFalse(any('ThirdParty' in node.get(ns+'name','') for node in manifest.iter('activity')))

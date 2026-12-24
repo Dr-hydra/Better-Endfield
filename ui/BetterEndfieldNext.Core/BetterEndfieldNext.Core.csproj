@@ -7,23 +7,16 @@
     <Platforms>x64;AnyCPU</Platforms>
     <RootNamespace>BetterEndfieldNext.Core</RootNamespace>
     <AssemblyName>BetterEndfieldNext.Core</AssemblyName>
-    <DefineConstants>$(DefineConstants);HUD_CORE</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="BetterEndfieldNext.Host" />
-    <InternalsVisibleTo Include="BemTools" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Reuse all WinUI-free Models from BetterEndfieldNext.UI without duplicating source files -->
-    <Compile Include="..\BetterEndfieldNext.UI\Models\*.cs"
-             Exclude="..\BetterEndfieldNext.UI\Models\GachaViewModels.cs"
-             Link="LinkedModels\%(Filename)%(Extension)" />
-
-    <!-- Reuse all WinUI-free Services from BetterEndfieldNext.UI -->
-    <Compile Include="..\BetterEndfieldNext.UI\Services\*.cs"
-             Exclude="..\BetterEndfieldNext.UI\Services\GachaIconService.cs;..\BetterEndfieldNext.UI\Services\WindowPlacementService.cs"
-             Link="LinkedServices\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\locales\*.json" WithCulture="false"
+                      LogicalName="BetterEndfieldNext.Core.Assets.locales.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\manifests\shared\optiscaler.lock.json"
+                      LogicalName="BetterEndfieldNext.Core.Assets.shared.optiscaler.lock.json" />
   </ItemGroup>
 </Project>

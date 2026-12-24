@@ -97,7 +97,7 @@ Public Class FormMain
             Return DirectCast(theme("UiDefaultBackground"), Brush)
         End If
         Try
-            Return ImageBackground(New Uri("pack://application:,,,/BetterEndfieldNext.Wpf;component/Images/Backgrounds/default.webp"))
+            Return ImageBackground(New Uri("pack://application:,,,/BetterEndfieldNext;component/Images/Backgrounds/default.webp"))
         Catch ex As Exception
             Logger.Warn(ex, "加载内置背景图失败")
             Return Brushes.Transparent

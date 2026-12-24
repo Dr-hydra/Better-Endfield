@@ -1,0 +1,26 @@
+<Project>
+  <PropertyGroup>
+    <BEObfuscarPath Condition="'$(BEObfuscarPath)' == ''">$(BEWorkspaceRoot)toolchains\obfuscar\obfuscar.console.exe</BEObfuscarPath>
+    <BEObfuscate Condition="'$(BEObfuscate)' == '' and '$(Configuration)' == 'Release' and Exists('$(BEObfuscarPath)')">true</BEObfuscate>
+  </PropertyGroup>
+
+  <!-- Rewrite IL before ReadyToRun and single-file bundling. Do not modify
+       binaries used by normal builds, tests or the other executable. -->
+  <Target Name="ObfuscateDesktopBundle" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(BEObfuscate)' == 'true' and '$(PublishSingleFile)' == 'true'">
+    <PropertyGroup>
+      <_DesktopObfuscated>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)next-obfuscated'))</_DesktopObfuscated>
+    </PropertyGroup>
+    <ItemGroup>
+      <_DesktopApp Include="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.RelativePath)' == '$(AssemblyName).dll'" />
+      <_DesktopCore Include="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.RelativePath)' == 'BetterEndfieldNext.Core.dll'" />
+    </ItemGroup>
+    <Error Condition="'@(_DesktopApp)' == '' or '@(_DesktopCore)' == ''" Text="Missing desktop or Core assembly in the bundle." />
+    <Exec Command="pwsh -NoProfile -File &quot;$(BEWorkspaceRoot)scripts\ObfuscateNext.ps1&quot; -AssemblyPath &quot;$(TargetPath)&quot; -CorePath &quot;$(TargetDir)BetterEndfieldNext.Core.dll&quot; -OutputDirectory &quot;$(_DesktopObfuscated)&quot; -ToolPath &quot;$(BEObfuscarPath)&quot;" />
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(_DesktopApp);@(_DesktopCore)" />
+      <ResolvedFileToPublish Include="@(_DesktopApp->'$(_DesktopObfuscated)\%(Filename)%(Extension)');@(_DesktopCore->'$(_DesktopObfuscated)\%(Filename)%(Extension)')"
+                             PostprocessAssembly="true" />
+    </ItemGroup>
+  </Target>
+</Project>

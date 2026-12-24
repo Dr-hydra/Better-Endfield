@@ -1,6 +1,6 @@
 using System.Text;
 using System.Text.Json;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 internal static class SteamLaunchOptionsChecks
 {

@@ -15,7 +15,7 @@
                                 <Button x:Name="OpenReleases" Content="正式版下载页" Style="{DynamicResource UiActionButton}"
                                         Height="34" MinWidth="96" Padding="14,0"/>
                             </StackPanel>
-                            <Image Source="/BetterEndfieldNext.Wpf;component/Images/gilberta.png" Width="48" Height="48" Margin="0,0,12,0"/>
+                            <Image Source="/BetterEndfieldNext;component/Images/gilberta.png" Width="48" Height="48" Margin="0,0,12,0"/>
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="Better Endfield Next" FontSize="18" FontWeight="Bold" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="VersionText" FontFamily="Consolas" Foreground="{DynamicResource ColorBrush2}" Margin="0,3,0,0"/>
@@ -91,7 +91,7 @@
                                 Template="{DynamicResource UiPageHeading}"/>
                 <local:MyCard Title="微信赞赏" Margin="{DynamicResource UiCardMargin}" CanSwap="True">
                     <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <Image Source="/BetterEndfieldNext.Wpf;component/Images/wechat-appreciation.png" Width="240" Stretch="Uniform"/>
+                        <Image Source="/BetterEndfieldNext;component/Images/wechat-appreciation.png" Width="240" Stretch="Uniform"/>
                         <Button x:Name="SaveAppreciation" Content="保存赞赏码" Style="{DynamicResource UiPrimaryButton}" Height="34"
                                 Width="180" HorizontalAlignment="Center" Margin="0,12,0,0"/>
                     </StackPanel>

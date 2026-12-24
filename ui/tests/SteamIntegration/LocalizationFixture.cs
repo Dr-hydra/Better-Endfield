@@ -1,4 +1,4 @@
-namespace BetterEndfieldNext.UI.Services;
+namespace BetterEndfieldNext.Core.Services;
 
 internal sealed class LocalizationService
 {

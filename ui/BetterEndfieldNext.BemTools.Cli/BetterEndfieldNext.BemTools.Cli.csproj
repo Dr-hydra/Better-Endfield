@@ -6,7 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <AssemblyName>BemTools</AssemblyName>
+    <AssemblyName>BetterEndfieldNext.BemTools</AssemblyName>
+    <ApplicationIcon>..\BetterEndfieldNext.Wpf\Images\icon.ico</ApplicationIcon>
     <RootNamespace>BetterEndfieldNext.BemTools.Cli</RootNamespace>
     <PublishAot Condition="'$(Configuration)' == 'Release'">true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>

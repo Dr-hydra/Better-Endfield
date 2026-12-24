@@ -1,3 +1,8 @@
 <Solution>
-  <Project Path="ui/BetterEndfieldNext.UI/BetterEndfieldNext.UI.csproj" />
+  <Project Path="ui/BetterEndfieldNext.Wpf/BetterEndfieldNext.Wpf.vbproj" />
+  <Project Path="ui/BetterEndfieldNext.Core/BetterEndfieldNext.Core.csproj" />
+  <Project Path="ui/BetterEndfieldNext.Host/BetterEndfieldNext.Host.csproj" />
+  <Project Path="ui/BetterEndfieldNext.BemTools.Cli/BetterEndfieldNext.BemTools.Cli.csproj" />
+  <Project Path="ui/BetterEndfieldNext.UiCore/Shared/BetterEndfieldNext.UiCore.csproj" />
+  <Project Path="ui/BetterEndfieldNext.UiCore/Wpf/BetterEndfieldNext.UiCore.Wpf.csproj" />
 </Solution>

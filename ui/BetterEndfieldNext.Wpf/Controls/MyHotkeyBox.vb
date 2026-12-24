@@ -1,6 +1,6 @@
 Imports System.Windows.Controls.Primitives
 Imports System.Windows.Interop
-Imports BetterEndfieldNext.UI.Services
+Imports BetterEndfieldNext.Core.Services
 
 ''' <summary>仅在用户主动录入时捕获按键。调用方保存成功后回填 Hotkey。</summary>
 Public Class MyHotkeyBox

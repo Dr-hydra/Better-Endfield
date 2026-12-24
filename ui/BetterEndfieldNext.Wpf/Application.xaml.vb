@@ -5,6 +5,7 @@ Public Class Application
     Public Shared ShowingTooltips As New List(Of Border)
 
     Private Sub Application_Startup(sender As Object, e As StartupEventArgs) Handles Me.Startup
+        BetterEndfieldNext.Core.Services.DesktopStartup.RunIfRequested(e.Args)
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance)
         ToolTipService.InitialShowDelayProperty.OverrideMetadata(GetType(DependencyObject), New FrameworkPropertyMetadata(300))
         ToolTipService.BetweenShowDelayProperty.OverrideMetadata(GetType(DependencyObject), New FrameworkPropertyMetadata(400))

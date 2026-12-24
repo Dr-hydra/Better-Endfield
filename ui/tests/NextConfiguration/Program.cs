@@ -1,4 +1,4 @@
-using BetterEndfieldNext.UI.Models;
+using BetterEndfieldNext.Core.Models;
 
 static class Program
 {
@@ -16,8 +16,8 @@ static class Program
     static void Main()
     {
         foreach (var key in new[] { "、", "\\", "OEM_5", "BACKSLASH" })
-            Require(BetterEndfieldNext.UI.Services.HotkeyService.TryNormalize(key, out var normalizedKey) && normalizedKey=="BACKSLASH", "Outline key alias was rejected.");
-        Require(BetterEndfieldNext.UI.Services.HotkeyService.TryNormalize("CTRL+、", out var chord) && chord=="CTRL+BACKSLASH", "Outline hotkey modifiers were lost.");
+            Require(BetterEndfieldNext.Core.Services.HotkeyService.TryNormalize(key, out var normalizedKey) && normalizedKey=="BACKSLASH", "Outline key alias was rejected.");
+        Require(BetterEndfieldNext.Core.Services.HotkeyService.TryNormalize("CTRL+、", out var chord) && chord=="CTRL+BACKSLASH", "Outline hotkey modifiers were lost.");
         var outline = FreeCameraExtras.FromValues(new Dictionary<string, string> {
             ["character_outline_enabled"]="true", ["character_outline_hotkey"]="CTRL+BACKSLASH",
             ["character_outline_slot2_enabled"]="false", ["character_outline_slot3_color"]="#12A0ff",

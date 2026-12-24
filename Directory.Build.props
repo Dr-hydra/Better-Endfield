@@ -16,6 +16,10 @@
     <BECombatDictionaryPath Condition="'$(BECombatDictionaryPath)' == ''">$(BEWorkspaceGeneratedDirectory)combat\combat-dictionary.json</BECombatDictionaryPath>
     <BEWorkspaceDotnetPlatform Condition="'$(Platform)' != ''">$(Platform)</BEWorkspaceDotnetPlatform>
     <BEWorkspaceDotnetPlatform Condition="'$(BEWorkspaceDotnetPlatform)' == ''">AnyCPU</BEWorkspaceDotnetPlatform>
+  </PropertyGroup>
+  <!-- The CMake host and the RPC host share a project name. Native MSBuild
+       must never load the managed host's project.assets.json. -->
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' != '.vcxproj'">
     <BaseOutputPath Condition="'$(BaseOutputPath)' == ''">$(BEWorkspaceBuildDirectory)dotnet\$(MSBuildProjectName)\$(BEWorkspaceDotnetPlatform)\bin\</BaseOutputPath>
     <BaseIntermediateOutputPath Condition="'$(BaseIntermediateOutputPath)' == ''">$(BEWorkspaceBuildDirectory)dotnet\$(MSBuildProjectName)\$(BEWorkspaceDotnetPlatform)\obj\</BaseIntermediateOutputPath>
     <MSBuildProjectExtensionsPath Condition="'$(MSBuildProjectExtensionsPath)' == ''">$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
@@ -27,8 +31,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>4.3.6</Version>
-    <InformationalVersion>4.3.6</InformationalVersion>
+    <Version>4.3.7</Version>
+    <InformationalVersion>4.3.7</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>

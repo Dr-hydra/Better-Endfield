@@ -8,7 +8,7 @@ Better Endfield Next 是面向《明日方舟：终末地》的开源模块化�
 
 **第三方模块与第一人称已迁移至独立项目 [Endfield Mod Loader（E Mod Loader）](https://github.com/Dr-hydra/Endfield-Mod-Loader)。** EML **0.1.1-dev Windows 开发预览**现已提供 Windows 加载器、Android APK 和独立第一人称模块。**[下载 EML 与第一人称模块](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest)** · [第一人称使用说明](https://github.com/Dr-hydra/Endfield-Mod-Loader/blob/main/examples/first-person/README.md)。Windows、Android 的创意工坊入口继续保留；BE 的通用 Host、内置模块加载及共享 Hook 链继续维护。游戏及 Android 设备效果尚未实机验证。
 
-当前版本为 **4.3.6**，独立 BEM Tools / DSH 为 **1.7.5**。修复 BEM 1.6 模型调整骨骼比例后大世界武器握持偏移，并按 1.7.2 设备 prefab 刷新安卓 LOD 对照表；详见 [4.3.6 更新记录](docs/workspace/releases/4.3.6/RELEASE_4_3_6.md)。
+当前发布版为 **4.3.6**，独立 BEM Tools / DSH 为 **1.7.5**。修复 BEM 1.6 模型调整骨骼比例后大世界武器握持偏移，并按 1.7.2 设备 prefab 刷新安卓 LOD 对照表；详见 [4.3.6 更新记录](docs/workspace/releases/4.3.6/RELEASE_4_3_6.md)。
 
 Next 4.0.x 沿用现有安装身份。Next 使用新的安装身份、内部标识和发布签名，与 3.x 旧版独立。从 3.x 升级时，请先卸载旧版（Windows 同时卸载旧 XInput 代理），重新安装并设置；Android 需重新启用模块和游戏作用域。旧设置不迁移，BEM/MMD 文件可手动重新导入。Logo 保留。第一人称功能现由 [E Mod Loader 独立模块](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest) 提供。[实施与构建说明](docs/workspace/NEXT_IMPLEMENTATION.md)。
 
@@ -68,7 +68,7 @@ PC 和 Android 使用同一 BEM 解析与装配核心，支持 BEM 1.0–1.4；*
 
 Android 可对贴图异常的包执行「转换手机纹理」；转换成功发布新一代并保留选择，失败或取消保留原包。该操作需要已验证的法线编码信息，模型本身的跨端标准不代表桌面纹理在所有手机 GPU 上均可直接显示。
 
-**创作者工具**包含独立 GUI、主程序内的“BEM 创作者工具…”入口和 CLI，支持目录、ZIP、RAR、7z 输入，转换报告、结构校验、可保存的 `.bemproj.json` 导出工程、标准工作区和重复构建。BEM Tools 1.5.4 支持 BEM 1.4，更新[昼雪 1.6.3 创作资料](tools/CustomModel/profiles/endfield-1.6.3/SNOWSHINE.md)，并保留 Blender/EFMI legacy 角色流水线边界；创作者必须显式声明资源目标、LOD、平台和 donor 证据，不会自动还原任意源 GUI 或猜测顶点对应关系。
+**创作者工具**包含独立终端和命令行程序。可在“角色外观 → 设置”中打开创作者工具终端，支持目录、ZIP、RAR、7z 输入，转换报告、结构校验、可保存的 `.bemproj.json` 导出工程、标准工作区和重复构建。BEM Tools 1.5.4 支持 BEM 1.4，更新[昼雪 1.6.3 创作资料](tools/CustomModel/profiles/endfield-1.6.3/SNOWSHINE.md)，并保留 Blender/EFMI legacy 角色流水线边界；创作者必须显式声明资源目标、LOD、平台和 donor 证据，不会自动还原任意源 GUI 或猜测顶点对应关系。
 
 ```powershell
 BetterEndfieldNext.BemConverter.exe new-project editable/project.json --mode pack -o character.bemproj.json
@@ -125,7 +125,7 @@ Windows 主配置位于 `%LocalAppData%\BetterEndfieldNext\BetterEndfieldNext.in
 
 | 目录 | 内容 |
 | --- | --- |
-| `ui/BetterEndfieldNext.UI/` | WinUI 桌面管理界面与资源 |
+| `ui/BetterEndfieldNext.Wpf/` | WPF 桌面管理界面与资源 |
 | `native/modules/` | 模型、BEM、配音、音乐、战斗、界面、相机、动作与寻访模块 |
 | `native/shared/` | Host、公共 C ABI、平台兼容层与原生依赖 |
 | `native/loaders/` | Windows 内置注入器与 XInput 自启动代理 |
@@ -139,7 +139,7 @@ Windows 主配置位于 `%LocalAppData%\BetterEndfieldNext\BetterEndfieldNext.in
 
 ## 从源码构建
 
-Windows 需要 Visual Studio 2022 C++ 工具集、CMake、.NET SDK 9 和 PowerShell；构建安装程序另需 Inno Setup 6。BEM 工具构建依赖见 [`requirements-build.txt`](tools/CustomModel/requirements-build.txt)。
+Windows 需要 Visual Studio 2022 C++ 工具集、CMake、.NET SDK 10 和 PowerShell；构建安装程序另需 Inno Setup 6。BEM 工具构建依赖见 [`requirements-build.txt`](tools/CustomModel/requirements-build.txt)。
 
 ```powershell
 pwsh -File .\scripts\BuildBetterEndfieldNext.ps1

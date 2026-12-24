@@ -4,7 +4,7 @@
 
 `config.get` 返回 `app`、`mod` 和 `display` 配置，`config.getDefaults` 返回初始值。用 `config.patch` 提交设置变化。描边项可显式传入数字 `slot`，范围为 0 至 3。旧 HUD 的槽位切换继续按连接保存。配置写入后 Host 会推送 `event.configChanged`。WPF 的通知处理函数在管道读取线程上运行，更新控件时需使用 WPF Dispatcher。
 
-| WinUI3 功能 | 后端接口 |
+| 桌面功能 | 后端接口 |
 | --- | --- |
 | 加载器、显示增强与游戏启动 | `paths.discover`、`deployment.getStatus`、`game.getStatus`、`game.launch`、`game.createShortcut`，安装和卸载沿用 `action.run` |
 | 相机、动作与 MMD | `config.patch`、`actions.listPresets`、`actions.selectPreset`，以及 `mmd.list/import/setAudioOffset/remove` |

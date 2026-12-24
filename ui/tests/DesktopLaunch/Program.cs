@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 internal static class Program
 {
@@ -46,7 +46,7 @@ internal static class Program
             Check(roundtrip.RootElement.GetProperty("Product").GetString()=="BetterEndfieldNext.XInputProxy","published manifest product changed");
             Check(roundtrip.RootElement.GetProperty("Sha256").GetString()=="ABC","published manifest digest changed");
             Check(roundtrip.RootElement.GetProperty("InstallRoot").GetString()=="fixture","published manifest root changed");
-            Console.WriteLine("PASS actual published obfuscated manifest JSON roundtrip.");
+            Console.WriteLine("PASS actual published manifest JSON roundtrip.");
             return;
         }
         string root=Path.Combine(Path.GetFullPath(args[0]),"desktop-launch-"+Guid.NewGuid().ToString("N"));

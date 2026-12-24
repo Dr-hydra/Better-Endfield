@@ -8,7 +8,7 @@ Better Endfield Next is an open-source modular toolkit for *Arknights: Endfield*
 
 **Third-party modules and first person have moved to [Endfield Mod Loader (E Mod Loader)](https://github.com/Dr-hydra/Endfield-Mod-Loader).** The **0.1.1-dev Windows preview** includes the Windows loader, Android APK and a standalone first-person module. **[Download EML and the first-person module](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest)** · [First-person guide](https://github.com/Dr-hydra/Endfield-Mod-Loader/blob/main/examples/first-person/README.md). Workshop entries on both platforms remain available; BE continues to maintain its general Host, built-in module loading and shared Hook chains. Gameplay and Android device behavior have not been tested.
 
-The current version is **4.3.6**, with standalone BEM Tools / DSH **1.7.5**. Improves BEM 1.6 weapon grip alignment after skeleton proportion changes in the open world, and refreshes the Android LOD relation table from 1.7.2 device prefabs. See the [4.3.6 release notes](docs/workspace/releases/4.3.6/RELEASE_4_3_6.md).
+The current release is **4.3.6**, with standalone BEM Tools / DSH **1.7.5**. Improves BEM 1.6 weapon grip alignment after skeleton proportion changes in the open world, and refreshes the Android LOD relation table from 1.7.2 device prefabs. See the [4.3.6 release notes](docs/workspace/releases/4.3.6/RELEASE_4_3_6.md).
 
 Next 4.0.x retains its installation identity. Next is an independent installation from 3.x with new internal identifiers and release signing keys. When upgrading from 3.x, uninstall the previous version (including the Windows XInput proxy), reinstall, and configure features again. On Android, enable the new module and select the game scope again. Existing settings are not migrated; BEM/MMD files can be imported manually. The Logo is unchanged. First person is now available as an [independent E Mod Loader module](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest). See [implementation and build notes](docs/workspace/NEXT_IMPLEMENTATION.md).
 
@@ -68,7 +68,7 @@ Hot switching and loading optimization are independent and disabled by default. 
 
 Android provides optional mobile texture conversion for packages with incorrect-looking textures. Success publishes a new generation and preserves selections; failure/cancellation keeps the old package. Conversion requires verified normal-map encoding metadata. A portable model format does not guarantee that desktop texture formats display correctly on every mobile GPU.
 
-**Creator tools** offer a standalone GUI, the main application's “BEM Creator Tools…” entry and CLI, directory/ZIP/RAR/7z inputs, conversion reports, validation, saved `.bemproj.json` tasks, portable workspaces and reproducible builds. BEM Tools 1.5.4 supports BEM 1.4 and refreshes [Snowshine's 1.6.3 data](tools/CustomModel/profiles/endfield-1.6.3/SNOWSHINE.md), while keeping the legacy Blender/EFMI character pipeline boundaries; authors must declare resource targets, LOD, platform and donor evidence. It does not reconstruct arbitrary source GUIs or guess vertex correspondence.
+**Creator tools** offer a standalone terminal accessible from Character appearance → Settings, directory/ZIP/RAR/7z inputs, conversion reports, validation, saved `.bemproj.json` tasks, portable workspaces and reproducible builds. BEM Tools 1.5.4 supports BEM 1.4 and refreshes [Snowshine's 1.6.3 data](tools/CustomModel/profiles/endfield-1.6.3/SNOWSHINE.md), while keeping the legacy Blender/EFMI character pipeline boundaries; authors must declare resource targets, LOD, platform and donor evidence. It does not reconstruct arbitrary source GUIs or guess vertex correspondence.
 
 ```powershell
 BetterEndfieldNext.BemConverter.exe new-project editable/project.json --mode pack -o character.bemproj.json
@@ -122,7 +122,7 @@ Windows stores its main configuration at `%LocalAppData%\BetterEndfieldNext\Bett
 
 | Directory | Contents |
 | --- | --- |
-| `ui/BetterEndfieldNext.UI/` | WinUI desktop controller and assets |
+| `ui/BetterEndfieldNext.Wpf/` | WPF desktop controller and assets |
 | `native/modules/` | Model, BEM, voice, music, combat, UI, camera, actions and gacha modules |
 | `native/shared/` | Host, public C ABI, platform compatibility and native dependencies |
 | `native/loaders/` | Windows injector and XInput proxy |
@@ -136,7 +136,7 @@ See [GAME_INTERFACES.md](docs/host/GAME_INTERFACES.md) for internal protocols. R
 
 ## Build from source
 
-Windows requires Visual Studio 2022 C++ tools, CMake, .NET SDK 9 and PowerShell; installer packaging also requires Inno Setup 6. BEM tool build dependencies are in [`requirements-build.txt`](tools/CustomModel/requirements-build.txt).
+Windows requires Visual Studio 2022 C++ tools, CMake, .NET SDK 10 and PowerShell; installer packaging also requires Inno Setup 6. BEM tool build dependencies are in [`requirements-build.txt`](tools/CustomModel/requirements-build.txt).
 
 ```powershell
 pwsh -File .\scripts\BuildBetterEndfieldNext.ps1

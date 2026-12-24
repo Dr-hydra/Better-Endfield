@@ -10,7 +10,6 @@ Public Module LocalizationManager
     Private SourcePrefixTranslations As New List(Of KeyValuePair(Of String, String))
     Private ReadOnly LocalizablePropertyNames As String() = {"Text", "Title", "Info", "HintText"}
 
-    Public Const AutomaticLanguage As String = "auto"
     Public Const SimplifiedChineseLanguage As String = "zh-CN"
     Public Const EnglishLanguage As String = "en-US"
 
@@ -23,7 +22,8 @@ Public Module LocalizationManager
     End Property
 
     Public Sub Initialize()
-        Dim ConfiguredLanguage = Settings.Get(Of String)("UiLanguage")
+        ' 与 Host 读取同一份偏好，首次覆盖安装即可沿用旧版语言。
+        Dim ConfiguredLanguage = BetterEndfieldNext.Core.Services.DesktopStartup.SavedLanguage()
         _CurrentLanguage = ResolveLanguage(ConfiguredLanguage, CultureInfo.CurrentUICulture)
         Lang = _CurrentLanguage.Replace("-", "_")
 
@@ -63,8 +63,8 @@ Public Module LocalizationManager
     ' Host 的显示语言可能与 WPF 不同。角色名按界面语言读取，缺少译名时沿用中文名。
     Friend Function LocalizedCharacterName(id As String, fallback As String) As String
         Dim label As String = Nothing
-        If IsEnglish Then BetterEndfieldNext.UI.Models.CharacterNameCatalog.English.TryGetValue(id, label)
-        If label Is Nothing Then BetterEndfieldNext.UI.Models.CharacterNameCatalog.Chinese.TryGetValue(id, label)
+        If IsEnglish Then BetterEndfieldNext.Core.Models.CharacterNameCatalog.English.TryGetValue(id, label)
+        If label Is Nothing Then BetterEndfieldNext.Core.Models.CharacterNameCatalog.Chinese.TryGetValue(id, label)
         Return If(label, fallback)
     End Function
 

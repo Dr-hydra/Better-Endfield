@@ -7,7 +7,7 @@ Better Endfield（下称"本项目"）使用以下名称和图标作为对外身
 ## 本项目的名称与图标
 
 - **名称**：Better Endfield（亦作 Better Endfield Next；"Next" 为版本后缀，不作特别强调）；常用缩写 BEM（亦见 BE）。
-- **应用图标**：以游戏角色洁尔佩塔（Gilberta）形象制作的图标，见 [`ui/BetterEndfieldNext.UI/Assets/shared/gilberta.ico`](ui/BetterEndfieldNext.UI/Assets/shared/gilberta.ico) 与 [`android/app/src/main/res/drawable-nodpi/gilberta.png`](android/app/src/main/res/drawable-nodpi/gilberta.png)。该角色形象的权利归游戏权利人所有，本项目仅在自身应用图标中使用。
+- **应用图标**：以游戏角色洁尔佩塔（Gilberta）形象制作的图标，见 [`ui/BetterEndfieldNext.Wpf/Images/icon.ico`](ui/BetterEndfieldNext.Wpf/Images/icon.ico) 与 [`android/app/src/main/res/drawable-nodpi/gilberta.png`](android/app/src/main/res/drawable-nodpi/gilberta.png)。该角色形象的权利归游戏权利人所有，本项目仅在自身应用图标中使用。
 
 ## 请避免的用途
 

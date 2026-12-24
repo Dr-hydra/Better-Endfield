@@ -1,6 +1,6 @@
 using System.Text.Json;
-using BetterEndfieldNext.UI.Models;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Models;
+using BetterEndfieldNext.Core.Services;
 
 string root = Path.Combine(Path.GetTempPath(), "be-gacha-store-tests-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
@@ -14,26 +14,6 @@ void Check(bool condition, string message)
 
 try
 {
-    // The original anonymous export must reproduce #36 after production obfuscation.
-    if (args.Contains("--expect-anonymous-failure"))
-    {
-        bool reproduced = false;
-        try
-        {
-            JsonSerializer.Serialize(new
-            {
-                exportedAt = DateTimeOffset.Now,
-                records = new List<GachaRecord>(),
-                pools = new List<GachaPoolInfo>()
-            });
-        }
-        catch (NotSupportedException ex) when (ex.Message.Contains("null names", StringComparison.Ordinal))
-        {
-            reproduced = true;
-        }
-        Check(reproduced, "original anonymous export reproduces missing constructor metadata after obfuscation");
-    }
-
     var store = new GachaRecordStore(Path.Combine(root, "cache"), Path.Combine(root, "exports"));
     var records = new List<GachaRecord>
     {

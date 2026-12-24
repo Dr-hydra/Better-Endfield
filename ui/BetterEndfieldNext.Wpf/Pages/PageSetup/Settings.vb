@@ -13,7 +13,6 @@ Public Class Settings
         New Setting("ToolDownloadSpeed", 42, Source:=Sources.Registry, OnChanged:=AddressOf ModNet.UpdateNetTaskSpeedLimitHigh),
         New Setting("SystemSystemTelemetry", False, Source:=Sources.Registry),
         New Setting("HintCustomCommand", False),
-        New Setting("UiLanguage", "auto", Source:=Sources.Registry),
         New Setting("UiLauncherTransparent", 100, OnChanged:=Sub(Value As Integer) If FrmMain IsNot Nothing Then FrmMain.UpdateWindowOpacity()),
         New Setting("UiPageTheme", "Default"),
         New Setting("UiOverviewLinks", "free,music,combat,media-screen"),

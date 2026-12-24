@@ -1,5 +1,5 @@
 Imports BetterEndfieldNext.Core.Services
-Imports BetterEndfieldNext.UI.Models
+Imports BetterEndfieldNext.Core.Models
 Imports System.Globalization
 
 Partial Public Class CombatSessionRow

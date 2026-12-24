@@ -82,7 +82,7 @@ choices.json 也接受生成包中保留的源选项 ID（例如 s0.g0），用�
 
 细分组件将父选择设为 split，并通过 plan.slots[].segments[].id 设置 on/off，例如 {"part0":"split","part0.d0":"off","part0.d1":"on"}；多输出使用 p0.part0 / p0.part0.d0。未填写的段采用计划中的默认值。只有启用细分的组件才发布自定义方案；整包来源候选仍保留。生成包的 composition_segments 元数据记录所选段及其来源，供预览定位和结果追溯。
 
-stdout 是 {"success":true,"result":...} 或 {"success":false,"error":"..."}；失败退出码 2。--json 输出原始 plan/report，禁止覆盖已有文件。--cancel-file 指向取消标记，CLI 也支持 Ctrl+C；WinUI 通过标记协作取消并等待进程清理，不强杀进程。
+stdout 是 {"success":true,"result":...} 或 {"success":false,"error":"..."}；失败退出码 2。--json 输出原始 plan/report，禁止覆盖已有文件。--cancel-file 指向取消标记，CLI 也支持 Ctrl+C；桌面端通过标记协作取消并等待进程清理，不强杀进程。
 
 ## 构建与测试
 
@@ -92,7 +92,7 @@ stdout 是 {"success":true,"result":...} 或 {"success":false,"error":"..."}；�
 
 PC 发布布局包含 tools/BemCompose/BetterEndfieldNext.BemCompose.exe，Layout 与发布文件清单均声明依赖。普通原生构建不依赖 Python。
 
-WinUI 构建需要仓库已有的 resources/generated 产物；工作树可通过 -p:BEWorkspaceGeneratedRoot=<已有生成目录> 只读复用，不必复制或重建真实游戏资料。
+Windows 完整发布需要仓库已有的 resources/generated 产物；工作树可通过 -p:BEWorkspaceGeneratedRoot=<已有生成目录> 只读复用，不必复制或重建真实游戏资料。
 
 构建先写同卷独立 stage，逐 payload 复制，生成完整包后复用 ReadBemPackageInfo/LoadBem 校验。原生多值决策图证明合法状态下每个部件／贴图槽恰好一个候选，覆盖每个可达操作、draw、贴图槽候选与有效选项的合法见证状态，再逐资源加载这些状态；不会把不可达的单项切换当成构建错误，也不会漏掉非默认来源里的非默认变体。逐资源同时生效的 draw／索引预算使用有界符号优化，搜索超限时采用保守上界；决策图上限为 250000 节点。验证完成再原子发布新目录。输出已存在、选择无效、来源变化、取消、读写或校验失败均不覆盖源包和已发布目录。
 

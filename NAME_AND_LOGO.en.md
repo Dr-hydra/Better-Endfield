@@ -7,7 +7,7 @@ Better Endfield ("the Project") uses the following name and icon as its public i
 ## The Project name and icon
 
 - **Name**: Better Endfield (also written Better Endfield Next; "Next" is a version suffix and is not emphasized); commonly abbreviated as BEM (also BE).
-- **App icon**: an icon based on the game character Gilberta, see [`ui/BetterEndfieldNext.UI/Assets/shared/gilberta.ico`](ui/BetterEndfieldNext.UI/Assets/shared/gilberta.ico) and [`android/app/src/main/res/drawable-nodpi/gilberta.png`](android/app/src/main/res/drawable-nodpi/gilberta.png). Rights to that character belong to the game's rights holders; the Project uses it only as its own app icon.
+- **App icon**: an icon based on the game character Gilberta, see [`ui/BetterEndfieldNext.Wpf/Images/icon.ico`](ui/BetterEndfieldNext.Wpf/Images/icon.ico) and [`android/app/src/main/res/drawable-nodpi/gilberta.png`](android/app/src/main/res/drawable-nodpi/gilberta.png). Rights to that character belong to the game's rights holders; the Project uses it only as its own app icon.
 
 ## Uses to avoid
 

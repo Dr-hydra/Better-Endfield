@@ -26,7 +26,7 @@ Android 采用独立的新正式发布密钥，构建校验新证书 SHA-256。W
 
 Android Release 默认启用 R8 名称混淆、优化和资源收缩；保留 Xposed、动态 JNI 注册、安装器原生方法/回调、WebView JavaScriptInterface 等必要契约。映射保存在构建目录 `next/android/gradle/app/outputs/mapping/release/`。
 
-Windows Release 发布在单文件打包前使用 Obfuscar.GlobalTool 2.2.50 处理产品程序集。XAML/WinUI、公开 API 和数据模型保留必要名称，服务层非公开方法与类型可混淆。混淆输出和 Mapping.txt 保留在对应 obj 的 `next-obfuscated/`，不随安装包分发。使用 `dotnet tool install Obfuscar.GlobalTool --version 2.2.50 --tool-path toolchains/obfuscar --allow-roll-forward` 安装工具。
+Windows Release 分别打包 WPF 主程序和 RPC Host。两者都自带运行时，安装器按原应用标识覆盖安装。单文件发布在 ReadyToRun 预编译前用 Obfuscar 分别处理 WPF 与 Core、Host 与 Core，保证各包内的内部调用一致。保留 XAML 类型名、公开接口、配置属性和 RPC 数据契约。
 
 原生 C++ Release 启用优化与符号收敛；Windows 使用 LTO、函数/数据分段和链接去重，Android 隐藏非导出符号。没有加入原生控制流混淆或运行时加壳。内容格式、游戏方法契约、系统规定的加载名称不随意更改。
 

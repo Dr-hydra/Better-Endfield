@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework></PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../BetterEndfieldNext.UI/Services/SteamKeyValues.cs" Link="SteamKeyValues.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/SteamMetadata.cs" Link="SteamMetadata.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/SteamIntegrationService.cs" Link="SteamIntegrationService.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/SteamCompatibilityService.cs" Link="SteamCompatibilityService.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/SteamLaunchOptionsService.cs" Link="SteamLaunchOptionsService.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/InjectorLaunchGuard.cs" Link="InjectorLaunchGuard.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/GameLaunchService.cs" Link="GameLaunchService.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Models/AppSettings.cs" Link="AppSettings.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Models/SteamIntegrationSettings.cs" Link="SteamIntegrationSettings.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/SteamKeyValues.cs" Link="SteamKeyValues.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/SteamMetadata.cs" Link="SteamMetadata.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/SteamIntegrationService.cs" Link="SteamIntegrationService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/SteamCompatibilityService.cs" Link="SteamCompatibilityService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/SteamLaunchOptionsService.cs" Link="SteamLaunchOptionsService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/InjectorLaunchGuard.cs" Link="InjectorLaunchGuard.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/GameLaunchService.cs" Link="GameLaunchService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/AppSettings.cs" Link="AppSettings.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/SteamIntegrationSettings.cs" Link="SteamIntegrationSettings.cs" />
   </ItemGroup>
 </Project>

@@ -6,8 +6,8 @@
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../BetterEndfieldNext.UI/Services/XInputDeploymentService.cs" Link="XInputDeploymentService.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/VoiceCatalogService.cs" Link="VoiceCatalogService.cs" />
-    <EmbeddedResource Include="voice-index.json" LogicalName="BetterEndfieldNext.UI.Assets.voice.voice-catalog-index.json" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/XInputDeploymentService.cs" Link="XInputDeploymentService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/VoiceCatalogService.cs" Link="VoiceCatalogService.cs" />
+    <EmbeddedResource Include="voice-index.json" LogicalName="BetterEndfieldNext.Core.Assets.voice.voice-catalog-index.json" />
   </ItemGroup>
 </Project>

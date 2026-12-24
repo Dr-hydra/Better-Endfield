@@ -35,8 +35,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
 OutputBaseFilename=BetterEndfieldNext-{#AppVersion}-Setup
-SetupIconFile=..\ui\BetterEndfieldNext.UI\Assets\shared\gilberta.ico
-WizardSmallImageFile=..\ui\BetterEndfieldNext.UI\Assets\shared\gilberta.png
+SetupIconFile=..\ui\BetterEndfieldNext.Wpf\Images\icon.ico
+WizardSmallImageFile=..\ui\BetterEndfieldNext.Wpf\Images\gilberta.png
 UninstallDisplayIcon={app}\BetterEndfieldNext.exe
 InfoBeforeFile=DISCLAIMER.zh-CN.txt
 LicenseFile=..\LICENSE
@@ -69,6 +69,9 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "\resources\core\windows\.b
 Source: "{#StageDir}\resources\core\windows\.bundled"; DestDir: "{app}\resources\core\windows"; Flags: ignoreversion
 
 [InstallDelete]
+; The WPF preview used a separate executable. The release replaces the original entry point.
+Type: files; Name: "{app}\BetterEndfieldNext.Wpf.exe"
+Type: files; Name: "{app}\preview-install-root.txt"
 ; PyInstaller onedir payloads are replaced as a directory. Leaving files from
 ; an older Python/runtime inside it breaks otherwise valid upgrades.
 Type: filesandordirs; Name: "{app}\tools\BemConverter\_internal"

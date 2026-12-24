@@ -116,23 +116,11 @@ try {
         Where-Object { $_.Extension -in @(".pdb", ".log") } |
         Remove-Item -Force
 
-    $stagedExecutable = Join-Path $stagingDir "BetterEndfieldNext.exe"
-    if (-not (Test-Path -LiteralPath $stagedExecutable -PathType Leaf)) {
-        throw "Installer staging lost BetterEndfieldNext.exe before packaging."
-    }
-
-    $includedCultures = @('en-US', 'zh-CN', 'zh-TW')
-    foreach ($directory in Get-ChildItem -LiteralPath $stagingDir -Directory) {
-        try {
-            [void][System.Globalization.CultureInfo]::GetCultureInfo($directory.Name)
-        }
-        catch [System.Globalization.CultureNotFoundException] {
-            continue
-        }
-
-        if ($directory.Name -notin $includedCultures) {
-            $safeCultureDirectory = Assert-StagingChildPath $directory.FullName
-            Remove-Item -LiteralPath $safeCultureDirectory -Recurse -Force
+    # Both executables are self-contained. Keep payload directories even when
+    # Windows accepts their names as culture tags.
+    foreach ($name in @('BetterEndfieldNext.exe', 'BetterEndfieldNext.Host.exe')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $stagingDir $name) -PathType Leaf)) {
+            throw "Installer staging is missing $name. Rebuild the desktop release."
         }
     }
 

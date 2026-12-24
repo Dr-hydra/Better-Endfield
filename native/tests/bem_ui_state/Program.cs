@@ -1,17 +1,8 @@
 using System.Text;
 using System.Text.Json.Nodes;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
-// The host test exercises locale selection without the WinRT app-language API.
-namespace Windows.Globalization
-{
-    internal static class ApplicationLanguages
-    {
-        public static string PrimaryLanguageOverride { get; set; } = "";
-    }
-}
-
-namespace BetterEndfieldNext.UI.Services
+namespace BetterEndfieldNext.Core.Services
 {
     internal static class ConfigurationService
     {
@@ -33,7 +24,8 @@ internal static class Program
     {
         var manifest = JsonNode.Parse("""
         {"schema":1,"package_id":"shape.fixture","name":"Shape fixture","author":"Fixture","version":"1",
-         "target":{"platform":"windows-x64","character_id":"chr_test"},
+         "target":{"platform":"windows-x64","character_id":"chr_test","world_resource":"chr_test.world","ui_resource":"chr_test.ui"},
+         "meshes":[],"component_rules":[],
          "option_groups":[{"id":"body","name":"Body","default":"on","choices":[{"id":"on","name":"On"},{"id":"off","name":"Off"}]}],
          "parameters":[{"id":"size","name":"Size","min":0,"max":1000,"default":500,"neutral":0,"step":10},
                        {"id":"trim","name":"Trim","min":100,"max":900,"default":500,"neutral":100,"step":20,"available_when":{"eq":["body","on"]}}],
@@ -84,7 +76,7 @@ internal static class Program
             Check(service.Packages[0].EncodedParameters() == "size:500&trim:740" && service.Notices.Count == 1, "Range change did not repair only invalid slider");
             var zeroOptions = Manifest(); zeroOptions["option_groups"] = new JsonArray(); Write(file, zeroOptions);
             Check(BemPackageService.ReadMetadata(file).OptionGroups.Count == 0, "Shape-only 1.3 package rejected");
-            Write(file, Manifest(), 4); Reject(() => BemPackageService.ReadMetadata(file, true), "Skip validation accepted unsupported minor");
+            Write(file, Manifest(), 7); Reject(() => BemPackageService.ReadMetadata(file, true), "Skip validation accepted unsupported minor");
             var bad = Manifest(); bad["parameters"]![0]!["step"] = 0; Write(file, bad);
             Reject(() => BemPackageService.ReadMetadata(file, true), "Skip validation bypassed zero step structure");
             bad = Manifest(); bad["parameters"]![0]!["default"] = 501; Write(file, bad);
@@ -103,7 +95,8 @@ internal static class Program
                 Check(actual.Parameters.Count > 0 && actual.EncodedParameters().Length > 0, "Creator 1.3 fixture metadata not decoded by Windows");
                 actual.SelectedParameters[actual.Parameters[0].Id] = actual.Parameters[0].Snap(500);
                 Check(actual.EncodedParameters().Contains(":500"), "Creator fixture selection not represented in Windows wire format");
-                Check(original.SequenceEqual(await File.ReadAllBytesAsync(args[0])), "Windows metadata reader changed package bytes");
+                byte[] after = await File.ReadAllBytesAsync(args[0]);
+                Check(original.SequenceEqual(after), "Windows metadata reader changed package bytes");
             }
             string remembered = service.Packages[0].EncodedParameters();
             LocalizationService.Instance.ApplyLanguage("en-US");

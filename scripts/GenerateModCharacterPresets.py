@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the compact character/action catalog consumed by the WinUI app."""
+"""Generate the compact character/action catalog consumed by the desktop app."""
 
 from __future__ import annotations
 

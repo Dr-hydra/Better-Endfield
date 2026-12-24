@@ -1,15 +1,14 @@
 [CmdletBinding()]
 param(
-    # Use the assembly extracted by the actual published single-file executable.
+    # For obfuscated builds use the Host next-obfuscated directory and its matching map.
     [Parameter(Mandatory)][string]$AssemblyPath,
-    [Parameter(Mandatory)][string]$MappingPath,
     [Parameter(Mandatory)][string]$MetadataPath,
+    [string]$MappingPath = '',
     [string]$NativeDirectory = '',
     [string]$OutputPath = ''
 )
 $ErrorActionPreference = 'Stop'
 $assemblyFile = (Resolve-Path -LiteralPath $AssemblyPath).Path
-$mapping = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $MappingPath).Path)
 $metadataJson = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $MetadataPath).Path)
 if (!$NativeDirectory) { $NativeDirectory = Split-Path -Parent $assemblyFile }
 $nativeRoot = (Resolve-Path -LiteralPath $NativeDirectory).Path
@@ -29,17 +28,18 @@ $assembly = [Reflection.Assembly]::LoadFrom($assemblyFile)
 $jsonOptions = [System.Text.Json.JsonSerializerOptions]::new()
 $jsonOptions.PropertyNameCaseInsensitive = $true
 
-function Resolve-ObfuscatedType([string]$Name) {
-    $original = 'BetterEndfieldNext.UI.Services.' + $Name
-    $pattern = '(?m)^\[BetterEndfieldNext\]' + [regex]::Escape($original) + ' -> \[BetterEndfieldNext\]([^\r\n]+)'
-    $match = [regex]::Match($mapping, $pattern)
-    if (!$match.Success) { throw "Missing obfuscation mapping for $original" }
-    $type = $assembly.GetType($match.Groups[1].Value, $false)
-    if (!$type) { throw "Published assembly does not match its obfuscation mapping: $original" }
-    return $type
+if (!$MappingPath) { $MappingPath = Join-Path (Split-Path -Parent $assemblyFile) 'Mapping.txt' }
+$mapping = if (Test-Path -LiteralPath $MappingPath) { [IO.File]::ReadAllText($MappingPath) }
+function Resolve-CoreType([string]$Name) {
+    $original = 'BetterEndfieldNext.Core.Services.' + $Name
+    $type = $assembly.GetType($original)
+    if ($type) { return $type }
+    $pattern = '(?m)^\[BetterEndfieldNext\.Core\]' + [regex]::Escape($original) + ' -> \[BetterEndfieldNext\.Core\]([^\r\n]+)'
+    if (!$mapping -or $mapping -cnotmatch $pattern) { throw "Missing Core mapping for $original" }
+    return $assembly.GetType($Matches[1], $true)
 }
 function Decode-Dto([string]$Name, [string]$Json) {
-    $type = Resolve-ObfuscatedType $Name
+    $type = Resolve-CoreType $Name
     if (!$type.GetConstructor([Type[]]@())) { throw "$Name requires a parameterless JSON constructor." }
     $value = [System.Text.Json.JsonSerializer]::Deserialize($Json, $type, $jsonOptions)
     $encoded = [System.Text.Json.JsonSerializer]::Serialize($value, $type, $jsonOptions)
@@ -60,7 +60,7 @@ function Assert-Metadata($Actual, $Expected) {
 }
 
 $expected = $metadataJson | ConvertFrom-Json
-$metadataType = Resolve-ObfuscatedType 'SteamMetadata'
+$metadataType = Resolve-CoreType 'SteamMetadata'
 $parser = @($metadataType.GetMethods([Reflection.BindingFlags]'Public,NonPublic,Static') | Where-Object {
     $_.ReturnType -eq $metadataType -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType -eq [string]
 })
@@ -130,7 +130,7 @@ Assert-Same $replacement.Pending $true 'replacement.Pending'
 if (!$replacement.UpdatedUtc) { throw 'Replacement timestamp was lost.' }
 
 $result = [ordered]@{
-    success=$true; assembly=$assemblyFile; mapping=(Resolve-Path -LiteralPath $MappingPath).Path
+    success=$true; assembly=$assemblyFile
     checks=@('published-normalized-parse','metadata-roundtrip','cache-roundtrip','install-receipt-roundtrip','compatibility-receipt-roundtrip','launch-options-receipt-roundtrip','launch-options-entry-roundtrip','replacement-receipt-roundtrip')
 }
 $output = $result | ConvertTo-Json -Depth 4

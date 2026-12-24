@@ -75,7 +75,7 @@ jobs:
           path: |
             ~/.nuget/packages
             ~/AppData/Local/pip/Cache
-          key: ${{ runner.os }}-nuget-pip-${{ hashFiles('**/*.csproj', 'tools/CustomModel/requirements-build.txt') }}
+          key: ${{ runner.os }}-nuget-pip-${{ hashFiles('**/*.csproj', '**/*.vbproj', 'tools/CustomModel/requirements-build.txt') }}
           restore-keys: ${{ runner.os }}-nuget-pip-
 
       # Optional: cache native objects across runs. Default off because this
@@ -117,12 +117,12 @@ jobs:
         shell: pwsh
         run: ./scripts/PrepareBemArchiveBackend.ps1
 
-      - name: Install Obfuscar
+      - name: Install Obfuscar for the Windows desktop bundles
         shell: pwsh
         run: |
           dotnet tool install Obfuscar.GlobalTool --version 2.2.50 --tool-path toolchains/obfuscar
-          if (-not (Test-Path -LiteralPath toolchains/obfuscar/obfuscar.console.exe -PathType Leaf)) {
-            throw 'Obfuscar was not installed where the build expects it.'
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath toolchains/obfuscar/obfuscar.console.exe)) {
+            throw 'Obfuscar installation failed.'
           }
 
       - name: Download core package
@@ -143,6 +143,14 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./scripts/ci/windows.ps1 -SkipDshPlugin
+
+      - name: Verify bundled desktop and Host
+        shell: pwsh
+        run: |
+          $publish = 'build/next/windows/win-x64/Release/publish'
+          & "$publish/BetterEndfieldNext.exe" --check-core-resources | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop resource check failed.' }
+          python -X utf8 ui/tests/Test-SharedHostRpc.py "$publish/BetterEndfieldNext.Host.exe"
 
       - name: Stage release payload
         id: stage
@@ -309,7 +317,7 @@ jobs:
           path: |
             ~/.nuget/packages
             ~/AppData/Local/pip/Cache
-          key: ${{ runner.os }}-nuget-pip-${{ hashFiles('**/*.csproj', 'tools/CustomModel/requirements-build.txt') }}
+          key: ${{ runner.os }}-nuget-pip-${{ hashFiles('**/*.csproj', '**/*.vbproj', 'tools/CustomModel/requirements-build.txt') }}
           restore-keys: ${{ runner.os }}-nuget-pip-
 
       - name: Prepare sccache

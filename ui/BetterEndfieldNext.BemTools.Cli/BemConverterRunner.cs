@@ -6,14 +6,12 @@ namespace BetterEndfieldNext.BemTools.Cli;
 
 internal sealed record CliSuccessDto(bool Ok, string Command, string Output);
 internal sealed record CliErrorDto(bool Ok, string Error);
-internal sealed record CliHelpDto(string Tool, string[] Commands, string[] Flags);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(CliSuccessDto))]
 [JsonSerializable(typeof(CliErrorDto))]
-[JsonSerializable(typeof(CliHelpDto))]
 internal partial class CliJsonContext : JsonSerializerContext { }
 
 internal static class BemConverterRunner
@@ -37,12 +35,12 @@ internal static class BemConverterRunner
             "缺少 BEM 转换工具（BetterEndfieldNext.BemConverter.exe）。请使用完整的 BEM Tools 工具包，或包含 tools/BemConverter 的 Better Endfield Next 构建。");
     }
 
-    public static async Task<string> RunAsync(string installRoot, IEnumerable<string> args, CancellationToken token = default)
+    public static async Task<(int Code, string Output, string Error)> RunAsync(string installRoot, IEnumerable<string> args, CancellationToken token = default)
     {
         string tool = ResolveExecutable(installRoot);
         var info = new ProcessStartInfo(tool)
         {
-            WorkingDirectory = Path.GetDirectoryName(tool)!,
+            WorkingDirectory = Environment.CurrentDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -56,9 +54,6 @@ internal static class BemConverterRunner
         Task<string> stdout = process.StandardOutput.ReadToEndAsync(token);
         Task<string> stderr = process.StandardError.ReadToEndAsync(token);
         await process.WaitForExitAsync(token);
-        string report = await stdout;
-        string errors = await stderr;
-        if (process.ExitCode != 0) throw new InvalidDataException(string.IsNullOrWhiteSpace(report) ? errors : report);
-        return report;
+        return (process.ExitCode, await stdout, await stderr);
     }
 }

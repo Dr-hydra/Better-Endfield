@@ -2,7 +2,7 @@
 Friend Module PageTheme
     Private ReadOnly BaResources As New Lazy(Of ResourceDictionary)(
         Function() New ResourceDictionary With {
-            .Source = New Uri("/BetterEndfieldNext.Wpf;component/Themes/BA.xaml", UriKind.Relative)})
+            .Source = New Uri("/BetterEndfieldNext;component/Themes/BA.xaml", UriKind.Relative)})
 
     Friend ReadOnly Property UseBA As Boolean
         Get

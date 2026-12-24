@@ -5,6 +5,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="../../BetterEndfieldNext.UI/Services/ActionIniPreservation.cs" Link="ActionIniPreservation.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/ActionIniPreservation.cs" Link="ActionIniPreservation.cs" />
   </ItemGroup>
 </Project>

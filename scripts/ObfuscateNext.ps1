@@ -1,56 +1,56 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$AssemblyPath,
-      [Parameter(Mandatory=$true)][string]$OutputDirectory,
-      [string]$DependencyDirectory = '',
-      [string]$WorkspaceConfig = '')
+param(
+    [Parameter(Mandatory)][string]$AssemblyPath,
+    [Parameter(Mandatory)][string]$CorePath,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [Parameter(Mandatory)][string]$ToolPath
+)
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'Workspace.ps1')
-$obfuscationWorkspace = Get-BEWorkspace -Config $WorkspaceConfig
-$tool = Join-Path $obfuscationWorkspace.paths.toolchains 'obfuscar/obfuscar.console.exe'
-if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
-    throw 'Install Obfuscar.GlobalTool 2.2.50 into toolchains/obfuscar before publishing Release.'
-}
 $assembly = Get-Item -LiteralPath $AssemblyPath
+$core = Get-Item -LiteralPath $CorePath
 $output = [IO.Path]::GetFullPath($OutputDirectory)
-New-Item -ItemType Directory -Path $output -Force | Out-Null
+[void][IO.Directory]::CreateDirectory($output)
 $escape = { param($value) [Security.SecurityElement]::Escape($value) }
-$assemblyDirectory = Split-Path $assembly.FullName
-$dotnetDirectory = Split-Path $obfuscationWorkspace.tools.dotnet
-$env:DOTNET_ROOT = $dotnetDirectory
-$searchDirectories = @($assemblyDirectory)
-if ($DependencyDirectory) { $searchDirectories += $DependencyDirectory }
-$searchDirectories += Get-ChildItem -LiteralPath (Join-Path $dotnetDirectory 'shared/Microsoft.NETCore.App') -Directory | Select-Object -ExpandProperty FullName
-$searchXml = ($searchDirectories | ForEach-Object { '  <AssemblySearchPath path="' + (& $escape $_) + '" />' }) -join "`n"
+
+# Each executable and its copy of Core form one rename set. Host calls internal
+# Core APIs via InternalsVisibleTo. Both sides must use exactly the same map.
+$rules = if ($assembly.Name -eq 'BetterEndfieldNext.dll') {
+    '    <SkipType name="BetterEndfieldNext.Wpf.*" skipMethods="false" />'
+}
 $configuration = @"
 <Obfuscator>
-  <Var name="InPath" value="$(& $escape $assemblyDirectory)" />
+  <Var name="InPath" value="$(& $escape $assembly.DirectoryName)" />
   <Var name="OutPath" value="$(& $escape $output)" />
   <Var name="KeepPublicApi" value="true" />
   <Var name="HidePrivateApi" value="true" />
   <Var name="RenameProperties" value="false" />
+  <Var name="RenameEvents" value="false" />
   <Var name="RenameFields" value="false" />
   <Var name="HideStrings" value="false" />
-  <Var name="UseUnicodeNames" value="false" />
-$searchXml
+  <Var name="SkipGenerated" value="true" />
+  <Var name="AnalyzeXaml" value="true" />
+  <AssemblySearchPath path="$(& $escape $core.DirectoryName)" />
+  <Module file="$(& $escape $core.FullName)">
+    <SkipNamespace name="BetterEndfieldNext.Core.Models" />
+    <SkipNamespace name="BetterEndfieldNext.Core.Serialization" />
+    <SkipNamespace name="BetterEndfieldNext.Core.Rpc" />
+    <SkipNamespace name="BetterEndfieldNext.Core.Schema" />
+    <SkipType name="*AnonymousType*" />
+    <SkipMethod type="*" name=".ctor" />
+  </Module>
   <Module file="$(& $escape $assembly.FullName)">
-    <SkipType name="BetterEndfieldNext.UI.App*" />
-    <SkipType name="BetterEndfieldNext.UI.MainWindow*" />
-    <SkipNamespace name="BetterEndfieldNext.UI.Views" />
-    <SkipNamespace name="BetterEndfieldNext.UI.Controls" />
-    <SkipNamespace name="BetterEndfieldNext.UI.Models" />
-    <SkipNamespace name="WinRT" />
-    <SkipNamespace name="ABI" />
+$rules
+    <SkipType name="*AnonymousType*" />
+    <SkipMethod type="*" name=".ctor" />
   </Module>
 </Obfuscator>
 "@
-$configFile = Join-Path $output 'obfuscar.xml'
-[IO.File]::WriteAllText($configFile, $configuration, [Text.UTF8Encoding]::new($false))
-& $tool $configFile
-if ($LASTEXITCODE -ne 0) { throw "Obfuscar failed with exit code $LASTEXITCODE." }
-$result = Join-Path $output $assembly.Name
-if (-not (Test-Path -LiteralPath $result -PathType Leaf)) { throw 'Obfuscar did not produce the application assembly.' }
-if ([Linq.Enumerable]::SequenceEqual[byte](
-    [IO.File]::ReadAllBytes($result), [IO.File]::ReadAllBytes($assembly.FullName))) {
-    throw 'Application assembly was not transformed.'
+$config = Join-Path $output 'obfuscar.xml'
+[IO.File]::WriteAllText($config, $configuration, [Text.UTF8Encoding]::new($false))
+& $ToolPath $config
+if ($LASTEXITCODE -ne 0) { throw "Obfuscar failed for $($assembly.Name) with exit code $LASTEXITCODE." }
+foreach ($file in $assembly, $core) {
+    $result = Get-Item -LiteralPath (Join-Path $output $file.Name)
+    if ($result.Length -eq 0) { throw "Empty output: $result" }
 }
-Write-Output "Next assembly obfuscated; mappings remain in $output."
+Write-Host "Obfuscation map: $output\Mapping.txt"

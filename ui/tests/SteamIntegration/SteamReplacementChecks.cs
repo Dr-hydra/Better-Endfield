@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Text;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 internal static class SteamReplacementChecks
 {

@@ -1,4 +1,4 @@
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 static class Program
 {

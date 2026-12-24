@@ -1,9 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BetterEndfieldNext.Core.Schema;
+using BetterEndfieldNext.Core.Models;
 using BetterEndfieldNext.Core.Services;
-using BetterEndfieldNext.UI.Models;
-using BetterEndfieldNext.UI.Services;
 
 namespace BetterEndfieldNext.Core.Serialization;
 

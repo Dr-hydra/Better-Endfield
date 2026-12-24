@@ -6935,7 +6935,7 @@
         "Windows"
       ],
       "legacy_path": "ui/BetterEndfieldNext.UI/README.md",
-      "path": "ui/BetterEndfieldNext.UI/README.md",
+      "path": "ui/BetterEndfieldNext.Wpf/README.md",
       "title": "Better Endfield UI",
       "evidence": [
         {
@@ -6946,12 +6946,12 @@
         },
         {
           "kind": "document",
-          "path": "ui/BetterEndfieldNext.UI/README.md",
+          "path": "ui/BetterEndfieldNext.Wpf/README.md",
           "line": 1,
           "excerpt": "Better Endfield UI"
         }
       ],
-      "purpose": "WinUI职责、资源布局、界面与构建说明",
+      "purpose": "WPF、Host、资源布局与升级说明",
       "status_detail": "模块邻接说明",
       "classification_source": "维护接口",
       "dates": [],

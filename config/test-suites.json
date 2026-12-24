@@ -60,15 +60,15 @@
         "reference": "ui/tests/SteamIntegration/VerifyPublishedMetadata.ps1",
         "sources": [
           "ui/tests/SteamIntegration/VerifyPublishedMetadata.ps1",
-          "ui/BetterEndfieldNext.UI/Services/SteamMetadata.cs",
-          "ui/BetterEndfieldNext.UI/Services/SteamIntegrationService.cs",
-          "ui/BetterEndfieldNext.UI/Services/SteamCompatibilityService.cs"
+          "ui/BetterEndfieldNext.Core/Services/SteamMetadata.cs",
+          "ui/BetterEndfieldNext.Core/Services/SteamIntegrationService.cs",
+          "ui/BetterEndfieldNext.Core/Services/SteamCompatibilityService.cs"
         ],
-        "blocked_reason": "Requires the freshly published bundle extraction, its matching Obfuscar Mapping.txt, and explicit saved metadata path; invoke the script with these release-specific inputs."
+        "blocked_reason": "Pass the Release BetterEndfieldNext.Core.dll and saved Steam metadata. Obfuscated assemblies use the adjacent Mapping.txt or -MappingPath."
       },
       "status": "active",
       "replaced_by": null,
-      "purpose": "Validate normalized metadata parsing and metadata/cache/install/compatibility receipt roundtrips in the actual obfuscated release assembly."
+      "purpose": "Validate normalized metadata parsing and metadata/cache/install/compatibility receipt roundtrips in the Release Core assembly."
     },
     {
       "id": "media_screen.runtime",
@@ -242,11 +242,11 @@
         "sources": [
           "ui/tests/NextConfiguration/NextConfiguration.csproj",
           "ui/tests/NextConfiguration/Program.cs",
-          "ui/BetterEndfieldNext.UI/Models/ModConfiguration.cs",
-          "ui/BetterEndfieldNext.UI/Models/MediaScreenConfiguration.cs",
-          "ui/BetterEndfieldNext.UI/Models/FreeCameraExtras.cs",
-          "ui/BetterEndfieldNext.UI/Services/LocalizationService.cs",
-          "ui/tests/NextConfiguration/PlatformStubs.cs"
+          "ui/BetterEndfieldNext.Core/Models/ModConfiguration.cs",
+          "ui/BetterEndfieldNext.Core/Models/MediaScreenConfiguration.cs",
+          "ui/BetterEndfieldNext.Core/Models/FreeCameraExtras.cs",
+          "ui/BetterEndfieldNext.Core/Services/LocalizationService.cs",
+          "ui/tests/ModelOverlaySettings/VirtualKeyFixture.cs"
         ],
         "executable": "next/dotnet/NextConfiguration/AnyCPU/bin/Release/net9.0/NextConfiguration.exe",
         "artifacts": [
@@ -350,10 +350,10 @@
           "ui/tests/ModelOverlaySettings/ModelOverlaySettings.csproj",
           "ui/tests/ModelOverlaySettings/Program.cs",
           "ui/tests/ModelOverlaySettings/VirtualKeyFixture.cs",
-          "ui/BetterEndfieldNext.UI/Services/BemRuntimeSettings.cs",
-          "ui/BetterEndfieldNext.UI/Services/HotkeyService.cs",
+          "ui/BetterEndfieldNext.Core/Services/BemRuntimeSettings.cs",
+          "ui/BetterEndfieldNext.Core/Services/HotkeyService.cs",
           "ui/tests/ModelOverlaySettings/ServiceFixtures.cs",
-          "ui/BetterEndfieldNext.UI/Services/BemPackageService.cs"
+          "ui/BetterEndfieldNext.Core/Services/BemPackageService.cs"
         ],
         "executable": "dotnet/ModelOverlaySettings/AnyCPU/bin/Release/net9.0/ModelOverlaySettings.exe",
         "artifacts": [
@@ -1030,7 +1030,7 @@
         "sources": [
           "ui/tests/ActionIniPreservation/ActionIniPreservation.csproj",
           "ui/tests/ActionIniPreservation/Program.cs",
-          "ui/BetterEndfieldNext.UI/Services/ActionIniPreservation.cs"
+          "ui/BetterEndfieldNext.Core/Services/ActionIniPreservation.cs"
         ],
         "executable": "next/dotnet/ActionIniPreservation/AnyCPU/bin/Release/net9.0/ActionIniPreservation.exe",
         "artifacts": [

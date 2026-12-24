@@ -1,12 +1,11 @@
-using BetterEndfieldNext.Core.Services;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using BetterEndfieldNext.Core.Serialization;
-using BetterEndfieldNext.UI.Models;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Models;
+using BetterEndfieldNext.Core.Services;
 
 namespace BetterEndfieldNext.Host.Rpc;
 

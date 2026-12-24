@@ -21,6 +21,9 @@ param(
     # key off the build machines.
     [switch]$SkipSigning,
 
+    # Keep a plain single-file build available for local diagnostics.
+    [switch]$SkipObfuscation,
+
     # The DSH bundle is released as its own asset by the tools job, which is
     # also the only job that builds the Python CLI tree it needs.
     [switch]$SkipDshPlugin
@@ -30,6 +33,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'Workspace.ps1')
 $ws = Get-BEWorkspace -Config $WorkspaceConfig
 Set-BEWorkspaceEnvironment $ws
+Set-BEDesktopBuildTools $ws
 $repoRoot = $ws.repo_root
 $cmake = $ws.tools.cmake
 $dotnet = $ws.tools.dotnet
@@ -37,7 +41,8 @@ $python = $ws.tools.python
 $nativeRoot = Join-Path $repoRoot "native"
 $platformBuild = Join-Path $ws.paths.build "next\windows\win-x64\$Configuration"
 $nativeBuild = Join-Path $platformBuild "native"
-$uiProject = Join-Path $repoRoot "ui\BetterEndfieldNext.UI\BetterEndfieldNext.UI.csproj"
+$uiProject = Join-Path $repoRoot "ui\BetterEndfieldNext.Wpf\BetterEndfieldNext.Wpf.vbproj"
+$hostProject = Join-Path $repoRoot "ui\BetterEndfieldNext.Host\BetterEndfieldNext.Host.csproj"
 $manifestRoot = $ws.resource_update.outputs.manifests
 $voiceManifest = Join-Path $manifestRoot "voice\voice-event-media-manifest.json"
 $voiceCatalogIndex = $ws.resource_update.outputs.voice_index
@@ -150,16 +155,20 @@ if ($LASTEXITCODE -ne 0) {
     throw "Better Endfield native build failed with exit code $LASTEXITCODE."
 }
 
-& $dotnet publish $uiProject -c $Configuration -r win-x64 `
-    --self-contained true -p:Platform=x64 -p:PublishSingleFile=true `
-    -p:DebugType=None -p:DebugSymbols=false "-p:PublishDir=$publishDir\\" `
-    "-p:BEWorkspaceBuildRoot=$($ws.paths.build)" `
-    "-p:BEWorkspaceConfig=$WorkspaceConfig" `
-    "-p:BECharacterPresetsPath=$($ws.resource_update.outputs.character_presets)" `
-    "-p:BEVoiceCatalogIndexPath=$voiceCatalogIndex" `
-    "-p:BECombatDictionaryPath=$($ws.resource_update.outputs.combat_dictionary)"
-if ($LASTEXITCODE -ne 0) {
-    throw "Better Endfield UI publish failed with exit code $LASTEXITCODE."
+$obfuscar = Join-Path $ws.paths.toolchains 'obfuscar\obfuscar.console.exe'
+$obfuscate = $Configuration -eq 'Release' -and !$SkipObfuscation
+if ($obfuscate -and !(Test-Path -LiteralPath $obfuscar -PathType Leaf)) {
+    Write-Warning "Obfuscar not found at $obfuscar. Publishing without obfuscation."
+    $obfuscate = $false
+}
+foreach ($project in @($uiProject, $hostProject)) {
+    & $dotnet publish $project -c $Configuration -r win-x64 -o $publishDir `
+        --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:EnableCompressionInSingleFile=true -p:PublishDocumentationFiles=false -p:DebugType=None -p:DebugSymbols=false `
+        "-p:BEObfuscate=$obfuscate" "-p:BEObfuscarPath=$obfuscar" "-p:BEWorkspaceBuildRoot=$($ws.paths.build)"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Publish failed for $project with exit code $LASTEXITCODE."
+    }
 }
 
 & (Join-Path $PSScriptRoot "BuildBemTools.ps1") -WorkspaceConfig $WorkspaceConfig `
@@ -245,6 +254,7 @@ if ($runtimeMarkers) {
 }
 $requiredReleaseFiles = @(
     "BetterEndfieldNext.exe",
+    "BetterEndfieldNext.Host.exe",
     "loaders\BetterEndfieldNext.Launcher.exe",
     "tools\BemConverter\BetterEndfieldNext.BemConverter.exe",
     "tools\BemCompose\BetterEndfieldNext.BemCompose.exe",

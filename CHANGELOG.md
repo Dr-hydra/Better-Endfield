@@ -1,5 +1,10 @@
 # 更新日志
 
+## 4.3.7 Better Endfield Next（开发中）
+
+- Windows 管理器已切换到 WPF，安装程序沿用旧版目录、快捷方式和配置，随包提供 RPC Host。
+- 独立 BEM 工具使用终端。拖入导出工程可直接构建，拖入模型包可检查内容。
+
 ## 4.3.6 Better Endfield Next
 
 Better Endfield Next **4.3.6** / BEM Tools & DSH **1.7.5**（工具版本与资源包不变）

@@ -1,5 +1,5 @@
 using System.Text.Json;
-using BetterEndfieldNext.UI.Services;
+using BetterEndfieldNext.Core.Services;
 
 using var document = JsonDocument.Parse("""
 {
