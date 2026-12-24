@@ -1,6 +1,4 @@
-Imports SixLabors.ImageSharp.Processing
-Imports SixLabors.ImageSharp.Formats.Webp
-Imports Sharp = SixLabors.ImageSharp
+Imports SkiaSharp
 
 Partial Public Class BemModelCard
     Inherits Grid
@@ -30,12 +28,32 @@ Partial Public Class BemModelCard
         If EnableModel.Checked Then Target.SetResourceReference(TextBlock.ForegroundProperty, "ColorBrush2")
     End Sub
 
+    Private Shared Function LoadCover(path As String, maxEdge As Integer) As SKBitmap
+        ' SKImage honors the encoded orientation before reporting the frame size.
+        Using input = File.OpenRead(path), photo = SKImage.FromEncodedData(input)
+            If photo Is Nothing Then Throw New InvalidDataException()
+            Dim scale = Math.Min(1.0, maxEdge / Math.Max(photo.Width, photo.Height))
+            Dim width = Math.Max(1, CInt(photo.Width * scale))
+            Dim height = Math.Max(1, CInt(photo.Height * scale))
+            Dim bitmap As New SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul)
+            Try
+                Using pixels = bitmap.PeekPixels()
+                    If Not photo.ScalePixels(pixels, New SKSamplingOptions(SKFilterMode.Linear)) Then
+                        Throw New InvalidDataException()
+                    End If
+                End Using
+                Return bitmap
+            Catch
+                bitmap.Dispose()
+                Throw
+            End Try
+        End Using
+    End Function
+
     Friend Shared Function EncodeCover(path As String) As String
-        Dim settings As New Sharp.Formats.DecoderOptions With {.MaxFrames = 1, .TargetSize = New Sharp.Size(1280, 1280)}
-        Using photo = Sharp.Image.Load(settings, path), stream As New MemoryStream()
-            photo.Mutate(Sub(edit) edit.AutoOrient())
-            photo.Save(stream, New WebpEncoder With {.Quality = 90})
-            Return Convert.ToBase64String(stream.ToArray())
+        Using photo = LoadCover(path, 1280), data = photo.Encode(SKEncodedImageFormat.Webp, 90)
+            If data Is Nothing Then Throw New InvalidDataException()
+            Return Convert.ToBase64String(data.ToArray())
         End Using
     End Function
 
@@ -44,12 +62,9 @@ Partial Public Class BemModelCard
             Dim path = IO.Path.Combine(directory, filename)
             If Not File.Exists(path) Then Continue For
             Try
-                Dim settings As New Sharp.Formats.DecoderOptions With {.MaxFrames = 1, .TargetSize = New Sharp.Size(500, 500)}
-                Using photo = Sharp.Image.Load(Of Sharp.PixelFormats.Bgra32)(settings, path)
-                    Dim pixels(photo.Width * photo.Height * 4 - 1) As Byte
-                    photo.CopyPixelDataTo(pixels)
-                    Dim bitmap = BitmapSource.Create(photo.Width, photo.Height, 96, 96, PixelFormats.Bgra32,
-                                                     Nothing, pixels, photo.Width * 4)
+                Using photo = LoadCover(path, 500)
+                    Dim bitmap = BitmapSource.Create(photo.Width, photo.Height, 96, 96, PixelFormats.Pbgra32,
+                                                     Nothing, photo.GetPixels(), photo.ByteCount, photo.RowBytes)
                     bitmap.Freeze()
                     Return bitmap
                 End Using

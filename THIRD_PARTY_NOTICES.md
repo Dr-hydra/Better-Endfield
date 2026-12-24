@@ -1,10 +1,10 @@
 # Third-Party Notices
 
-## SixLabors.ImageSharp 3.1.11
+## SkiaSharp 4.159.0
 
-- Copyright (c) Six Labors
-- Source: https://github.com/SixLabors/ImageSharp
-- License: [Six Labors Split License 1.0](https://github.com/SixLabors/ImageSharp/blob/v3.1.11/LICENSE)
+- Copyright (c) 2015-2016 Xamarin, Inc. and 2017-2018 Microsoft Corporation.
+- Source: https://github.com/mono/SkiaSharp
+- License: MIT. The Windows distribution includes the license and native third-party notices in `docs/SkiaSharp/`.
 - Used in the WPF model library for decoding cover images and saving local WebP thumbnails.
 
 ## EIEM (Importing Endfield MMD)

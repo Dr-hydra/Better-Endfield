@@ -80,8 +80,17 @@
     <ProjectReference Include="..\BetterEndfieldNext.Core\BetterEndfieldNext.Core.csproj" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <SkiaSharpVersion>4.159.0</SkiaSharpVersion>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.11" />
+    <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="$(SkiaSharpVersion)" GeneratePathProperty="true" />
+    <Content Include="$(PkgSkiaSharp_NativeAssets_Win32)\LICENSE.txt;$(PkgSkiaSharp_NativeAssets_Win32)\THIRD-PARTY-NOTICES.txt"
+             Condition="'$(PkgSkiaSharp_NativeAssets_Win32)' != ''"
+             Link="docs\SkiaSharp\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <!-- BEM 模型预览与创意工坊使用进程内 WebView2。 -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3967.48" />
   </ItemGroup>
@@ -98,6 +107,13 @@
     <Resource Include="Images\**\*" />
     <Resource Include="Resources\Font.ttf" />
   </ItemGroup>
+
+  <!-- The native package includes a 100 MB symbol file alongside the runtime DLL. -->
+  <Target Name="ExcludeSkiaReleaseSymbols" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(Configuration)' == 'Release'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.RelativePath)' == 'libSkiaSharp.pdb'" />
+    </ItemGroup>
+  </Target>
 
   <Import Project="..\DesktopObfuscation.targets" />
 </Project>
