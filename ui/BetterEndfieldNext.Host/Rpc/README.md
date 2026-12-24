@@ -9,7 +9,7 @@
 | 加载器、显示增强与游戏启动 | `paths.discover`、`deployment.getStatus`、`game.getStatus`、`game.launch`、`game.createShortcut`，安装和卸载沿用 `action.run` |
 | 相机、动作与 MMD | `config.patch`、`actions.listPresets`、`actions.selectPreset`，以及 `mmd.list/import/setAudioOffset/remove` |
 | 寻访与战斗统计 | `gacha.sync/getRecords/import/export`、`combat.list/get/analyze/remove`、`assets.getIcon` |
-| 角色外观 | `model.listPackages/importPackage/setPackageEnabled/removePackage/disableAll`、外观选项、滑条、驱动快捷键、转换及组合接口 |
+| 角色外观 | `model.listPackages/importPackage/setPackageEnabled/setPackagesEnabled/removePackage/disableAll/setCover/setFavorite/editGroup/resetParameters`、外观选项、滑条、驱动快捷键、转换及组合接口 |
 | 音乐、配音与媒体屏 | `omnimix.getStatus/register/unregister`、`voice.listCharacters/listPacks/importPack/removePack`、`config.patch`。修改配音规则时 Host 生成配音目录。共享 Host 管理窗口采集助手 |
 | Steam 集成 | 探测、元数据、ACF 和替换预览、应用、启动及还原。确认替换时沿用同一连接中的预览计划 |
 | 更新与资源 | `updates.check`、`resources.getStatus/import/update/cancelUpdate` |

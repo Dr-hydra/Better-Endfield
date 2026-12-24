@@ -94,6 +94,7 @@ Public Partial Class FormMain
             Case 1
                 If Appearance Is Nothing Then Appearance = New AppearancePage(Backend, AddressOf NavigateToAsync)
                 If AppearanceMenu Is Nothing Then AppearanceMenu = New DesktopSidebar("appearance", AddressOf SelectAppearance)
+                PageTheme.Apply(Appearance, AppearanceMenu)
                 left = AppearanceMenu
                 right = Appearance
             Case 2

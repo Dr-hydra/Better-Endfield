@@ -66,6 +66,8 @@ internal sealed class BemGameBaseline
 internal sealed class BemPackage
 {
     public bool HasPanelAssets { get; init; }
+    public bool HasPreview { get; init; }
+    public bool HasAuthorPage { get; init; }
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
     public string Author { get; init; } = "";
@@ -438,6 +440,8 @@ internal sealed class BemPackageService
         var package = new BemPackage
         {
             HasPanelAssets = hasAssets,
+            HasPreview = m.TryGetProperty("preview", out _),
+            HasAuthorPage = m.TryGetProperty("ui", out _),
             Id = StableId(m, "package_id"), Name = m.GetProperty("name").GetString() ?? "",
             Author = m.GetProperty("author").GetString() ?? "", Version = m.GetProperty("version").GetString() ?? "",
             Revision = revision, GameBaseline = ReadGameBaseline(m),
@@ -660,23 +664,10 @@ internal sealed class BemPackageService
                 {
                     System.IO.File.Copy(source, temp);
                     if (new FileInfo(temp).Length != new FileInfo(source).Length) throw new IOException(BemText.Get("模型包迁移校验失败。"));
-                    if (Directory.Exists(PanelDirectory(source)) && ReadMetadata(source, SkipValidation) is { HasPanelAssets: true } package)
-                    {
-                        string staged = temp + ".assets";
-                        try
-                        {
-                            string installRoot = Directory.GetParent(PackageDirectory)!.FullName;
-                            await BemToolService.RunAsync(installRoot, ["extract-assets", temp, "-o", staged], token);
-                            PublishPackage(temp, target, package.Id, staged);
-                            RemoveInstalledPackage(package);
-                        }
-                        finally { if (Directory.Exists(staged)) Directory.Delete(staged, true); }
-                    }
-                    else
-                    {
-                        System.IO.File.Move(temp, target);
-                        System.IO.File.Delete(source);
-                    }
+                    var package = ReadMetadata(source, SkipValidation);
+                    string installRoot = Directory.GetParent(PackageDirectory)!.FullName;
+                    await InstallWithAssetsAsync(package, temp, target, package, installRoot, token);
+                    RemoveInstalledPackage(package);
                     moved++;
                 }
                 finally { if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp); }
@@ -790,7 +781,7 @@ internal sealed class BemPackageService
         SaveCoreAsync(null, preview: (package, selection, parameters));
 
     private async Task SaveCoreAsync(IReadOnlySet<string>? forcedEnabledIds, bool disableAll = false,
-        (BemPackage Package, string Selection, string Parameters)? preview = null)
+        (BemPackage Package, string Selection, string Parameters)? preview = null, IReadOnlySet<string>? protectedIds = null)
     {
         await _gate.WaitAsync();
         try
@@ -822,7 +813,7 @@ internal sealed class BemPackageService
                 before.Remove("parameters"); before.Remove("parameters_saved");
             }
             var disk = BemRuntimeSettings.Clone(_settings);
-            var committed = await Task.Run(() => BemRuntimeSettings.Commit(Path.Combine(Root, "runtime.ini"), baseline, desired, forcedEnabledIds, disk, disableAll));
+            var committed = await Task.Run(() => BemRuntimeSettings.Commit(Path.Combine(Root, "runtime.ini"), baseline, desired, forcedEnabledIds, disk, disableAll, protectedIds));
             var advanced = BuildDesiredSettings();
             _settings = committed.Settings;
             ApplyCommonSettings(_settings);
@@ -966,10 +957,87 @@ internal sealed class BemPackageService
         }
     }
 
-    internal static void PublishPackage(string temp, string target, string id, string? staged)
+    private const string LocalCover = "thumbnail.webp";
+
+    private static void CarryCover(BemPackage? old, string staged)
+    {
+        if (old == null) return;
+        string dir = PanelDirectory(old.File);
+        string cover = Path.Combine(dir, LocalCover);
+        if (!OwnsPanel(dir, old.Id) || !File.Exists(cover) ||
+            File.GetAttributes(cover).HasFlag(FileAttributes.ReparsePoint)) return;
+        Directory.CreateDirectory(staged);
+        File.Copy(cover, Path.Combine(staged, LocalCover));
+    }
+
+    private static async Task InstallWithAssetsAsync(BemPackage package, string temp, string target,
+        BemPackage? old, string installRoot, CancellationToken token)
+    {
+        string staged = temp + ".assets";
+        try
+        {
+            if (package.HasPanelAssets)
+                await BemToolService.RunAsync(installRoot, ["extract-assets", temp, "-o", staged], token);
+            CarryCover(old, staged);
+            RequireGameClosed();
+            PublishPackage(temp, target, package.Id, Directory.Exists(staged) ? staged : null);
+        }
+        finally { if (Directory.Exists(staged)) Directory.Delete(staged, true); }
+    }
+
+    // Also handle packages copied directly into models, without unpacking them on every refresh.
+    public async Task EnsurePanelAssetsAsync(string installRoot, CancellationToken token)
+    {
+        foreach (var package in Packages.Where(p => p.HasPanelAssets))
+        {
+            string dir = PanelDirectory(package.File);
+            if ((!package.HasPreview || File.Exists(Path.Combine(dir, "preview.png"))) &&
+                (!package.HasAuthorPage || File.Exists(Path.Combine(dir, "ui", "index.html")))) continue;
+            string staged = Path.Combine(Path.GetDirectoryName(package.File)!, Guid.NewGuid() + ".assets");
+            try
+            {
+                if (Directory.Exists(dir) && !OwnsPanel(dir, package.Id)) continue;
+                await BemToolService.RunAsync(installRoot, ["extract-assets", package.File, "-o", staged], token);
+                CarryCover(package, staged);
+                PublishPackage(null, package.File, package.Id, staged);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _notices.Add(() => $"{package.Name} · {ex.Message}");
+            }
+            finally { if (Directory.Exists(staged)) Directory.Delete(staged, true); }
+        }
+    }
+
+    public static void SetCover(BemPackage package, byte[]? webp)
+    {
+        string dir = PanelDirectory(package.File);
+        string cover = Path.Combine(dir, LocalCover);
+        if (Directory.Exists(dir) && !OwnsPanel(dir, package.Id))
+            throw new IOException("This folder contains unmanaged model files.");
+        if (webp == null)
+        {
+            if (Directory.Exists(dir)) File.Delete(cover);
+            return;
+        }
+        if (webp.Length < 12 || !webp.AsSpan(0, 4).SequenceEqual("RIFF"u8) || !webp.AsSpan(8, 4).SequenceEqual("WEBP"u8))
+            throw new InvalidDataException("Invalid WebP image.");
+        if (!Directory.Exists(dir))
+        {
+            if (Directory.CreateDirectory(Path.GetDirectoryName(dir)!).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("Cannot install BEM resources through a directory link.");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, ".bem-owner"), package.Id);
+        }
+        string temp = Path.Combine(dir, Guid.NewGuid() + ".tmp");
+        try { File.WriteAllBytes(temp, webp); File.Move(temp, cover, true); }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    internal static void PublishPackage(string? temp, string target, string id, string? staged)
     {
         string assets = PanelDirectory(target);
-        string backup = temp + ".previous";
+        string backup = (temp ?? staged!) + ".previous";
         bool moved = false, installed = false;
         try
         {
@@ -987,7 +1055,7 @@ internal sealed class BemPackageService
                 Directory.Move(staged, assets);
                 installed = true;
             }
-            File.Move(temp, target, true);
+            if (temp != null) File.Move(temp, target, true);
         }
         catch
         {
@@ -1043,15 +1111,7 @@ internal sealed class BemPackageService
             if (Directory.Exists(PanelDirectory(target)) && !OwnsPanel(PanelDirectory(target), p.Id)
                 && (p.HasPanelAssets || old == null || !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)))
                 target = Path.Combine(dir, Path.GetFileNameWithoutExtension(target) + "-" + Guid.NewGuid().ToString("N")[..8] + ".bem");
-            string staged = temp + ".assets";
-            try
-            {
-                if (p.HasPanelAssets)
-                    await BemToolService.RunAsync(installRoot, ["extract-assets", temp, "-o", staged], token);
-                RequireGameClosed();
-                PublishPackage(temp, target, p.Id, p.HasPanelAssets ? staged : null);
-            }
-            finally { if (Directory.Exists(staged)) Directory.Delete(staged, true); }
+            await InstallWithAssetsAsync(p, temp, target, old, installRoot, token);
             // An update can land under a different readable name (renamed or
             // re-versioned package), so the previous file is removed by identity
             // instead of relying on an in-place overwrite.
@@ -1074,6 +1134,30 @@ internal sealed class BemPackageService
             foreach (var other in Packages.Where(p => p.ConflictsWith(package))) other.Enabled = false;
         package.Enabled = enabled;
         await SaveCoreAsync((enabled ? Packages.Where(p => p == package || p.ConflictsWith(package)) : new[] { package }).Select(p => p.Id).ToHashSet(StringComparer.Ordinal));
+    }
+
+    // The desktop confirms replacements by ID. Recheck against the latest installed
+    // packages and commit the entire selection once, preserving unrelated overlay changes.
+    public async Task SetSelectionEnabledAsync(IReadOnlySet<string> ids, bool enabled, IReadOnlySet<string> approved)
+    {
+        var chosen = Packages.Where(p => ids.Contains(p.Id)).ToArray();
+        if (chosen.Length != ids.Count || chosen.Length == 0)
+            throw new InvalidOperationException("Model list changed. Refresh and try again.");
+        var affected = new HashSet<string>(ids, StringComparer.Ordinal);
+        var protectedIds = new HashSet<string>(StringComparer.Ordinal);
+        if (enabled)
+        {
+            if (chosen.Any(p => !p.SupportsCurrentPlatform || chosen.Any(q => p != q && p.ConflictsWith(q))))
+                throw new InvalidOperationException("The selected models cannot be enabled together.");
+            foreach (var other in Packages.Where(p => !ids.Contains(p.Id) && chosen.Any(p.ConflictsWith)))
+            {
+                if (approved.Contains(other.Id)) affected.Add(other.Id);
+                else protectedIds.Add(other.Id);
+            }
+        }
+        foreach (var package in Packages.Where(p => affected.Contains(p.Id)))
+            package.Enabled = enabled && ids.Contains(package.Id);
+        await SaveCoreAsync(affected, protectedIds: protectedIds);
     }
 
     public async Task DisableAllAsync()

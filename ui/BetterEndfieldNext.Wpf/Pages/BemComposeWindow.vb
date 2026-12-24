@@ -32,10 +32,10 @@ Friend Class BemComposeWindow
     Private ReadOnly ActionBox As New MyComboBox With {.Height = 32, .HorizontalAlignment = HorizontalAlignment.Stretch}
     Private ReadOnly VersionText As New TextBlock With {.TextWrapping = TextWrapping.Wrap}
     Private ReadOnly BudgetText As New TextBlock With {.TextWrapping = TextWrapping.Wrap}
-    Private ReadOnly PlanButton As New MyButton With {.Text = "分析来源", .Height = 34, .MinWidth = 96}
-    Private ReadOnly PreviewButton As New MyButton With {.Text = "刷新预览", .Height = 34, .MinWidth = 96}
-    Private ReadOnly BuildButton As New MyButton With {.Text = "生成组合包", .Height = 34, .MinWidth = 110}
-    Private ReadOnly CancelButton As New MyButton With {.Text = "取消处理", .Height = 34, .MinWidth = 96}
+    Private ReadOnly PlanButton As New Button With {.Content = TrSource("分析来源"), .Height = 34, .MinWidth = 96}
+    Private ReadOnly PreviewButton As New Button With {.Content = TrSource("刷新预览"), .Height = 34, .MinWidth = 96}
+    Private ReadOnly BuildButton As New Button With {.Content = TrSource("生成组合包"), .Height = 34, .MinWidth = 110}
+    Private ReadOnly CancelButton As New Button With {.Content = TrSource("取消处理"), .Height = 34, .MinWidth = 96}
     Private ReadOnly ProgressText As New TextBlock With {.VerticalAlignment = VerticalAlignment.Center, .Margin = New Thickness(10, 0, 0, 0)}
     Private ReadOnly StatusHint As New MyHint With {.HasBorder = True, .Theme = MyHint.Themes.Blue, .Visibility = Visibility.Collapsed}
     Private ReadOnly PreviewHost As New ContentControl With {
@@ -61,6 +61,8 @@ Friend Class BemComposeWindow
     Private ReadOnly BodyUndo As New Stack(Of JsonObject)
     Private ReadOnly PreviewFiles As New List(Of (File As String, Prefix As String))
 
+    Private ReadOnly DraftRoot As String = Path.Combine(Path.GetTempPath(), "BetterEndfieldNext",
+                                                        "compose-preview-" & Guid.NewGuid().ToString("N"))
     Private PreviewSession As Integer
     Private ApplyingPreview As Boolean
     Private PreviewDirty As Boolean
@@ -82,9 +84,15 @@ Friend Class BemComposeWindow
         Me.Library = library
         Me.Refresh = refresh
 
-        Title = "组合已安装包"
-        Width = 1540
-        Height = 900
+        PageTheme.Apply(Me)
+        Dim buttons As New Style(GetType(Button)) With {.BasedOn = DirectCast(FindResource("UiActionButton"), Style)}
+        buttons.Setters.Add(New Setter(Control.PaddingProperty, New Thickness(12, 0, 12, 0)))
+        Resources.Add(GetType(Button), buttons)
+        BuildButton.SetResourceReference(StyleProperty, "UiPrimaryButton")
+        Title = TrSource("组合已安装包")
+        Width = Math.Min(1540, SystemParameters.WorkArea.Width * 0.96)
+        Height = Math.Min(900, SystemParameters.WorkArea.Height * 0.94)
+        SetResourceReference(BackgroundProperty, "UiHistorySurface")
         MinWidth = 900
         MinHeight = 560
         WindowStartupLocation = WindowStartupLocation.CenterOwner
@@ -98,35 +106,35 @@ Friend Class BemComposeWindow
         Dim body As New StackPanel With {.Margin = New Thickness(28)}
         body.Children.Add(New TextBlock With {.Text = Title, .FontSize = 28})
         body.Children.Add(New TextBlock With {
-            .Text = "普通模型按部件组合，world/UI 保持共用；大招和武器整体可选，默认不加入。",
+            .Text = TrSource("普通模型按部件组合，world/UI 保持共用；大招和武器整体可选，默认不加入。"),
             .TextWrapping = TextWrapping.Wrap,
             .Margin = New Thickness(0, 6, 0, 0)
         })
-        body.Children.Add(Labeled("角色或武器", TargetBox))
+        body.Children.Add(SettingsPanel)
+        SettingsPanel.Children.Add(Labeled(TrSource("角色或武器"), TargetBox))
         SettingsPanel.Children.Add(SourcesPanel)
-        body.Children.Add(SourcesPanel)
-        NameBox.Text = "组合外观"
+        NameBox.Text = TrSource("组合外观")
         AuthorBox.Text = "BEM Composer"
         OutputBox.Text = Path.Combine(DesktopRpc.ValueText(library, "directory"), "Compositions")
-        VersionText.Text = "输出版本由来源和所需功能自动确定。"
-        body.Children.Add(Labeled("组合包名称", NameBox))
-        body.Children.Add(Labeled("作者", AuthorBox))
-        body.Children.Add(Labeled("输出目录", OutputBox))
-        body.Children.Add(VersionText)
-        For Each label In {"仅生成", "生成并导入", "生成并启用"}
-            ActionBox.Items.Add(New MyComboBoxItem With {.Content = label})
+        VersionText.Text = TrSource("输出版本由来源和所需功能自动确定。")
+        SettingsPanel.Children.Add(Labeled(TrSource("组合包名称"), NameBox))
+        SettingsPanel.Children.Add(Labeled(TrSource("作者"), AuthorBox))
+        SettingsPanel.Children.Add(Labeled(TrSource("输出目录"), OutputBox))
+        SettingsPanel.Children.Add(VersionText)
+        For Each label In {TrSource("仅生成"), TrSource("生成并导入"), TrSource("生成并启用")}
+            ActionBox.Items.Add(Item(label, label))
         Next
         ActionBox.SelectedIndex = 0
-        body.Children.Add(Labeled("生成后操作", ActionBox))
-        body.Children.Add(BudgetText)
+        SettingsPanel.Children.Add(Labeled(TrSource("生成后操作"), ActionBox))
+        SettingsPanel.Children.Add(BudgetText)
         body.Children.Add(SlotsPanel)
 
-        Dim actions As New StackPanel With {
+        Dim actions As New WrapPanel With {
             .Orientation = Orientation.Horizontal,
             .Margin = New Thickness(0, 14, 0, 0)
         }
         For Each button In {PlanButton, PreviewButton, BuildButton, CancelButton}
-            button.Margin = New Thickness(0, 0, 10, 0)
+            button.Margin = New Thickness(0, 0, 8, 6)
             actions.Children.Add(button)
         Next
         actions.Children.Add(ProgressText)
@@ -162,8 +170,8 @@ Friend Class BemComposeWindow
         End Sub
 
         Dim layout As New Grid
-        layout.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(520), .MinWidth = 380})
-        layout.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1, GridUnitType.Star), .MinWidth = 500})
+        layout.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1, GridUnitType.Star), .MinWidth = 380, .MaxWidth = 540})
+        layout.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1.4, GridUnitType.Star), .MinWidth = 420})
         Dim editor As New ScrollViewer With {
             .Content = body,
             .VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -182,18 +190,25 @@ Friend Class BemComposeWindow
         Content = layout
 
         ShowPreviewPlaceholder()
-        AddHandler Me.Closed, Sub(sender, e)
+        AddHandler Me.Closed, Async Sub(sender, e)
             IsClosed = True
             PreviewTimer.Stop()
             If CompositionPreview IsNot Nothing Then CompositionPreview.Dispose()
             If Operation IsNot Nothing Then Operation.Cancel()
+            If OperationFinished IsNot Nothing Then Await OperationFinished.Task
+            Try
+                If Directory.Exists(DraftRoot) Then Await Task.Run(Sub() Directory.Delete(DraftRoot, True))
+            Catch ex As Exception
+                Logger.Warn(ex, "BEM draft cleanup")
+            End Try
         End Sub
 
         For Each target In SupportedPackages().
             Select(Function(item) DesktopRpc.ValueText(item, "targetKey")).
             Distinct(StringComparer.Ordinal).
             OrderBy(Function(key) key, StringComparer.Ordinal)
-            TargetBox.Items.Add(New MyComboBoxItem With {.Content = target, .Tag = target})
+            Dim entry = SupportedPackages().First(Function(p) DesktopRpc.ValueText(p, "targetKey") = target)
+            TargetBox.Items.Add(Item(target, AppearancePage.TargetLabel(entry)))
         Next
         If TargetBox.Items.Count > 0 Then TargetBox.SelectedIndex = 0
     End Sub
@@ -241,7 +256,9 @@ Friend Class BemComposeWindow
     End Function
 
     Private Shared Function Item(tag As String, content As String) As MyComboBoxItem
-        Return New MyComboBoxItem With {.Content = content, .Tag = tag}
+        Dim choice As New MyComboBoxItem With {.Content = content, .Tag = tag}
+        choice.SetResourceReference(StyleProperty, "MyComboBoxItem")
+        Return choice
     End Function
 
     Private Shared Function Labeled(title As String, editor As FrameworkElement) As FrameworkElement
@@ -261,15 +278,15 @@ Friend Class BemComposeWindow
 
     Private Shared Function BodyRegionName(region As String) As String
         Select Case region
-            Case "neck" : Return "颈部"
-            Case "head" : Return "头部"
-            Case "torso" : Return "躯干"
-            Case "pelvis" : Return "骨盆"
-            Case "left_arm" : Return "左臂"
-            Case "right_arm" : Return "右臂"
-            Case "left_leg" : Return "左腿"
-            Case "right_leg" : Return "右腿"
-            Case Else : Return "未分类区域"
+            Case "neck" : Return TrSource("颈部")
+            Case "head" : Return TrSource("头部")
+            Case "torso" : Return TrSource("躯干")
+            Case "pelvis" : Return TrSource("骨盆")
+            Case "left_arm" : Return TrSource("左臂")
+            Case "right_arm" : Return TrSource("右臂")
+            Case "left_leg" : Return TrSource("左腿")
+            Case "right_leg" : Return TrSource("右腿")
+            Case Else : Return TrSource("未分类区域")
         End Select
     End Function
 
@@ -313,7 +330,7 @@ Friend Class BemComposeWindow
         HighlightParent = Nothing
         SegmentExpanders.Clear()
         BudgetText.Text = ""
-        VersionText.Text = "输出版本由来源和所需功能自动确定。"
+        VersionText.Text = TrSource("输出版本由来源和所需功能自动确定。")
     End Sub
 
     Private Sub RenderSources()
@@ -330,7 +347,7 @@ Friend Class BemComposeWindow
         End Function)
             Dim label = DesktopRpc.ValueText(package, "name") & " · " & DesktopRpc.ValueText(package, "version") &
                         " · BEM 1." & DesktopRpc.ValueText(package, "formatMinor")
-            If DesktopRpc.ValueText(package, "targetKind") = "weapon" Then label &= " · 武器（整体，可选）"
+            If DesktopRpc.ValueText(package, "targetKind") = "weapon" Then label &= " · " & TrSource("武器（整体，可选）")
             Dim box As New MyCheckBox With {.Text = label, .Margin = New Thickness(0, 4, 0, 0)}
             Dim id = DesktopRpc.ValueText(package, "id")
             AddHandler box.Change, Sub(sender, user) Invalidate()
@@ -341,7 +358,7 @@ Friend Class BemComposeWindow
 
     Private Sub ShowPreviewPlaceholder()
         PreviewHost.Content = New TextBlock With {
-            .Text = "分析来源后，组合效果将在此处自动预览。",
+            .Text = TrSource("分析来源后，组合效果将在此处自动预览。"),
             .HorizontalAlignment = HorizontalAlignment.Center,
             .VerticalAlignment = VerticalAlignment.Center,
             .TextWrapping = TextWrapping.Wrap,
@@ -396,10 +413,10 @@ Friend Class BemComposeWindow
         End If
 
         If formats.Count = 0 Then
-            VersionText.Text = "请选择至少一个大招或武器整体项。"
+            VersionText.Text = TrSource("请选择至少一个大招或武器整体项。")
         Else
-            VersionText.Text = "包版本：" & Str(Plan, "package_version") & " · 输出格式：" &
-                               String.Join(" / ", formats.Distinct().Select(Function(value) "BEM 1." & value)) & "（自动）"
+            VersionText.Text = TrSource("包版本：") & " " & Str(Plan, "package_version") & " · " & TrSource("输出格式：") & " " &
+                               String.Join(" / ", formats.Distinct().Select(Function(value) "BEM 1." & value)) & TrSource("（自动）")
         End If
         BuildButton.IsEnabled = (Operation Is Nothing OrElse PreparingPreview) AndAlso formats.Count > 0
         PreviewButton.IsEnabled = BuildButton.IsEnabled
@@ -419,13 +436,12 @@ Friend Class BemComposeWindow
         PreparingPreview = preview
         Operation = New CancellationTokenSource()
         SettingsPanel.IsEnabled = preview
-        SourcesPanel.IsEnabled = preview
         SlotsPanel.IsEnabled = preview
         PlanButton.IsEnabled = preview
         PreviewButton.IsEnabled = False
         BuildButton.IsEnabled = preview AndAlso Plan IsNot Nothing
         CancelButton.IsEnabled = True
-        ProgressText.Text = "处理中…"
+        ProgressText.Text = TrSource("处理中…")
         PreviewHost.IsEnabled = preview
         PreviewOutputBox.IsEnabled = False
 
@@ -433,7 +449,7 @@ Friend Class BemComposeWindow
         Try
             Await work(Operation.Token)
         Catch ex As OperationCanceledException
-            If Not preview Then Status("组合已取消。", MyHint.Themes.Blue)
+            If Not preview Then Status(TrSource("组合已取消。"), MyHint.Themes.Blue)
         Catch ex As Exception
             failure = ex.Message
         End Try
@@ -445,7 +461,6 @@ Friend Class BemComposeWindow
 
         If Not IsClosed Then
             SettingsPanel.IsEnabled = True
-            SourcesPanel.IsEnabled = True
             SlotsPanel.IsEnabled = True
             PlanButton.IsEnabled = True
             BuildButton.IsEnabled = Plan IsNot Nothing
@@ -462,7 +477,7 @@ Friend Class BemComposeWindow
         If preview Then
             PreviewHost.Opacity = 1
             If CompositionPreview IsNot Nothing Then Await CompositionPreview.ShowDraftErrorAsync(message)
-            message = "预览更新失败，当前保留上次成功的画面。" & Environment.NewLine & message
+            message = TrSource("预览更新失败，当前保留上次成功的画面。") & Environment.NewLine & message
         End If
         Status(message, MyHint.Themes.Red)
     End Function
@@ -482,8 +497,8 @@ Friend Class BemComposeWindow
             Invalidate()
             ResultsPanel.Children.Clear()
             Dim selected = SourceChecks.Where(Function(entry) entry.Box.Checked).Select(Function(entry) entry.Id).ToArray()
-            If selected.Length < 2 Then Throw New InvalidOperationException("请选择至少两个来源包。")
-            Status("正在分析来源…", MyHint.Themes.Blue)
+            If selected.Length < 2 Then Throw New InvalidOperationException(TrSource("请选择至少两个来源包。"))
+            Status(TrSource("正在分析来源…"), MyHint.Themes.Blue)
             Dim result = Await Backend.CallAsync("model.planCompositionFromPackages", New With {
                 .packageIds = selected, .name = NameBox.Text.Trim(), .author = AuthorBox.Text.Trim()
             })
@@ -496,11 +511,11 @@ Friend Class BemComposeWindow
             'VB 的类型判断是 TypeOf ... Is ...，不是 C# 的 is。
             Dim planProjects = TryCast(Plan("projects"), JsonArray)
             If planProjects IsNot Nothing Then
-                BudgetText.Text = $"最多 {planProjects.Count} 个输出包 · 每包组件上限 64 · 未选整体项不输出"
+                BudgetText.Text = TrFormat("Compose.Max", planProjects.Count)
             Else
-                BudgetText.Text = $"组件 {Num(Plan, "estimated_components")}/64 · 选项组 {Num(Plan, "estimated_groups")} · BEM 1.{Num(Plan, "bem_minor")}"
+                BudgetText.Text = TrFormat("Compose.Counts", Num(Plan, "estimated_components"), Num(Plan, "estimated_groups"), Num(Plan, "bem_minor"))
             End If
-            Status("分析完成。请选择默认部件来源；源包选项及其联动将在生成后保留。", MyHint.Themes.Blue)
+            Status(TrSource("分析完成。请选择默认部件来源；源包选项及其联动将在生成后保留。"), MyHint.Themes.Blue)
         End Function)
     End Function
 
@@ -510,8 +525,8 @@ Friend Class BemComposeWindow
             Dim label = Str(group, "display_name")
             Dim resource = Str(group, "resource_name")
             If resource.Length > 0 Then label = resource & " / " & label
-            If label = "Ability / other resources" Then label = "大招与其他资源（整体）"
-            If label = "Weapon" Then label = "武器"
+            If label = "Ability / other resources" Then label = TrSource("大招与其他资源（整体）")
+            If label = "Weapon" Then label = TrSource("武器")
             Dim roots = TryCast(group("resource_names"), JsonArray)
             If roots IsNot Nothing Then
                 label &= " · " & String.Join(" / ", roots.Select(Function(node) node.GetValue(Of String)()))
@@ -521,8 +536,8 @@ Friend Class BemComposeWindow
             For Each candidate In Arr(group, "candidates")
                 Dim choiceId = Str(candidate, "id")
                 Dim state = OperationLabel(Str(candidate, "operation"))
-                Dim originalLabel = If(Flag(group, "optional"), "不加入组合", "保留原版")
-                Dim content = If(choiceId = "split", "按源包选项组合",
+                Dim originalLabel = If(Flag(group, "optional"), TrSource("不加入组合"), TrSource("保留原版"))
+                Dim content = If(choiceId = "split", TrSource("按源包选项组合"),
                                  If(choiceId = "original", originalLabel, Str(candidate, "name") & " · " & state))
                 Dim entry = Item(choiceId, content)
                 combo.Items.Add(entry)
@@ -573,11 +588,11 @@ Friend Class BemComposeWindow
 
     Private Shared Function OperationLabel(operation As String) As String
         Select Case operation
-            Case "replace" : Return "替换"
-            Case "hide" : Return "隐藏"
-            Case "keep" : Return "保留"
-            Case "source" : Return "保留源包选项"
-            Case Else : Return "整体"
+            Case "replace" : Return TrSource("替换")
+            Case "hide" : Return TrSource("隐藏")
+            Case "keep" : Return TrSource("保留")
+            Case "source" : Return TrSource("保留源包选项")
+            Case Else : Return TrSource("整体")
         End Select
     End Function
 
@@ -629,7 +644,7 @@ Friend Class BemComposeWindow
 
         Dim panel As New StackPanel With {.Margin = New Thickness(0, 8, 0, 0)}
         panel.Children.Add(New TextBlock With {
-            .Text = "身体区域为骨骼权重粗分区。各区域可独立选择来源；缺少区域的包标为未提供，接缝需要预览检查。",
+            .Text = TrSource("身体区域为骨骼权重粗分区。各区域可独立选择来源；缺少区域的包标为未提供，接缝需要预览检查。"),
             .TextWrapping = TextWrapping.Wrap
         })
 
@@ -666,9 +681,9 @@ Friend Class BemComposeWindow
                             Dim count = present.Where(Function(item) Str(item, "source_id") = id).
                                 Sum(Function(item) BodyTriangleCount(item))
                             Dim sourceName = Str(sourceSegments(0), "source_name")
-                            entry.Content = sourceName & If(entry.IsEnabled, " · " & count & " 个三角形", " · 未提供")
+                            entry.Content = sourceName & If(entry.IsEnabled, " · " & count & " " & TrSource("个三角形"), " · " & TrSource("未提供"))
                             entry.ToolTip = sourceName & Environment.NewLine & BodyRegionName(selector.Region) &
-                                            " · " & count & " 个三角形"
+                                            " · " & count & " " & TrSource("个三角形")
                         End If
                     Next
                     selector.Box.SelectedItem = selector.Box.Items.OfType(Of MyComboBoxItem)().
@@ -681,9 +696,9 @@ Friend Class BemComposeWindow
 
         For Each region In BodyRegions
             Dim box As New MyComboBox With {.Height = 32, .HorizontalAlignment = HorizontalAlignment.Stretch}
-            box.Items.Add(Item("off", "不加入此区域"))
-            box.Items.Add(Item("missing", "未提供"))
-            box.Items.Add(Item("mixed", "自定义叠加或部分启用"))
+            box.Items.Add(Item("off", TrSource("不加入此区域")))
+            box.Items.Add(Item("missing", TrSource("未提供")))
+            box.Items.Add(Item("mixed", TrSource("自定义叠加或部分启用")))
             For Each group In segments.GroupBy(Function(item) Str(item, "source_id"))
                 box.Items.Add(Item(group.Key, Str(group.First(), "source_name")))
             Next
@@ -704,7 +719,7 @@ Friend Class BemComposeWindow
                     Select(Function(item) If(item("layout") Is Nothing, "", item("layout").ToJsonString())).
                     Distinct().ToList()
                 If layouts.Count > 1 Then
-                    Status("这些绘制段的顶点布局不兼容，不能合并。请先停用冲突来源，再启用新来源。", MyHint.Themes.Yellow)
+                    Status(TrSource("这些绘制段的顶点布局不兼容，不能合并。请先停用冲突来源，再启用新来源。"), MyHint.Themes.Yellow)
                     updateAction()
                     Return
                 End If
@@ -733,8 +748,8 @@ Friend Class BemComposeWindow
             row.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1, GridUnitType.Star)})
             row.ColumnDefinitions.Add(New ColumnDefinition With {.Width = GridLength.Auto})
             row.Children.Add(Labeled(BodyRegionName(region), box))
-            Dim highlight As New MyButton With {
-                .Text = "高亮区域",
+            Dim highlight As New Button With {
+                .Content = TrSource("高亮区域"),
                 .Height = 32,
                 .MinWidth = 88,
                 .Margin = New Thickness(8, 0, 0, 0),
@@ -751,7 +766,7 @@ Friend Class BemComposeWindow
                 Next
                 If HighlightSegments.Count = 0 Then
                     HighlightParent = Nothing
-                    Status("此区域尚未加入组合。", MyHint.Themes.Blue)
+                    Status(TrSource("此区域尚未加入组合。"), MyHint.Themes.Blue)
                     Return
                 End If
                 QueuePreview()
@@ -770,11 +785,11 @@ Friend Class BemComposeWindow
             Dim selected = TryCast(targetBox.SelectedItem, MyComboBoxItem)
             If selected IsNot Nothing Then BodyEditRegion = CStr(selected.Tag)
         End Sub
-        panel.Children.Add(Labeled("点选面的目标区域", targetBox))
+        panel.Children.Add(Labeled(TrSource("点选面的目标区域"), targetBox))
 
-        Dim editButton As New MyButton With {.Text = "开始点面修正", .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 8, 8, 0)}
-        Dim undoButton As New MyButton With {.Text = "撤销上次修正", .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 8, 8, 0)}
-        Dim resetButton As New MyButton With {.Text = "恢复自动分区", .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 8, 8, 0)}
+        Dim editButton As New Button With {.Content = TrSource("开始点面修正"), .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 8, 8, 0)}
+        Dim undoButton As New Button With {.Content = TrSource("撤销上次修正"), .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 8, 8, 0)}
+        Dim resetButton As New Button With {.Content = TrSource("恢复自动分区"), .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 8, 8, 0)}
         Dim buttonRow As New WrapPanel
         buttonRow.Children.Add(editButton)
         buttonRow.Children.Add(undoButton)
@@ -812,7 +827,7 @@ Friend Class BemComposeWindow
                 Next
                 QueuePreview()
             End If
-            editButton.Text = If(BodyEditParent = parent, "结束点面修正", "开始点面修正")
+            editButton.Content = If(BodyEditParent = parent, TrSource("结束点面修正"), TrSource("开始点面修正"))
             If CompositionPreview IsNot Nothing Then
                 Await CompositionPreview.HighlightSegmentsAsync(Array.Empty(Of String)(), False)
                 Await syncEdit()
@@ -854,15 +869,15 @@ Friend Class BemComposeWindow
         End Sub
 
         panel.Children.Add(New TextBlock With {
-            .Text = "修正时只显示当前身体。按住 Ctrl 点击可见三角形，将它移到目标区域；普通拖动仍可旋转。修正会随组合保存。",
+            .Text = TrSource("修正时只显示当前身体。按住 Ctrl 点击可见三角形，将它移到目标区域；普通拖动仍可旋转。修正会随组合保存。"),
             .TextWrapping = TextWrapping.Wrap,
             .Margin = New Thickness(0, 6, 0, 0)
         })
-        SegmentSummaries.Add(Sub() editButton.Text = If(BodyEditParent = parent, "结束点面修正", "开始点面修正"))
+        SegmentSummaries.Add(Sub() editButton.Content = If(BodyEditParent = parent, TrSource("结束点面修正"), TrSource("开始点面修正")))
         SegmentSummaries.Add(updateAction)
         updateAction()
         SlotsPanel.Children.Add(New Expander With {
-            .Header = "身体区域来源与边界修正",
+            .Header = TrSource("身体区域来源与边界修正"),
             .Content = panel,
             .IsExpanded = True,
             .HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -931,13 +946,13 @@ Friend Class BemComposeWindow
         Next
         UpdateOutputVersion()
         QueuePreview()
-        Status($"已将三角形 {triangle + 1} 归入{BodyRegionName(BodyEditRegion)}。", MyHint.Themes.Blue)
+        Status(TrFormat("Compose.Moved", triangle + 1, BodyRegionName(BodyEditRegion)), MyHint.Themes.Blue)
     End Sub
 
     Private Sub AddSegmentControls(parent As String, segments As JsonArray, source As MyComboBox)
         Dim body As New StackPanel With {.Margin = New Thickness(0, 8, 0, 0)}
         body.Children.Add(New TextBlock With {
-            .Text = "默认按源包选项分组。勾选整项会操作全部细分；展开后可只勾选其中几段。原包选项仍决定当前显示的版本。",
+            .Text = TrSource("默认按源包选项分组。勾选整项会操作全部细分；展开后可只勾选其中几段。原包选项仍决定当前显示的版本。"),
             .TextWrapping = TextWrapping.Wrap
         })
         Dim summary As New TextBlock With {.TextWrapping = TextWrapping.Wrap}
@@ -945,7 +960,7 @@ Friend Class BemComposeWindow
         Dim lists As New List(Of ListBox)
         Dim bundleStates As New List(Of (Segments As List(Of JsonNode), State As TextBlock))
         Dim recordStates As New List(Of (Segment As JsonNode, State As TextBlock, Label As TextBlock))
-        Dim directButtons As New List(Of (Segments As List(Of JsonNode), Button As MyButton, Label As String))
+        Dim directButtons As New List(Of (Segments As List(Of JsonNode), Button As Button, Label As String))
 
         Dim selected As Func(Of List(Of JsonNode)) = Function()
             Dim result As New List(Of JsonNode)
@@ -967,35 +982,35 @@ Friend Class BemComposeWindow
                 Dim present = bundle.Segments.Where(Function(item) BodyTriangleCount(item) > 0).ToList()
                 'VB 会把 List.Count 当属性，带谓词的 Count 要走 Enumerable.Count。
                 Dim count = present.Where(Function(item) SegmentEnabled(parent, item)).Count()
-                bundle.State.Text = If(present.Count = 0, "未提供",
-                                       If(count = 0, "未启用", If(count = present.Count, "已启用", "部分启用")))
+                bundle.State.Text = If(present.Count = 0, TrSource("未提供"),
+                                       If(count = 0, TrSource("未启用"), If(count = present.Count, TrSource("已启用"), TrSource("部分启用"))))
             Next
             For Each record In recordStates
                 Dim count = BodyTriangleCount(record.Segment)
-                record.State.Text = If(count = 0, "未提供", If(SegmentEnabled(parent, record.Segment), "已启用", "未启用"))
-                record.Label.Text = $"绘制段 {Num(record.Segment, "draw") + 1} · {Str(record.Segment, "material_name")} · {count} 个三角形"
+                record.State.Text = If(count = 0, TrSource("未提供"), If(SegmentEnabled(parent, record.Segment), TrSource("已启用"), TrSource("未启用")))
+                record.Label.Text = TrFormat("Compose.Draw", Num(record.Segment, "draw") + 1, Str(record.Segment, "material_name"), count)
             Next
             For Each direct In directButtons
                 Dim present = direct.Segments.Where(Function(item) BodyTriangleCount(item) > 0).ToList()
                 Dim allOn = present.All(Function(item) SegmentEnabled(parent, item))
                 direct.Button.IsEnabled = present.Count > 0
-                direct.Button.Text = If(allOn, "停用", "启用")
+                direct.Button.Content = If(allOn, TrSource("停用"), TrSource("启用"))
             Next
             Dim activeBundles = bundleStates.Where(Function(bundle) bundle.Segments.Any(Function(item) BodyTriangleCount(item) > 0)).ToList()
             Dim fullBundles = activeBundles.Where(Function(bundle) bundle.Segments.
                 Where(Function(item) BodyTriangleCount(item) > 0).
                 All(Function(item) SegmentEnabled(parent, item))).Count()
-            summary.Text = $"选中 {selected().Count} 条绘制记录 · 已完整启用 {fullBundles}/{activeBundles.Count} 项"
+            summary.Text = TrFormat("Compose.Selected", selected().Count, fullBundles, activeBundles.Count)
             Dim sourceCount = enabled.Select(Function(item) Str(item, "source_id")).Distinct().Count()
             warning.Text = If(sourceCount > 1,
-                $"当前叠加 {sourceCount} 个来源：不自动去重、裁剪或按先后覆盖，重叠处可能穿插或闪烁。",
-                "细分会替换整个部件；未启用的段不保留原版。源包选项仍决定各段是否显示。")
+                TrFormat("Compose.Overlap", sourceCount),
+                TrSource("细分会替换整个部件；未启用的段不保留原版。源包选项仍决定各段是否显示。"))
         End Sub
 
         Dim setEnabled As Action(Of Boolean, List(Of JsonNode)) = Sub(enabled As Boolean, targets As List(Of JsonNode))
             Dim chosen = If(targets Is Nothing, selected(), targets)
             If chosen.Count = 0 Then
-                Status("请先勾选要操作的选项项。", MyHint.Themes.Blue)
+                Status(TrSource("请先勾选要操作的选项项。"), MyHint.Themes.Blue)
                 Return
             End If
             Dim actual = segments.ToDictionary(Function(item) Str(item, "id"),
@@ -1007,7 +1022,7 @@ Friend Class BemComposeWindow
                 Select(Function(item) If(item("layout") Is Nothing, "", item("layout").ToJsonString())).
                 Distinct().ToList()
             If layouts.Count > 1 Then
-                Status("这些绘制段的顶点布局不兼容，不能合并。请先停用冲突来源，再启用新来源。", MyHint.Themes.Yellow)
+                Status(TrSource("这些绘制段的顶点布局不兼容，不能合并。请先停用冲突来源，再启用新来源。"), MyHint.Themes.Yellow)
                 Return
             End If
             ApplyingPreview = True
@@ -1029,15 +1044,15 @@ Friend Class BemComposeWindow
             QueuePreview()
         End Sub
 
-        Dim directToggle As Func(Of List(Of JsonNode), String, MyButton) =
-            Function(targets As List(Of JsonNode), label As String) As MyButton
-                Dim button As New MyButton With {
+        Dim directToggle As Func(Of List(Of JsonNode), String, Button) =
+            Function(targets As List(Of JsonNode), label As String) As Button
+                Dim button As New Button With {
                     .MinWidth = 54,
                     .Height = 28,
                     .Padding = New Thickness(8, 0, 8, 0),
                     .VerticalAlignment = VerticalAlignment.Center
                 }
-                button.ToolTip = "直接启用或停用此项，无需勾选；部分启用时点击会启用全部。"
+                button.ToolTip = TrSource("直接启用或停用此项，无需勾选；部分启用时点击会启用全部。")
                 AddHandler button.Click, Sub(sender, e)
                     Dim present = targets.Where(Function(item) BodyTriangleCount(item) > 0).ToList()
                     setEnabled(Not present.All(Function(item) SegmentEnabled(parent, item)), targets)
@@ -1047,23 +1062,23 @@ Friend Class BemComposeWindow
             End Function
 
         Dim actionRow As New WrapPanel With {.Margin = New Thickness(0, 6, 0, 0)}
-        Dim enableSelected As New MyButton With {.Text = "启用所选", .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
+        Dim enableSelected As New Button With {.Content = TrSource("启用所选"), .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
         AddHandler enableSelected.Click, Sub(sender, e) setEnabled(True, Nothing)
         actionRow.Children.Add(enableSelected)
-        Dim disableSelected As New MyButton With {.Text = "停用所选", .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
+        Dim disableSelected As New Button With {.Content = TrSource("停用所选"), .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
         AddHandler disableSelected.Click, Sub(sender, e) setEnabled(False, Nothing)
         actionRow.Children.Add(disableSelected)
-        Dim highlightSelected As New MyButton With {.Text = "高亮所选", .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
+        Dim highlightSelected As New Button With {.Content = TrSource("高亮所选"), .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
         AddHandler highlightSelected.Click, Sub(sender, e)
             Dim chosen = selected()
             If chosen.Count = 0 Then
-                Status("请先勾选要操作的选项项。", MyHint.Themes.Blue)
+                Status(TrSource("请先勾选要操作的选项项。"), MyHint.Themes.Blue)
                 Return
             End If
             Dim layouts = chosen.Select(Function(item) If(item("layout") Is Nothing, "", item("layout").ToJsonString())).
                 Distinct().ToList()
             If layouts.Count > 1 Then
-                Status("所选段包含不兼容的顶点布局，请按来源分别高亮查看。", MyHint.Themes.Yellow)
+                Status(TrSource("所选段包含不兼容的顶点布局，请按来源分别高亮查看。"), MyHint.Themes.Yellow)
                 Return
             End If
             BodyEditParent = Nothing
@@ -1078,7 +1093,7 @@ Friend Class BemComposeWindow
             QueuePreview()
         End Sub
         actionRow.Children.Add(highlightSelected)
-        Dim exitHighlight As New MyButton With {.Text = "退出高亮", .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
+        Dim exitHighlight As New Button With {.Content = TrSource("退出高亮"), .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 6)}
         AddHandler exitHighlight.Click, Sub(sender, e)
             HighlightSegments.Clear()
             HighlightParent = Nothing
@@ -1097,7 +1112,7 @@ Friend Class BemComposeWindow
             Dim sharedBindings = TryCast(sourceGroup.First()("shared_option_bindings"), JsonArray)
             If sharedBindings IsNot Nothing Then
                 body.Children.Add(New TextBlock With {
-                    .Text = "共用选项：" & String.Join(" / ", sharedBindings.Select(Function(node) Str(node, "name"))),
+                    .Text = TrSource("共用选项：") & " " & String.Join(" / ", sharedBindings.Select(Function(node) Str(node, "name"))),
                     .FontSize = 12,
                     .TextWrapping = TextWrapping.Wrap
                 })
@@ -1124,7 +1139,7 @@ Friend Class BemComposeWindow
                 ElseIf bindings IsNot Nothing AndAlso bindings.Count > 0 Then
                     label = String.Join(" / ", bindings.Select(Function(node) Str(node, "name")))
                 Else
-                    label = "固定部分"
+                    label = TrSource("固定部分")
                 End If
 
                 Dim row As New Grid
@@ -1150,9 +1165,9 @@ Friend Class BemComposeWindow
                     .Tag = members,
                     .HorizontalContentAlignment = HorizontalAlignment.Stretch
                 }
-                Dim details = $"包含 {members.Count} 条绘制记录；选项变体按原包条件切换。"
+                Dim details = TrFormat("Compose.Details", members.Count)
                 If bindings IsNot Nothing AndAlso bindings.Count > 1 Then
-                    details &= Environment.NewLine & "由多个选项共同控制，一并操作以保留联动。"
+                    details &= Environment.NewLine & TrSource("由多个选项共同控制，一并操作以保留联动。")
                 End If
                 row.ToolTip = sourceName & Environment.NewLine & label & Environment.NewLine & details
 
@@ -1163,7 +1178,7 @@ Friend Class BemComposeWindow
                         .HorizontalAlignment = HorizontalAlignment.Stretch
                     }
                     For Each segment In members
-                        Dim detail = $"绘制段 {Num(segment, "draw") + 1} · {Str(segment, "material_name")} · {Num(segment, "count") \ 3} 个三角形"
+                        Dim detail = TrFormat("Compose.Draw", Num(segment, "draw") + 1, Str(segment, "material_name"), Num(segment, "count") \ 3)
                         Dim fineRow As New Grid
                         fineRow.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1, GridUnitType.Star)})
                         fineRow.ColumnDefinitions.Add(New ColumnDefinition With {.Width = GridLength.Auto})
@@ -1196,7 +1211,7 @@ Friend Class BemComposeWindow
                     Dim content As New StackPanel
                     content.Children.Add(row)
                     content.Children.Add(New Expander With {
-                        .Header = $"展开细分（{members.Count}）",
+                        .Header = TrFormat("Compose.Expand", members.Count),
                         .Content = fine,
                         .HorizontalAlignment = HorizontalAlignment.Stretch,
                         .HorizontalContentAlignment = HorizontalAlignment.Stretch
@@ -1209,10 +1224,10 @@ Friend Class BemComposeWindow
             AddHandler list.SelectionChanged, Sub(sender, e) updateAction()
             lists.Add(list)
             Dim selectionActions As New WrapPanel With {.Margin = New Thickness(0, 4, 0, 0)}
-            Dim selectAll As New MyButton With {.Text = "选择此来源全部项", .Height = 30, .MinWidth = 130, .Margin = New Thickness(0, 0, 6, 4)}
+            Dim selectAll As New Button With {.Content = TrSource("选择此来源全部项"), .Height = 30, .MinWidth = 130, .Margin = New Thickness(0, 0, 6, 4)}
             AddHandler selectAll.Click, Sub(sender, e) list.SelectAll()
             selectionActions.Children.Add(selectAll)
-            Dim clearSelection As New MyButton With {.Text = "清除选择", .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 4)}
+            Dim clearSelection As New Button With {.Content = TrSource("清除选择"), .Height = 30, .MinWidth = 88, .Margin = New Thickness(0, 0, 6, 4)}
             AddHandler clearSelection.Click, Sub(sender, e)
                 For Each sourceList In sourceLists
                     sourceList.SelectedItems.Clear()
@@ -1226,7 +1241,7 @@ Friend Class BemComposeWindow
         SegmentSummaries.Add(updateAction)
         updateAction()
         Dim expander As New Expander With {
-            .Header = "按源包选项组合",
+            .Header = TrSource("按源包选项组合"),
             .Content = body,
             .HorizontalAlignment = HorizontalAlignment.Stretch,
             .HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -1238,7 +1253,7 @@ Friend Class BemComposeWindow
 
     Private Sub ShowSourceOptions(plan As JsonObject, selected As String())
         SlotsPanel.Children.Add(New TextBlock With {
-            .Text = "源包选项沿用当前设置作为默认值，生成后仍可切换。点击关联数量查看部件清单。",
+            .Text = TrSource("源包选项沿用当前设置作为默认值，生成后仍可切换。点击关联数量查看部件清单。"),
             .TextWrapping = TextWrapping.Wrap,
             .Margin = New Thickness(0, 8, 0, 0)
         })
@@ -1269,13 +1284,13 @@ Friend Class BemComposeWindow
                         Select(Function(choice) Str(choice, "name")).FirstOrDefault()
                     content.Children.Add(New TextBlock With {.Text = name, .FontWeight = FontWeights.SemiBold})
                     content.Children.Add(New TextBlock With {
-                        .Text = $"默认：{choiceName} · {choices.Count} 个选项",
+                        .Text = TrFormat("Compose.Default", choiceName, choices.Count),
                         .TextTrimming = TextTrimming.CharacterEllipsis
                     })
                     Dim related = RelatedComponents(id, groupId)
                     If related.Length > 0 Then
                         content.Children.Add(New TextBlock With {
-                            .Text = "关联部件：" & String.Join(" / ", related),
+                            .Text = TrSource("关联部件：") & " " & String.Join(" / ", related),
                             .FontSize = 12,
                             .TextWrapping = TextWrapping.Wrap
                         })
@@ -1284,7 +1299,7 @@ Friend Class BemComposeWindow
                 Dim header = Str(source, "name")
                 If childPlans.Count > 1 Then header &= " / " & Str(child("request"), "name")
                 SlotsPanel.Children.Add(New Expander With {
-                    .Header = $"{header} · 保留 {groups.Count} 组选项",
+                    .Header = TrFormat("Compose.Groups", header, groups.Count),
                     .Content = content,
                     .HorizontalAlignment = HorizontalAlignment.Stretch,
                     .HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -1332,11 +1347,11 @@ Friend Class BemComposeWindow
         Return ExecuteAsync(Async Function(token As CancellationToken) As Task
             '局部 plan 与字段 Plan 大小写不敏感撞名，必须显式 Me.Plan。
             Dim plan As JsonObject = Me.Plan
-            If plan Is Nothing Then Throw New InvalidOperationException("请先分析来源。")
+            If plan Is Nothing Then Throw New InvalidOperationException(TrSource("请先分析来源。"))
             Dim session = PreviewSession + 1
             PreviewSession = session
             PreviewDirty = False
-            Status("正在准备组合预览…", MyHint.Themes.Blue)
+            Status(TrSource("正在准备组合预览…"), MyHint.Themes.Blue)
             Dim defaults = PreviewDefaultsForRequest()
 
             Dim atomicSignature = String.Join("&", Arr(plan, "atomic_items").Select(Function(group)
@@ -1359,21 +1374,19 @@ Friend Class BemComposeWindow
             Next
             atomicSignature &= "|body:" & If(defaults("body_edits") Is Nothing, "", defaults("body_edits").ToJsonString())
 
-            Dim outputDirectory = Path.Combine(Path.GetTempPath(), "BetterEndfieldNext",
-                                                "compose-preview-" & Guid.NewGuid().ToString("N"))
-            Directory.CreateDirectory(outputDirectory)
-
             Dim report As JsonObject
             If PreviewReport IsNot Nothing AndAlso PreviewAtomicSignature = atomicSignature Then
                 report = PreviewReport
             Else
+                Dim outputDirectory = Path.Combine(DraftRoot, Guid.NewGuid().ToString("N"))
+                Directory.CreateDirectory(outputDirectory)
                 Dim result = Await Backend.CallAsync("model.previewComposition", New Dictionary(Of String, Object) From {
                     {"plan", plan}, {"choices", defaults}, {"outputDirectory", outputDirectory}
                 })
                 report = JsonNode.Parse(result.GetRawText()).AsObject()
             End If
 
-            If IsClosed OrElse session <> PreviewSession OrElse Not ReferenceEquals(plan, Plan) Then Return
+            If IsClosed OrElse session <> PreviewSession OrElse Not ReferenceEquals(plan, Me.Plan) Then Return
             PreviewReport = report
             PreviewAtomicSignature = atomicSignature
 
@@ -1396,7 +1409,7 @@ Friend Class BemComposeWindow
                 End If
                 Dim file = files(index).GetValue(Of String)()
                 PreviewFiles.Add((file, prefix))
-                PreviewOutputBox.Items.Add(New MyComboBoxItem With {.Content = Await ReadPackageNameAsync(file)})
+                PreviewOutputBox.Items.Add(Item(file, Await ReadPackageNameAsync(file)))
             Next
             PreviewOutputBox.Visibility = If(files.Count > 1, Visibility.Visible, Visibility.Collapsed)
             If HighlightParent IsNot Nothing Then
@@ -1408,7 +1421,7 @@ Friend Class BemComposeWindow
             Await ShowPreviewOutputAsync(session, plan)
             If IsClosed OrElse session <> PreviewSession Then Return
             PreviewHost.Opacity = 1
-            Status("组合预览已更新。", MyHint.Themes.Blue)
+            Status(TrSource("组合预览已更新。"), MyHint.Themes.Blue)
         End Function, preview:=True)
     End Function
 
@@ -1438,11 +1451,11 @@ Friend Class BemComposeWindow
         Dim saveDraft As Func(Of String, String, Task) =
             Function(draftSelection As String, draftParameters As String) As Task
                 If HighlightSegments.Count > 0 Then
-                    Throw New InvalidOperationException("高亮为临时查看，不会保存；请退出高亮后再应用选项。")
+                    Throw New InvalidOperationException(TrSource("高亮为临时查看，不会保存；请退出高亮后再应用选项。"))
                 End If
                 '参数 plan 遮蔽了同名字段 Plan，这里必须写 Me.Plan，否则等于自己比自己、永远不会失败。
                 If IsClosed OrElse Operation IsNot Nothing OrElse Not ReferenceEquals(Me.Plan, plan) OrElse session <> PreviewSession Then
-                    Throw New InvalidOperationException("组合已变更，请从组合器重新打开预览。")
+                    Throw New InvalidOperationException(TrSource("组合已变更，请从组合器重新打开预览。"))
                 End If
                 Dim values As New Dictionary(Of String, String)(StringComparer.Ordinal)
                 For Each pair In draftSelection.Split("&"c, StringSplitOptions.RemoveEmptyEntries)
@@ -1464,7 +1477,7 @@ Friend Class BemComposeWindow
                     ApplyingPreview = False
                 End Try
                 UpdateOutputVersion()
-                Status("预览选择已应用到组合默认值。", MyHint.Themes.Blue)
+                Status(TrSource("预览选择已应用到组合默认值。"), MyHint.Themes.Blue)
                 Return Task.CompletedTask
             End Function
 
@@ -1494,21 +1507,21 @@ Friend Class BemComposeWindow
         Return ExecuteAsync(Async Function(token As CancellationToken) As Task
             '局部 plan 与字段 Plan 大小写不敏感撞名，必须显式 Me.Plan。
             Dim plan As JsonObject = Me.Plan
-            If plan Is Nothing Then Throw New InvalidOperationException("请先分析来源。")
+            If plan Is Nothing Then Throw New InvalidOperationException(TrSource("请先分析来源。"))
             Dim defaults = CurrentDefaults()
             Dim project = Str(plan("request"), "project_id")
             Dim root = Path.GetFullPath(OutputBox.Text.Trim())
             Directory.CreateDirectory(root)
             Dim output = Path.Combine(root, project)
             Dim action = ActionBox.SelectedIndex
-            Status("正在生成并校验组合包…", MyHint.Themes.Blue)
+            Status(TrSource("正在生成并校验组合包…"), MyHint.Themes.Blue)
             ResultsPanel.Children.Clear()
 
             Dim result = Await Backend.CallAsync("model.buildComposition", New Dictionary(Of String, Object) From {
                 {"plan", plan}, {"choices", defaults}, {"outputDirectory", output}
             })
             Dim report = JsonNode.Parse(result.GetRawText()).AsObject()
-            Plan = Nothing
+            Me.Plan = Nothing
             If IsClosed Then Return
 
             Dim files = Arr(report, "outputs").Select(Function(node) node.GetValue(Of String)()).ToList()
@@ -1516,7 +1529,7 @@ Friend Class BemComposeWindow
             For Each file In files
                 ResultsPanel.Children.Add(New TextBlock With {.Text = file, .TextWrapping = TextWrapping.Wrap})
             Next
-            Dim open As New MyButton With {.Text = "打开输出目录", .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 6, 0, 0)}
+            Dim open As New Button With {.Content = TrSource("打开输出目录"), .Height = 32, .MinWidth = 110, .Margin = New Thickness(0, 6, 0, 0)}
             AddHandler open.Click, Sub(sender, e)
                 Try
                     System.Diagnostics.Process.Start(
@@ -1526,7 +1539,7 @@ Friend Class BemComposeWindow
                 End Try
             End Sub
             ResultsPanel.Children.Add(open)
-            Status("组合包已生成并通过校验。", MyHint.Themes.Blue)
+            Status(TrSource("组合包已生成并通过校验。"), MyHint.Themes.Blue)
 
             '发布完成；后续导入失败时保留已校验产物与目录按钮，方便手动重试。
             If action > 0 Then
@@ -1540,7 +1553,7 @@ Friend Class BemComposeWindow
                     Next
                 End If
                 Refresh()
-                Status(If(action = 2, "组合包已导入并启用。", "组合包已导入。"), MyHint.Themes.Blue)
+                Status(If(action = 2, TrSource("组合包已导入并启用。"), TrSource("组合包已导入。")), MyHint.Themes.Blue)
             End If
         End Function)
     End Function

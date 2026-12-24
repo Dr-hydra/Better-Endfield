@@ -128,4 +128,16 @@
     <sys:String x:Key="Loc.About.Unavailable">{0}暂无兼容版本</sys:String>
     <sys:String x:Key="Loc.About.PackFilter">资源包 (*.zip)|*.zip</sys:String>
     <sys:String x:Key="Loc.About.PngFilter">PNG 图片 (*.png)|*.png</sys:String>
+    <sys:String x:Key="Loc.Models.Imported">已导入 {0} 个外观包</sys:String>
+    <sys:String x:Key="Loc.Models.Baselines">已补全 {0} · 已跳过 {1} · 未匹配 {2} · 失败 {3}</sys:String>
+    <sys:String x:Key="Loc.Compose.Max">最多 {0} 个输出包 · 每包组件上限 64 · 未选整体项不输出</sys:String>
+    <sys:String x:Key="Loc.Compose.Counts">组件 {0}/64 · 选项组 {1} · BEM 1.{2}</sys:String>
+    <sys:String x:Key="Loc.Compose.Moved">已将三角形 {0} 归入{1}。</sys:String>
+    <sys:String x:Key="Loc.Compose.Draw">绘制段 {0} · {1} · {2} 个三角形</sys:String>
+    <sys:String x:Key="Loc.Compose.Selected">选中 {0} 条绘制记录 · 已完整启用 {1}/{2} 项</sys:String>
+    <sys:String x:Key="Loc.Compose.Overlap">当前叠加 {0} 个来源：不自动去重、裁剪或按先后覆盖，重叠处可能穿插或闪烁。</sys:String>
+    <sys:String x:Key="Loc.Compose.Details">包含 {0} 条绘制记录；选项变体按原包条件切换。</sys:String>
+    <sys:String x:Key="Loc.Compose.Expand">展开细分（{0}）</sys:String>
+    <sys:String x:Key="Loc.Compose.Default">默认：{0} · {1} 个选项</sys:String>
+    <sys:String x:Key="Loc.Compose.Groups">{0} · 保留 {1} 组选项</sys:String>
 </ResourceDictionary>

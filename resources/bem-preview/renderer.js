@@ -785,7 +785,8 @@ class Stage {
       canvas.height = height
     }
     gl.viewport(0, 0, width, height)
-    gl.clearColor(0.09, 0.095, 0.11, 1)
+    if (globalThis.document?.documentElement?.dataset?.theme === 'ba') gl.clearColor(0.78, 0.88, 0.95, 1)
+    else gl.clearColor(0.09, 0.095, 0.11, 1)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     if (this.meshes.length === 0) return
 

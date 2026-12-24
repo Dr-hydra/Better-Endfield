@@ -58,6 +58,7 @@ Friend Class BemPreviewView
     Private BodyEditDraws As String() = Array.Empty(Of String)()
 
     ''' <summary>组合窗口订阅：按住 Ctrl 点选可见三角形时回传（绘制段名, 三角形序号）。</summary>
+    Public Event Saved()
     Public Event BodyTrianglePicked(draw As String, triangle As Integer)
 
     Public Sub New(backend As DesktopRpc, packageId As String, packageName As String)
@@ -68,7 +69,7 @@ Friend Class BemPreviewView
         RowDefinitions.Add(New RowDefinition With {.Height = GridLength.Auto})
         RowDefinitions.Add(New RowDefinition With {.Height = New GridLength(1, GridUnitType.Star)})
         Grid.SetRow(Status, 1)
-        Status.Text = "正在初始化预览…"
+        Status.Text = TrSource("正在初始化预览…")
         Children.Add(Status)
         AddHandler Me.Loaded, AddressOf Initialize
     End Sub
@@ -169,7 +170,7 @@ Friend Class BemPreviewView
             Dim currentAssembly As System.Reflection.Assembly = System.Reflection.Assembly.GetExecutingAssembly()
             For Each asset In PreviewAssets
                 Using input = currentAssembly.GetManifestResourceStream("BetterEndfieldNext.BemPreview." & asset)
-                    If input Is Nothing Then Throw New IOException("缺少预览资源：" & asset)
+                    If input Is Nothing Then Throw New IOException(TrSource("缺少预览资源：") & asset)
                     Using output = File.Create(Path.Combine(Directory, asset))
                         input.CopyTo(output)
                     End Using
@@ -207,7 +208,7 @@ Friend Class BemPreviewView
             AddHandler core.ProcessFailed, Sub(processSender, args)
                 If Not IsClosed Then
                     Status.Visibility = Visibility.Visible
-                    Status.Text = "预览进程已退出，请关闭后重新打开。"
+                    Status.Text = TrSource("预览进程已退出，请关闭后重新打开。")
                 End If
             End Sub
             AddHandler core.WebMessageReceived, AddressOf MessageReceived
@@ -215,10 +216,11 @@ Friend Class BemPreviewView
                 If IsClosed Then Return
                 Ready = args.IsSuccess
                 Status.Visibility = If(args.IsSuccess, Visibility.Collapsed, Visibility.Visible)
-                If Not args.IsSuccess Then Status.Text = "预览页面加载失败：" & args.WebErrorStatus.ToString()
+                If Not args.IsSuccess Then Status.Text = TrSource("预览页面加载失败：") & args.WebErrorStatus.ToString()
             End Sub
 
-            View.Source = New Uri("https://" & HostName & "/index.html?lang=zh" &
+            View.Source = New Uri("https://" & HostName & "/index.html?lang=" & If(IsEnglish, "en", "zh") &
+                                  "&theme=" & If(PageTheme.UseBA, "ba", "wpf") &
                                   If(SaveDraft Is Nothing, "", "&mode=composition"))
         Catch ex As Exception
             If IsClosed Then Return
@@ -233,18 +235,19 @@ Friend Class BemPreviewView
             End If
             Children.Remove(Status)
             Status.Margin = New Thickness(0)
-            Status.Text = "无法打开预览。若缺少 Microsoft Edge WebView2 Runtime，请安装后重试。其他管理功能不受影响。" &
+            Status.Text = TrSource("无法打开预览。若缺少 Microsoft Edge WebView2 Runtime，请安装后重试。其他管理功能不受影响。") &
                           Environment.NewLine & Environment.NewLine & ex.Message
             Dim panel As New StackPanel With {.Margin = New Thickness(16)}
             panel.Children.Add(Status)
-            Dim install As New MyButton With {.Text = "获取 WebView2 Runtime", .Height = 32, .MinWidth = 160}
+            Dim install As New Button With {.Content = TrSource("获取 WebView2 Runtime"), .Height = 34, .MinWidth = 160}
+            install.SetResourceReference(StyleProperty, "UiActionButton")
             AddHandler install.Click, Sub(buttonSender, args)
                 Try
                     System.Diagnostics.Process.Start(
                         New System.Diagnostics.ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") With
                         {.UseShellExecute = True})
                 Catch openError As Exception
-                    Hint("打开链接失败：" & openError.Message, HintType.Red)
+                    Hint(TrSource("打开链接失败：") & openError.Message, HintType.Red)
                 End Try
             End Sub
             panel.Children.Add(install)
@@ -311,7 +314,8 @@ Friend Class BemPreviewView
                 Await SaveDraft(Selection, ParameterValues)
             Else
                 Await Backend.CallAsync("model.savePreview", New With {
-                    .packageId = PackageId, .selection = Selection, .parameters = ParameterValues
+                    .packageId = PackageId, .selection = Selection, .parameters = ParameterValues,
+                    .path = PackagePath, .lastWrite = SourceStamp(1)
                 })
             End If
         Catch ex As Exception
@@ -322,9 +326,10 @@ Friend Class BemPreviewView
         If failure IsNot Nothing Then
             Await View.ExecuteScriptAsync("window.bemPreviewSaveError(" & JsonSerializer.Serialize(failure) & ")")
         Else
+            If SaveDraft Is Nothing Then RaiseEvent Saved()
             Dim message = If(SaveDraft IsNot Nothing,
-                             "已应用到组合默认值；生成组合包后生效。",
-                             "设置已保存；游戏中的生效时机遵循当前热切换设置。")
+                             TrSource("已应用到组合默认值；生成组合包后生效。"),
+                             TrSource("设置已保存；游戏中的生效时机遵循当前热切换设置。"))
             Await View.ExecuteScriptAsync("window.bemPreviewSaved(" & JsonSerializer.Serialize(message) & ")")
         End If
     End Function
@@ -375,7 +380,7 @@ Friend Class BemPreviewView
                 Dim source As New FileInfo(PackagePath)
                 Dim stamp = {source.Length, source.LastWriteTimeUtc.Ticks}
                 If SourceStamp IsNot Nothing AndAlso Not stamp.SequenceEqual(SourceStamp) Then
-                    Throw New IOException("源包已更新，请重新打开预览。")
+                    Throw New IOException(TrSource("源包已更新，请重新打开预览。"))
                 End If
                 SourceStamp = stamp
 
@@ -398,7 +403,7 @@ Friend Class BemPreviewView
             Catch ex As OperationCanceledException
                 If Not IsClosed AndAlso Not Lifetime.IsCancellationRequested AndAlso
                    cancellation.IsCancellationRequested AndAlso Not DraftLoadSuperseded Then
-                    timeoutMessage = "预览读取超时，请减少绘制段或更换来源后重试。"
+                    timeoutMessage = TrSource("预览读取超时，请减少绘制段或更换来源后重试。")
                 End If
             Catch ex As Exception
                 failure = ex.Message
@@ -430,9 +435,11 @@ Friend Class BemPreviewWindow
     Private ReadOnly Preview As BemPreviewView
 
     Private Sub New(backend As DesktopRpc, packageId As String, packageName As String)
-        Title = packageName & " · 模型预览"
-        Width = 1100
-        Height = 800
+        PageTheme.Apply(Me)
+        SetResourceReference(BackgroundProperty, "UiHistorySurface")
+        Title = packageName & " · " & TrSource("模型预览")
+        Width = Math.Min(1100, SystemParameters.WorkArea.Width * 0.94)
+        Height = Math.Min(800, SystemParameters.WorkArea.Height * 0.94)
         MinWidth = 720
         MinHeight = 480
         WindowStartupLocation = WindowStartupLocation.CenterOwner
@@ -445,9 +452,10 @@ Friend Class BemPreviewWindow
     End Sub
 
     Public Shared Sub Open(backend As DesktopRpc, packageId As String, packageName As String,
-                           Optional owner As Window = Nothing)
+                           Optional owner As Window = Nothing, Optional onSaved As Action = Nothing)
         Dim window As New BemPreviewWindow(backend, packageId, packageName)
         If owner IsNot Nothing Then window.Owner = owner
+        If onSaved IsNot Nothing Then AddHandler window.Preview.Saved, Sub() onSaved()
         Windows.Add(window)
         window.Show()
     End Sub

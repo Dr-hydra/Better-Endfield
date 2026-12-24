@@ -285,6 +285,20 @@ def main():
                 assert desktop.call("model.listPackages")["settings"]["hotSwitch"]
                 desktop.call("model.setPackageEnabled", id=packages[0]["id"], enabled=True)
                 assert desktop.call("model.listPackages")["packages"][0]["enabled"]
+                package_id = packages[0]["id"]
+                package = packages[0]
+                selection = ("&".join(f"{key}:{value}" for key, value in package["selectedOptions"].items())
+                             if package["isComposable"] else package["selectedAppearance"])
+                desktop.call("model.savePreview", packageId=package_id, selection=selection, parameters="")
+                desktop.call("model.setFavorite", id=package_id, favorite=True)
+                desktop.call("model.editGroup", original="", name="A", ids=[package_id])
+                library = desktop.call("model.listPackages")
+                assert library["packages"][0]["favorite"] and library["groups"] == [{"name":"A", "ids":[package_id]}]
+                desktop.call("model.setPackagesEnabled", ids=[package_id], enabled=False, replace=[])
+                assert not desktop.call("model.listPackages")["packages"][0]["enabled"]
+                desktop.call("model.editGroup", original="A", name="", ids=[])
+                assert not desktop.call("model.listPackages")["groups"]
+                desktop.call("model.setPackagesEnabled", ids=[package_id], enabled=True, replace=[])
                 desktop.call("model.disableAll")
                 assert not desktop.call("model.listPackages")["packages"][0]["enabled"]
 

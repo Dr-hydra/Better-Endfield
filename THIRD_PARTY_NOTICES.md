@@ -1,5 +1,12 @@
 # Third-Party Notices
 
+## SixLabors.ImageSharp 3.1.11
+
+- Copyright (c) Six Labors
+- Source: https://github.com/SixLabors/ImageSharp
+- License: [Six Labors Split License 1.0](https://github.com/SixLabors/ImageSharp/blob/v3.1.11/LICENSE)
+- Used in the WPF model library for decoding cover images and saving local WebP thumbnails.
+
 ## EIEM (Importing Endfield MMD)
 
 - Source: https://github.com/Sasye/EIEM

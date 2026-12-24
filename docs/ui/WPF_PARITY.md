@@ -25,7 +25,7 @@
 | 动作增强 | FeatureActionsPage | 三名角色的冲刺开关、清理和质量设置均可保存 | 游戏内动作 |
 | 会客室媒体屏 | FeatureMediaScreenPage | `mod.MediaScreen.*` 读取和保存来源、画面、音量、快捷键 | 窗口采集、音画播放 |
 | 管理员外观 | FeatureWeaponAppearancePage | `mod.WeaponAppearance.*` 默认关闭。武器、角色、特效选项均可回读 | 游戏内显示 |
-| 角色外观与创作 | AppearancePage、BemComposeWindow | 测试 BEM 包可列出、启用、全部关闭。保留组合和预览入口 | WPF 目前打开创作者终端。WinUI 的工程、工作区、转换、解包、打包、合集向导仍有差距。预览与组合需真实样例复测 |
+| 角色外观与创作 | AppearancePage、BemComposeWindow | 已用隔离副本核对卡片、封面、收藏、分组启停、冲突确认、组合来源分析与 WebView2 预览及保存 | WPF 目前打开创作者终端。WinUI 的工程、工作区、转换、解包、打包、合集向导仍有差距。实机热切换和组合产物的游戏内效果待验证 |
 | 寻访 | FeatureGachaPage | `gacha.import/export/webSnapshot` 空记录和合成非空记录均已测，重复导入按序号去重 | 联网同步 |
 | 战斗 | FeatureCombatPage | `combat.list/get/analyze/remove` 使用合成记录验证读取、时长分析及删除 | 实战数据、网页分析 |
 | 创意工坊 | FeatureWorkshopPage | 对照两个链接及打开、复制入口，页面不需要 RPC | 外部浏览器、剪贴板 |

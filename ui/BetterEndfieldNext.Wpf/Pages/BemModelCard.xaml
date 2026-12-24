@@ -1,0 +1,56 @@
+<Grid x:Class="BemModelCard" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:BetterEndfieldNext.Wpf"
+      Margin="5" Height="199">
+    <Button x:Name="OpenDetails" Cursor="Hand">
+        <Button.Template>
+            <ControlTemplate TargetType="Button">
+                <Border x:Name="Surface" Background="{DynamicResource ColorBrushCardBackground}"
+                        CornerRadius="{DynamicResource UiCardRadius}" BorderThickness="1" BorderBrush="{DynamicResource UiHistoryLine}">
+                    <ContentPresenter/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource ColorBrush3}"/>
+                        <Setter TargetName="Surface" Property="Background" Value="{DynamicResource UiHistoryHover}"/>
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource ColorBrush3}"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Button.Template>
+        <Grid Margin="5">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="126"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="30"/>
+            </Grid.RowDefinitions>
+            <Border Background="{DynamicResource UiHistorySurface}" CornerRadius="{DynamicResource UiCardRadius}">
+                <Grid>
+                    <TextBlock x:Name="Fallback" FontSize="30" Foreground="{DynamicResource ColorBrush3}" FontWeight="Bold"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Image x:Name="Cover" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform"/>
+                </Grid>
+            </Border>
+            <TextBlock x:Name="ModelName" Grid.Row="1" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ColorBrush1}"
+                       TextTrimming="CharacterEllipsis" Margin="6,3,6,0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="Target" Grid.Row="2" Foreground="{DynamicResource UiSecondaryForeground}"
+                       TextTrimming="CharacterEllipsis" Margin="6,0,66,0" VerticalAlignment="Center"/>
+        </Grid>
+    </Button>
+    <Button x:Name="Star" Width="30" Height="30" Margin="10" HorizontalAlignment="Right" VerticalAlignment="Top" Cursor="Hand">
+        <Button.Template>
+            <ControlTemplate TargetType="Button">
+                <Border x:Name="Circle" Background="#EFFFFFFF" CornerRadius="15" BorderThickness="1" BorderBrush="{DynamicResource UiHistoryLine}">
+                    <Path Data="M10 1 L12.9 6.8 19.3 7.7 14.6 12.2 15.7 18.6 10 15.6 4.3 18.6 5.4 12.2 0.7 7.7 7.1 6.8 Z"
+                          Stroke="{TemplateBinding Foreground}" Fill="{TemplateBinding Background}" Width="18" Height="18" Stretch="Uniform"
+                          StrokeThickness="1.6" StrokeLineJoin="Round"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource ColorBrush3}"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Button.Template>
+    </Button>
+    <local:MyCheckBox x:Name="EnableModel" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,8,3"/>
+</Grid>

@@ -2,6 +2,9 @@
 'use strict';
 const composition=new URLSearchParams(location.search).get('mode')==='composition';
 const english=new URLSearchParams(location.search).get('lang')==='en';
+const desktopTheme=new URLSearchParams(location.search).get('theme');
+if(desktopTheme==='ba'||desktopTheme==='wpf')document.documentElement.dataset.theme=desktopTheme;
+document.documentElement.lang=english?'en':'zh-CN';
 const t=(zh,en)=>english?en:zh;
 const $=id=>document.getElementById(id);
 $('reload').textContent=t('还原已保存','Restore saved');$('save').textContent=t('保存设置','Save settings');$('partsLabel').textContent=t('临时显隐 / 单独查看','Temporary visibility / isolate');$('reset').textContent=t('重置视角','Reset camera');

@@ -9,9 +9,9 @@
         <local:MyScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <Grid Margin="{DynamicResource UiSidebarMenuMargin}">
                 <StackPanel x:Name="AppearanceMenu" Visibility="Collapsed">
-                    <local:MyListItem Title="模型包" Tag="packages" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
-                    <local:MyListItem Title="外观设置" Tag="model-settings" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="获取模型" Tag="sources" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="模型列表" Tag="packages" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
+                    <local:MyListItem Title="设置" Tag="model-settings" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
+                    <local:MyListItem Title="外观下载" Tag="sources" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
                 </StackPanel>
                 <!-- 分区与 SettingsPage 的四个 SectionXxx 一一对应。 -->
                 <StackPanel x:Name="SettingsMenu" Visibility="Collapsed">

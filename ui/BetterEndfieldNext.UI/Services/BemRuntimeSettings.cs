@@ -71,7 +71,8 @@ internal static class BemRuntimeSettings
         Dictionary<string, Dictionary<string, string>> baseline,
         Dictionary<string, Dictionary<string, string>> desired,
         IReadOnlySet<string>? forcedEnabledIds,
-        Dictionary<string, Dictionary<string, string>>? loadedDisk = null, bool disableAll = false)
+        Dictionary<string, Dictionary<string, string>>? loadedDisk = null, bool disableAll = false,
+        IReadOnlySet<string>? protectedIds = null)
     {
         using var mutex = new Mutex(false, MutexName);
         bool acquired = false;
@@ -80,7 +81,11 @@ internal static class BemRuntimeSettings
             try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(3)); }
             catch (AbandonedMutexException) { acquired = true; }
             if (!acquired) throw new IOException("Model settings are busy.");
-            var merged = Merge(Read(path), baseline, desired, forcedEnabledIds, loadedDisk, disableAll);
+            var latest = Read(path);
+            if (protectedIds?.Any(id => latest.TryGetValue("Mod." + id, out var row) &&
+                row.GetValueOrDefault("enabled") is "true" or "1") == true)
+                throw new InvalidOperationException("A conflicting model was enabled. Refresh and try again.");
+            var merged = Merge(latest, baseline, desired, forcedEnabledIds, loadedDisk, disableAll);
             var text = new StringBuilder();
             foreach (var (section, values) in merged)
             {

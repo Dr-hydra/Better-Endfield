@@ -3,89 +3,96 @@
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
     <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
-
-            <!-- 模型包 -->
             <StackPanel x:Name="SectionPackages">
-                <local:MyCard Title="角色与武器 · BEM" Margin="0,0,0,15">
-                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <TextBlock Text="支持 BEM 1.0–1.6 模型包，管理角色、武器和技能形态。资源目标不重叠的模型包可以同时启用。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}" />
-                        <TextBlock Text="把 .bem 或 .zip 直接拖到窗口任意位置即可导入；ZIP 内含多个包时会逐个导入。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}" Margin="0,6,0,0" />
-                        <WrapPanel Margin="0,14,0,0">
-                            <local:MyButton x:Name="ImportButton" Text="导入 BEM / ZIP" ColorType="Highlight"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="RefreshButton" Text="刷新"
-                                            Height="34" MinWidth="76" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="FolderButton" Text="打开模型文件夹"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="DisableAllButton" Text="关闭全部模型"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="BackfillButton" Text="补全版本信息"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="ComposeButton" Text="组合已安装包"
-                                            Height="34" MinWidth="120" Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <local:MyButton x:Name="CreatorButton" Text="打开创作者工具终端"
-                                            Height="34" MinWidth="140" Padding="14,0,14,0" Margin="0,0,10,8" />
+                <StackPanel x:Name="LibraryView">
+                    <DockPanel Margin="0,0,0,8" LastChildFill="False">
+                        <ContentControl Content="模型列表" Focusable="False" Template="{DynamicResource UiPageHeading}"/>
+                        <TextBlock x:Name="CountLabel" VerticalAlignment="Center" Foreground="{DynamicResource UiSecondaryForeground}" Margin="12,0"/>
+                        <WrapPanel DockPanel.Dock="Right">
+                            <Button x:Name="ImportButton" Content="导入 BEM / ZIP" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                            <Button x:Name="RefreshButton" Content="刷新" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                            <Button x:Name="FolderButton" Content="打开模型文件夹" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
                         </WrapPanel>
-                        <local:MyHint x:Name="ImportStatus" Visibility="Collapsed" HasBorder="True"
-                                      Theme="Blue" Margin="0,6,0,0" />
-                    </StackPanel>
-                </local:MyCard>
-
-                <local:MyCard Title="模型包" Margin="0,0,0,15">
-                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <Grid Margin="0,0,0,12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="AppearanceRowLabel" />
-                                <ColumnDefinition Width="1*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="按角色筛选" VerticalAlignment="Center" Margin="0,0,16,0" />
-                            <local:MyComboBox x:Name="CharacterFilter" Grid.Column="1" Height="32" HorizontalAlignment="Left"
-                                              MinWidth="220" />
-                        </Grid>
-                        <StackPanel x:Name="Packages" />
-                        <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Visibility="Collapsed"
-                                   Foreground="{DynamicResource UiSecondaryForeground}"
-                                   Text="尚未导入模型包。已有其他格式？可以用 BEM 创作者工具转换后再导入。" />
-                    </StackPanel>
-                </local:MyCard>
+                    </DockPanel>
+                    <WrapPanel Margin="0,0,-8,0">
+                        <local:MyTextBox x:Name="SearchBox" Width="178" Height="34" HintText="搜索模型、角色或作者" Margin="0,0,8,8"/>
+                        <local:MyComboBox x:Name="CharacterFilter" Width="130" Height="34" SelectedValuePath="Tag" Margin="0,0,8,8"/>
+                        <local:MyComboBox x:Name="GroupFilter" Width="130" Height="34" SelectedValuePath="Tag" Margin="0,0,8,8"/>
+                        <Button x:Name="NewGroupButton" Content="新建分组" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="DisableAllButton" Content="全部停用" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                    </WrapPanel>
+                    <WrapPanel x:Name="GroupTools" Visibility="Collapsed">
+                        <Button x:Name="EnableGroupButton" Content="启用本组" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="DisableGroupButton" Content="停用本组" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="EditGroupButton" Content="编辑分组" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="DeleteGroupButton" Content="删除分组" Style="{DynamicResource UiDangerButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                    </WrapPanel>
+                    <local:MyHint x:Name="ImportStatus" Visibility="Collapsed" HasBorder="True" Theme="Blue" Margin="0,4,0,10"/>
+                    <TextBlock x:Name="Notices" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
+                    <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,22" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource UiSecondaryForeground}"/>
+                    <WrapPanel x:Name="Packages" Margin="-5,2,-5,0"/>
+                </StackPanel>
+                <StackPanel x:Name="DetailView" Visibility="Collapsed">
+                    <DockPanel Margin="0,0,0,8">
+                        <Button x:Name="BackButton" Content="返回列表" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <ContentControl x:Name="DetailTitle" Focusable="False" HorizontalAlignment="Left" Template="{DynamicResource UiPageHeading}"/>
+                    </DockPanel>
+                    <Border CornerRadius="{DynamicResource UiCardRadius}" Background="{DynamicResource ColorBrushCardBackground}" Padding="16" Margin="0,0,0,14">
+                        <DockPanel>
+                            <Grid Width="162" Height="144" Margin="0,0,20,0" Background="{DynamicResource UiHistorySurface}">
+                                <Image x:Name="DetailCover" Stretch="Uniform"/>
+                            </Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <DockPanel>
+                                    <local:MyCheckBox x:Name="DetailToggle" DockPanel.Dock="Right" HorizontalAlignment="Right"/>
+                                    <TextBlock x:Name="DetailTarget" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock x:Name="DetailMeta" Foreground="{DynamicResource UiSecondaryForeground}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+                                <WrapPanel>
+                                    <Button x:Name="PreviewButton" Content="模型预览" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                                    <Button x:Name="FavoriteButton" Content="收藏" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                                    <Button x:Name="CoverButton" Content="上传封面" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                                    <Button x:Name="ResetCoverButton" Content="恢复封面" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                                    <Button x:Name="RemoveButton" Content="移除" Style="{DynamicResource UiDangerButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <local:MyCard x:Name="OptionsCard" Title="模型选项" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
+                        <StackPanel x:Name="OptionsPanel" Margin="{DynamicResource UiCardContentMargin}"/>
+                    </local:MyCard>
+                </StackPanel>
             </StackPanel>
 
-            <!-- 外观设置 -->
             <StackPanel x:Name="SectionSettings" Visibility="Collapsed">
-                <local:MyCard Title="外观设置" Margin="0,0,0,15">
-                    <StackPanel x:Name="SettingsPanel" Margin="{DynamicResource UiCardContentMargin}" />
+                <ContentControl Content="设置" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16" Template="{DynamicResource UiPageHeading}"/>
+                <local:MyCard Title="模型加载" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel x:Name="SettingsPanel" Margin="{DynamicResource UiCardContentMargin}"/>
+                </local:MyCard>
+                <local:MyCard Title="模型悬浮窗" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel x:Name="OverlayPanel" Margin="{DynamicResource UiCardContentMargin}"/>
+                </local:MyCard>
+                <local:MyCard Title="实验功能" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel x:Name="ExperimentalPanel" Margin="{DynamicResource UiCardContentMargin}"/>
+                </local:MyCard>
+                <local:MyCard Title="模型工具" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
+                    <WrapPanel Margin="{DynamicResource UiCardContentMargin}">
+                        <Button x:Name="ComposeButton" Content="组合已安装包" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="BackfillButton" Content="补全版本信息" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="CreatorButton" Content="打开创作者工具终端" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                    </WrapPanel>
                 </local:MyCard>
             </StackPanel>
-
-            <!-- 获取模型 -->
             <StackPanel x:Name="SectionSources" Visibility="Collapsed">
-                <local:MyCard Title="获取模型" Margin="0,0,0,15">
-                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <TextBlock Text="模型包由社区作者制作并发布，BEM 本身不托管模型资源。"
-                                   TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource UiSecondaryForeground}" />
-                        <WrapPanel Margin="0,14,0,0">
-                            <local:MyButton x:Name="SourceDiscord" Text="作者 Discord" Height="34" MinWidth="120"
-                                            Padding="14,0,14,0" Margin="0,0,10,8" ColorType="Highlight"
-                                            Tag="https://discord.gg/F49akXaxy8" />
-                            <local:MyButton x:Name="SourceWorkshop" Text="创意工坊" Height="34" MinWidth="120"
-                                            Padding="14,0,14,0" Margin="0,0,10,8" />
-                            <!-- 网盘入口暂时隐藏：模型包统一改由 Discord 与创意工坊分发。 -->
-                            <local:MyButton x:Name="SourceQuark" Text="夸克网盘" Height="34" MinWidth="110"
-                                            Padding="14,0,14,0" Margin="0,0,10,8" Visibility="Collapsed"
-                                            Tag="https://pan.quark.cn/s/97a9ca8f9bf2" />
-                            <local:MyButton x:Name="SourceBaidu" Text="百度网盘" Height="34" MinWidth="110"
-                                            Padding="14,0,14,0" Margin="0,0,10,8" Visibility="Collapsed"
-                                            Tag="https://pan.baidu.com/s/5ekaAiiLmZKXHZ7pHH0W-Vw" />
-                            <local:MyButton x:Name="SourceKatfile" Text="Katfile 网盘" Height="34" MinWidth="110"
-                                            Padding="14,0,14,0" Margin="0,0,10,8" Visibility="Collapsed"
-                                            Tag="https://katfile.biz/users/hydra405/" />
-                        </WrapPanel>
-                    </StackPanel>
+                <ContentControl Content="外观下载" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16" Template="{DynamicResource UiPageHeading}"/>
+                <local:MyCard Title="社区资源" Margin="{DynamicResource UiCardMargin}">
+                    <WrapPanel Margin="{DynamicResource UiCardContentMargin}">
+                        <Button x:Name="SourceDiscord" Content="作者 Discord" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="SourceWorkshop" Content="创意工坊" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                    </WrapPanel>
                 </local:MyCard>
             </StackPanel>
-
         </StackPanel>
     </local:MyScrollViewer>
 </local:MyPageRight>

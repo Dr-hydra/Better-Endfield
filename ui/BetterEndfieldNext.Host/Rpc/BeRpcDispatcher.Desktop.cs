@@ -290,10 +290,15 @@ public sealed partial class BeRpcDispatcher
                 Directory.CreateDirectory(CombatDirectory);
                 return DesktopResult(new { path = CombatDirectory });
             case "model.listPackages":
+            case "model.setFavorite":
+            case "model.editGroup":
+            case "model.setCover":
+            case "model.setPackagesEnabled":
             case "model.importPackage":
             case "model.setPackageEnabled":
             case "model.setAppearance":
             case "model.setOptions":
+            case "model.resetParameters":
             case "model.setParameter":
             case "model.setDriverHotkey":
             case "model.setSetting":
@@ -716,6 +721,9 @@ public sealed partial class BeRpcDispatcher
             switch (method)
             {
                 case "model.listPackages":
+                    if (installRoot != null)
+                        await service.EnsurePanelAssetsAsync(installRoot, ct);
+                    var collection = ModelCollection.Load(service);
                     return DesktopResult(new
                     {
                         // BemPackage is internal to the linked UI services, so the GUI can only read JSON.
@@ -732,6 +740,10 @@ public sealed partial class BeRpcDispatcher
                             package.Character,
                             package.TargetKind,
                             package.TargetKey,
+                            targetName = package.TargetKind == "weapon" ? PresetOptions.WeaponNames.GetValueOrDefault(package.Character) : null,
+                            assetDirectory = BemPackageService.PanelDirectory(package.File),
+                            favorite = collection.Favorites.Contains(package.Id),
+                            conflicts = service.Packages.Where(p => p != package && p.ConflictsWith(package)).Select(p => p.Id),
                             package.FormatMinor,
                             package.Size,
                             package.Enabled,
@@ -753,6 +765,7 @@ public sealed partial class BeRpcDispatcher
                                 .Select(parameter => parameter.Id)
                                 .ToArray()
                         }).ToArray(),
+                        groups = collection.Groups.Select(g => new { name = g.Key, ids = g.Value }),
                         notices = service.Notices,
                         directory = service.PackageDirectory,
                         settings = new
@@ -788,6 +801,13 @@ public sealed partial class BeRpcDispatcher
                     }
                     await service.ImportAsync(path, root, ct);
                     return DesktopResult(new { ok = true, count = 1, issues = service.Notices });
+                case "model.editGroup":
+                    ModelCollection.Load(service).EditGroup(service, parameters);
+                    break;
+                case "model.setPackagesEnabled":
+                    await service.SetSelectionEnabledAsync(ModelIds(parameters, "ids"),
+                        RequiredParameter(parameters, "enabled").GetBoolean(), ModelIds(parameters, "replace"));
+                    break;
                 case "model.disableAll":
                     await service.DisableAllAsync();
                     break;
@@ -829,6 +849,16 @@ public sealed partial class BeRpcDispatcher
             ?? throw new ArgumentException("外观包不存在。");
         switch (method)
         {
+            case "model.setFavorite":
+                var collection = ModelCollection.Load(service);
+                if (RequiredParameter(parameters, "favorite").GetBoolean()) collection.Favorites.Add(id);
+                else collection.Favorites.Remove(id);
+                collection.Save(service);
+                return;
+            case "model.setCover":
+                var cover = RequiredParameter(parameters, "image").GetString();
+                BemPackageService.SetCover(package, string.IsNullOrEmpty(cover) ? null : Convert.FromBase64String(cover));
+                return;
             case "model.setPackageEnabled":
                 await service.SetEnabledAsync(package, RequiredParameter(parameters, "enabled").GetBoolean());
                 return;
@@ -849,6 +879,10 @@ public sealed partial class BeRpcDispatcher
                     throw new ArgumentException("外观选项不存在。");
                 foreach (var choice in choices) package.SelectedOptions[choice.Key] = choice.Value;
                 if (!package.OptionsValid()) throw new ArgumentException("外观选项组合无效。");
+                break;
+            case "model.resetParameters":
+                foreach (var slider in package.Parameters.Where(package.ParameterAvailable))
+                    package.SelectedParameters[slider.Id] = slider.Default;
                 break;
             case "model.setParameter":
                 string parameterId = RequiredText(parameters, "parameterId");
@@ -881,6 +915,7 @@ public sealed partial class BeRpcDispatcher
 
         var service = new BemPackageService();
         service.UseInstallRoot(ConfigurationService.ResolveInstallRoot(_injectorPath));
+        service.Load();
         var sources = new JsonArray();
         foreach (string id in ids)
         {
@@ -915,7 +950,7 @@ public sealed partial class BeRpcDispatcher
     {
         string installRoot = ConfigurationService.ResolveInstallRoot(_injectorPath);
         string outputDirectory = Path.GetFullPath(RequiredText(parameters, "outputDirectory"));
-        string resource = RequiredText(parameters, "resource");
+        string resource = OptionalText(parameters, "resource") ?? ""; // Empty selects the default resource.
         string gpu = RequiredText(parameters, "gpu");
 
         var service = new BemPackageService();
@@ -924,6 +959,7 @@ public sealed partial class BeRpcDispatcher
         if (parameters?.TryGetProperty("packageId", out var idField) == true &&
             idField.ValueKind == JsonValueKind.String && idField.GetString() is { Length: > 0 } packageId)
         {
+            service.Load();
             package = service.Packages.SingleOrDefault(item => item.Id == packageId)
                 ?? throw new ArgumentException("外观包不存在。");
         }
@@ -996,14 +1032,29 @@ public sealed partial class BeRpcDispatcher
 
     private async Task<JsonElement> SavePreviewAsync(JsonElement? parameters, CancellationToken ct)
     {
-        var service = new BemPackageService();
-        service.UseInstallRoot(ConfigurationService.ResolveInstallRoot(_injectorPath));
-        var package = service.Packages.SingleOrDefault(item => item.Id == RequiredText(parameters, "packageId"))
-            ?? throw new ArgumentException("外观包不存在。");
-        await service.SavePreviewAsync(package,
-            RequiredParameter(parameters, "selection").GetString() ?? "",
-            RequiredParameter(parameters, "parameters").GetString() ?? "");
-        return DesktopResult(new { ok = true });
+        await _libraryGate.WaitAsync(ct);
+        try
+        {
+            var service = new BemPackageService();
+            service.UseInstallRoot(ConfigurationService.ResolveInstallRoot(_injectorPath));
+            service.Load();
+            string id = RequiredText(parameters, "packageId");
+            var package = service.Packages.SingleOrDefault(item => item.Id == id)
+                ?? throw new ArgumentException("外观包不存在。");
+            string selection = RequiredParameter(parameters, "selection").GetString() ?? "";
+            string ticks = RequiredParameter(parameters, "parameters").GetString() ?? "";
+            if (OptionalText(parameters, "path") is string path &&
+                (path != package.File || RequiredParameter(parameters, "lastWrite").GetInt64() != File.GetLastWriteTimeUtc(path).Ticks))
+                throw new IOException("源包已更新，请重新打开预览。");
+            var draft = BemPackageService.ReadMetadata(package.File, service.SkipValidation);
+            if (package.IsComposable) draft.RestoreOptions(selection);
+            else if (!package.Appearances.Any(item => item.Id == selection))
+                throw new ArgumentException("外观不存在。");
+            if (draft.RestoreParameters(ticks)) throw new ArgumentException("外观参数无效。");
+            await service.SavePreviewAsync(package, selection, ticks);
+            return DesktopResult(new { ok = true });
+        }
+        finally { _libraryGate.Release(); }
     }
 
     /// <summary>读一个 .bem 文件的元数据（组合预览产物、拖进来的草稿都走这里）。</summary>

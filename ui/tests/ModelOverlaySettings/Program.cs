@@ -132,6 +132,10 @@ static class Program
                 string dir = BemPackageService.PanelDirectory(first.File);
                 Expect(first.HasPanelAssets && File.Exists(Path.Combine(dir,"preview.png")) &&
                     File.Exists(Path.Combine(dir,"ui","index.html")), "Binary panel import incomplete");
+                File.Delete(Path.Combine(dir, "preview.png"));
+                await imports.EnsurePanelAssetsAsync(fixtures, CancellationToken.None);
+                Expect(File.Exists(Path.Combine(dir, "preview.png")), "Missing packaged cover was not restored.");
+                BemPackageService.SetCover(first, "RIFF0000WEBP"u8.ToArray());
                 string raw = Path.Combine(imports.PackageDirectory, first.Id + ".bem");
                 File.Move(first.File, raw);
                 Directory.Move(dir, BemPackageService.PanelDirectory(raw));
@@ -142,7 +146,8 @@ static class Program
                 await imports.ImportAsync(zip.Packages.Single().File, fixtures);
                 Expect(File.Exists(Path.Combine(dir,"ui","index.html")), "ZIP update lost the custom panel");
                 await imports.ImportAsync(Path.Combine(fixtures,"plain.bem"), fixtures);
-                Expect(!Directory.Exists(dir), "Update to a plain package retained stale assets");
+                Expect(File.Exists(Path.Combine(dir, "thumbnail.webp")) && !File.Exists(Path.Combine(dir, "preview.png")) &&
+                    !Directory.Exists(Path.Combine(dir, "ui")), "Local cover or stale assets mishandled on update");
                 await imports.ImportAsync(Path.Combine(fixtures,"model.bem"), fixtures);
                 if (Directory.Exists(Path.Combine(fixtures,"models")) &&
                     Directory.EnumerateFiles(Path.Combine(fixtures,"models"),"*.bem").Any())
@@ -164,6 +169,29 @@ static class Program
         MetadataFixture(Path.Combine(service.PackageDirectory, "c.bem"), "c", "character.two");
         service.Load();
         Expect(service.Packages.Count == 3, "Synthetic legacy packages failed to load.");
+        var packageA = service.Packages.Single(item => item.Id == "a");
+        BemPackageService.SetCover(packageA, "RIFF0000WEBP"u8.ToArray());
+        string localCover = Path.Combine(BemPackageService.PanelDirectory(packageA.File), "thumbnail.webp");
+        Expect(File.Exists(localCover), "A plain package must support a local cover.");
+        BemPackageService.SetCover(packageA, null);
+        Expect(!File.Exists(localCover) && File.Exists(packageA.File), "Restoring the cover removed a package.");
+        await service.SetSelectionEnabledAsync(new HashSet<string> { "a", "c" }, true, new HashSet<string>());
+        foreach (var ids in new[] { new[] { "a", "b" }, new[] { "b" } })
+        {
+            bool refused = false;
+            try { await service.SetSelectionEnabledAsync(ids.ToHashSet(), true, new HashSet<string>()); }
+            catch (InvalidOperationException) { refused = true; }
+            service.Load();
+            Expect(refused && service.Packages.Where(p => p.Enabled).Select(p => p.Id).ToHashSet().SetEquals(["a", "c"]),
+                "Unconfirmed conflicts must not partially apply.");
+        }
+        await service.SetSelectionEnabledAsync(new HashSet<string> { "b" }, true, new HashSet<string> { "a" });
+        service.Load();
+        Expect(service.Packages.Where(p => p.Enabled).Select(p => p.Id).ToHashSet().SetEquals(["b", "c"]),
+            "Replacing an approved conflict affected unrelated packages.");
+        await service.SetSelectionEnabledAsync(new HashSet<string> { "b", "c" }, false, new HashSet<string>());
+        service.Load();
+        Expect(!service.Packages.Any(p => p.Enabled), "Group disable did not persist.");
         Expect(!service.CloneSupport, "Clone support must default off.");
         Expect(!service.ReleaseRetiredResources, "Retired resource cleanup must default off.");
         service.ReleaseRetiredResources = true;
