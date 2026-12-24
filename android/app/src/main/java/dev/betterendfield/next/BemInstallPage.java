@@ -190,19 +190,20 @@ final class BemInstallPage {
             rows.add(new BemActions("incoming_actions", incoming));
         }
 
-        rows.add(new BemCaption("sources_caption", activity.getString(R.string.bem_models_title)));
-        rows.add(new BemActions("community_sources", List.of(
-                new BemActionItem(Text.of("创意工坊"), true,
-                        () -> activity.startActivity(new Intent(activity, WorkshopActivity.class))),
-                new BemActionItem(Text.of("Discord 社区"), false,
-                        () -> openModelSource("https://discord.gg/F49akXaxy8")))));
-        rows.add(new BemActions("workshop_mirrors", List.of(
-                new BemActionItem(activity.getString(R.string.bem_models_quark), false,
-                        () -> openModelSource("https://pan.quark.cn/s/d82e4708775b")),
-                new BemActionItem(activity.getString(R.string.bem_models_baidu), false,
-                        () -> openModelSource("https://pan.baidu.com/s/5BIgtMD1TUbSR9WyOBckhww")))));
-
-        packageRows(rows, busy);
+        // The experimental switches stay together in one area.
+        rows.add(new BemCaption("experiment_caption", Text.of("实验功能")));
+        experimentRow(rows, "hot_switch", BemInstaller.HOT_SWITCH,
+                activity.getString(R.string.bem_hot_switch), busy);
+        experimentRow(rows, "clone_support", BemInstaller.CLONE_SUPPORT,
+                activity.getString(R.string.bem_clone_support), busy);
+        experimentRow(rows, "release_retired", BemInstaller.RELEASE_RETIRED_RESOURCES,
+                activity.getString(R.string.bem_release_retired_resources), busy);
+        experimentRow(rows, "fast_loading", BemInstaller.FAST_LOADING,
+                activity.getString(R.string.bem_fast_loading), busy);
+        experimentRow(rows, "skip_validation", BemInstaller.SKIP_VALIDATION,
+                activity.getString(R.string.bem_skip_validation), busy);
+        experimentRow(rows, "force_apply", BemInstaller.FORCE_APPLY,
+                activity.getString(R.string.bem_force_apply), busy);
 
         android.content.SharedPreferences settings = FrameworkSettings.open(activity);
         rows.add(new BemCaption("storage_caption", activity.getString(R.string.bem_storage)));
@@ -225,20 +226,19 @@ final class BemInstallPage {
                                     if (BemInstaller.backfillAllBaselines(activity)) render();
                                 }).show()))));
 
-        // The experimental switches stay together in one area.
-        rows.add(new BemCaption("experiment_caption", Text.of("实验功能")));
-        experimentRow(rows, "hot_switch", BemInstaller.HOT_SWITCH,
-                activity.getString(R.string.bem_hot_switch), busy);
-        experimentRow(rows, "clone_support", BemInstaller.CLONE_SUPPORT,
-                activity.getString(R.string.bem_clone_support), busy);
-        experimentRow(rows, "release_retired", BemInstaller.RELEASE_RETIRED_RESOURCES,
-                activity.getString(R.string.bem_release_retired_resources), busy);
-        experimentRow(rows, "fast_loading", BemInstaller.FAST_LOADING,
-                activity.getString(R.string.bem_fast_loading), busy);
-        experimentRow(rows, "skip_validation", BemInstaller.SKIP_VALIDATION,
-                activity.getString(R.string.bem_skip_validation), busy);
-        experimentRow(rows, "force_apply", BemInstaller.FORCE_APPLY,
-                activity.getString(R.string.bem_force_apply), busy);
+        rows.add(new BemCaption("sources_caption", activity.getString(R.string.bem_models_title)));
+        rows.add(new BemActions("community_sources", List.of(
+                new BemActionItem(Text.of("创意工坊"), true,
+                        () -> activity.startActivity(new Intent(activity, WorkshopActivity.class))),
+                new BemActionItem(Text.of("Discord 社区"), false,
+                        () -> openModelSource("https://discord.gg/F49akXaxy8")))));
+        rows.add(new BemActions("workshop_mirrors", List.of(
+                new BemActionItem(activity.getString(R.string.bem_models_quark), false,
+                        () -> openModelSource("https://pan.quark.cn/s/d82e4708775b")),
+                new BemActionItem(activity.getString(R.string.bem_models_baidu), false,
+                        () -> openModelSource("https://pan.baidu.com/s/5BIgtMD1TUbSR9WyOBckhww")))));
+
+        packageRows(rows, busy);
 
         state.submit(rows);
     }

@@ -30,6 +30,11 @@ def main():
     assert 'Text.of("无法打开创意工坊")' in workshop
     for drive in ("quark.cn", "baidu.com"):
         assert models.count("https://pan." + drive + "/s/") == 1
+    render = models[models.index("private void render()"):models.index("state.submit(rows);")]
+    settings, listing = render.split("packageRows(rows, busy);")
+    assert 'new BemToggle("keep_local_copies"' in settings and "experimentRow(rows," not in listing
+    for key in ("HOT_SWITCH", "CLONE_SUPPORT", "RELEASE_RETIRED_RESOURCES", "FAST_LOADING", "SKIP_VALIDATION", "FORCE_APPLY"):
+        assert f"BemInstaller.{key}," in settings
     pages = activity[activity.index("private static final int HOME_PAGE"):activity.index("private static final int VOICE_PACKAGE_PICK")]
     route = activity[activity.index("String requestedPage ="):activity.index("View bemContent =")]
     route = route.replace("getIntent().getStringExtra(EXTRA_PAGE)", "requested")
