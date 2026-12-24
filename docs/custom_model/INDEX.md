@@ -2,6 +2,8 @@
 
 [全部文档](../INDEX.md)
 
+**BEM Studio 工作台**　[下载 Windows x64 版](https://github.com/Dr-hydra/BEM-Studio/releases/latest) · [检查成品、配置 AI 与连接 Blender](BEM_CREATOR_GUIDE.md#bem-studio) · [English](BEM_CREATOR_GUIDE.en.md#bem-studio)
+
 ## 现行说明与维护入口
 
 | 文档 | 用途 | 状态 | 游戏版本 |

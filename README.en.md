@@ -70,6 +70,8 @@ Hot switching and loading optimization are independent and disabled by default. 
 
 Android provides optional mobile texture conversion for packages with incorrect-looking textures. Success publishes a new generation and preserves selections; failure/cancellation keeps the old package. Conversion requires verified normal-map encoding metadata. A portable model format does not guarantee that desktop texture formats display correctly on every mobile GPU.
 
+**AI-assisted authoring.** [BEM Studio for Windows x64](https://github.com/Dr-hydra/BEM-Studio/releases/latest) bundles BEM Tools and `bem-creator` for offline package checks and previews. Connect an AI provider and your own Blender installation to create or convert models. Players can import finished packages without Studio. See [setup and in-game checks](docs/custom_model/BEM_CREATOR_GUIDE.en.md#bem-studio).
+
 **Creator tools** offer a standalone terminal accessible from Character appearance → Settings, directory/ZIP/RAR/7z inputs, conversion reports, validation, saved `.bemproj.json` tasks, portable workspaces and reproducible builds. BEM Tools 1.5.4 supports BEM 1.4 and refreshes [Snowshine's 1.6.3 data](tools/CustomModel/profiles/endfield-1.6.3/SNOWSHINE.md), while keeping the legacy Blender/EFMI character pipeline boundaries; authors must declare resource targets, LOD, platform and donor evidence. It does not reconstruct arbitrary source GUIs or guess vertex correspondence.
 
 ```powershell

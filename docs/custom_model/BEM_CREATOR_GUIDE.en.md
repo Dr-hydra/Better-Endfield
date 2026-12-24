@@ -28,6 +28,18 @@ Run `BetterEndfieldNext.BemTools.exe --help` for commands. Passing a `.bemproj.j
 
 The target refresh bundled with this tree covers Snowshine's Windows 1.6.3 contracts and source identities while retaining the Jsspsi/Minghe data added in 1.5.3, in the bundled catalog/ and profiles/ directories. Follow each collection's readiness and missing-evidence fields: runtime capture alone does not establish automatic source conversion or tested replacement rendering. This update does not establish compatibility with a new Android game version.
 
+### BEM Studio
+
+[BEM Studio](https://github.com/Dr-hydra/BEM-Studio) is a standalone Windows x64 workspace for inspecting packages, converting source Mods and editing models with Blender. Players can import finished packages directly into Better Endfield.
+
+1. **Get the app.** Choose the installer or the portable ZIP from [BEM Studio Releases](https://github.com/Dr-hydra/BEM-Studio/releases/latest). For the portable version, extract the entire archive and run `BEM Studio.exe` with the `runtime` folder beside it.
+2. **Check a package.** Open your project folder as a workspace. Select a `.bem` or single-model ZIP in the right panel. Use **校验模型包** to validate it or **预览** to inspect textures, solid and wireframe views, and appearance options. These checks work without signing in.
+3. **Work with AI.** In **设置 → 账号与供应商**, sign in with ChatGPT or add a Responses API provider. Type `/` to select the bundled `bem-creator` skill and `@` to reference a file. Specify the target character or weapon, platforms and options to preserve. Start with a read-only plan, then switch to collaborative or autonomous work. Check image attachments before sending them to your model provider.
+4. **Edit in Blender.** Under **设置 → 运行环境**, check the path to your own Blender installation and start an MCP session. The community server is selected by default. The official server asks for network access for that Blender process. Both use local port 9876, so close the previous session before switching.
+5. **Verify in game.** Keep the editable project and validate the exported `.bem`. Import it under **Appearance** on Windows or **Third-party models** on Android. Check motion, materials and alternate forms on each target platform.
+
+The approval selector below the composer defaults to asking you when needed. Automatic review can incur additional model charges. Full access permits file operations outside the workspace and network access for the current conversation. See the [Studio guide (Chinese)](https://github.com/Dr-hydra/BEM-Studio/blob/main/docs/quickstart.md).
+
 ## Three authoring workflows
 
 1. **Convert an existing Mod.** Standard EFMI ComponentN Mods are usually convertible directly; other formats require a recipe. See [Converting source Mods](BEM_SOURCE_MOD_CONVERSION.en.md).

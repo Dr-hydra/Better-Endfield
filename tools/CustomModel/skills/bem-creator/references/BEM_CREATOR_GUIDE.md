@@ -29,6 +29,18 @@ BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应
 
 本树附带的目标数据更新昼雪的 Windows 1.6.3 原生合同与来源身份，并保留 1.5.3 新增的祀、明河资料，随工具附带在 catalog/ 和 profiles/。请以各资料的准备状态及缺项为准；运行时采集不等于源 Mod 可自动转换或替换模型已实测。本次不声明 Android 新版游戏兼容。
 
+### BEM Studio
+
+[BEM Studio](https://github.com/Dr-hydra/BEM-Studio) 是面向创作者的独立 Windows x64 工作台，适合检查成品、转换源 Mod 和配合 Blender 迭代模型。玩家可以直接在 Better Endfield 导入成品。
+
+1. **下载与启动**　从 [BEM Studio 发布页](https://github.com/Dr-hydra/BEM-Studio/releases/latest) 选择安装版或便携版。便携版要完整解压，保留同级的 `runtime` 目录，再双击 `BEM Studio.exe`。
+2. **检查已有作品**　打开作品所在文件夹作为工作区，在右侧选择 `.bem` 或单模型 ZIP。点击「校验模型包」查看报告，切换到「预览」检查贴图、白模、线框和外观选项。这一步无需登录。
+3. **让 AI 参与制作**　在「设置 → 账号与供应商」登录 ChatGPT 或添加兼容 Responses API 的服务。输入 `/` 选择预装的 `bem-creator`，用 `@` 引用文件，说明目标角色或武器、目标平台和要保留的外观。可先用只读规划检查素材，再切换到协同制作或全托管。发送图片前请核对附件，图片会交给所选模型服务。
+4. **在 Blender 中编辑**　使用本机 Blender，在「设置 → 运行环境」确认路径，再启动 MCP 会话。默认使用社区版。官方版需要单独允许本次 Blender 进程联网。两套插件共用本机 9876 端口，切换前请先退出原会话。
+5. **回到游戏验收**　保留可编辑工程，校验新导出的 `.bem`，再在 Windows「角色外观」或 Android「第三方模型」导入。按目标平台检查动作、材质和不同形态，尤其是静态预览无法反映的效果。
+
+输入框下方默认使用按需审批。自动审批可能产生额外模型费用。完全访问允许跨目录读写和联网，只对当前对话生效。详见 [Studio 使用指南](https://github.com/Dr-hydra/BEM-Studio/blob/main/docs/quickstart.md)。
+
 ## 三种制作方式
 
 1. **转换现有 Mod**：标准 EFMI ComponentN Mod 通常可以直接转换；其他格式需要配方。见 [其他来源 Mod 转换](BEM_SOURCE_MOD_CONVERSION.md)。

@@ -70,6 +70,8 @@ PC 和 Android 使用同一 BEM 解析与装配核心，支持 BEM 1.0–1.4；*
 
 Android 可对贴图异常的包执行「转换手机纹理」；转换成功发布新一代并保留选择，失败或取消保留原包。该操作需要已验证的法线编码信息，模型本身的跨端标准不代表桌面纹理在所有手机 GPU 上均可直接显示。
 
+**AI 辅助制作**　[BEM Studio](https://github.com/Dr-hydra/BEM-Studio/releases/latest) 是独立的 Windows x64 创作工作台，内置 BEM Tools 和 `bem-creator`。可以离线校验和预览模型，接入 AI 后还能配合 Blender 制作与转换。只导入成品的玩家无需安装。参见[首次使用与试装](docs/custom_model/BEM_CREATOR_GUIDE.md#bem-studio)。
+
 **创作者工具**包含独立终端和命令行程序。可在“角色外观 → 设置”中打开创作者工具终端，支持目录、ZIP、RAR、7z 输入，转换报告、结构校验、可保存的 `.bemproj.json` 导出工程、标准工作区和重复构建。BEM Tools 1.5.4 支持 BEM 1.4，更新[昼雪 1.6.3 创作资料](tools/CustomModel/profiles/endfield-1.6.3/SNOWSHINE.md)，并保留 Blender/EFMI legacy 角色流水线边界；创作者必须显式声明资源目标、LOD、平台和 donor 证据，不会自动还原任意源 GUI 或猜测顶点对应关系。
 
 ```powershell
