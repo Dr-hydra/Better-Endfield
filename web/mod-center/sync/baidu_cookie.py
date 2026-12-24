@@ -1,9 +1,8 @@
 """Optional BaiduPCS-Py transport for a user-authorized Baidu Netdisk session."""
-from io import BytesIO
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
-from baidu import BLOCK, DriveError
+from baidu import DriveError
 
 
 def session_cookie(value):
@@ -16,6 +15,21 @@ def session_cookie(value):
         if name == "BDUSS" and token and token.isascii() and token.isprintable():
             return "BDUSS=" + token
     raise DriveError("Baidu Netdisk session missing")
+
+
+def check_response(response):
+    if response.status_code == 200:
+        return response
+    # PCS reports ordinary file errors (e.g. missing path 31066, already
+    # exists 31061) with a 4xx status. Let the operation inspect that code.
+    if 400 <= response.status_code < 500:
+        try:
+            data = response.json()
+            if isinstance(data, dict) and int(data.get("error_code") or data.get("errno") or 0):
+                return response
+        except (ValueError, TypeError):
+            pass
+    raise DriveError(f"Baidu PCS HTTP {response.status_code}")
 
 
 def client(cookie):
@@ -34,10 +48,7 @@ def client(cookie):
             ):
                 raise DriveError("Unexpected Baidu endpoint")
             kwargs.update(timeout=(15, 180), allow_redirects=False)
-            result = super()._request(method, url, **kwargs)
-            if result.status_code != 200:
-                raise DriveError(f"Baidu PCS HTTP {result.status_code}")
-            return result
+            return check_response(super()._request(method, url, **kwargs))
 
     api = FileClient(cookies={"BDUSS": session_cookie(cookie).partition("=")[2]})
     api._session.trust_env = False
@@ -93,12 +104,9 @@ class BaiduCookie:
         path = self.root / item.remote
         self.ensure(path.parent)
         with item.source.open("rb") as src:
-            if item.size <= BLOCK:
-                result = self.call("upload_file", src, str(path), ondup="newcopy")
-            else:
-                parts = [self.call("upload_slice", BytesIO(chunk))["md5"]
-                         for chunk in iter(lambda: src.read(BLOCK), b"")]
-                result = self.call("combine_slices", parts, str(path), ondup="newcopy")
+            # PCS may report 31061 for temporary chunks even when the final
+            # file is absent. Its multipart encoder streams the original file.
+            result = self.call("upload_file", src, str(path), ondup="newcopy")
         found = self.lookup(item.remote)
         if (result.get("path") != str(path) or not found or found[1] != item.size
                 or str(result.get("fs_id")) != found[0]):

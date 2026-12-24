@@ -5,11 +5,11 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 from baidu import Baidu, DriveError
-from baidu_cookie import BaiduCookie, session_cookie
+from baidu_cookie import BaiduCookie, check_response, session_cookie
 from catalog import Item, PRIVATE, PUBLIC, backup_files, public_files, release_files, snapshot
 from release_outbox import queue_drive_release
 from workshop import ledger, mirror
@@ -104,10 +104,17 @@ class WorkshopTests(unittest.TestCase):
             client.return_value = (client.api, ValueError)
             drive = BaiduCookie({"cookie": "BDUSS=test"}, self.root)
         meta = {"list": [{"path": "/Better Endfield/4.1.9/file", "isdir": 0, "fs_id": 7, "size": 5}]}
-        client.api.meta.side_effect = [
-            {"error_code": 31066}, {"error_code": 31064},
-            meta, meta,
-        ]
+        response = Mock(status_code=404)
+        response.json.return_value = {"error_code": 31066}
+        missing = check_response(response).json()
+        response.status_code = 403
+        response.json.return_value = {"error_code": 31064}
+        denied = check_response(response).json()
+        response.status_code = 404
+        response.json.side_effect = ValueError()
+        with self.assertRaisesRegex(DriveError, "HTTP 404"):
+            check_response(response)
+        client.api.meta.side_effect = [missing, denied, meta, meta]
         path = "Better Endfield/4.1.9/file"
         self.assertIsNone(drive.lookup(path))
         with self.assertRaisesRegex(DriveError, "31064"):
@@ -116,6 +123,22 @@ class WorkshopTests(unittest.TestCase):
         with self.assertRaisesRegex(DriveError, "changed"):
             drive.move(path, "wrong", "archive")
         client.api.rename.assert_not_called()
+
+        source = self.source / "large.zip"
+        size = 8 * 1024**2
+        with source.open("wb") as stream:
+            stream.truncate(size)
+        client.api.meta.side_effect = None
+        receipt = {"path": "/" + path, "fs_id": 8, "size": size}
+        client.api.meta.return_value = {"list": [receipt]}
+        client.api.makedir.return_value = {"error_code": 31061}
+        client.api.upload_file.return_value = receipt
+        item = Item(path, source, "release", size, "release")
+        self.assertEqual(drive.upload(item), "8")
+        client.api.upload_file.assert_called_once()
+        self.assertEqual(client.api.upload_file.call_args.args[0].name, str(source))
+        self.assertEqual(client.api.upload_file.call_args.kwargs["ondup"], "newcopy")
+        client.api.upload_slice.assert_not_called()
 
     def test_baidu_block_upload_and_confirmation(self):
         drive = Baidu({"root": "/apps/test"}, self.root)

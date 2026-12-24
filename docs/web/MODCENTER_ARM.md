@@ -46,7 +46,7 @@ curl -fsS https://endfield.03250799.xyz/endfield/api/health
 首次配置只在 ARM 上进行。把 `../sync/config.example.json` 安装到 `/srv/endfield/sync/config.json`，属主 10001，权限 0600。已存在时只编辑对应项。每家可以独立启用。配置变更会在下一轮读取。不要在工坊、仓库、工作流或日志中放账号凭证。
 
 - 百度 OAuth 模式使用本人应用的 `client_id`、`client_secret`、`refresh_token` 和获授权的根路径。默认 `/apps/BetterEndfield` 要与实际应用匹配。使用开放平台的预上传、分片和合并接口。分片校验由上传协议要求。
-- 百度也可以选择 `auth=cookie`，通过 [BaiduPCS-Py](https://github.com/PeterDing/BaiduPCS-Py) 访问本人的网盘，不需要开放平台应用。Cookie 模式的 `root` 默认是 `/`。客户端关闭附带的跨服务账号信息查询，仅使用网盘 HTTPS 文件与容量接口。网页登录态可能失效，重授权时请使用原账号。不要把 Cookie 放在命令行参数或聊天记录中。
+- 百度也可以选择 `auth=cookie`，通过 [BaiduPCS-Py](https://github.com/PeterDing/BaiduPCS-Py) 访问本人的网盘，不需要开放平台应用。Cookie 模式的 `root` 默认是 `/`。客户端关闭附带的跨服务账号信息查询，仅使用网盘 HTTPS 文件与容量接口。Cookie 模式按原文件流式上传，回读路径、文件 ID 和大小后才记为完成。网页登录态可能失效，重授权时请使用原账号。不要把 Cookie 放在命令行参数或聊天记录中。
 - 夸克使用隔离的 OpenList Quark 驱动。先执行 `sudo docker compose --profile quark up -d quark`，再配置已授权账号的 `cookie`、目标父目录 `parent_fid`（0 为账号根目录）。连接器不映射公网端口，首次启用自动初始化并挂载。此驱动依赖登录态，可能需要重新授权，暂不提供剩余容量读数。不要与其他应用共用此实例。
 - 设置对应 `enabled` 为 true 后开始首次同步。替换授权后使用 `reconnect --drive baidu` 或 `reconnect --drive quark`。同一账本只对应一个账号及根目录。更换账号时先停用该网盘，另存旧账本和连接器数据，重新初始化。
 
