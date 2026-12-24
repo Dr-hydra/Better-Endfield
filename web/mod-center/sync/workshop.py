@@ -11,6 +11,7 @@ import threading
 import uuid
 
 from baidu import Baidu, DriveError
+from baidu_cookie import BaiduCookie
 from catalog import PRIVATE, backup_files, public_files, release_files, snapshot
 from quark import Quark
 
@@ -141,7 +142,8 @@ def dispatch(name, command):
             plan = plans()
             saved = {r["path"]: r["identity"] for r in db.execute("SELECT path,identity FROM files")}
             last_error = db.execute("SELECT error,updated FROM connection WHERE id=1").fetchone()
-            return {"status": "enabled", "connection_error": dict(last_error) if last_error else None,
+            return {"status": "enabled", "auth": cfg.get("auth", "cookie" if name == "quark" else "oauth"),
+                    "connection_error": dict(last_error) if last_error else None,
                     "expected": len(plan),
                     "pending": sum(saved.get(p) != i.identity for p, i in plan.items()),
                     "withdrawals": sum(r["path"] not in plan for r in db.execute("SELECT path FROM files WHERE scope='public'")),
@@ -149,7 +151,13 @@ def dispatch(name, command):
                     "recent": [dict(r) for r in db.execute("SELECT * FROM failures ORDER BY retry DESC LIMIT 10")]}
         with lock(name):
             try:
-                drive = DRIVES[name](cfg, root)
+                driver = DRIVES[name]
+                if name == "baidu":
+                    if cfg.get("auth", "oauth") not in ("cookie", "oauth"):
+                        raise DriveError("Unknown Baidu authorization method")
+                    if cfg.get("auth") == "cookie":
+                        driver = BaiduCookie
+                drive = driver(cfg, root)
             except Exception as exc:
                 db.execute("INSERT OR REPLACE INTO connection VALUES (1,?,?)", (diagnostic(exc), int(time.time())))
                 db.commit()
@@ -159,6 +167,8 @@ def dispatch(name, command):
             if command == "reconnect":
                 if name == "quark":
                     drive.configure(cfg)
+                elif isinstance(drive, BaiduCookie):
+                    drive.capacity()
                 else:
                     drive.auth.unlink(missing_ok=True)
                     drive.token = {}

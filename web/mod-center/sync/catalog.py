@@ -12,7 +12,7 @@ import zipfile
 SHARED = Path(__file__).resolve().parents[1] / "shared"
 PUBLIC = "Better Endfield 创意工坊"
 PRIVATE = "Better Endfield 系统备份"
-RELEASES = "Better Endfield 版本发布"
+RELEASES = "Better Endfield"
 
 
 def table(name):
@@ -95,7 +95,7 @@ def release_files(outbox):
         seen.add(tag)
         for path in sorted(batch.iterdir()):
             if path.is_file() and not path.is_symlink() and not path.name.startswith("."):
-                remote = str(PurePosixPath(RELEASES, tag, safe(path.name, 200)))
+                remote = str(PurePosixPath(RELEASES, tag.removeprefix("v"), safe(path.name, 200)))
                 yield Item(remote, path, batch.name + "/" + path.name, path.stat().st_size, "release")
 
 

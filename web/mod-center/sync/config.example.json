@@ -1,6 +1,8 @@
 {
   "baidu": {
     "enabled": false,
+    "auth": "oauth",
+    "cookie": "",
     "root": "/apps/BetterEndfield",
     "client_id": "",
     "client_secret": "",

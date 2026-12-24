@@ -15,5 +15,6 @@ legacy/retired-before-next/** -text
 
 # Linux workshop deployment files use LF.
 web/mod-center/deploy/*.yml text eol=lf
+web/mod-center/deploy/workshop-auth text eol=lf
 web/mod-center/deploy/Dockerfile* text eol=lf
 web/mod-center/sync/*.py text eol=lf

@@ -1,4 +1,18 @@
+# Pin the Python 3.13 compatible source. PyPI 0.7.6 only targets older interpreters.
+FROM python:3.13-alpine AS pcs
+RUN apk add --no-cache build-base curl && pip install --no-cache-dir Cython setuptools wheel
+WORKDIR /src
+RUN curl -fsSL https://codeload.github.com/PeterDing/BaiduPCS-Py/tar.gz/e81e9b65c4b35fc8f7f2993a81e25e0bc24608db -o /tmp/pcs.tar.gz \
+ && tar -xzf /tmp/pcs.tar.gz --strip-components=1 \
+ && printf '[options]\npackages = find:\n[options.packages.find]\ninclude = baidupcs_py*\n' > setup.cfg \
+ && python build.py build_ext --inplace
+
 FROM python:3.13-alpine
+RUN pip install --no-cache-dir --only-binary=:all: requests requests-toolbelt typing-extensions rich pillow cryptography passlib chardet click
+COPY --from=pcs /src/baidupcs_py /opt/pcs/baidupcs_py
+COPY --from=pcs /src/LICENSE* /opt/pcs/
+ENV PYTHONPATH=/opt/pcs
+RUN python -c "from baidupcs_py.baidupcs import BaiduPCS, BaiduPCSError"
 WORKDIR /app
 COPY mod-center/shared/ shared/
 COPY mod-center/sync/ sync/

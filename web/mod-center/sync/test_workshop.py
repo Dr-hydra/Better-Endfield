@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from baidu import Baidu
+from baidu import Baidu, DriveError
+from baidu_cookie import BaiduCookie, session_cookie
 from catalog import Item, PRIVATE, PUBLIC, backup_files, public_files, release_files, snapshot
 from release_outbox import queue_drive_release
 from workshop import ledger, mirror
@@ -92,8 +93,29 @@ class WorkshopTests(unittest.TestCase):
                 report.assert_called_once()
         (self.source / "file").unlink()
         entries = list(release_files(self.root / "drive-outbox"))
-        self.assertEqual(len(entries), 1)
+        self.assertEqual([item.remote for item in entries], ["Better Endfield/1.2.3/file"])
         self.assertEqual(entries[0].source.read_bytes(), b"test")
+
+    def test_cookie_drive_limits_credentials_and_distinguishes_missing_from_denied(self):
+        with self.assertRaises(DriveError):
+            session_cookie("other=dummy")
+        self.assertEqual(session_cookie("Cookie: ignored=1; BDUSS=test=; unrelated=2"), "BDUSS=test=")
+        with patch("baidu_cookie.client") as client:
+            client.return_value = (client.api, ValueError)
+            drive = BaiduCookie({"cookie": "BDUSS=test"}, self.root)
+        meta = {"list": [{"path": "/Better Endfield/4.1.9/file", "isdir": 0, "fs_id": 7, "size": 5}]}
+        client.api.meta.side_effect = [
+            {"error_code": 31066}, {"error_code": 31064},
+            meta, meta,
+        ]
+        path = "Better Endfield/4.1.9/file"
+        self.assertIsNone(drive.lookup(path))
+        with self.assertRaisesRegex(DriveError, "31064"):
+            drive.lookup(path)
+        self.assertEqual(drive.lookup(path), ("7", 5))
+        with self.assertRaisesRegex(DriveError, "changed"):
+            drive.move(path, "wrong", "archive")
+        client.api.rename.assert_not_called()
 
     def test_baidu_block_upload_and_confirmation(self):
         drive = Baidu({"root": "/apps/test"}, self.root)

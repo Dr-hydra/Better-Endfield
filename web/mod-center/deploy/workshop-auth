@@ -1,0 +1,14 @@
+#!/bin/bash
+# Server-local, interactive bootstrap. Do not pass credentials in arguments.
+set -euo pipefail
+cd /opt/endfield-workshop/web/mod-center/deploy
+case "${1:-}" in
+  status) exec docker compose exec -T sync python3 sync/workshop.py status ;;
+  baidu|baidu-cookie|quark) ;;
+  *) echo "Usage: sudo /usr/local/sbin/workshop-auth baidu|baidu-cookie|quark|status"; exit 0 ;;
+esac
+test -t 0 || { echo 'Use ssh -t'; exit 1; }
+if [ "$1" = quark ]; then
+  docker compose --profile quark up -d --no-deps quark </dev/null
+fi
+exec docker compose exec sync python3 sync/authorize.py "$1"
