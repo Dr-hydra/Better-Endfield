@@ -82,7 +82,7 @@
 
   <ItemGroup>
     <PackageReference Include="SixLabors.ImageSharp" Version="3.1.11" />
-    <!-- BEM 模型预览使用进程内 WebView2。 -->
+    <!-- BEM 模型预览与创意工坊使用进程内 WebView2。 -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3967.48" />
   </ItemGroup>
 

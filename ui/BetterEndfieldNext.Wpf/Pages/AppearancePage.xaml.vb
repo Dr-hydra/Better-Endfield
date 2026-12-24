@@ -405,14 +405,14 @@ Partial Public Class AppearancePage
         End Function, CreatorButton)
     End Sub
 
-    Private Sub OpenSource(sender As Object, e As EventArgs) Handles SourceDiscord.Click
-        Const target As String = "https://discord.gg/F49akXaxy8"
-        Try
-            Using launched = Process.Start(New ProcessStartInfo(target) With {.UseShellExecute = True})
-            End Using
-        Catch ex As Exception
-            Hint(TrSource("无法打开链接") & " · " & ex.Message, HintType.Red)
-        End Try
+    Private Sub OpenSource(sender As Object, e As EventArgs) Handles SourceDiscord.Click, SourceQuark.Click, SourceBaidu.Click
+        If sender Is SourceQuark Then
+            BeActions.OpenExternal("https://pan.quark.cn/s/d82e4708775b")
+        ElseIf sender Is SourceBaidu Then
+            BeActions.OpenExternal("https://pan.baidu.com/s/5BIgtMD1TUbSR9WyOBckhww")
+        Else
+            BeActions.OpenExternal("https://discord.gg/F49akXaxy8")
+        End If
     End Sub
 
     ''' <summary>创意工坊入口：跳到「增强功能 → 创意工坊」页，不开外链。</summary>

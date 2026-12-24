@@ -691,6 +691,11 @@ final class Text {
         put("」？", "\"?");
         put("启用「", "Enable \"");
         put("无法打开创意工坊", "Unable to open the workshop");
+        put("用系统浏览器打开", "Open in browser");
+        put("工坊加载失败，请重试或用系统浏览器打开。", "Could not load the workshop. Retry or open in your browser.");
+        put("已开始下载", "Download started");
+        put("无法打开文件选择器", "Could not open the file picker");
+        put("重试加载", "Retry");
         put("诊断日志", "Diagnostics");
         put("导出模块与游戏运行日志，用于反馈问题。读取游戏侧日志需要授予 root 权限。",
                 "Export module and game logs for troubleshooting. Reading game logs requires root access.");
@@ -714,8 +719,6 @@ final class Text {
         put("资源长度异常：", "Asset length mismatch: ");
         put("持续冲刺", "Sustained Dash");
         put("创意工坊", "Workshop");
-        put("直连", "Direct");
-        put("域名", "Domain");
         put("打开", "Open");
         put("已复制", "Copied");
         put("返回", "Back");

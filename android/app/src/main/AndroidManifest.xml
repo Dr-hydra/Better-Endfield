@@ -28,6 +28,8 @@
         </receiver>
         <activity android:name=".BemComposeActivity" android:exported="false" android:configChanges="orientation|screenSize" android:theme="@style/AppTheme" />
         <activity android:name=".BemPreviewActivity" android:exported="false" android:hardwareAccelerated="true" android:theme="@style/AppTheme" />
+        <activity android:name=".WorkshopActivity" android:exported="false" android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize" android:theme="@style/AppTheme" />
         <activity
             android:name=".MediaScreenActivity"
             android:exported="false"

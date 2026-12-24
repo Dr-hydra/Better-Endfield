@@ -88,8 +88,10 @@
                 <ContentControl Content="外观下载" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16" Template="{DynamicResource UiPageHeading}"/>
                 <local:MyCard Title="社区资源" Margin="{DynamicResource UiCardMargin}">
                     <WrapPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <Button x:Name="SourceDiscord" Content="作者 Discord" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
-                        <Button x:Name="SourceWorkshop" Content="创意工坊" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="SourceWorkshop" Content="创意工坊" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="SourceQuark" Content="夸克网盘" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="SourceBaidu" Content="百度网盘" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="SourceDiscord" Content="作者 Discord" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
                     </WrapPanel>
                 </local:MyCard>
             </StackPanel>

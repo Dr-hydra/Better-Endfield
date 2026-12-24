@@ -26,6 +26,8 @@ Partial Public Class FeaturePage
         If page IsNot Nothing Then PageTheme.Apply(page)
         If ActiveModule = moduleId Then Return
         ActiveModule = moduleId
+        ' WebView2 needs a bounded viewport and handles its own scrolling.
+        PanBack.VerticalScrollBarVisibility = If(moduleId = "workshop", ScrollBarVisibility.Disabled, ScrollBarVisibility.Auto)
         Host.Children.Clear()
         If page IsNot Nothing Then Host.Children.Add(page)
         PanBack.ScrollToTop()
@@ -58,8 +60,6 @@ Partial Public Class FeaturePage
                 Await Backend.RunAsync(AddressOf DirectCast(Pages(ActiveModule), FeatureCombatPage).LoadAsync)
             Case "steam"
                 Await Backend.RunAsync(AddressOf DirectCast(Pages(ActiveModule), FeatureSteamPage).LoadAsync)
-            Case "workshop"
-                Await DirectCast(Pages(ActiveModule), FeatureWorkshopPage).LoadAsync()
             Case "gacha"
                 Await Backend.RunAsync(AddressOf DirectCast(Pages(ActiveModule), FeatureGachaPage).LoadAsync)
             Case "media-screen"

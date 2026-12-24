@@ -3,8 +3,6 @@ package dev.betterendfield.next;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.widget.Toast;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.graphics.Color;
@@ -74,9 +72,7 @@ public final class MainActivity extends ModuleActivity {
     private static final int CUSTOM_MODEL_PAGE = 3;
     private static final int VOICE_PAGE = 4;
     private static final int ABOUT_PAGE = 5;
-    private static final int WORKSHOP_PAGE = 6;
     private static final int VOICE_PACKAGE_PICK = 7413;
-    private static final String WORKSHOP_DOMAIN_URL = "https://endfield.03250799.xyz/endfield/";
     private static final int[] SUB_PAGE_SECTIONS = {
             R.id.model_section, R.id.custom_model_section, R.id.voice_section
     };
@@ -167,7 +163,7 @@ public final class MainActivity extends ModuleActivity {
                                                 : ("about".equals(requestedPage) ? ABOUT_PAGE : HOME_PAGE)))))
                 : savedInstanceState.getInt("page", HOME_PAGE);
         // Bound restored navigation to the pages exposed by this product.
-        if (currentPage < HOME_PAGE || currentPage > WORKSHOP_PAGE) currentPage = HOME_PAGE;
+        if (currentPage < HOME_PAGE || currentPage > ABOUT_PAGE) currentPage = HOME_PAGE;
 
         View bemContent = findViewById(R.id.bem_content);
         bemContent.setPadding(0, 0, 0, 0);
@@ -179,7 +175,6 @@ public final class MainActivity extends ModuleActivity {
         setupVoicePage();
         setupEnhancementPage();
         setupAboutPage();
-        setupWorkshopPage();
         applyResponsiveShell();
         applyPage();
         if (savedInstanceState == null) {
@@ -349,8 +344,7 @@ public final class MainActivity extends ModuleActivity {
                 findViewById(R.id.model_section),
                 findViewById(R.id.custom_model_section),
                 findViewById(R.id.voice_section),
-                findViewById(R.id.about_section),
-                findViewById(R.id.workshop_section)
+                findViewById(R.id.about_section)
         };
     }
 
@@ -361,9 +355,7 @@ public final class MainActivity extends ModuleActivity {
         }
         // Pages below the improvement menu keep the menu tab highlighted, so the
         // user can always tell which branch of the app they are in.
-        tabsState.select(currentPage == HOME_PAGE ? 0
-                : (currentPage == ABOUT_PAGE ? 2
-                        : (currentPage == WORKSHOP_PAGE ? 1 : 1)));
+        tabsState.select(currentPage == HOME_PAGE ? 0 : (currentPage == ABOUT_PAGE ? 2 : 1));
     }
 
     private void scrollToTop() {
@@ -604,47 +596,8 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void openWorkshop() {
-        goTo(WORKSHOP_PAGE);
-    }
-
-    private void openWorkshopUrl(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                    .addCategory(Intent.CATEGORY_BROWSABLE));
-        } catch (RuntimeException ignored) {
-            Toast.makeText(this, Text.of("无法打开创意工坊"), Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void setupWorkshopPage() {
-        LinearLayout page = findViewById(R.id.workshop_section);
-        if (page == null) return;
-        page.removeAllViews();
-
-        List<BemRow> rows = new ArrayList<>();
-        workshopRows(rows, Text.of("域名"), WORKSHOP_DOMAIN_URL);
-
-        BemSettingsState state = new BemSettingsState();
-        state.submit(rows);
-        ComposeView view = new ComposeView(this);
-        BemSettings.bind(view, Text.of("创意工坊"), Text.of("‹"),
-                () -> goTo(HOME_PAGE), state, false);
-        page.addView(view, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private void workshopRows(List<BemRow> rows, String name, String url) {
-        rows.add(new BemCaption(name, name));
-        rows.add(new BemText(url, url));
-        rows.add(new BemActions("actions:" + url, Arrays.asList(
-                new BemActionItem(Text.of("打开"), true, () -> openWorkshopUrl(url)),
-                new BemActionItem(Text.of("复制"), false, () -> copyWorkshopUrl(url)))));
-    }
-
-    private void copyWorkshopUrl(String url) {
-        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        if (clipboard == null) return;
-        clipboard.setPrimaryClip(ClipData.newPlainText("workshop", url));
-        Toast.makeText(this, Text.of("已复制"), Toast.LENGTH_SHORT).show();
+        flushModelEdits();
+        startActivity(new Intent(this, WorkshopActivity.class));
     }
 
     private void setupModelPage() {

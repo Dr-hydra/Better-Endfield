@@ -47,11 +47,13 @@ private `betterendfieldnext/camera-path.becam`.
 
 Third-party BEM packages are managed directly in the main navigation tab,
 including import, per-character exclusive activation and expandable component
-options. The model download buttons open the author's Quark, Baidu and Katfile mirrors.
+options. The Get models section opens the Workshop, the Discord community,
+and the public Workshop folders on Quark Drive and Baidu Drive.
 The header's support button offers WeChat appreciation, Afdian and PayPal.
 
-The Creative Workshop page opens or copies the current download site at
-https://endfield.03250799.xyz/endfield/. Third-party modules are maintained in
+The Creative Workshop opens https://endfield.03250799.xyz/endfield/ in a
+dedicated WebView. The header can open the same page in the system browser.
+Hosted files use Android's download manager. External links open in their associated apps. Third-party modules are maintained in
 [Endfield Mod Loader](https://github.com/Dr-hydra/Endfield-Mod-Loader).
 
 The optional PC layout uses the game's input-mode switch. It is off by default

@@ -190,12 +190,17 @@ final class BemInstallPage {
             rows.add(new BemActions("incoming_actions", incoming));
         }
 
-        // The net-disk sources are no longer offered here; only the community
-        // download entry stays.
         rows.add(new BemCaption("sources_caption", activity.getString(R.string.bem_models_title)));
-        rows.add(new BemAction("download",
-                activity.getString(R.string.bem_download_models), false,
-                () -> openModelSource("https://discord.gg/F49akXaxy8")));
+        rows.add(new BemActions("community_sources", List.of(
+                new BemActionItem(Text.of("创意工坊"), true,
+                        () -> activity.startActivity(new Intent(activity, WorkshopActivity.class))),
+                new BemActionItem(Text.of("Discord 社区"), false,
+                        () -> openModelSource("https://discord.gg/F49akXaxy8")))));
+        rows.add(new BemActions("workshop_mirrors", List.of(
+                new BemActionItem(activity.getString(R.string.bem_models_quark), false,
+                        () -> openModelSource("https://pan.quark.cn/s/d82e4708775b")),
+                new BemActionItem(activity.getString(R.string.bem_models_baidu), false,
+                        () -> openModelSource("https://pan.baidu.com/s/5BIgtMD1TUbSR9WyOBckhww")))));
 
         packageRows(rows, busy);
 

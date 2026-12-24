@@ -163,6 +163,13 @@
     <sys:String x:Key="Loc.Source.寻访查询">Gacha History</sys:String>
     <sys:String x:Key="Loc.Source.管理员外观">Administrator Appearance</sys:String>
     <sys:String x:Key="Loc.Source.创意工坊">Workshop</sys:String>
+    <sys:String x:Key="Loc.Source.夸克网盘">Quark Drive</sys:String>
+    <sys:String x:Key="Loc.Source.百度网盘">Baidu Drive</sys:String>
+    <sys:String x:Key="Loc.Source.用系统浏览器打开">Open in browser</sys:String>
+    <sys:String x:Key="Loc.Source.返回上一页">Back</sys:String>
+    <sys:String x:Key="Loc.Source.正在加载创意工坊…">Loading the workshop…</sys:String>
+    <sys:String x:Key="Loc.Source.工坊加载失败，请刷新或用系统浏览器打开。">Could not load the workshop. Refresh or open in your browser.</sys:String>
+    <sys:String x:Key="Loc.Source.无法启动 WebView2，请用系统浏览器打开。">WebView2 is unavailable. Open in your browser.</sys:String>
     <sys:String x:Key="Loc.Source.界面视觉">Interface Visuals</sys:String>
     <sys:String x:Key="Loc.Source.自定义 Logo 与色带主题色">Custom logo and ribbon color</sys:String>
     <sys:String x:Key="Loc.Source.角色替换">Character Replacement</sys:String>
@@ -469,8 +476,6 @@
     <sys:String x:Key="Loc.Source.剧情水墨专属服装">Story Ink Attire</sys:String>
     <sys:String x:Key="Loc.Source.剧情摘面具形态">Story Unmasked Form</sys:String>
     <sys:String x:Key="Loc.Source.原版默认形态">Default form</sys:String>
-    <sys:String x:Key="Loc.Source.直连">Direct link</sys:String>
-    <sys:String x:Key="Loc.Source.域名">Domain link</sys:String>
     <sys:String x:Key="Loc.Source.打开">Open</sys:String>
     <sys:String x:Key="Loc.Source.复制">Copy</sys:String>
     <sys:String x:Key="Loc.Source.已复制">Copied</sys:String>

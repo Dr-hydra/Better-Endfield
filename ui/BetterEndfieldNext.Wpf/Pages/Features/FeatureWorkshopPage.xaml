@@ -1,18 +1,28 @@
 <Grid x:Class="FeatureWorkshopPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" Background="{DynamicResource UiPageSurface}">
-    <StackPanel Margin="{DynamicResource UiPageMargin}">
-        <ContentControl Content="创意工坊" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
-                        Template="{DynamicResource UiPageHeading}"/>
-
-        <local:MyCard Title="域名" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-            <DockPanel Margin="{DynamicResource UiCardContentMargin}">
-                <Button DockPanel.Dock="Right" x:Name="DomainCopyButton" Content="复制" Width="80" Height="34"
-                        Margin="6,0,0,0" Style="{DynamicResource UiActionButton}"/>
-                <Button DockPanel.Dock="Right" x:Name="DomainOpenButton" Content="打开" Width="80" Height="34"
-                        Margin="10,0,0,0" Style="{DynamicResource UiPrimaryButton}"/>
-                <local:MyTextBox x:Name="DomainUrlBox" Height="34" IsReadOnly="True"/>
-            </DockPanel>
-        </local:MyCard>
-    </StackPanel>
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="{DynamicResource UiPageSurface}">
+    <Grid Margin="{DynamicResource UiPageMargin}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="BackButton" Content="返回上一页" IsEnabled="False" Height="34" Padding="12,0"
+                        Style="{DynamicResource UiActionButton}"/>
+                <Button x:Name="RefreshButton" Content="刷新" Margin="8,0,0,0" Height="34" Padding="12,0"
+                        Style="{DynamicResource UiActionButton}"/>
+                <Button x:Name="BrowserButton" Content="用系统浏览器打开" Margin="8,0,0,0" Height="34" Padding="14,0"
+                        Style="{DynamicResource UiPrimaryButton}"/>
+            </StackPanel>
+            <ContentControl Content="创意工坊" HorizontalAlignment="Left" VerticalAlignment="Center"
+                            Focusable="False" Template="{DynamicResource UiPageHeading}"/>
+        </DockPanel>
+        <Grid Grid.Row="1" ClipToBounds="True" Background="{DynamicResource UiPopupBackground}">
+            <Grid x:Name="BrowserHost"/>
+            <Border x:Name="StatusPanel" Background="{DynamicResource UiPopupBackground}">
+                <TextBlock x:Name="StatusText" Text="正在加载创意工坊…" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Margin="24" TextWrapping="Wrap" Foreground="{DynamicResource UiSecondaryForeground}"/>
+            </Border>
+        </Grid>
+    </Grid>
 </Grid>
