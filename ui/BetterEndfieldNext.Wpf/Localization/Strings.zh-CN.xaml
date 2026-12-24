@@ -140,4 +140,5 @@
     <sys:String x:Key="Loc.Compose.Expand">展开细分（{0}）</sys:String>
     <sys:String x:Key="Loc.Compose.Default">默认：{0} · {1} 个选项</sys:String>
     <sys:String x:Key="Loc.Compose.Groups">{0} · 保留 {1} 组选项</sys:String>
+    <sys:String x:Key="Loc.Overview.Customize">自定义</sys:String>
 </ResourceDictionary>

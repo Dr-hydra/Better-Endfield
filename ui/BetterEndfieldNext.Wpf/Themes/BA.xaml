@@ -11,7 +11,10 @@
     <CornerRadius x:Key="UiCardRadius">9</CornerRadius>
     <Thickness x:Key="UiCardContentMargin">20,45,20,14</Thickness>
     <Thickness x:Key="UiCardTitleMargin">20,12,32,0</Thickness>
-    <DrawingBrush x:Key="UiDefaultBackground" TileMode="Tile" Viewport="0,0,144,144" ViewportUnits="Absolute"
+    <!-- 仅显示原图中的画面区域，避免上下黑边。 -->
+    <ImageBrush x:Key="UiDefaultBackground" ImageSource="/BetterEndfieldNext.Wpf;component/Images/Backgrounds/ba.png"
+                Viewbox="0,0.002,1,0.986" ViewboxUnits="RelativeToBoundingBox" Stretch="UniformToFill" AlignmentY="Top"/>
+    <DrawingBrush x:Key="UiPlainBackground" TileMode="Tile" Viewport="0,0,144,144" ViewportUnits="Absolute"
                   Viewbox="0,0,144,144" ViewboxUnits="Absolute">
         <DrawingBrush.Drawing>
             <DrawingGroup>
@@ -406,4 +409,8 @@
         </Style.Triggers>
     </Style>
     <TextAlignment x:Key="UiSliderValueAlignment">Center</TextAlignment>
+    <Style x:Key="OverviewLaunch" TargetType="Button" BasedOn="{StaticResource UiPrimaryButton}">
+        <Setter Property="Background" Value="#FFE765"/>
+        <Setter Property="Foreground" Value="#493817"/>
+    </Style>
 </ResourceDictionary>

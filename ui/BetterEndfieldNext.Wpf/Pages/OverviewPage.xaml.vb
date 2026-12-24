@@ -1,141 +1,99 @@
-Imports System.Text.Json
 Imports BetterEndfieldNext.Core.Schema
+Imports BetterEndfieldNext.Core.Services
 
-''' <summary>
-''' 总览：游戏状态 + 已启用 / 未启用功能卡片，点击跳到对应页面。
-''' 旧实现只有一张「已启用功能」列表，游戏路径与启动方式没有任何展示。
-''' </summary>
 Partial Public Class OverviewPage
     Inherits MyPageRight
 
+    Private ReadOnly RefreshGate As New SemaphoreSlim(1, 1)
     Private ReadOnly Backend As DesktopRpc
-    Private LoaderValue As TextBlock
     Private ReadOnly Navigate As Func(Of String, Task)
 
     Friend Sub New(backend As DesktopRpc, navigate As Func(Of String, Task))
         Me.Backend = backend
         Me.Navigate = navigate
         InitializeComponent()
+        ReadLinks(Settings.Get(Of String)("UiOverviewLinks"))
     End Sub
 
     Friend Async Function LoadAsync(snapshot As AppBootstrapDto) As Task
-        BuildGameStatus(snapshot)
-        Await BuildFeaturesAsync(snapshot)
+        Await RefreshGate.WaitAsync()
+        Try
+            Await Task.WhenAll(LoadLaunchAsync(snapshot), LoadFeaturesAsync(snapshot), LoadModelsAsync())
+        Finally
+            RefreshGate.Release()
+        End Try
     End Function
 
-    Private Sub BuildGameStatus(snapshot As AppBootstrapDto)
-        GameStatus.Children.Clear()
-        Dim path = If(String.IsNullOrWhiteSpace(snapshot.GameExecutablePath), "尚未设置", snapshot.GameExecutablePath)
-        GameStatus.Children.Add(New BeRow("游戏路径", ValueText(path)))
-        LoaderValue = ValueText("")
-        ShowLoaderMode(snapshot.LoaderMode)
-        GameStatus.Children.Add(New BeRow(TrSource("启动方式"), LoaderValue))
-        GameStatus.Children.Add(New BeRow("界面语言", ValueText(
-            If(String.IsNullOrWhiteSpace(snapshot.Language), "自动", snapshot.Language))))
-        GameStatus.Children.Add(New BeRow("版本", ValueText(snapshot.Version)))
-    End Sub
+    Private Async Function LoadFeaturesAsync(snapshot As AppBootstrapDto) As Task
+        FeatureList.Children.Clear()
+        For Each feature In snapshot.ActiveFeatures.Where(Function(item) item.Enabled AndAlso item.ModuleId <> "display")
+            Dim key = feature.ModuleId
+            Dim title = If(key = "camera", TrSource("相机增强"), LinkTitle(key))
+            AddSummary(FeatureList, title, key)
+        Next
+        Try
+            Dim files = (Await Backend.CallAsync("display.files")).Deserialize(Of DisplayFilesState)(DesktopRpc.JsonOptions)
+            Dim names As New List(Of String)
+            If files.OptiScaler.Files.Any(Function(dll) dll.Name.EndsWith(".dll") AndAlso dll.Name <> "OptiScaler.dll") Then names.Add("OptiScaler")
+            If files.ReShade.Files.Any(Function(dll) dll.Name.EndsWith(".dll")) Then names.Add("ReShade")
+            If names.Count > 0 Then AddSummary(FeatureList, String.Join(" · ", names), "display")
+        Catch ex As Exception
+            If Not Backend.Closing Then Logger.Warn(ex, "Display status")
+        End Try
+        FeatureCount.Text = FeatureList.Children.Count.ToString()
+        If FeatureList.Children.Count = 0 Then AddSummary(FeatureList, TrSource("增强功能"), "model")
+    End Function
 
-    Private Async Function BuildFeaturesAsync(snapshot As AppBootstrapDto) As Task
-        ActiveFeatures.Children.Clear()
-        InactiveFeatures.Children.Clear()
-
-        Dim packages = 0
+    Private Async Function LoadModelsAsync() As Task
+        ModelList.Children.Clear()
         Try
             Dim library = Await Backend.CallAsync("model.listPackages")
-            packages = DesktopRpc.Items(library, "packages").
-                Count(Function(item) DesktopRpc.Field(item, "enabled").ValueKind = JsonValueKind.True)
-        Catch ex As OperationCanceledException When Backend.Closing
-            Return
-        End Try
-
-        ' 显示组件由游戏目录管理，旧版 display-settings.json 不再反映启停状态。
-        Dim displayNames As New List(Of String)
-        Try
-            Dim files = (Await Backend.CallAsync("display.files")).Deserialize(Of BetterEndfieldNext.Core.Services.DisplayFilesState)(DesktopRpc.JsonOptions)
-            If files.OptiScaler.Files.Any(Function(dll) dll.Name.EndsWith(".dll") AndAlso dll.Name <> "OptiScaler.dll") Then displayNames.Add("OptiScaler")
-            If files.ReShade.Files.Any(Function(dll) dll.Name.EndsWith(".dll")) Then displayNames.Add("ReShade")
-        Catch ex As OperationCanceledException When Backend.Closing
-            Return
+            For Each item In DesktopRpc.Items(library, "packages").Where(Function(m) m.GetProperty("enabled").GetBoolean())
+                AddSummary(ModelList, DesktopRpc.ValueText(item, "name"), "package/" & DesktopRpc.ValueText(item, "id"))
+            Next
+            ModelCount.Text = ModelList.Children.Count.ToString()
         Catch ex As Exception
-            Trace.TraceWarning(ex.Message)
+            If Not Backend.Closing Then Logger.Warn(ex, "Model status")
+            ModelCount.Text = "—"
         End Try
-        If displayNames.Count > 0 Then
-            ActiveFeatures.Children.Add(BuildFeatureItem(TrSource("显示增强"), String.Join(" · ", displayNames), "display", TrSource("需重启")))
-        End If
-        For Each feature In snapshot.ActiveFeatures.Where(Function(item) item.Enabled AndAlso item.ModuleId <> "display")
-            ActiveFeatures.Children.Add(BuildFeatureItem(feature.Title, feature.Summary, feature.ModuleId, feature.Pill))
-        Next
-        If packages > 0 Then
-            ActiveFeatures.Children.Add(BuildFeatureItem($"角色外观（{packages} 个包已启用）", "管理 BEM 模型包与外观设置", "appearance", Nothing))
-        End If
-        If ActiveFeatures.Children.Count = 0 Then
-            ActiveFeatures.Children.Add(New TextBlock With {
-                .Text = "暂无启用的功能。到「增强功能」里打开需要的模块即可。",
-                .TextWrapping = TextWrapping.Wrap,
-                .Foreground = New MyColor("#8a8a8a")
-            })
-        End If
-
-        For Each feature In snapshot.ActiveFeatures.Where(Function(item) Not item.Enabled)
-            InactiveFeatures.Children.Add(BuildFeatureItem(feature.Title, feature.Summary, feature.ModuleId, feature.Pill))
-        Next
-        If InactiveFeatures.Children.Count = 0 Then
-            InactiveFeatures.Children.Add(New TextBlock With {
-                .Text = "所有功能都已启用。",
-                .TextWrapping = TextWrapping.Wrap,
-                .Foreground = New MyColor("#8a8a8a")
-            })
-        End If
+        AddSummary(ModelList, TrSource("模型列表"), "packages")
     End Function
 
-    Private Function BuildFeatureItem(title As String, summary As String, route As String, pill As String) As FrameworkElement
-        Select Case route
-            Case "music" : title = TrSource("音乐更换")
-            Case "actions" : title = TrSource("持续冲刺")
-            Case "ui"
-                If IsEnglish AndAlso Not String.IsNullOrWhiteSpace(summary) Then
-                    summary = String.Join(" · ", summary.Split(" "c, StringSplitOptions.RemoveEmptyEntries).Select(AddressOf TrSource))
-                End If
-        End Select
-        Dim item As New MyListItem With {
-            .Title = title,
-            .Info = If(summary, ""),
-            .Height = 46,
-            .Type = MyListItem.CheckType.Clickable,
-            .IsScaleAnimationEnabled = False
-        }
-        AddHandler item.Click, Async Sub(sender, args) Await Navigate(route)
-        If String.IsNullOrWhiteSpace(pill) Then Return item
-
-        Dim host As New Grid
-        host.ColumnDefinitions.Add(New ColumnDefinition With {.Width = New GridLength(1, GridUnitType.Star)})
-        host.ColumnDefinitions.Add(New ColumnDefinition With {.Width = GridLength.Auto})
-        Dim badge As New BePill With {.Text = pill, .Margin = New Thickness(8, 0, 0, 0)}
-        Grid.SetColumn(badge, 1)
-        host.Children.Add(item)
-        host.Children.Add(badge)
-        Return host
-    End Function
-
-    Private Shared Function ValueText(text As String) As TextBlock
-        Dim block As New TextBlock With {
-            .Text = text,
-            .TextWrapping = TextWrapping.Wrap,
-            .VerticalAlignment = VerticalAlignment.Center
-        }
-        Return block
-    End Function
-
-    Friend Sub ShowLoaderMode(mode As String)
-        If LoaderValue IsNot Nothing Then LoaderValue.Text = TrSource(LoaderLabel(mode))
+    Private Sub AddSummary(panel As StackPanel, title As String, key As String)
+        Dim button = JumpButton(key, title)
+        button.HorizontalContentAlignment = HorizontalAlignment.Left
+        panel.Children.Add(button)
     End Sub
 
-    Private Shared Function LoaderLabel(mode As String) As String
-        Select Case If(mode, "").ToLowerInvariant()
-            Case "injector" : Return "内置注入器"
-            Case "xinput" : Return "XInput 自启动"
-            Case "none" : Return "不注入"
-            Case Else : Return If(String.IsNullOrWhiteSpace(mode), "未知", mode)
-        End Select
-    End Function
+    Private Sub ToggleSummary(sender As Object, e As RoutedEventArgs) Handles ModelsButton.Click, FeaturesButton.Click
+        Dim models = sender Is ModelsButton
+        Dim close = Summary.Visibility = Visibility.Visible AndAlso models = (ModelList.Visibility = Visibility.Visible)
+        ModelList.Visibility = If(models, Visibility.Visible, Visibility.Collapsed)
+        FeatureList.Visibility = If(models, Visibility.Collapsed, Visibility.Visible)
+        Summary.Visibility = If(close, Visibility.Collapsed, Visibility.Visible)
+        DirectCast(Summary.Child, MyScrollViewer).ScrollToTop()
+    End Sub
+
+    Private Sub DismissSummary(sender As Object, e As MouseButtonEventArgs) Handles Me.PreviewMouseDown
+        If Not Summary.IsMouseOver AndAlso Not ModelsButton.IsMouseOver AndAlso Not FeaturesButton.IsMouseOver Then
+            Summary.Visibility = Visibility.Collapsed
+        End If
+    End Sub
+
+    Private Sub CloseOverlay(sender As Object, e As KeyEventArgs) Handles Me.PreviewKeyDown
+        If e.Key <> Key.Escape Then Return
+        If Editor.Visibility = Visibility.Visible Then
+            ShowEditor(False)
+        ElseIf Summary.Visibility = Visibility.Visible Then
+            Summary.Visibility = Visibility.Collapsed
+        Else
+            Return
+        End If
+        e.Handled = True
+    End Sub
+
+    Private Sub LeavePage(sender As Object, e As RoutedEventArgs) Handles Me.Unloaded
+        Summary.Visibility = Visibility.Collapsed
+        ShowEditor(False)
+    End Sub
 End Class

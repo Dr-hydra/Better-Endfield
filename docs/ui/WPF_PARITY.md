@@ -15,7 +15,7 @@
 
 | WinUI 功能 | WPF 页面 | 后端及已核对行为 | 待验证或差异 |
 | --- | --- | --- | --- |
-| 主页、启动 | OverviewPage、LaunchSidebar | `app.bootstrap` 返回实际构建版本 4.3.6，空配置无活动项。查过 `game.getStatus` | 实际启动、快捷方式 |
+| 主页、启动 | OverviewPage | 总览底部启动栏使用 `loader.sync` 和 `game.getStatus`，Steam 集成配置完成后显示并列启动按钮。隔离环境验证 26 个快捷跳转、排序落盘、模型详情、XInput 锁定和 Steam 按钮显隐。 | 实际启动、返回游戏窗口、Steam 账号启动 |
 | 开屏角色和动作 | FeatureModelPage | `actions.listPresets/selectPreset` 同步资源路径、循环和动作。切换预设再改其他开关，路径保持 | 游戏内动作、过渡 |
 | 自由视角、描边、MMD | FeatureCameraPage | `config.patch`、`mmd.*`。四槽独立保存，运镜、衣物物理、手输 VMD 路径已接线。首次导入设为默认，删除默认作品清空引用。验证导入、偏移、删除 | 实际播放、切页时失焦和滚动 |
 | 显示增强 | FeatureDisplayPage | `display.Backend` 默认 Disabled。回读 Fsr31 可选中对应项，部署状态按枚举名返回 | 不同 GPU、安装和卸载 |

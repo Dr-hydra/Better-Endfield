@@ -1,22 +1,51 @@
 Partial Public Class DesktopSidebar
     Inherits MyPageLeft
 
-    Private ReadOnly Menu As StackPanel
+    ' 侧栏与总览快捷跳转共享分区标识；只持久化 Key。
+    Friend Shared ReadOnly Routes As (Section As String, Key As String, Title As String)() = {
+        ("appearance", "packages", "模型列表"),
+        ("appearance", "model-settings", "设置"),
+        ("appearance", "sources", "外观下载"),
+        ("camera", "visual", "反虚化"),
+        ("camera", "outline", "角色描边"),
+        ("camera", "free", "自由视角和FOV"),
+        ("camera", "motion", "运镜"),
+        ("camera", "mmd", "MMD"),
+        ("features", "model", "开屏"),
+        ("features", "voice", "配音语言"),
+        ("features", "music", "音乐更换"),
+        ("features", "combat", "战斗数据"),
+        ("features", "ui", "界面增强"),
+        ("features", "actions", "持续冲刺"),
+        ("features", "media-screen", "会客室媒体屏"),
+        ("features", "display", "显示增强"),
+        ("features", "gacha", "寻访查询"),
+        ("features", "weapon-appearance", "管理员外观"),
+        ("features", "steam", "Steam 集成"),
+        ("features", "workshop", "创意工坊"),
+        ("settings", "paths", "运行路径"),
+        ("settings", "loader", "加载方式"),
+        ("settings", "shortcuts", "快捷方式"),
+        ("settings", "personalization", "个性化"),
+        ("about", "project", "关于项目"),
+        ("about", "support", "支持项目")
+    }
+
+    Friend Shared Function RouteTitle(key As String) As String
+        If key = "motion" Then Return Tr("Sidebar.Motion")
+        Return TrSource(If(Routes.FirstOrDefault(Function(r) r.Key = key).Title, key))
+    End Function
+
     Private ReadOnly OnSelect As Action(Of String)
 
     Friend Sub New(section As String, onSelect As Action(Of String))
         Me.OnSelect = onSelect
         InitializeComponent()
-        Select Case section
-            Case "appearance" : Menu = AppearanceMenu
-            Case "settings" : Menu = SettingsMenu
-            Case "about" : Menu = AboutMenu
-            Case "features" : Menu = ModuleList
-            Case "camera" : Menu = CameraMenu
-            Case Else : Throw New ArgumentException(NameOf(section))
-        End Select
-        Menu.Visibility = Visibility.Visible
-        For Each item In Menu.Children.OfType(Of MyListItem)()
+        For Each route In Routes.Where(Function(r) r.Section = section)
+            Dim item As New MyListItem With {.Tag = route.Key, .Title = RouteTitle(route.Key),
+                .Type = MyListItem.CheckType.RadioBox, .Height = 36, .IsScaleAnimationEnabled = False}
+            Menu.Children.Add(item)
+            If Menu.Children.Count = 1 Then item.SetChecked(True, False, False)
             AddHandler item.Check, AddressOf ItemChecked
         Next
     End Sub
@@ -49,9 +78,15 @@ Partial Public Class DesktopSidebar
         End Get
     End Property
 
-    Friend Sub SelectItem(route As String)
+    Friend Sub SelectItem(route As String, Optional notify As Boolean = True)
         Dim item = Menu.Children.OfType(Of MyListItem)().FirstOrDefault(Function(entry) CStr(entry.Tag) = route)
-        item?.SetChecked(True, False, False)
+        If item Is Nothing Then Return
+        If Not notify Then RemoveHandler item.Check, AddressOf ItemChecked
+        Try
+            item.SetChecked(True, False, False)
+        Finally
+            If Not notify Then AddHandler item.Check, AddressOf ItemChecked
+        End Try
     End Sub
 
     Private Sub ItemChecked(sender As Object, e As RouteEventArgs)

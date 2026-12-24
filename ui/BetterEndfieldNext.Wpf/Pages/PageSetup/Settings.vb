@@ -16,11 +16,13 @@ Public Class Settings
         New Setting("UiLanguage", "auto", Source:=Sources.Registry),
         New Setting("UiLauncherTransparent", 100, OnChanged:=Sub(Value As Integer) If FrmMain IsNot Nothing Then FrmMain.UpdateWindowOpacity()),
         New Setting("UiPageTheme", "Default"),
+        New Setting("UiOverviewLinks", "free,music,combat,media-screen"),
         New Setting("UiLauncherTheme", 15, OnChanged:=AddressOf ThemeRefresh),
         New Setting("UiLauncherThemeHue", 210),
         New Setting("UiLauncherThemeSat", 70),
         New Setting("UiLauncherThemeLight", 20),
         New Setting("UiControlOpacity", 92, OnChanged:=Sub(Value As Integer) If FrmMain IsNot Nothing Then FrmMain.UpdateControlOpacity()),
+        New Setting("UiPlainBackground", False, OnChanged:=Sub() If FrmMain IsNot Nothing Then FrmMain.LoadBackgroundImage()),
         New Setting("UiBackgroundOpacity", 42, OnChanged:=Sub() If FrmMain IsNot Nothing Then FrmMain.UpdateBackgroundEffects()),
         New Setting("UiBackgroundClarity", 100, OnChanged:=Sub() If FrmMain IsNot Nothing Then FrmMain.UpdateBackgroundEffects()),
         New Setting("UiBackgroundImagePath", "", OnChanged:=AddressOf FormMain.UpdateBackgroundAndTitleBar)

@@ -7,46 +7,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <local:MyScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <Grid Margin="{DynamicResource UiSidebarMenuMargin}">
-                <StackPanel x:Name="AppearanceMenu" Visibility="Collapsed">
-                    <local:MyListItem Title="模型列表" Tag="packages" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
-                    <local:MyListItem Title="设置" Tag="model-settings" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="外观下载" Tag="sources" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                </StackPanel>
-                <!-- 分区与 SettingsPage 的四个 SectionXxx 一一对应。 -->
-                <StackPanel x:Name="SettingsMenu" Visibility="Collapsed">
-                    <local:MyListItem Title="运行路径" Tag="paths" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
-                    <local:MyListItem Title="加载方式" Tag="loader" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="快捷方式" Tag="shortcuts" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="个性化" Tag="personalization" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                </StackPanel>
-                <StackPanel x:Name="AboutMenu" Visibility="Collapsed">
-                    <local:MyListItem Title="关于项目" Tag="project" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
-                    <local:MyListItem Title="支持项目" Tag="support" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                </StackPanel>
-                <StackPanel x:Name="ModuleList" Visibility="Collapsed">
-                    <local:MyListItem Title="开屏" Tag="model" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
-                    <local:MyListItem Title="配音语言" Tag="voice" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="音乐更换" Tag="music" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="战斗数据" Tag="combat" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="界面增强" Tag="ui" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="持续冲刺" Tag="actions" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="会客室媒体屏" Tag="media-screen" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="显示增强" Tag="display" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="寻访查询" Tag="gacha" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="管理员外观" Tag="weapon-appearance" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="Steam 集成" Tag="steam" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="创意工坊" Tag="workshop" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                </StackPanel>
-                <!-- 分区与相机增强页的五个分区 一一对应。 -->
-                <StackPanel x:Name="CameraMenu" Visibility="Collapsed">
-                    <local:MyListItem Title="反虚化" Tag="visual" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" Checked="True" />
-                    <local:MyListItem Title="角色描边" Tag="outline" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="自由视角和FOV" Tag="free" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="{DynamicResource Loc.Sidebar.Motion}" Tag="motion" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                    <local:MyListItem Title="MMD" Tag="mmd" Type="RadioBox" Height="36" IsScaleAnimationEnabled="False" />
-                </StackPanel>
-            </Grid>
+            <StackPanel x:Name="Menu" Margin="{DynamicResource UiSidebarMenuMargin}"/>
         </local:MyScrollViewer>
         <ContentControl Grid.Row="1" Template="{DynamicResource UiSidebarFooter}" Focusable="False" IsHitTestVisible="False"/>
     </Grid>

@@ -283,4 +283,14 @@
     </Style>
     <Style x:Key="UiSliderReadout" TargetType="Border"/>
     <TextAlignment x:Key="UiSliderValueAlignment">Right</TextAlignment>
+    <Style x:Key="OverviewLaunch" TargetType="Button" BasedOn="{StaticResource UiPrimaryButton}">
+        <Setter Property="Background" Value="{DynamicResource ColorBrush3}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ColorBrush3}"/>
+        <Setter Property="Foreground" Value="White"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
 </ResourceDictionary>

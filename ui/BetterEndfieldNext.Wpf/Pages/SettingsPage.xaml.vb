@@ -46,6 +46,11 @@ Partial Public Class SettingsPage
 
         AddHandler DefaultPageTheme.Checked, AddressOf OnPageThemeChecked
         AddHandler BaPageTheme.Checked, AddressOf OnPageThemeChecked
+        AddHandler PlainBackground.Change, Sub(sender, user)
+            If Not user Then Return
+            Settings.Set("UiPlainBackground", PlainBackground.Checked)
+            UpdateBackgroundLabel()
+        End Sub
         AddHandler BtnSelectBg.Click, Sub(sender, e) SelectBackgroundImage()
         AddHandler BtnResetBg.Click, Sub(sender, e) ResetBackgroundImage()
     End Sub
@@ -356,8 +361,9 @@ Partial Public Class SettingsPage
         AddSlider(CustomHslPanel, "亮度微调", "UiLauncherThemeLight", 20, "", 20)
         AddSlider(WindowOptions, "窗口不透明度", "UiLauncherTransparent")
         AddSlider(WindowOptions, "控件不透明度", "UiControlOpacity")
+        PlainBackground.Checked = Settings.Get(Of Boolean)("UiPlainBackground")
         AddSlider(BackgroundOptions, "背景不透明度", "UiBackgroundOpacity")
-        AddSlider(BackgroundOptions, "清晰度", "UiBackgroundClarity")
+        AddSlider(ImageEffects, "清晰度", "UiBackgroundClarity")
         If FrmMain?.ImgBack IsNot Nothing Then
             BackgroundPreview.SetBinding(Border.BackgroundProperty, New Binding("Background") With {.Source = FrmMain.ImgBack})
         End If
@@ -414,6 +420,8 @@ Partial Public Class SettingsPage
     End Function
 
     Private Sub UpdateBackgroundLabel()
+        BackgroundImageRow.Visibility = If(PlainBackground.Checked, Visibility.Collapsed, Visibility.Visible)
+        ImageEffects.Visibility = BackgroundImageRow.Visibility
         Dim path = Settings.Get(Of String)("UiBackgroundImagePath")
         LabImagePath.Text = If(FrmMain?.HasCustomBackground = True, IO.Path.GetFileName(path), TrSource("主题默认背景"))
         LabImagePath.ToolTip = If(String.IsNullOrEmpty(path), Nothing, path)

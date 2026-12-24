@@ -1,17 +1,190 @@
 <local:MyPageRight x:Class="OverviewPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
-    <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
-            <local:MyCard Title="游戏状态" Margin="0,0,0,15">
-                <StackPanel x:Name="GameStatus" Margin="{DynamicResource UiCardContentMargin}" />
-            </local:MyCard>
-            <local:MyCard Title="已启用功能" Margin="0,0,0,15">
-                <StackPanel x:Name="ActiveFeatures" Margin="{DynamicResource UiCardContentMargin}" />
-            </local:MyCard>
-            <local:MyCard Title="未启用功能" Margin="0,0,0,15">
-                <StackPanel x:Name="InactiveFeatures" Margin="{DynamicResource UiCardContentMargin}" />
-            </local:MyCard>
-        </StackPanel>
-    </local:MyScrollViewer>
+    xmlns:local="clr-namespace:BetterEndfieldNext.Wpf">
+    <local:MyPageRight.Resources>
+        <Style x:Key="PanelSurface" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource ColorBrushCardBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource UiHistoryLine}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="6"/>
+        </Style>
+        <Style x:Key="LinkButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource ColorBrush1}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="12,9"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource UiHistoryHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource ColorBrush8}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Count" TargetType="TextBlock">
+            <Setter Property="Margin" Value="9,0,8,0"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Foreground" Value="{DynamicResource ColorBrush2}"/>
+        </Style>
+        <Style x:Key="ShortcutOption" TargetType="ToggleButton">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,0,7,7"/>
+            <Setter Property="Height" Value="42"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Tile" CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource UiHistoryLine}"
+                                Background="{DynamicResource UiHistorySurface}">
+                            <ContentPresenter Margin="8,0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource ColorBrush2}"/>
+                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource ColorBrush7}"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource ColorBrush3}"/>
+                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource UiHistoryHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <ControlTemplate x:Key="DragHandle" TargetType="Thumb">
+            <Border Background="Transparent"/>
+        </ControlTemplate>
+    </local:MyPageRight.Resources>
+    <Grid Margin="24,20,24,24">
+        <Grid x:Name="Dashboard" Background="Transparent">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border HorizontalAlignment="Right" Style="{StaticResource PanelSurface}" Padding="4">
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="FeaturesButton" Style="{StaticResource LinkButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="已启用功能"/>
+                            <TextBlock x:Name="FeatureCount" Text="…" Style="{StaticResource Count}"/>
+                            <Path Stroke="{DynamicResource UiSecondaryForeground}" StrokeThickness="1.5" VerticalAlignment="Center" Data="M0,0 L4,4 8,0"/>
+                        </StackPanel>
+                    </Button>
+                    <Border Width="1" Margin="2,7" Background="{DynamicResource UiHistoryLine}"/>
+                    <Button x:Name="ModelsButton" Style="{StaticResource LinkButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="角色外观"/>
+                            <TextBlock x:Name="ModelCount" Text="…" Style="{StaticResource Count}"/>
+                            <Path Stroke="{DynamicResource UiSecondaryForeground}" StrokeThickness="1.5" VerticalAlignment="Center" Data="M0,0 L4,4 8,0"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Border>
+            <Border Grid.Row="1" x:Name="Summary" Width="306" Margin="0,8,0,12" HorizontalAlignment="Right"
+                    VerticalAlignment="Top" Style="{StaticResource PanelSurface}" Background="{DynamicResource UiPopupBackground}" Visibility="Collapsed">
+                <local:MyScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <StackPanel x:Name="FeatureList"/>
+                        <StackPanel x:Name="ModelList"/>
+                    </StackPanel>
+                </local:MyScrollViewer>
+            </Border>
+            <Border Grid.Row="2" HorizontalAlignment="Left" Style="{StaticResource PanelSurface}" Margin="0,0,0,12">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" x:Name="EditLinks" Style="{StaticResource LinkButton}" ToolTip="自定义快捷跳转"
+                            Height="38" VerticalAlignment="Bottom">
+                        <TextBlock Text="{DynamicResource Loc.Overview.Customize}" Foreground="{DynamicResource ColorBrush2}" FontWeight="SemiBold"/>
+                    </Button>
+                    <Border x:Name="EditDivider" DockPanel.Dock="Right" Width="1" Background="{DynamicResource UiHistoryLine}" Margin="3,7"/>
+                    <local:MyScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <WrapPanel x:Name="Shortcuts"/>
+                    </local:MyScrollViewer>
+                </DockPanel>
+            </Border>
+            <Border Grid.Row="3" Style="{StaticResource PanelSurface}" Padding="22,19">
+                <DockPanel>
+                    <Button x:Name="LaunchGame" DockPanel.Dock="Right" Height="58" MinWidth="174" Padding="16,0"
+                            IsEnabled="False" Style="{DynamicResource OverviewLaunch}">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center"
+                                  Margin="0,0,10,0" Data="M0,1 Q0,-1 2,0 L14,7 Q16,8 14,9 L2,16 Q0,17 0,15 Z"/>
+                            <TextBlock x:Name="LaunchLabel" Text="启动游戏" FontSize="19" FontWeight="Bold"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="SteamLaunch" DockPanel.Dock="Right" Margin="0,0,10,0" Height="58" Padding="14,0" MinWidth="158"
+                            Style="{DynamicResource UiActionButton}" Visibility="Collapsed">
+                        <TextBlock Text="从 Steam 启动" FontSize="16" FontWeight="SemiBold"
+                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                    </Button>
+                    <StackPanel DockPanel.Dock="Right" Width="176" Margin="0,0,20,0" VerticalAlignment="Center">
+                        <TextBlock Text="加载方式" FontSize="12" Margin="2,0,0,5" Foreground="{DynamicResource UiSecondaryForeground}"/>
+                        <local:MyComboBox x:Name="LoaderMode" SelectedValuePath="Tag" Height="34" IsEnabled="False">
+                            <local:MyComboBoxItem Content="不注入" Tag="none"/>
+                            <local:MyComboBoxItem Content="内置注入器" Tag="injector"/>
+                            <local:MyComboBoxItem Content="XInput 自启动" Tag="xinput"/>
+                        </local:MyComboBox>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock x:Name="GameTitle" Text="明日方舟：终末地" FontSize="21" FontWeight="Bold"
+                                   Foreground="{DynamicResource ColorBrush1}" TextWrapping="Wrap"/>
+                        <StackPanel Orientation="Horizontal" Margin="1,6,0,0">
+                            <Ellipse x:Name="StatusDot" Width="8" Height="8" Margin="0,0,8,0" Fill="{DynamicResource UiSecondaryForeground}"/>
+                            <TextBlock x:Name="StatusText" Text="正在读取…" Foreground="{DynamicResource UiSecondaryForeground}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </Grid>
+        <Border x:Name="Editor" MaxWidth="854" MaxHeight="562" Padding="22,18" Visibility="Collapsed"
+                Style="{StaticResource PanelSurface}" Background="{DynamicResource UiPopupBackground}" KeyboardNavigation.TabNavigation="Cycle">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+                    <Button DockPanel.Dock="Right" x:Name="Done" Content="完成" Height="34" Padding="20,0" Style="{DynamicResource UiPrimaryButton}"/>
+                    <Button DockPanel.Dock="Right" x:Name="Reset" Content="恢复默认" Margin="0,0,10,0" Padding="14,0" Style="{DynamicResource UiActionButton}"/>
+                    <ContentControl Content="自定义快捷跳转" Template="{DynamicResource UiPageHeading}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                </DockPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="270"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Background="{DynamicResource UiHistorySurface}" Padding="10" CornerRadius="8">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Margin="4,0,8,10">
+                                <TextBlock Text="已固定" FontWeight="Bold" Foreground="{DynamicResource UiSecondaryForeground}"/>
+                                <TextBlock Text="拖动排序" HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource UiSecondaryForeground}"/>
+                            </DockPanel>
+                            <local:MyScrollViewer x:Name="PinnedScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="Pinned"/>
+                            </local:MyScrollViewer>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="1" Padding="20,0,0,0">
+                        <local:MyScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="Available"/>
+                        </local:MyScrollViewer>
+                    </Border>
+                </Grid>
+            </DockPanel>
+        </Border>
+    </Grid>
 </local:MyPageRight>

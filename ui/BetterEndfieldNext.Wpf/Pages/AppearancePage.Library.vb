@@ -147,6 +147,12 @@ Partial Public Class AppearancePage
         End Using
     End Function
 
+    Friend Sub OpenPackage(id As String)
+        SavedOffset = 0
+        ShowDetail(Cards.FirstOrDefault(Function(c) c.Id = id))
+        PanBack.ScrollToTop()
+    End Sub
+
     Private Sub ShowDetail(card As BemModelCard)
         SelectedCard = card
         LibraryView.Visibility = If(card Is Nothing, Visibility.Visible, Visibility.Collapsed)

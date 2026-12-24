@@ -106,6 +106,19 @@ Public Class FormMain
 
     Public Sub LoadBackgroundImage()
         ' 窗口只绘制一层背景。拖动透明度或清晰度滑块时复用已解码的画刷。
+        If Settings.Get(Of Boolean)("UiPlainBackground") Then
+            LoadedImagePath = Nothing
+            Dim theme = PageTheme.ActiveResources
+            If theme IsNot Nothing AndAlso theme.Contains("UiPlainBackground") Then
+                ImgBack.Background = DirectCast(theme("UiPlainBackground"), Brush)
+            Else
+                ' 主题色与自定义 HSL 调整时直接跟随新画刷。
+                ImgBack.SetResourceReference(Border.BackgroundProperty, "ColorBrush6")
+            End If
+            UpdateBackgroundEffects()
+            Return
+        End If
+
         Dim path = Settings.Get(Of String)("UiBackgroundImagePath")
         If IO.File.Exists(path) Then
             If Not String.Equals(path, LoadedImagePath, StringComparison.OrdinalIgnoreCase) Then
@@ -127,7 +140,7 @@ Public Class FormMain
     Public Sub UpdateBackgroundEffects()
         ImgBack.Opacity = Settings.Get(Of Integer)("UiBackgroundOpacity") / 100.0
         Dim radius = (100 - Settings.Get(Of Integer)("UiBackgroundClarity")) * 0.3
-        If radius <= 0 Then
+        If radius <= 0 OrElse Settings.Get(Of Boolean)("UiPlainBackground") Then
             ImgBack.Effect = Nothing
         Else
             Dim blur = TryCast(ImgBack.Effect, System.Windows.Media.Effects.BlurEffect)
@@ -238,12 +251,14 @@ Public Class FormMain
     End Sub
 
     Public Sub BackToTop() Handles BtnExtraBack.Click
-        Dim scroll = TryCast(PageRight?.FindName(PageRight.PanScroll), MyScrollViewer)
+        If String.IsNullOrEmpty(PageRight?.PanScroll) Then Return
+        Dim scroll = TryCast(PageRight.FindName(PageRight.PanScroll), MyScrollViewer)
         If scroll IsNot Nothing Then scroll.PerformVerticalOffsetDelta(-scroll.VerticalOffset)
     End Sub
 
     Private Function BtnExtraBack_ShowCheck() As Boolean
-        Dim scroll = TryCast(PageRight?.FindName(PageRight.PanScroll), MyScrollViewer)
+        If String.IsNullOrEmpty(PageRight?.PanScroll) Then Return False
+        Dim scroll = TryCast(PageRight.FindName(PageRight.PanScroll), MyScrollViewer)
         Return scroll IsNot Nothing AndAlso scroll.Visibility = Visibility.Visible AndAlso scroll.VerticalOffset > Height + If(BtnExtraBack.Show, 0, 700)
     End Function
 

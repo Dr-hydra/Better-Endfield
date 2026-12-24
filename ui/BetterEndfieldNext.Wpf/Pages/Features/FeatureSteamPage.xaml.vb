@@ -116,7 +116,7 @@ Partial Public Class FeatureSteamPage
             ApplyButton.IsEnabled = hasMetadata
             PreviewButton.IsEnabled = hasMetadata
             RestoreButton.IsEnabled = Managed
-            StartButton.IsEnabled = Managed AndAlso Not setupPending
+            StartButton.IsEnabled = CanLaunch(receipt)
         Finally
             Loading = False
         End Try
@@ -197,7 +197,11 @@ Partial Public Class FeatureSteamPage
         Return dialog.ShowDialog().GetValueOrDefault()
     End Function
 
-    Private Sub ShowSteamFailure(ex As Exception)
+    Friend Shared Function CanLaunch(receipt As JsonElement) As Boolean
+        Return receipt.ValueKind = JsonValueKind.Object AndAlso DesktopRpc.Field(receipt, "Pending").ValueKind = JsonValueKind.False
+    End Function
+
+    Friend Shared Sub ShowSteamFailure(ex As Exception)
         Dim code = ex.Message.Split(":"c)(0).Trim()
         Dim message As String
         Select Case code

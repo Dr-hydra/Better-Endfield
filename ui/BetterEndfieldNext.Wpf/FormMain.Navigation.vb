@@ -4,7 +4,6 @@ Imports System.Text.Json
 Public Partial Class FormMain
     Private ReadOnly Backend As New DesktopRpc()
     Private Overview As OverviewPage
-    Private Launch As LaunchSidebar
     Private Appearance As AppearancePage
     Private AppearanceMenu As DesktopSidebar
     Private Features As DesktopSidebar
@@ -55,7 +54,7 @@ Public Partial Class FormMain
         If Primary <> 0 OrElse Not Backend.Connected Then Return
         RefreshTimer.Stop()
         Try
-            Await Launch.RefreshStatusAsync()
+            Await Overview.RefreshStatusAsync()
         Catch ex As OperationCanceledException When Backend.Closing
         Catch ex As Exception
             Logger.Error(ex, "读取游戏状态失败")
@@ -85,11 +84,7 @@ Public Partial Class FormMain
         Select Case index
             Case 0
                 If Overview Is Nothing Then Overview = New OverviewPage(Backend, AddressOf NavigateToAsync)
-                If Launch Is Nothing Then
-                    Launch = New LaunchSidebar(Backend, AddressOf NavigateToAsync)
-                    AddHandler Launch.LoaderModeChanged, AddressOf Overview.ShowLoaderMode
-                End If
-                left = Launch
+                PageTheme.Apply(Overview)
                 right = Overview
             Case 1
                 If Appearance Is Nothing Then Appearance = New AppearancePage(Backend, AddressOf NavigateToAsync)
@@ -135,6 +130,7 @@ Public Partial Class FormMain
                 right = About
         End Select
 
+        RectLeftShadow.Visibility = If(left Is Nothing, Visibility.Collapsed, Visibility.Visible)
         PageLeft = left
         PanMainLeft.Child = left
         AttachRightPage(right)
@@ -173,7 +169,7 @@ Public Partial Class FormMain
             Select Case Primary
                 Case 0
                     Dim snapshot = (Await Backend.CallAsync("app.bootstrap")).Deserialize(Of BetterEndfieldNext.Core.Schema.AppBootstrapDto)(DesktopRpc.JsonOptions)
-                    Await Task.WhenAll(Overview.LoadAsync(snapshot), Launch.LoadAsync(snapshot))
+                    Await Overview.LoadAsync(snapshot)
                 Case 1
                     Await Appearance.LoadAsync()
                 Case 2
@@ -196,28 +192,46 @@ Public Partial Class FormMain
     End Sub
 
     Private Async Function NavigateToAsync(id As String) As Task
+        Dim packageId As String = Nothing
+        If id.StartsWith("package/", StringComparison.Ordinal) Then
+            packageId = id.Substring("package/".Length)
+            id = "packages"
+        End If
         Select Case id
-            Case "appearance", "custom-model"
-                ShowPrimary(1)
+            Case "appearance", "custom-model" : id = "packages"
+            Case "settings", "deployment", "install" : id = "paths"
+            Case "about" : id = "project"
+            Case "about-support" : id = "support"
             Case "camera"
-                '相机增强已拆成顶级标签页，不再走「增强功能」侧栏。
                 ShowPrimary(2)
-            Case "settings", "deployment", "install"
+                If Backend.Connected Then Await RefreshCurrentAsync()
+                Return
+        End Select
+        Dim section = DesktopSidebar.Routes.FirstOrDefault(Function(r) r.Key = id).Section
+        Select Case section
+            Case "appearance"
+                ShowPrimary(1)
+                AppearanceMenu.SelectItem(id, notify:=False)
+                Appearance.ShowSection(id)
+            Case "camera"
+                ShowPrimary(2)
+                CameraMenu.SelectItem(id)
+            Case "features"
+                ShowPrimary(3)
+                Features.SelectItem(id, notify:=False)
+                FeaturePage.Show(id)
+            Case "settings"
                 ShowPrimary(4)
-                SettingsMenu.SelectItem("paths")
+                SettingsMenu.SelectItem(id, notify:=False)
+                Preferences.ShowSection(id)
             Case "about"
                 ShowPrimary(5)
-            Case "about-support"
-                ShowPrimary(5)
-                AboutMenu.SelectItem("support")
+                AboutMenu.SelectItem(id)
             Case Else
-                ShowPrimary(3)
-                If Features.Selected <> id Then
-                    Features.SelectItem(id)
-                    Return
-                End If
+                Return
         End Select
         If Backend.Connected Then Await RefreshCurrentAsync()
+        If packageId IsNot Nothing AndAlso Primary = 1 Then Appearance.OpenPackage(packageId)
     End Function
 
     Private Shared Function GetAppearanceFiles(e As DragEventArgs) As String()

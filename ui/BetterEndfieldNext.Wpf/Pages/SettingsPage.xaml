@@ -191,9 +191,10 @@
                     </StackPanel>
                 </local:MyCard>
 
-                <local:MyCard Title="背景图" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
-                    <StackPanel x:Name="BackgroundOptions" Margin="{DynamicResource UiCardContentMargin}">
-                        <DockPanel Margin="0,0,0,6">
+                <local:MyCard Title="背景" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
+                        <local:MyCheckBox x:Name="PlainBackground" Text="使用纯色背景" Margin="0,0,0,8"/>
+                        <DockPanel x:Name="BackgroundImageRow" Margin="0,0,0,6">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button x:Name="BtnSelectBg" Content="选择图片" Style="{DynamicResource UiPrimaryButton}"
                                         MinWidth="100" Height="34" Padding="14,0" Margin="12,0,8,0"/>
@@ -204,6 +205,8 @@
                                     BorderBrush="{DynamicResource ColorBrush6}" BorderThickness="1"/>
                             <TextBlock x:Name="LabImagePath" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                         </DockPanel>
+                        <StackPanel x:Name="BackgroundOptions"/>
+                        <StackPanel x:Name="ImageEffects"/>
                     </StackPanel>
                 </local:MyCard>
             </StackPanel>

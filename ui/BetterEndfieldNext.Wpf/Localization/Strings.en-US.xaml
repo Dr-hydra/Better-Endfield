@@ -431,7 +431,8 @@
     <sys:String x:Key="Loc.Source.清晰度">Sharpness</sys:String>
     <sys:String x:Key="Loc.Source.选择图片">Choose image</sys:String>
     <sys:String x:Key="Loc.Source.恢复默认">Reset</sys:String>
-    <sys:String x:Key="Loc.Source.背景图">Background</sys:String>
+    <sys:String x:Key="Loc.Source.背景">Background</sys:String>
+    <sys:String x:Key="Loc.Source.使用纯色背景">Use a solid background</sys:String>
     <sys:String x:Key="Loc.Source.主题默认背景">Theme default</sys:String>
     <sys:String x:Key="Loc.Source.无法读取图片，已使用主题默认背景。">Could not load the image. Using the theme default.</sys:String>
     <sys:String x:Key="Loc.Source.选择背景图片">Choose a background image</sys:String>
@@ -876,4 +877,24 @@
     <sys:String x:Key="Loc.Source.组合包已生成并通过校验。">Composed package generated and validated.</sys:String>
     <sys:String x:Key="Loc.Source.组合包已导入并启用。">Composed package imported and enabled.</sys:String>
     <sys:String x:Key="Loc.Source.组合包已导入。">Composed package imported.</sys:String>
+    <sys:String x:Key="Loc.Source.自定义快捷跳转">Customize shortcuts</sys:String>
+    <sys:String x:Key="Loc.Overview.Customize">Customize</sys:String>
+    <sys:String x:Key="Loc.Source.已启用功能">Enabled features</sys:String>
+    <sys:String x:Key="Loc.Source.启动游戏">Launch game</sys:String>
+    <sys:String x:Key="Loc.Source.从 Steam 启动">Launch via Steam</sys:String>
+    <sys:String x:Key="Loc.Source.明日方舟：终末地">Arknights: Endfield</sys:String>
+    <sys:String x:Key="Loc.Source.正在读取…">Loading…</sys:String>
+    <sys:String x:Key="Loc.Source.完成">Done</sys:String>
+    <sys:String x:Key="Loc.Source.正在启动…">Launching…</sys:String>
+    <sys:String x:Key="Loc.Source.游戏运行中">Game running</sys:String>
+    <sys:String x:Key="Loc.Source.可以启动">Ready to launch</sys:String>
+    <sys:String x:Key="Loc.Source.未找到游戏程序">Game not found</sys:String>
+    <sys:String x:Key="Loc.Source.返回游戏">Back to game</sys:String>
+    <sys:String x:Key="Loc.Source.设置游戏路径">Set game path</sys:String>
+    <sys:String x:Key="Loc.Source.暂时无法切换到游戏窗口。">The game window is not available yet.</sys:String>
+    <sys:String x:Key="Loc.Source.外观设置">Appearance settings</sys:String>
+    <sys:String x:Key="Loc.Source.暂无快捷跳转">No pinned shortcuts</sys:String>
+    <sys:String x:Key="Loc.Source.已固定">Pinned</sys:String>
+    <sys:String x:Key="Loc.Source.拖动排序，或按 ↑ ↓ 移动">Drag to reorder or use ↑ and ↓</sys:String>
+    <sys:String x:Key="Loc.Source.拖动排序">Drag to reorder</sys:String>
 </ResourceDictionary>
