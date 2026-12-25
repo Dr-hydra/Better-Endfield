@@ -221,6 +221,8 @@ bool Il2CppRuntime::Connect() {
     class_get_nested_types_ = ResolveExport<decltype(class_get_nested_types_)>(
         library, "il2cpp_class_get_nested_types");
     class_get_name_ = ResolveExport<decltype(class_get_name_)>(library, "il2cpp_class_get_name");
+    class_get_parent_ = ResolveExport<decltype(class_get_parent_)>(library, "il2cpp_class_get_parent");
+    object_get_class_ = ResolveExport<decltype(object_get_class_)>(library, "il2cpp_object_get_class");
     class_get_method_from_name_ = class_get_method_from_name;
     class_get_methods_ = class_get_methods;
     method_get_name_ = method_get_name;
@@ -453,6 +455,66 @@ ResolvedMethod Il2CppRuntime::ResolveMethodExact(
         return IsExecutableAddress(entry) ? ResolvedMethod{candidate, entry} : ResolvedMethod{};
     }
     return {};
+}
+
+ResolvedMethod Il2CppRuntime::ResolveMethodOnObject(
+        void* object, const char* method, const char* parameter_types,
+        const char* return_type, int parameter_count) const {
+    if (library_ == nullptr || object == nullptr || method == nullptr ||
+        object_get_class_ == nullptr) {
+        return {};
+    }
+    Il2CppClass* klass = object_get_class_(object);
+    if (klass == nullptr) {
+        return {};
+    }
+    const std::vector<std::string_view> expected_parameters = SplitTypes(parameter_types);
+    if (!expected_parameters.empty() &&
+        expected_parameters.size() != static_cast<size_t>(parameter_count)) {
+        return {};
+    }
+    // Methods declared on a base type are not returned by class_get_methods
+    // on the derived class, so walk the parent chain like the runtime lookup.
+    for (Il2CppClass* current = klass; current != nullptr; current = class_get_parent_ ? class_get_parent_(current) : nullptr) {
+        void* iterator = nullptr;
+        while (const MethodInfo* candidate = class_get_methods_(current, &iterator)) {
+            const char* candidate_name = method_get_name_(candidate);
+            if (candidate_name == nullptr || std::strcmp(candidate_name, method) != 0 ||
+                method_get_parameter_count_(candidate) != static_cast<uint32_t>(parameter_count)) {
+                continue;
+            }
+            bool matches = true;
+            for (uint32_t index = 0; index < expected_parameters.size(); ++index) {
+                char* actual = type_get_name_(method_get_parameter_(candidate, index));
+                const bool equal = BetterEndfieldNext::Host::SameTypeText(actual, expected_parameters[index]);
+                if (actual && free_) free_(actual);
+                if (!equal) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (matches && return_type != nullptr && *return_type != '\0') {
+                char* actual = type_get_name_(method_get_return_type_(candidate));
+                matches = BetterEndfieldNext::Host::SameTypeText(actual, return_type);
+                if (actual && free_) free_(actual);
+            }
+            if (!matches) {
+                continue;
+            }
+            void* entry = reinterpret_cast<const Il2CppMethodInfoPrefix*>(candidate)->method_pointer;
+            return IsExecutableAddress(entry) ? ResolvedMethod{candidate, entry} : ResolvedMethod{};
+        }
+    }
+    return {};
+}
+
+std::string Il2CppRuntime::ClassNameOfObject(void* object) const {
+    if (object == nullptr || object_get_class_ == nullptr || class_get_name_ == nullptr) {
+        return {};
+    }
+    const Il2CppClass* klass = object_get_class_(object);
+    const char* name = klass ? class_get_name_(const_cast<Il2CppClass*>(klass)) : nullptr;
+    return name ? std::string(name) : std::string();
 }
 
 std::string Il2CppRuntime::DescribeMethod(const char* assembly, const char* namespaze,

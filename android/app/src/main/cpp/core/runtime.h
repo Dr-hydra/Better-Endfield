@@ -57,6 +57,13 @@ public:
         const char* parameter_types,
         const char* return_type,
         int parameter_count) const;
+    ResolvedMethod ResolveMethodOnObject(
+        void* object,
+        const char* method,
+        const char* parameter_types,
+        const char* return_type,
+        int parameter_count) const;
+    std::string ClassNameOfObject(void* object) const;
     std::string DescribeMethod(const char* assembly, const char* namespaze,
         const char* klass, const char* method) const;
     ResolvedClass ResolveClass(
@@ -106,6 +113,8 @@ private:
     Il2CppClass* (*class_get_array_class_)(Il2CppClass*, uint32_t) = nullptr;
     Il2CppClass* (*class_get_nested_types_)(Il2CppClass*, void**) = nullptr;
     const char* (*class_get_name_)(Il2CppClass*) = nullptr;
+    Il2CppClass* (*class_get_parent_)(Il2CppClass*) = nullptr;
+    Il2CppClass* (*object_get_class_)(void*) = nullptr;
     const MethodInfo* (*class_get_method_from_name_)(Il2CppClass*, const char*, int) = nullptr;
     const MethodInfo* (*class_get_methods_)(Il2CppClass*, void**) = nullptr;
     const char* (*method_get_name_)(const MethodInfo*) = nullptr;
