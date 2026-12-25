@@ -1,5 +1,16 @@
 # 更新日志
 
+## 4.4.2 Better Endfield Next
+
+### Android 显示增强
+
+- 渲染分辨率现在同时控制游戏内部渲染目标：`BackBufferResolutionHeight`、`TAAUResolveResolutionHeight` 跟随显示增强中设置的分辨率高度（宽度由游戏按画面宽高比推导），内部渲染比例 `RenderingScale` 固定为 `1.0`，场景按设定分辨率渲染，不再停留在游戏默认的 1080p 上限或 `0.8` 缩放。
+- 内部渲染参数通过游戏自带的 `HGRenderPipelineSettingHub` 写入并读回校验，失败自动回滚；游戏在登录、场景切换等时机重置参数时会自动重新应用，恢复「不干预」后还原游戏原值。
+
+### Windows
+
+- 修复主窗口四角阴影缺失，并恢复窗口对角缩放。
+
 ## 4.4.1 Better Endfield Next
 
 ### Windows 个性化
