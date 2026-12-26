@@ -6,6 +6,8 @@
 #include "../model_overlay_hotkey.h"
 #include <shellapi.h>
 #include <optional>
+#include <fstream>
+#include <iomanip>
 #ifdef BE_MODEL_WEBVIEW
 #include "web_panel.h"
 #endif
@@ -466,6 +468,46 @@ bool Mouse(UINT msg,float x,float y,WPARAM wp) {
 }
 #ifdef BE_MODEL_WEBVIEW
 #include "panel_binding.inl"
+void LogPanelFailure(const WebPanel::Failure& error) {
+    const auto logs=library.root.parent_path().parent_path()/L"logs";
+    std::error_code ec;
+    std::filesystem::create_directories(logs,ec);
+    std::ofstream out(logs/L"model-overlay.log",std::ios::app);
+    if(!out)return;
+    SYSTEMTIME now{};GetLocalTime(&now);
+    out<<std::setfill('0')<<now.wYear<<'-'<<std::setw(2)<<now.wMonth<<'-'<<std::setw(2)<<now.wDay
+       <<' '<<std::setw(2)<<now.wHour<<':'<<std::setw(2)<<now.wMinute<<':'<<std::setw(2)<<now.wSecond
+       <<" WebView2 "<<error.step<<" failed, HRESULT=0x"<<std::hex<<std::setw(8)<<static_cast<unsigned long>(error.result);
+    if(error.detail>=0)out<<std::dec<<", detail="<<error.detail;
+    out<<". Using native model overlay.\n";
+}
+
+void UpdatePanel() {
+    const bool requested=window.Follow();
+    if(!window.web)return;
+    if(requested){
+        panel.Start(window.handle,library.root/L"overlay-webview");
+        if(panel.Layout(window.zoom)){
+            window.Show();
+            static ULONGLONG lastPublish=0;
+            if(GetTickCount64()-lastPublish>=500){
+                lastPublish=GetTickCount64();
+                try{Publish();}catch(const std::exception& e){message=e.what();}
+            }
+        }
+    }else if(panel.Ready()&&!panel.authorBase.empty()){
+        panel.authorBase.clear();
+        panel.Send(R"({"type":"suspend"})");
+        lastPanel.clear();
+    }
+    // Close outside the WebView callback. A late event cannot re-open a failed panel.
+    if(panel.failure){
+        LogPanelFailure(*panel.failure);
+        panel.Close();
+        window.UseNative();
+        window.Follow();
+    }
+}
 #endif
 void Tick() {
     if(WaitForSingleObject(game_process,0)!=WAIT_TIMEOUT||shared->shutdown_requested) {PostQuitMessage(0);return;}
@@ -483,24 +525,10 @@ void Tick() {
         }
         window.visible=current.Flag("CustomModel","overlay_enabled",true)&&current.Flag("CustomModel","overlay_visible");
     } catch(const std::exception& e) {message=e.what();}
-    window.Follow();
 #ifdef BE_MODEL_WEBVIEW
-    if(window.web&&!IsWindowVisible(window.handle)&&!panel.authorBase.empty()){
-        panel.authorBase.clear();
-        panel.Send(R"({"type":"suspend"})");
-        lastPanel.clear();
-    }
-    if(window.visible&&IsWindowVisible(window.handle)){
-        panel.Start(window.handle,library.root/L"overlay-webview");
-        if(window.web){
-            panel.Layout(window.zoom);
-            static ULONGLONG lastPublish=0;
-            if(GetTickCount64()-lastPublish>=500){
-                lastPublish=GetTickCount64();
-                try{Publish();}catch(const std::exception& e){message=e.what();}
-            }
-        }
-    }
+    UpdatePanel();
+#else
+    window.Follow();
 #endif
 }
 int Run(HINSTANCE instance) {
@@ -522,11 +550,14 @@ int Run(HINSTANCE instance) {
     if(!wmemchr(shared->runtime_ini,L'\0',Protocol::kPathCapacity)||!wmemchr(shared->package_directory,L'\0',Protocol::kPathCapacity)) return 4;
     ini_path=shared->runtime_ini;library.root=ini_path.parent_path();library.installed_directory=shared->package_directory;
     window.tick=Tick;window.paint=Paint;window.mouse=Mouse;
+#ifdef BE_MODEL_WEBVIEW
+    window.web=true;
+#endif
     if(!window.Create(instance)) return 5;
 #ifdef BE_MODEL_WEBVIEW
     const HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     panel.dispatch=DispatchPanel;
-    panel.fallback=[] {window.SetWeb(false);panel.Close();};
+    if(FAILED(com))panel.Fail("COM initialization",com);
 #endif
     Tick();MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0) {TranslateMessage(&msg);DispatchMessageW(&msg);}
 #ifdef BE_MODEL_WEBVIEW

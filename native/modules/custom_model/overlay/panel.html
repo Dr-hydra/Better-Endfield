@@ -59,6 +59,11 @@ body.demo{height:100vh;display:grid;place-items:center;background:radial-gradien
 <nav></nav><main></main><footer></footer>
 </div>
 <script>
+// Register before parsing the panel script so startup errors also reach the host.
+function firstRenderFailed(){window.chrome?.webview?.postMessage({cmd:'renderFailed'})}
+window.addEventListener('error',firstRenderFailed);
+</script>
+<script>
 'use strict';
 const $=s=>document.querySelector(s), bridge=window.chrome?.webview;
 let data={items:[]}, selected='', role='', active=false, savedScroll=0, zoom=100, en=false;
@@ -264,7 +269,16 @@ function receive(next){
   data=next;render();
 }
 if(bridge){
-  bridge.addEventListener('message',e=>receive(e.data));send('ready');
+  let firstState=true;
+  bridge.addEventListener('message',e=>{
+    receive(e.data);
+    if(firstState){
+      firstState=false;
+      send('rendered');
+      window.removeEventListener('error',firstRenderFailed);
+    }
+  });
+  send('ready');
 }else{
   document.body.className='demo';
   const samples=[

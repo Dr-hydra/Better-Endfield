@@ -130,6 +130,16 @@ void AuthorRequest(const Json& request){
 void DispatchPanel(const wchar_t* raw){
     const auto r=Json::parse(NarrowText(raw,wcslen(raw)));
     const auto cmd=r.value("cmd",""),id=r.value("id",""),key=r.value("key",""),value=r.value("value","");
+    if(cmd=="ready"){
+        window.requestedZoom=ReadZoom();
+        window.Follow();
+        lastPanel.clear();
+        Publish();
+        return;
+    }
+    if(cmd=="rendered"){panel.Rendered();return;}
+    if(cmd=="renderFailed"&&!panel.Ready()){panel.Fail("render first state",E_FAIL);return;}
+    if(!panel.Ready())return;
     if(cmd=="sdk"){
         Json reply={{"type","reply"},{"seq",r.at("seq")},{"base",r.at("base")}};
         try{AuthorRequest(r);}catch(const std::exception& e){reply["error"]=e.what();}
@@ -137,11 +147,7 @@ void DispatchPanel(const wchar_t* raw){
         panel.Send(reply.dump());
         return;
     }
-    if(cmd=="ready"){
-        window.SetWeb(true);
-        window.requestedZoom=ReadZoom();
-        window.Follow();
-    }else if(cmd=="drag"){window.DragWeb();return;}
+    if(cmd=="drag"){window.DragWeb();return;}
     else if(cmd=="close"){SetVisible(false);return;}
     else if(cmd=="zoom"){
         const int percent=value=="auto"?0:std::clamp(std::stoi(value),50,150);

@@ -231,7 +231,17 @@ target_link_libraries(BetterEndfieldNext.ModelOverlay PRIVATE BetterEndfieldNext
 # Use the same SDK as the desktop preview. Runtime is Evergreen, never bundled.
 set(BE_WEBVIEW2_SDK "$ENV{USERPROFILE}/.nuget/packages/microsoft.web.webview2/1.0.3967.48/build/native"
     CACHE PATH "WebView2 SDK build/native directory")
-if(EXISTS "${BE_WEBVIEW2_SDK}/x64/WebView2LoaderStatic.lib")
+option(BE_REQUIRE_MODEL_WEBVIEW "Require the card panel when packaging the Windows desktop app" OFF)
+set(BE_MODEL_WEBVIEW_AVAILABLE OFF)
+if(EXISTS "${BE_WEBVIEW2_SDK}/include/WebView2.h" AND
+   EXISTS "${BE_WEBVIEW2_SDK}/x64/WebView2LoaderStatic.lib")
+    set(BE_MODEL_WEBVIEW_AVAILABLE ON)
+endif()
+if(BE_REQUIRE_MODEL_WEBVIEW AND NOT BE_MODEL_WEBVIEW_AVAILABLE)
+    message(FATAL_ERROR "Missing WebView2 headers or x64 static loader in ${BE_WEBVIEW2_SDK}. Restore the WPF project before packaging.")
+endif()
+if(BE_MODEL_WEBVIEW_AVAILABLE)
+    message(STATUS "Model overlay: WebView2 card panel (${BE_WEBVIEW2_SDK})")
     target_compile_definitions(BetterEndfieldNext.ModelOverlay PRIVATE BE_MODEL_WEBVIEW)
     target_include_directories(BetterEndfieldNext.ModelOverlay PRIVATE "${BE_WEBVIEW2_SDK}/include")
     target_link_libraries(BetterEndfieldNext.ModelOverlay PRIVATE

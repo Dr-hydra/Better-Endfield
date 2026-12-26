@@ -1,6 +1,7 @@
 #include "../bem_rewrite.h"
 #include "../../../shared/third_party/miniz/miniz.h"
 #include "../overlay/model_library.h"
+#include "../overlay/panel_layout.h"
 #include "../overlay/author_assets.h"
 #include "../runtime_ini_win32.h"
 #include "../model_overlay_hotkey.h"
@@ -98,6 +99,22 @@ void ResourceTargetTests(const std::filesystem::path& parent) {
 }
 }
 int main() {try {
+    ModelOverlay::PanelStartup startup;
+    Check(startup.Begin()&&!startup.Begin()&&!startup.Ready(),"Repeated ticks restarted or exposed a loading panel");
+    startup.Rendered();
+    Check(!startup.Ready(),"An early page message exposed an empty panel");
+    startup.Sent();
+    Check(!startup.Ready(),"The first catalogue was sent but not rendered yet");
+    startup.Rendered();
+    startup.Sent();
+    Check(startup.Ready(),"The rendered panel disappeared during a refresh");
+    ModelOverlay::PanelStartup failed;
+    failed.Begin();
+    failed.Sent();
+    failed.Close();
+    failed.Rendered();
+    Check(failed.Closed()&&!failed.Ready()&&!failed.Begin(),"A late render revived a failed panel");
+
     Check(ModelOverlay::FitZoom(1280,720,0)==80,"720p should start compact");
     Check(ModelOverlay::FitZoom(1920,1080,0)==100,"1080p should use nominal scale");
     Check(ModelOverlay::FitZoom(1280,720,60)==60,"Manual scale ignored");
@@ -227,6 +244,6 @@ int main() {try {
     Check(!Settings::Ini(Settings::ReadLocked(runtime)).Flag("Mod.missing","enabled"),"Close all tried to validate unreadable/malformed package states first");
     bool duplicate=false;try {Settings::Ini invalid("[CustomModel]\nx=1\nx=2\n");}catch(...) {duplicate=true;}Check(duplicate,"Duplicate INI keys silently accepted");
     ResourceTargetTests(temp.root);
-    std::cout<<"PASS model overlay: "<<checks<<" checks (selection, availability, constraints, step, resource/platform and legacy conflicts, defaults, unknown fields, conflict rebase, atomic writers, metadata cache, OEM hotkeys)\n";
+    std::cout<<"PASS model overlay: "<<checks<<" checks (panel startup, selection, availability, constraints, step, resource/platform and legacy conflicts, defaults, unknown fields, conflict rebase, atomic writers, metadata cache, OEM hotkeys)\n";
     return 0;
 } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}}

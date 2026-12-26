@@ -43,11 +43,14 @@ public:
     float width=620,height=660;
     bool visible=false,web=false;
     int requestedZoom=0,zoom=100;
-    void SetWeb(bool enabled) {
-        if(web==enabled) return;
-        web=enabled;
-        auto style=GetWindowLongPtrW(handle,GWL_EXSTYLE);
-        SetWindowLongPtrW(handle,GWL_EXSTYLE,enabled?style&~WS_EX_LAYERED:style|WS_EX_LAYERED);
+    void UseNative() {
+        if(!web) return;
+        ShowWindow(handle,SW_HIDE);
+        web=false;
+        SetWindowLongPtrW(handle,GWL_EXSTYLE,GetWindowLongPtrW(handle,GWL_EXSTYLE)|WS_EX_LAYERED);
+    }
+    void Show() {
+        if(!IsWindowVisible(handle)) ShowWindow(handle,SW_SHOWNOACTIVATE);
     }
     void DragWeb() {
         POINT pt{};GetCursorPos(&pt);RECT rect{};GetWindowRect(handle,&rect);
@@ -60,7 +63,7 @@ public:
         WNDCLASSEXW wc{sizeof(wc)};wc.hInstance=instance;wc.lpfnWndProc=Proc;
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=L"BetterEndfieldNext.ModelOverlay.Window";
         RegisterClassExW(&wc);
-        handle=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,wc.lpszClassName,
+        handle=CreateWindowExW((web?0:WS_EX_LAYERED)|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,wc.lpszClassName,
             L"Better Endfield Next Models",WS_POPUP,0,0,static_cast<int>(width),static_cast<int>(height),nullptr,nullptr,instance,this);
         if(!handle) return false;SetTimer(handle,1,50,nullptr);return true;
     }
@@ -71,7 +74,9 @@ public:
     bool ForegroundGame() const {
         DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);return pid==game_pid||(web&&GetForegroundWindow()==handle);
     }
-    void Follow() {
+    // Position a requested web panel even while its HWND is hidden. Only the
+    // WebView owner can reveal it after the page has rendered its first state.
+    bool Follow() {
         DWORD pid=0;const HWND fg=GetForegroundWindow();GetWindowThreadProcessId(fg,&pid);
         if(pid==game_pid) {const auto root=GetAncestor(fg,GA_ROOT);game_=root?root:fg;}
         if(!game_||!IsWindow(game_)) {Find context{game_pid};EnumWindows(FindProc,reinterpret_cast<LPARAM>(&context));game_=context.window;}
@@ -79,8 +84,8 @@ public:
             SetLastError(0);const auto previous=SetWindowLongPtrW(handle,GWLP_HWNDPARENT,reinterpret_cast<LONG_PTR>(game_));
             if(previous||GetLastError()==0) owner_=game_;
         }
-        if(!visible||!ForegroundGame()||!game_||!IsWindowVisible(game_)||IsIconic(game_)) {ShowWindow(handle,SW_HIDE);return;}
-        RECT client{};POINT origin{};if(!GetClientRect(game_,&client)||!ClientToScreen(game_,&origin)) {ShowWindow(handle,SW_HIDE);return;}
+        if(!visible||!ForegroundGame()||!game_||!IsWindowVisible(game_)||IsIconic(game_)) {ShowWindow(handle,SW_HIDE);return false;}
+        RECT client{};POINT origin{};if(!GetClientRect(game_,&client)||!ClientToScreen(game_,&origin)) {ShowWindow(handle,SW_HIDE);return false;}
         const UINT dpi=GetDpiForWindow(game_);scale_=dpi?static_cast<float>(dpi)/96:1;
         const float availableW=client.right/scale_,availableH=client.bottom/scale_;
         zoom=ModelOverlay::FitZoom(availableW,availableH,requestedZoom);
@@ -99,11 +104,14 @@ public:
         offset_y_=std::clamp(offset_y_,0.0f,std::max(0.0f,static_cast<float>(client.bottom)/scale_-height));
         position_={origin.x+static_cast<LONG>(offset_x_*scale_),origin.y+static_cast<LONG>(offset_y_*scale_)};
         SetWindowPos(handle,HWND_TOP,position_.x,position_.y,w,h,SWP_NOACTIVATE);
-        if(!IsWindowVisible(handle)) ShowWindow(handle,SW_SHOWNOACTIVATE);
-        if(!web) Render();
+        if(!web) {
+            Show();
+            Render();
+        }
+        return true;
     }
     void Render() {
-        if(!handle||!IsWindowVisible(handle)||!paint) return;
+        if(web||!handle||!IsWindowVisible(handle)||!paint) return;
         const int w=static_cast<int>(std::lround(width*scale_)),h=static_cast<int>(std::lround(height*scale_));
         BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;
         info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;

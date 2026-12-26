@@ -91,8 +91,8 @@
              Condition="'$(PkgSkiaSharp_NativeAssets_Win32)' != ''"
              Link="docs\SkiaSharp\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
-    <!-- BEM 模型预览与创意工坊使用进程内 WebView2。 -->
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3967.48" />
+    <!-- 原生模型悬浮窗也从这个包读取 WebView2 头文件和静态加载器。 -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3967.48" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>

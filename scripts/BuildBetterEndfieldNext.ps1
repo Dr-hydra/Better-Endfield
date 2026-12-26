@@ -135,7 +135,37 @@ if (Test-Path -LiteralPath $publishDir) {
 }
 New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
 
+$obfuscar = Join-Path $ws.paths.toolchains 'obfuscar\obfuscar.console.exe'
+$obfuscate = $Configuration -eq 'Release' -and !$SkipObfuscation
+if ($obfuscate -and !(Test-Path -LiteralPath $obfuscar -PathType Leaf)) {
+    Write-Warning "Obfuscar not found at $obfuscar. Publishing without obfuscation."
+    $obfuscate = $false
+}
+# The WPF app and RPC Host share the installed .NET 10 Desktop Runtime.
+# Keep each app's assemblies and native libraries in its own executable.
+foreach ($project in @($uiProject, $hostProject)) {
+    & $dotnet publish $project -c $Configuration -r win-x64 -o $publishDir `
+        --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:PublishDocumentationFiles=false -p:DebugType=None -p:DebugSymbols=false `
+        "-p:BEObfuscate=$obfuscate" "-p:BEObfuscarPath=$obfuscar" "-p:BEWorkspaceBuildRoot=$($ws.paths.build)"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Publish failed for $project with exit code $LASTEXITCODE."
+    }
+}
+
+# Publishing WPF restores the shared WebView2 SDK even on a clean runner.
+# Ask NuGet for the resolved package so custom package caches work as well.
+$webViewPackage = & $dotnet msbuild $uiProject -nologo -verbosity:quiet -getProperty:PkgMicrosoft_Web_WebView2 `
+    "-p:Configuration=$Configuration" -p:RuntimeIdentifier=win-x64 "-p:BEWorkspaceBuildRoot=$($ws.paths.build)" |
+    Select-Object -Last 1
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($webViewPackage)) {
+    throw "Could not resolve the WPF WebView2 SDK for the model overlay."
+}
+$webViewSdk = Join-Path $webViewPackage.Trim() 'build\native'
+
 $configureArgs = @('-S', $nativeRoot, '-B', $nativeBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64')
+$configureArgs += "-DBE_WEBVIEW2_SDK:PATH=$webViewSdk"
+$configureArgs += "-DBE_REQUIRE_MODEL_WEBVIEW:BOOL=$($Configuration -eq 'Release')"
 if ($env:BE_CMAKE_LAUNCHER) {
     # CI sets this to sccache. Embedded debug info (/Z7) is required so cached
     # objects do not fight over a shared PDB under a parallel MSVC build.
@@ -153,24 +183,6 @@ if ($Parallel -gt 0) { $nativeBuildArgs += $Parallel }
 & $cmake @nativeBuildArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Better Endfield native build failed with exit code $LASTEXITCODE."
-}
-
-$obfuscar = Join-Path $ws.paths.toolchains 'obfuscar\obfuscar.console.exe'
-$obfuscate = $Configuration -eq 'Release' -and !$SkipObfuscation
-if ($obfuscate -and !(Test-Path -LiteralPath $obfuscar -PathType Leaf)) {
-    Write-Warning "Obfuscar not found at $obfuscar. Publishing without obfuscation."
-    $obfuscate = $false
-}
-# The WPF app and RPC Host share the installed .NET 10 Desktop Runtime.
-# Keep each app's assemblies and native libraries in its own executable.
-foreach ($project in @($uiProject, $hostProject)) {
-    & $dotnet publish $project -c $Configuration -r win-x64 -o $publishDir `
-        --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-        -p:PublishDocumentationFiles=false -p:DebugType=None -p:DebugSymbols=false `
-        "-p:BEObfuscate=$obfuscate" "-p:BEObfuscarPath=$obfuscar" "-p:BEWorkspaceBuildRoot=$($ws.paths.build)"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Publish failed for $project with exit code $LASTEXITCODE."
-    }
 }
 
 & (Join-Path $PSScriptRoot "BuildBemTools.ps1") -WorkspaceConfig $WorkspaceConfig `

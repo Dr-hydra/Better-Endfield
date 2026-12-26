@@ -5,6 +5,24 @@
 namespace BetterEndfieldNext::CustomModel::ModelOverlay {
 inline constexpr float PanelWidth=510,PanelHeight=566;
 
+// Navigation alone does not mean there is anything to show. The first
+// catalogue must be sent and acknowledged before the HWND can be revealed.
+class PanelStartup {
+    enum class Phase { Idle, Starting, AwaitingRender, Ready, Closed };
+    Phase phase_=Phase::Idle;
+public:
+    bool Begin(){
+        if(phase_!=Phase::Idle)return false;
+        phase_=Phase::Starting;
+        return true;
+    }
+    void Sent(){if(phase_==Phase::Starting)phase_=Phase::AwaitingRender;}
+    void Rendered(){if(phase_==Phase::AwaitingRender)phase_=Phase::Ready;}
+    void Close(){phase_=Phase::Closed;}
+    bool Ready()const{return phase_==Phase::Ready;}
+    bool Closed()const{return phase_==Phase::Closed;}
+};
+
 // Work in device-independent units. Only the displayed size is clamped to
 // the client area, so returning to a larger monitor restores the preference.
 inline int FitZoom(float width,float height,int requested){

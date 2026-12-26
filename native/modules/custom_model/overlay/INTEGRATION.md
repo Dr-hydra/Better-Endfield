@@ -11,11 +11,19 @@ Only add this target on Windows. None of these helpers enters Android builds.
 ## Card panel and package resources
 
 Open `panel.html` directly in a browser for an isolated demo with sample
-data. The native target embeds the same document as resource 101. Configure
-`BE_WEBVIEW2_SDK` to point to the SDK's `build/native` directory if the
-desktop NuGet package is outside its default cache. The x64 loader is linked
-statically. The companion starts Evergreen on first display and keeps the
-native GDI panel available when the SDK or Runtime is absent.
+data. The native target embeds that document as resource 101. The desktop
+build publishes WPF first and passes the restored package's `build/native`
+directory to CMake as `BE_WEBVIEW2_SDK`. Release packaging enables
+`BE_REQUIRE_MODEL_WEBVIEW` so a missing header or x64 static loader cannot
+silently remove the card view. Standalone native builds can still use GDI
+without the SDK.
+
+The companion starts WebView2 Evergreen on first display. The window stays
+hidden while the embedded page requests the catalogue (`ready`) and renders
+it (`rendered`). Closing the panel or switching away during startup keeps
+it hidden. A failed initialization, failed first render or lost main WebView2
+process switches to GDI and records the stage and HRESULT in
+`%LOCALAPPDATA%\BetterEndfieldNext\logs\model-overlay.log`.
 
 For `models/Example v1 [12345678].bem` look in
 `models/assets/Example v1 [12345678]/` for `thumbnail.webp` or `preview.png`.
@@ -104,7 +112,7 @@ small print is rendered in the window.
 
 `tests/model_overlay_tests.cpp` is a standalone local test executable linked with
 the freshly compiled bem.cpp/mod_registry.cpp and the existing BemZstd static library.
-It exercises complete/default/dormant selections, constraints, ticks, unknown fields,
+It exercises panel startup and failure handling, complete/default/dormant selections, constraints, ticks, unknown fields,
 per-character exclusivity, close-all, optimistic concurrent UI rebase, parallel writers,
 metadata reuse and OEM aliases. Compile the companion and module translation units
 locally; do not run a full build, deployment or a game session for this work.

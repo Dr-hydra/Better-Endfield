@@ -75,8 +75,8 @@ jobs:
           path: |
             ~/.nuget/packages
             ~/AppData/Local/pip/Cache
-          key: ${{ runner.os }}-nuget-pip-${{ hashFiles('**/*.csproj', '**/*.vbproj', 'tools/CustomModel/requirements-build.txt') }}
-          restore-keys: ${{ runner.os }}-nuget-pip-
+          key: ${{ runner.os }}-desktop-nuget-pip-${{ hashFiles('**/*.csproj', '**/*.vbproj', 'tools/CustomModel/requirements-build.txt') }}
+          restore-keys: ${{ runner.os }}-desktop-nuget-pip-
 
       # Optional: cache native objects across runs. Default off because this
       # project builds Release with LTCG; sccache needs the /Z7 launcher
@@ -317,8 +317,8 @@ jobs:
           path: |
             ~/.nuget/packages
             ~/AppData/Local/pip/Cache
-          key: ${{ runner.os }}-nuget-pip-${{ hashFiles('**/*.csproj', '**/*.vbproj', 'tools/CustomModel/requirements-build.txt') }}
-          restore-keys: ${{ runner.os }}-nuget-pip-
+          key: ${{ runner.os }}-tools-nuget-pip-${{ hashFiles('**/*.csproj', '**/*.vbproj', 'tools/CustomModel/requirements-build.txt') }}
+          restore-keys: ${{ runner.os }}-tools-nuget-pip-
 
       - name: Prepare sccache
         if: ${{ inputs.use_sccache }}
