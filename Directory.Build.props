@@ -31,8 +31,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>4.4.3</Version>
-    <InformationalVersion>4.4.3</InformationalVersion>
+    <Version>4.4.4</Version>
+    <InformationalVersion>4.4.4</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>
