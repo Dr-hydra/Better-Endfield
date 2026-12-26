@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BetterEndfieldNext/ExternalVoicePlayback.h"
 #include "core/hook_broker.h"
 #include "core/runtime.h"
 #include "modules/module.h"
@@ -100,6 +101,10 @@ private:
         void* cookie,
         uint32_t codec,
         const void* method_info);
+    static uint32_t HookExternalInternal(
+        uint32_t event_id, uint64_t audio_object_id, void* source, uint32_t external_cookie,
+        uint32_t callback_type, void* callback, void* cookie, uint32_t codec, const void* method_info);
+    static float HookVoiceDataDuration(int32_t voice_id, void* data, const void* method_info);
     static int HookLoadFilePackage(
         void* package_path, uint32_t* package_id, const void* method_info);
     static int HookUnloadFilePackage(
@@ -144,7 +149,12 @@ private:
     std::vector<Catalog> catalogs_;
     std::vector<Route> routes_;
     std::vector<VoiceRule> rules_;
-    std::unordered_map<std::string, float> custom_durations_;
+    std::shared_ptr<BetterEndfieldNext::Voice::CustomVoiceCatalog> custom_catalog_;
+    void* profile_stubs_[6]{};
+    void* duration_leaf_stub_ = nullptr;
+    void* duration_leaf_original_ = nullptr;
+    void* external_internal_stub_ = nullptr;
+    void* external_internal_original_ = nullptr;
     Il2CppRuntime* runtime_ = nullptr;
     HookBroker hook_broker_;
     std::mutex route_mutex_;

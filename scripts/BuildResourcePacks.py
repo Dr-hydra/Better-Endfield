@@ -149,6 +149,11 @@ def main():
     revision=revisions['revisions'].get(args.type,{}).get(args.platform,{}).get(game,1)
     version=args.version or game+'.'+str(revision)
     files=core_files(args.platform,outputs) if args.type=='core' else {}
+    if args.type == 'core':
+        from GenerateCustomVoices import FILE, for_core
+        custom = for_core(ws, args.platform, game, source, files['voice/voice-catalog-index.json'])
+        if custom is not None:
+            files['voice/' + FILE] = custom
     archives=args.preview_archive
     preview_report=None
     if args.preview_report:

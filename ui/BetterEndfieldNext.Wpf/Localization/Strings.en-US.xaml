@@ -207,10 +207,38 @@
     <sys:String x:Key="Loc.Source.导入 .bevoice">Import .bevoice</sys:String>
     <sys:String x:Key="Loc.Source.暂无自定义语音包。">No custom voice packs installed.</sys:String>
     <sys:String x:Key="Loc.Source.移除">Remove</sys:String>
-    <sys:String x:Key="Loc.Source.语音包已导入。">Voice pack imported.</sys:String>
-    <sys:String x:Key="Loc.Source.语音包已移除。">Voice pack removed.</sys:String>
     <sys:String x:Key="Loc.Source.其他角色（默认规则）">Other characters (default rule)</sys:String>
     <sys:String x:Key="Loc.Source.请先选择角色与配音语言。">Select a character and a voice language first.</sys:String>
+    <sys:String x:Key="Loc.Prefix.语音包包含重复路径：" xml:space="preserve">Duplicate path in the voice pack — </sys:String>
+    <sys:String x:Key="Loc.Prefix.语音包不允许符号链接：" xml:space="preserve">Voice packs cannot contain symbolic links — </sys:String>
+    <sys:String x:Key="Loc.Prefix.语音包条目无效或重复：" xml:space="preserve">Invalid or duplicate voice entry — </sys:String>
+    <sys:String x:Key="Loc.Prefix.音频文件必须位于 audio/ 目录：" xml:space="preserve">Audio files must be under audio/ — </sys:String>
+    <sys:String x:Key="Loc.Prefix.语音包引用的文件不存在：" xml:space="preserve">Missing voice pack file — </sys:String>
+    <sys:String x:Key="Loc.Source.自定义语音索引无效。">Invalid custom voice index.</sys:String>
+    <sys:String x:Key="Loc.Source.找不到已安装的语音包。">Installed voice pack not found.</sys:String>
+    <sys:String x:Key="Loc.Prefix.语音条目映射到相同的游戏 Media ID：" xml:space="preserve">These lines share a media ID — </sys:String>
+    <sys:String x:Key="Loc.Source.语音包路径越出包目录。">A file path points outside the voice pack.</sys:String>
+    <sys:String x:Key="Loc.Source.语音包展开后超过 2 GiB。">The extracted voice pack exceeds 2 GiB.</sys:String>
+    <sys:String x:Key="Loc.Source.语音包清单头无效。">Invalid voice pack manifest header.</sys:String>
+    <sys:String x:Key="Loc.Prefix.当前语音索引中没有：" xml:space="preserve">Voice entry not found in the current index — </sys:String>
+    <sys:String x:Key="Loc.Source.语音索引路由长度无效。">Invalid voice routing data.</sys:String>
+    <sys:String x:Key="Loc.Prefix.无法从当前语音索引解析：" xml:space="preserve">Could not resolve the voice entry — </sys:String>
+    <sys:String x:Key="Loc.Prefix.语音文件大小不受支持：" xml:space="preserve">Unsupported voice file size — </sys:String>
+    <sys:String x:Key="Loc.Source.自定义语音 catalog 超出 32 位偏移范围。">The custom voice catalog exceeds the 32-bit offset range.</sys:String>
+    <sys:String x:Key="Loc.Source.内置语音索引不存在。">Voice index not found. Check the core resource pack.</sys:String>
+    <sys:String x:Key="Loc.Source.当前语音索引版本不支持自定义语音包。">This voice index does not support custom packs.</sys:String>
+    <sys:String x:Key="Loc.Source.语音包缺少有效的 manifest.json。">The voice pack has no valid manifest.json.</sys:String>
+    <sys:String x:Key="Loc.Source.语音包清单 JSON 无效。">Invalid JSON in the voice pack manifest.</sys:String>
+    <sys:String x:Key="Loc.Prefix.语音包包含非法路径：" xml:space="preserve">Invalid path in the voice pack — </sys:String>
+    <sys:String x:Key="Loc.Voice.PackSummary">{0}/{1} enabled · First matching pack wins</sys:String>
+    <sys:String x:Key="Loc.Voice.PackActive">Active lines {0}/{1}</sys:String>
+    <sys:String x:Key="Loc.Voice.PackDisabled">Disabled · {0} lines</sys:String>
+    <sys:String x:Key="Loc.Voice.PackDisabledSingle">Disabled · 1 line</sys:String>
+    <sys:String x:Key="Loc.Voice.EnablePack">Enable {0}</sys:String>
+    <sys:String x:Key="Loc.Voice.DisablePack">Disable {0}</sys:String>
+    <sys:String x:Key="Loc.Voice.MoveUp">Move up</sys:String>
+    <sys:String x:Key="Loc.Voice.MoveDown">Move down</sys:String>
+    <sys:String x:Key="Loc.Voice.PackSaved">Saved. Changes take effect on the next game launch.</sys:String>
     <sys:String x:Key="Loc.Voice.Configured">Configured Characters ({0})</sys:String>
     <sys:String x:Key="Loc.Music.Browse">Select and register OmniMixPlayer.Backend.exe</sys:String>
     <sys:String x:Key="Loc.Music.Client">Client ID  {0}</sys:String>

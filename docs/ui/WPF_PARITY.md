@@ -6,7 +6,7 @@
 
 | WinUI 入口 | WPF 入口和后端 | 本轮结果 |
 | --- | --- | --- |
-| 配音语言 → 自定义语音包 | FeatureVoicePage → `voice.listPacks/importPack/removePack` | 已补齐导入、列表、版本、移除和空状态。默认无包。导入后自动生成目录，最后一个包移除后清理目录。无需打开按角色配音。验证了重复映射冲突、缺文件及只读配置回滚。未验证游戏内音频播放。 |
+| 配音语言 → 自定义语音包 | FeatureVoicePage → `voice.listPacks/importPack/setPackEnabled/movePack/removePack` | 统一管理语气词和档案语音。支持启停、调序和按条目合并，显示版本与生效数。列表上方的已启用包优先，全部停用时保留安装文件并清理运行目录。已覆盖调序、同 ID 更新和失败回滚。未验证游戏内播放。 |
 | 自定义模型 → 强制应用 | AppearancePage → `model.listPackages/setSetting` → `forceApply` | 已补齐默认关闭的独立开关，页面显示风险和重启提示。10 项外观设置均完成修改、重启回读和恢复。未在游戏里开启实验功能。 |
 
 ## 各页核对

@@ -50,6 +50,7 @@ import dev.betterendfield.next.ui.BemActionItem;
 import dev.betterendfield.next.ui.BemActions;
 import dev.betterendfield.next.ui.BemCaption;
 import dev.betterendfield.next.ui.BemChoice;
+import dev.betterendfield.next.ui.BemVoicePack;
 import dev.betterendfield.next.ui.BemEntry;
 import dev.betterendfield.next.ui.BemToggle;
 import dev.betterendfield.next.ui.BemField;
@@ -90,9 +91,7 @@ public final class MainActivity extends ModuleActivity {
     private static final String[] LANGUAGE_VALUES = {
             "FollowGlobal", "Chinese", "English", "Japanese", "Korean"
     };
-    private static final String[] LANGUAGE_LABELS = {
-            Text.of("跟随游戏"), Text.of("中文"), "English", Text.of("日本語"), Text.of("한국어")
-    };
+    private String[] voiceLanguageLabels;
 
     private final Map<String, Spinner> ruleSpinners = new LinkedHashMap<>();
     private boolean initializingRules = true;
@@ -101,6 +100,9 @@ public final class MainActivity extends ModuleActivity {
     private VoiceCatalogIndex voiceIndex;
     private String voicePickCharacter;
     private int voicePickLanguage;
+    private List<VoiceReplacementPackageService.VoicePack> voicePacks = List.of();
+    private boolean voicePacksBusy;
+    private String voiceIndexError = "";
     private String voiceStatus = "";
 
     private ModelPresetIndex modelIndex;
@@ -467,10 +469,9 @@ public final class MainActivity extends ModuleActivity {
                             : String.join(" · ", parts),
                     () -> openEnhancementFeature(EnhancementSettingsActivity.APPEARANCE)));
         }
-        int voiceRules = parseRules(ModuleSettings.getVoiceRules(this)).size();
-        if (voiceRules > 0) {
-            enabled.add(new HomeItem(GROUP_MEDIA, getString(R.string.voice_page),
-                    getString(R.string.home_voice_summary, voiceRules), this::openVoicePage));
+        String voice = voiceSummary();
+        if (!voice.isEmpty()) {
+            enabled.add(new HomeItem(GROUP_MEDIA, getString(R.string.voice_page), voice, this::openVoicePage));
         }
         String interfaceState = interfaceState();
         if (interfaceState != null) {
@@ -958,6 +959,15 @@ public final class MainActivity extends ModuleActivity {
         return result.replaceFirst("0+$", "").replaceFirst("\\.$", "");
     }
 
+    private String voiceSummary() {
+        int rules = parseRules(ModuleSettings.getVoiceRules(this)).size();
+        int packs = ModuleSettings.getVoiceReplacementPacks(this).size();
+        List<String> parts = new ArrayList<>(2);
+        if (rules > 0) parts.add(getResources().getQuantityString(R.plurals.home_voice_rules, rules, rules));
+        if (packs > 0) parts.add(getResources().getQuantityString(R.plurals.home_voice_packs, packs, packs));
+        return String.join(" · ", parts);
+    }
+
     private void setupVoicePage() {
         LinearLayout page = findViewById(R.id.voice_section);
         if (page == null) return;
@@ -965,12 +975,15 @@ public final class MainActivity extends ModuleActivity {
         if (BuildConfig.DEBUG && getIntent().hasExtra("voice_rules")) {
             ModuleSettings.setVoiceRules(this, getIntent().getStringExtra("voice_rules"));
         }
+        voiceLanguageLabels = new String[]{
+                Text.of("跟随游戏"), Text.of("中文"), "English", Text.of("日本語"), Text.of("한국어")
+        };
         voiceState = new BemSettingsState();
         ComposeView view = new ComposeView(this);
         BemSettings.bind(view, getString(R.string.voice_page), Text.of("‹"),
                 () -> goTo(ENHANCEMENT_PAGE), voiceState, false);
         page.addView(view, new LinearLayout.LayoutParams(-1, -2));
-        renderVoicePage();
+        updateVoicePacks(null);
     }
 
     /**
@@ -981,39 +994,52 @@ public final class MainActivity extends ModuleActivity {
     private void renderVoicePage() {
         if (voiceState == null) return;
         List<BemRow> rows = new ArrayList<>();
-        VoiceCatalogIndex index;
-        try {
-            index = VoiceCatalogIndex.load(this);
-        } catch (Exception error) {
-            rows.add(new BemText("voice_error",
-                    getString(R.string.voice_table_failed, error.getMessage())));
-            voiceState.submit(rows);
-            return;
+        if (voiceIndex != null) {
+            rows.add(new BemCaption("pick_caption", Text.of("设置角色语言")));
+            rows.add(new BemChoice("pick_character", Text.of("角色"),
+                    voicePickCharacter == null ? Text.of("未选择") : voiceCharacterName(),
+                    this::pickVoiceCharacter));
+            rows.add(new BemChoice("pick_language", Text.of("配音语言"),
+                    voiceLanguageLabels[voicePickLanguage], this::pickVoiceLanguage));
+            rows.add(new BemAction("add_rule", Text.of("添加或更新规则"), true, this::addVoiceRule));
+        } else if (!voiceIndexError.isEmpty()) {
+            rows.add(new BemText("voice_error", voiceIndexError));
         }
-        voiceIndex = index;
-
-        rows.add(new BemCaption("pick_caption", Text.of("设置角色语言")));
-        rows.add(new BemChoice("pick_character", Text.of("角色"),
-                voicePickCharacter == null ? Text.of("未选择") : voiceCharacterName(),
-                this::pickVoiceCharacter));
-        rows.add(new BemChoice("pick_language", Text.of("配音语言"),
-                LANGUAGE_LABELS[voicePickLanguage], this::pickVoiceLanguage));
-        rows.add(new BemAction("add_rule", Text.of("添加或更新规则"), true, this::addVoiceRule));
         rows.add(new BemCaption("replacement_caption", Text.of("自定义语音包")));
-        rows.add(new BemAction("replacement_import", Text.of("导入语音包"), true,
-                this::pickVoiceReplacementPackage));
-        List<VoiceReplacementPackageService.VoicePack> packs =
-                VoiceReplacementPackageService.list(this);
-        if (packs.isEmpty()) {
-            rows.add(new BemText("replacement_empty", Text.of("暂无自定义语音包。")));
+        if (voicePacksBusy) {
+            rows.add(new BemText("replacement_busy", Text.of("正在更新语音包…")));
         } else {
-            for (VoiceReplacementPackageService.VoicePack pack : packs) {
-                rows.add(new BemEntry("replacement:" + pack.id(), pack.name(), pack.id(),
-                        Text.of("移除"), () -> removeVoiceReplacementPackage(pack.id())));
-            }
+            rows.add(new BemAction("replacement_import", Text.of("导入语音包"), true,
+                    this::pickVoiceReplacementPackage));
         }
         if (!voiceStatus.isEmpty()) rows.add(new BemText("voice_status", voiceStatus));
-
+        if (voicePacks.isEmpty()) {
+            if (!voicePacksBusy) rows.add(new BemText("replacement_empty", Text.of("暂无自定义语音包。")));
+        } else {
+            int enabled = 0;
+            for (var pack : voicePacks) if (pack.enabled()) ++enabled;
+            rows.add(new BemText("replacement_summary", String.format(Locale.getDefault(),
+                    Text.of("已启用 %d/%d · 重复语音以上方为准"), enabled, voicePacks.size())));
+            for (int position = 0; position < voicePacks.size(); ++position) {
+                var pack = voicePacks.get(position);
+                String detail = pack.enabled()
+                        ? String.format(Locale.getDefault(), Text.of("生效 %d/%d 条"),
+                                pack.effectiveCount(), pack.entryCount())
+                        : getResources().getQuantityString(R.plurals.voice_pack_disabled,
+                                pack.entryCount(), pack.entryCount());
+                rows.add(new BemVoicePack("replacement:" + pack.id(), position + 1, pack.name(),
+                        pack.version() + "  ·  " + detail, pack.enabled(), !voicePacksBusy,
+                        value -> updateVoicePacks(() ->
+                                VoiceReplacementPackageService.setEnabled(this, pack.id(), value)),
+                        position + 1 < voicePacks.size(),
+                        new BemActionItem(Text.of("上移"), false, () -> updateVoicePacks(() ->
+                                VoiceReplacementPackageService.move(this, pack.id(), -1))),
+                        new BemActionItem(Text.of("下移"), false, () -> updateVoicePacks(() ->
+                                VoiceReplacementPackageService.move(this, pack.id(), 1))),
+                        new BemActionItem(Text.of("移除"), false, () -> updateVoicePacks(() ->
+                                VoiceReplacementPackageService.remove(this, pack.id())))));
+            }
+        }
         Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
         rows.add(new BemCaption("configured_caption", Text.of("已配置角色")));
         if (rules.isEmpty()) {
@@ -1023,7 +1049,7 @@ public final class MainActivity extends ModuleActivity {
             for (Map.Entry<String, String> entry : rules.entrySet()) {
                 String speaker = entry.getKey();
                 rows.add(new BemEntry("rule:" + speaker, voiceCharacterName(speaker),
-                        LANGUAGE_LABELS[languagePosition(entry.getValue())],
+                        voiceLanguageLabels[languagePosition(entry.getValue())],
                         Text.of("删除"), () -> removeVoiceRule(speaker)));
             }
         }
@@ -1071,7 +1097,7 @@ public final class MainActivity extends ModuleActivity {
     private void pickVoiceLanguage() {
         new AlertDialog.Builder(this)
                 .setTitle(Text.of("配音语言"))
-                .setSingleChoiceItems(LANGUAGE_LABELS, voicePickLanguage, (dialog, which) -> {
+                .setSingleChoiceItems(voiceLanguageLabels, voicePickLanguage, (dialog, which) -> {
                     dialog.dismiss();
                     voicePickLanguage = which;
                     voiceStatus = "";
@@ -1089,44 +1115,62 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void importVoiceReplacementPackage(Uri uri) {
-        new Thread(() -> {
-            try {
-                android.content.Context module = createPackageContext(
-                        RuntimeBootstrap.MODULE_PACKAGE,
-                        android.content.Context.CONTEXT_IGNORE_SECURITY |
-                                android.content.Context.CONTEXT_INCLUDE_CODE);
-                VoiceReplacementPackageService.VoicePack pack;
-                try (java.io.InputStream input = getContentResolver().openInputStream(uri)) {
-                    if (input == null) throw new java.io.IOException(Text.of("无法读取语音包"));
-                    pack = VoiceReplacementPackageService.install(this, module, input);
-                }
-                VoiceReplacementPackageService.prepare(this, module);
-                runOnUiThread(() -> {
-                    voiceStatus = Text.of("已导入：") + pack.name();
-                    renderVoicePage();
-                });
-            } catch (Exception error) {
-                runOnUiThread(() -> {
-                    voiceStatus = Text.of("导入失败：") + error.getMessage();
-                    renderVoicePage();
-                });
+        updateVoicePacks(() -> {
+            try (java.io.InputStream input = getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new java.io.IOException(Text.of("无法读取语音包"));
+                VoiceReplacementPackageService.install(this, this, input);
             }
-        }, "voice-package-import").start();
+        });
     }
 
-    private void removeVoiceReplacementPackage(String id) {
-        try {
-            VoiceReplacementPackageService.remove(this, id);
-            android.content.Context module = createPackageContext(
-                    RuntimeBootstrap.MODULE_PACKAGE,
-                    android.content.Context.CONTEXT_IGNORE_SECURITY |
-                            android.content.Context.CONTEXT_INCLUDE_CODE);
-            VoiceReplacementPackageService.prepare(this, module);
-            voiceStatus = Text.of("语音包已移除。");
-        } catch (Exception error) {
-            voiceStatus = Text.of("移除失败：") + error.getMessage();
-        }
+    private interface VoicePackEdit {
+        void apply() throws Exception;
+    }
+
+    // Reading the indexes and rebuilding a large catalog both stay off the UI thread.
+    private void updateVoicePacks(VoicePackEdit edit) {
+        if (voicePacksBusy) return;
+        voicePacksBusy = true;
+        voiceStatus = "";
         renderVoicePage();
+        VoiceCatalogIndex previousIndex = voiceIndex;
+        new Thread(() -> {
+            VoiceCatalogIndex index = previousIndex;
+            String indexError = "";
+            String message = "";
+            try {
+                if (index == null) index = VoiceCatalogIndex.load(this);
+            } catch (Exception error) {
+                indexError = getString(R.string.voice_table_failed, error.getMessage());
+            }
+            if (edit != null) {
+                try {
+                    edit.apply();
+                    message = Text.of("已保存，下次启动游戏时生效。");
+                } catch (Exception error) {
+                    message = Text.of("语音包操作失败：") + error.getMessage();
+                }
+            }
+            var packs = VoiceReplacementPackageService.list(this);
+            VoiceCatalogIndex loaded = index;
+            String failure = indexError;
+            String status = message;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                voiceIndex = loaded;
+                voiceIndexError = failure;
+                voicePacks = packs;
+                voicePacksBusy = false;
+                if (edit != null) {
+                    voiceStatus = status;
+                    // Importing or rebuilding a large pack may finish after navigation.
+                    if (currentPage == HOME_PAGE) setupHomePage();
+                    if (currentPage == ENHANCEMENT_PAGE) setupEnhancementPage();
+                    if (currentPage != VOICE_PAGE) Toast.makeText(this, status, Toast.LENGTH_LONG).show();
+                }
+                renderVoicePage();
+            });
+        }, "voice-packs").start();
     }
 
     private void addVoiceRule() {
@@ -1144,7 +1188,7 @@ public final class MainActivity extends ModuleActivity {
         } else {
             rules.put(voicePickCharacter, LANGUAGE_VALUES[voicePickLanguage]);
             voiceStatus = voiceCharacterName() + Text.of(" 将使用 ")
-                    + LANGUAGE_LABELS[voicePickLanguage] + Text.of("。");
+                    + voiceLanguageLabels[voicePickLanguage] + Text.of("。");
         }
         writeVoiceRules(rules);
     }
@@ -1216,7 +1260,7 @@ public final class MainActivity extends ModuleActivity {
                 ModuleSettings.isOverlayEnabled(this),
                 () -> openEnhancementFeature(EnhancementSettingsActivity.OVERLAY));
         indexItem(items, GROUP_INDEX_CONTENT, getString(R.string.voice_page),
-                parseRules(ModuleSettings.getVoiceRules(this)).size() > 0, this::openVoicePage);
+                !voiceSummary().isEmpty(), this::openVoicePage);
         indexItem(items, GROUP_INDEX_CONTENT, getString(R.string.mmd_title),
                 ModuleSettings.isMmdEnabled(this), this::openMmdLibrary);
         // Neither has a switch of its own.

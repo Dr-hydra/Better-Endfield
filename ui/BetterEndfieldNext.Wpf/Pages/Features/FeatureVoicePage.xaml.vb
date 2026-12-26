@@ -35,6 +35,9 @@ Partial Public Class FeatureVoicePage
     Friend Sub New(backend As DesktopRpc)
         Me.Backend = backend
         InitializeComponent()
+        RulesCard.Title = TrSource(RulesCard.Title)
+        PacksCard.Title = TrSource(PacksCard.Title)
+        ConfiguredCard.Title = TrSource(ConfiguredCard.Title)
         AddHandler RouterToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.VoiceRouterEnabled", RouterToggle)
         AddHandler NarrativeToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.ReplaceNarrativeVoice", NarrativeToggle)
         AddHandler CharacterCombo.SelectionChanged, Sub() If Not Loading Then SyncLanguageFromRule()
@@ -66,20 +69,95 @@ Partial Public Class FeatureVoicePage
     End Function
 
     Private Sub ShowPacks(result As JsonElement)
+        Dim packs = DesktopRpc.Items(result, "packs").ToArray()
         PackRows.Children.Clear()
-        For Each pack In DesktopRpc.Items(result, "packs")
-            Dim id = DesktopRpc.ValueText(pack, "id")
-            Dim remove = RemoveButton("移除")
-            AddHandler remove.Click, Async Sub(sender, e) Await UpdatePacksAsync("voice.removePack", New With {.id = id})
-            PackRows.Children.Add(EntryRow(DesktopRpc.ValueText(pack, "name"), DesktopRpc.ValueText(pack, "version"), remove))
+        Dim enabledCount As Integer = 0
+        For index As Integer = 0 To packs.Length - 1
+            Dim pack = packs(index)
+            If DesktopRpc.Field(pack, "enabled").ValueKind <> JsonValueKind.False Then enabledCount += 1
+            PackRows.Children.Add(PackRow(pack, index, packs.Length))
         Next
-        EmptyPacks.Visibility = If(PackRows.Children.Count = 0, Visibility.Visible, Visibility.Collapsed)
+        PackSummary.Text = If(packs.Length = 0, TrSource("暂无自定义语音包。"),
+            TrFormat("Voice.PackSummary", enabledCount, packs.Length))
     End Sub
 
-    Private Async Function UpdatePacksAsync(method As String, args As Object) As Task
+    Private Function PackRow(pack As JsonElement, index As Integer, count As Integer) As DockPanel
+        Dim id = DesktopRpc.ValueText(pack, "id")
+        Dim title = DesktopRpc.ValueText(pack, "name")
+        Dim enabled = DesktopRpc.Field(pack, "enabled").ValueKind <> JsonValueKind.False
+        Dim total = DesktopRpc.ValueText(pack, "entryCount")
+        Dim active = DesktopRpc.ValueText(pack, "effectiveCount")
+        Dim detail = If(enabled, TrFormat("Voice.PackActive", active, total),
+                        If(total = "1", Tr("Voice.PackDisabledSingle"), TrFormat("Voice.PackDisabled", total)))
+        Dim row As New DockPanel With {.Margin = New Thickness(0, 12, 0, 0)}
+        Dim actions As New StackPanel With {.Orientation = Orientation.Horizontal, .VerticalAlignment = VerticalAlignment.Center}
+        DockPanel.SetDock(actions, Dock.Right)
+        row.Children.Add(actions)
+        Dim toggle As New CheckBox With {.IsChecked = enabled, .VerticalAlignment = VerticalAlignment.Center,
+            .Margin = New Thickness(4, 0, 8, 0),
+            .ToolTip = TrFormat(If(enabled, "Voice.DisablePack", "Voice.EnablePack"), title)}
+        toggle.SetResourceReference(StyleProperty, "UiCompactToggle")
+        Automation.AutomationProperties.SetName(toggle, title)
+        AddHandler toggle.Click, Async Sub(sender, e)
+            Await UpdatePacksAsync("voice.setPackEnabled",
+                New With {.id = id, .enabled = toggle.IsChecked.GetValueOrDefault()}, toggle)
+        End Sub
+        actions.Children.Add(toggle)
+        actions.Children.Add(MovePackButton(id, title, -1, index > 0))
+        actions.Children.Add(MovePackButton(id, title, 1, index < count - 1))
+        Dim remove = RemoveButton("移除")
+        Automation.AutomationProperties.SetName(remove, TrSource("移除") & " " & title)
+        remove.Margin = New Thickness(6, 0, 0, 0)
+        AddHandler remove.Click, Async Sub(sender, e) Await UpdatePacksAsync("voice.removePack", New With {.id = id})
+        actions.Children.Add(remove)
+
+        Dim rank As New TextBlock With {.Text = (index + 1).ToString("00"), .MinWidth = 28,
+            .VerticalAlignment = VerticalAlignment.Center, .FontWeight = FontWeights.SemiBold}
+        rank.SetResourceReference(TextBlock.ForegroundProperty, "UiSecondaryForeground")
+        DockPanel.SetDock(rank, Dock.Left)
+        row.Children.Add(rank)
+        Dim info As New StackPanel With {.VerticalAlignment = VerticalAlignment.Center, .Margin = New Thickness(0, 0, 8, 0)}
+        Dim nameLabel As New TextBlock With {.Text = title, .FontWeight = FontWeights.SemiBold,
+            .TextTrimming = TextTrimming.CharacterEllipsis, .ToolTip = title & vbCrLf & id}
+        nameLabel.SetValue(PreserveUserTextProperty, True)
+        info.Children.Add(nameLabel)
+        Dim meta As New TextBlock With {.Text = DesktopRpc.ValueText(pack, "version") & "  ·  " & detail,
+            .FontSize = 12, .Margin = New Thickness(0, 2, 0, 0), .TextTrimming = TextTrimming.CharacterEllipsis}
+        meta.SetValue(PreserveUserTextProperty, True)
+        meta.ToolTip = meta.Text
+        meta.SetResourceReference(TextBlock.ForegroundProperty, "UiSecondaryForeground")
+        info.Children.Add(meta)
+        row.Children.Add(info)
+        Return row
+    End Function
+
+    Private Function MovePackButton(id As String, title As String, shift As Integer, available As Boolean) As Button
+        Dim label = Tr(If(shift < 0, "Voice.MoveUp", "Voice.MoveDown"))
+        Dim button As New Button With {.Height = 30, .Width = 32, .Padding = New Thickness(0),
+            .Margin = New Thickness(4, 0, 0, 0), .IsEnabled = available, .ToolTip = label}
+        button.SetResourceReference(StyleProperty, "UiActionButton")
+        Automation.AutomationProperties.SetName(button, label & " " & title)
+        Dim arrow As New Shapes.Path With {
+            .Data = Geometry.Parse(If(shift < 0, "M1,7 L7,1 L13,7", "M1,1 L7,7 L13,1")),
+            .StrokeThickness = 1.8, .StrokeLineJoin = PenLineJoin.Round, .IsHitTestVisible = False}
+        arrow.SetBinding(Shapes.Shape.StrokeProperty, New Binding("Foreground") With {.Source = button})
+        button.Content = arrow
+        AddHandler button.Click, Async Sub(sender, e)
+            Await UpdatePacksAsync("voice.movePack", New With {.id = id, .shift = shift})
+        End Sub
+        Return button
+    End Function
+
+    Private Async Function UpdatePacksAsync(method As String, args As Object, Optional toggle As CheckBox = Nothing) As Task
         Await Backend.RunAsync(Async Function()
-            ShowPacks(Await Backend.CallAsync(method, args))
-            Hint(TrSource(If(method = "voice.importPack", "语音包已导入。", "语音包已移除。")), HintType.Green)
+            Try
+                ShowPacks(Await Backend.CallAsync(method, args))
+            Catch ex As Exception
+                If toggle IsNot Nothing Then toggle.IsChecked = Not toggle.IsChecked.GetValueOrDefault()
+                If Not Backend.Closing Then Hint(TrSource(ex.Message), HintType.Red)
+                Return
+            End Try
+            Hint(Tr("Voice.PackSaved"), HintType.Green)
         End Function, PackSection)
     End Function
 

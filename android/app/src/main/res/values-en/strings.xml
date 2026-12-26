@@ -44,7 +44,18 @@
     <string name="home_feature_dash">Sustained Dash</string>
     <string name="home_model_summary">%1$s · %2$s</string>
     <string name="home_logo_summary">Theme color %1$s</string>
-    <string name="home_voice_summary">%1$d characters with custom language</string>
+    <plurals name="home_voice_rules">
+        <item quantity="one">%1$d language rule</item>
+        <item quantity="other">%1$d language rules</item>
+    </plurals>
+    <plurals name="home_voice_packs">
+        <item quantity="one">%1$d voice pack</item>
+        <item quantity="other">%1$d voice packs</item>
+    </plurals>
+    <plurals name="voice_pack_disabled">
+        <item quantity="one">Disabled · %1$d line</item>
+        <item quantity="other">Disabled · %1$d lines</item>
+    </plurals>
     <string name="home_overlay_summary">Transparency %1$d%%</string>
     <string name="home_mmd_summary">Current work: %1$s</string>
     <string name="home_mmd_none">No work selected</string>

@@ -111,6 +111,9 @@ set_target_properties(BetterEndfieldNext.CustomModel PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/modules"
 )
 
+add_executable(BetterEndfieldNext.CustomVoiceTests EXCLUDE_FROM_ALL modules/voice/voice_catalog_tests.cpp)
+better_endfield_target_defaults(BetterEndfieldNext.CustomVoiceTests)
+
 add_library(BetterEndfieldNext.Voice SHARED modules/voice/module.cpp)
 better_endfield_target_defaults(BetterEndfieldNext.Voice)
 set_target_properties(BetterEndfieldNext.Voice PROPERTIES

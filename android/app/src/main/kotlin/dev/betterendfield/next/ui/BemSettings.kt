@@ -101,6 +101,20 @@ class BemChoice(
     val onClick: Runnable,
 ) : BemRow()
 
+class BemVoicePack(
+    override val id: String,
+    val position: Int,
+    val title: String,
+    val detail: String,
+    val checked: Boolean,
+    val available: Boolean,
+    val onChanged: BemBoolListener,
+    val canMoveDown: Boolean,
+    val up: BemActionItem,
+    val down: BemActionItem,
+    val remove: BemActionItem,
+) : BemRow()
+
 /** A stored entry with its value and a small text action, such as a rule to delete. */
 class BemEntry(
     override val id: String,
@@ -298,6 +312,7 @@ private fun RowContent(row: BemRow) {
         is BemActions -> ActionsRow(row)
         is BemCaption -> CaptionRow(row)
         is BemChoice -> ChoiceRow(row)
+        is BemVoicePack -> VoicePackRow(row)
         is BemEntry -> EntryRow(row)
         is BemPick -> PickRow(row)
         is BemText -> TextRow(row)
@@ -516,6 +531,45 @@ private fun PickRow(row: BemPick) {
         }
         ActionButton(row.action, false, Modifier.widthIn(min = 62.dp, max = 120.dp), row.available) {
             row.onAction.run()
+        }
+    }
+}
+
+@Composable
+private fun VoicePackRow(row: BemVoicePack) {
+    val p = LocalBemPalette.current
+    @Composable fun controls(modifier: Modifier) {
+        Row(modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+            listOf(row.up, row.down, row.remove).forEachIndexed { i, action ->
+                if (i != 0) Spacer(Modifier.width(6.dp))
+                ActionButton(
+                    text = action.text, primary = false,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    enabled = row.available && when (i) {
+                        0 -> row.position > 1
+                        1 -> row.canMoveDown
+                        else -> true
+                    },
+                ) { action.onClick.run() }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        val wide = maxWidth.value / LocalDensity.current.fontScale >= 498f
+        Column {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Txt(row.position.toString().padStart(2, '0'), p.text3, 13, mono = true,
+                    modifier = Modifier.padding(end = 10.dp))
+                Column(Modifier.weight(1f).padding(end = 6.dp)) {
+                    Txt(row.title, p.text, 15, weight = FontWeight.Medium, maxLines = 2)
+                    val activeInk = if (p == BemLight) p.text else p.accent
+                    Txt(row.detail, if (row.checked) activeInk else p.text2, 12, maxLines = 2)
+                }
+                SquareSwitch(row.checked, { row.onChanged.onChanged(!row.checked) },
+                    enabled = row.available, label = row.title)
+                if (wide) controls(Modifier.padding(start = 10.dp).width(252.dp))
+            }
+            if (!wide) controls(Modifier.fillMaxWidth().padding(top = 6.dp))
         }
     }
 }

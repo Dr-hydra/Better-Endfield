@@ -39,7 +39,7 @@ final class VoiceCatalogIndex {
         JSONObject root = new JSONObject(readAsset(context, "voice-catalog-index.json"));
         if (!VoiceCatalogRouteDecoder.supports(root.optInt("schemaVersion")) ||
                 !"betterendfield-voice-catalog-index".equals(root.optString("kind"))) {
-            throw new IOException(Text.of("桌面端语气词对照表版本不受支持"));
+            throw new IOException(Text.of("当前语音索引版本不受支持。"));
         }
 
         JSONArray catalogs = root.getJSONArray("catalogs");

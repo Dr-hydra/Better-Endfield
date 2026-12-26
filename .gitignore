@@ -45,6 +45,7 @@ scripts/*
 !scripts/PrepareEndfieldDump.ps1
 !scripts/BuildVoiceCatalog.py
 !scripts/GenerateVoiceCatalogIndex.py
+!scripts/GenerateCustomVoices.py
 !scripts/GenerateModCharacterPresets.py
 !scripts/GenerateResourceManifests.py
 !scripts/RefreshEndfieldResourceInputs.py
@@ -138,6 +139,7 @@ __pycache__/
 /resources/generated/
 /android/resources/character-presets.json
 /android/resources/voice-catalog-index.json
+/android/resources/custom-voices.json
 /android/resources/manifests/
 /manifests/model/
 /manifests/voice/

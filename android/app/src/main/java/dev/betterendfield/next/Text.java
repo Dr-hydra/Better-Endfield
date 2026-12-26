@@ -50,6 +50,44 @@ final class Text {
         put("配音语言", "Voice language");
         put("已配置角色", "Configured characters");
         put("角色", "Character");
+        put("上移", "Move up");
+        put("下移", "Move down");
+        put("正在更新语音包…", "Updating voice packs…");
+        put("已启用 %d/%d · 重复语音以上方为准", "%d/%d enabled · First matching pack wins");
+        put("生效 %d/%d 条", "Active lines %d/%d");
+        put("已保存，下次启动游戏时生效。", "Saved. Changes take effect on the next game launch.");
+        put("语音包操作失败：", "Could not update voice packs: ");
+        put("找不到已安装的语音包。", "Installed voice pack not found.");
+        put("无法保存语音包设置", "Could not save voice pack settings");
+        put("语音包包含重复路径：", "Duplicate path in the voice pack — ");
+        put("语音包不允许符号链接：", "Voice packs cannot contain symbolic links — ");
+        put("语音包条目无效或重复：", "Invalid or duplicate voice entry — ");
+        put("音频文件必须位于 audio/ 目录：", "Audio files must be under audio/ — ");
+        put("语音包引用的文件不存在：", "Missing voice pack file — ");
+        put("语音包清单 JSON 无效。", "Invalid JSON in the voice pack manifest.");
+        put("语音包清单过大", "The voice pack manifest is too large.");
+        put("语音包清单不完整", "The voice pack manifest is incomplete.");
+        put("语音包缺少有效的 manifest.json", "The voice pack has no valid manifest.json");
+        put("自定义语音 catalog 超出 32 位偏移范围", "The custom voice catalog exceeds the 32-bit offset range");
+        put("语音索引不支持语音包条目映射", "This voice index does not support custom packs.");
+        put("无法创建语音包暂存目录", "Could not create the temporary voice pack folder.");
+        put("无法创建语音包目录", "Could not create the voice pack folder.");
+        put("无法创建语音文件目录", "Could not create the audio folder.");
+        put("无法删除语音包目录", "Could not remove the voice pack folder.");
+        put("无法安装语音包", "Could not install the voice pack.");
+        put("无法更新现有语音包", "Could not update the installed voice pack.");
+        put("语音包 ID 只能包含字母、数字、点、下划线和短横线", "Use only letters, numbers, periods, underscores and hyphens in the pack ID.");
+        put("语音包之间存在 Media ID 冲突：", "These lines share a media ID — ");
+        put("语音包包含非法文件路径", "Invalid file path in the voice pack.");
+        put("语音包包含非法路径", "Invalid path in the voice pack.");
+        put("语音包文件路径必须是相对路径", "Voice pack files must use relative paths.");
+        put("语音包没有替换条目", "The voice pack has no entries.");
+        put("语音包清单头无效", "Invalid voice pack manifest header.");
+        put("语音包解压后超过 2 GiB", "The extracted voice pack exceeds 2 GiB.");
+        put("语音包路径越出包目录", "A file path points outside the voice pack.");
+        put("语音索引中没有该角色和语音条目：", "Voice entry not found in the current index — ");
+        put("语音索引路由数据损坏", "Invalid voice routing data.");
+        put("自定义语音文件大小不受支持：", "Unsupported voice file size — ");
         put("自定义语音包", "Custom voice packs");
         put("导入语音包", "Import voice pack");
         put("无法读取语音包", "Cannot read voice pack");
@@ -60,6 +98,8 @@ final class Text {
         put("尚未配置角色，将全部跟随游戏全局语言。", "No overrides. All characters follow the game language.");
         put("暂无自定义语音包。", "No custom voice packs.");
         put("选择 .bevoice 语音包", "Choose a .bevoice pack");
+        put("自定义语音索引无效。", "Invalid custom voice index.");
+        put("无法恢复原语音包", "Could not restore the previous voice pack");
         put("语音包已移除。", "Voice pack removed.");
         put("移除失败：", "Could not remove: ");
         put(" 将使用 ", " will use ");
@@ -896,8 +936,7 @@ final class Text {
         put("暂无 Android 发布版本", "No Android release yet");
         put("发现新版本 ", "Update available: ");
         put("已是最新版本 · ", "Up to date · ");
-        put("桌面端语气词对照表版本不受支持",
-                "The desktop voice-filler table version is not supported");
+        put("当前语音索引版本不受支持。", "This version of the voice index is not supported.");
         put("其他角色（默认规则）", "All Other Characters (Default Rule)");
         put("桌面模型预设表版本不受支持", "The desktop model preset table version is not supported");
         put("桌面模型预设表为空", "The desktop model preset table is empty");
@@ -988,8 +1027,7 @@ final class Text {
      * <p>These come from {@code character-names.json}, which ships Chinese only, so
      * the name reaches the screen as data rather than as a Java literal. The table
      * below is the desktop build's own {@code character-names-en.json}, which keeps
-     * the two platforms naming characters identically. {@code 提弗洛斯} has no entry
-     * on the desktop side yet and therefore falls back to Chinese.</p>
+     * the two platforms naming characters identically.</p>
      */
     private static void characters() {
         put("管理员（男）", "Endministrator (Male)");
@@ -1022,9 +1060,13 @@ final class Text {
         put("弭弗", "Mifu");
         put("决", "Li Zhiyan");
         put("卡缪", "Camille");
+        put("提弗洛斯", "Typhoeus");
         put("梨诺", "Reno");
         put("祀", "Si");
+        put("明河", "Argent Flow");
         put("噗切娜", "Purrche");
+        put("米米诺", "Mimino");
+        put("小刻", "Kay");
         put("管理员", "Endministrator");
     }
 }

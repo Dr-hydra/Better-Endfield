@@ -20,6 +20,7 @@ import RefreshEndfieldResourceInputs as refresh
 import ScanCharacterAssets as scanner
 import GenerateModCharacterPresets as presets
 import BuildVoiceCatalog as voice_catalog
+import GenerateCustomVoices as voices
 import export_combat_data as combat
 from workspace_config import load_workspace, producer_key, write_if_changed
 
@@ -190,6 +191,51 @@ class ResourceWorkspaceTests(unittest.TestCase):
             scanner.main()
             self.assertEqual((output / "characters.json").stat().st_mtime_ns, before["characters.json"][1])
             self.assertTrue((output / "selection-options.json").is_file())
+
+    def test_custom_voices_follow_profile_order_and_resolve_shared_media(self):
+        char = "chr_0001_demo"
+        entries = [{"charId": char, "voId": char + "_" + line, "voiceIndex": num,
+                    "voiceTitle": {"id": num}} for line, num in [("intro", 1), ("mono", 7)]]
+        audio = {str(e["voiceIndex"]): {"path": f"v1d0/Characters/{char}/{e['voId']}.wem",
+                    "codec": 4, "speakerChannel": char} for e in entries}
+        audio["2"] = {"path": f"v1d0/Characters/{char}/{char}_extra.wem"}
+        audio["3"] = {"path": "v1d0/Narrating/Main/au_dlg_example.wem"}
+        short = [char + "_jump_sv", char + "_throw_sv"]
+        for name in short:
+            key = voices.wwise_id(name)
+            audio[str(key if key < 2**31 else key - 2**32)] = {
+                "path": name, "codec": 4, "speakerChannel": char}
+        for table, data in {"AudioDialog": audio, "CharacterTable": {char: {"profileVoice": entries}},
+                            "AudioDialogConfigs": {"defaultWwiseEvent": "vo_external_3D"},
+                            "I18nTextTable_CN": {"7": "交谈"}}.items():
+            (self.root / (table + ".json")).write_text(json.dumps(data), encoding="utf-8")
+        catalog = {"catalogs": [{"characterId": char, "routes": [0, 11, 12],
+                                 "voiceSources": {short[0]: [12], short[1]: [12], "-2": [12]}}]}
+        lines = voices.build(self.root, "1.7.2", catalog)["characters"][char]
+        self.assertEqual(list(lines), [e["voId"] for e in entries] + short)
+        self.assertEqual(lines[char + "_mono"]["title"], "交谈")
+        self.assertTrue(all(lines[name]["externalEventId"] == voices.wwise_id("vo_external_3D")
+                            for name in short))
+
+        # A matching game version does not imply a matching Android hotfix.
+        device = self.root / "android"
+        (device / "Table").mkdir(parents=True)
+        snapshot = device / "input-snapshot.json"
+        snapshot.write_text(json.dumps({"platform": "Android", "gameVersion": "1.7.2"}))
+        catalog_file = device / "voice-catalog-index.json"
+        catalog_file.write_text(json.dumps(catalog))
+        audio["-42"] = audio.pop("7") | {"path": f"v1d4/Characters/{char}/{char}_mono.wem"}
+        (device / "Table/AudioDialog.json").write_text(json.dumps(audio))
+        (device / "Table/AudioDialogConfigs.json").write_text(json.dumps({"defaultWwiseEvent": "mobile"}))
+        self.ws.values["resource_update"]["table_root"] = str(self.root)
+        self.ws.values["game"].update(version="1.7.2", platform="Windows")
+        result = voices.for_core(self.ws, "android", "1.7.2", {"inputSnapshot": str(snapshot)}, catalog_file)
+        self.assertEqual(result, device / voices.FILE)
+        mobile = voices.read(result)["characters"][char]
+        self.assertEqual(mobile[char + "_mono"]["title"], "交谈")
+        self.assertEqual(mobile[char + "_mono"]["audioDialogKey"], -42)
+        self.assertTrue(mobile[char + "_mono"]["path"].startswith("v1d4/"))
+        self.assertEqual(mobile[short[0]]["externalEventId"], voices.wwise_id("mobile"))
 
     def test_voice_catalog_cache_repairs_missing_binary_and_failed_read_keeps_output(self):
         package = self.root / ("A" * 32 + ".chk")

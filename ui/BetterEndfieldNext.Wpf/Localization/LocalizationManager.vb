@@ -5,6 +5,9 @@ Imports System.Text.RegularExpressions
 Public Module LocalizationManager
 
     Private IsElementTranslationRegistered As Boolean
+    ' Author-provided text can coincide with a UI label or a translated prefix.
+    Friend ReadOnly PreserveUserTextProperty As DependencyProperty =
+        DependencyProperty.RegisterAttached("PreserveUserText", GetType(Boolean), GetType(LocalizationManager), New PropertyMetadata(False))
     Private ReadOnly TranslationWatcherProperty As DependencyProperty =
         DependencyProperty.RegisterAttached("TranslationWatcher", GetType(Boolean), GetType(LocalizationManager), New PropertyMetadata(False))
     Private SourcePrefixTranslations As New List(Of KeyValuePair(Of String, String))
@@ -142,6 +145,7 @@ Public Module LocalizationManager
         DependencyProperty.RegisterAttached("LabelsTranslated", GetType(Boolean), GetType(LocalizationManager), New PropertyMetadata(False))
 
     Private Sub TranslateLabels(element As DependencyObject)
+        If CBool(element.GetValue(PreserveUserTextProperty)) Then Return
         If TypeOf element Is TextBlock Then
             TranslateLiteral(element, TextBlock.TextProperty)
         ElseIf TypeOf element Is MyCheckBox Then
@@ -162,6 +166,7 @@ Public Module LocalizationManager
     End Sub
 
     Private Sub PrepareElement(Element As FrameworkElement)
+        If CBool(Element.GetValue(PreserveUserTextProperty)) Then Return
         TranslateElement(Element)
         If Not CBool(Element.GetValue(TranslationWatcherProperty)) Then
             Element.SetValue(TranslationWatcherProperty, True)

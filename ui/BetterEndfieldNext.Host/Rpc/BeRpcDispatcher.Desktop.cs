@@ -132,6 +132,8 @@ public sealed partial class BeRpcDispatcher
             }
             case "voice.listPacks":
             case "voice.importPack":
+            case "voice.setPackEnabled":
+            case "voice.movePack":
             case "voice.removePack":
                 return await ManageVoicePacksAsync(request.Method, parameters, ct);
             case "voice.prepareCatalog":
@@ -1159,7 +1161,6 @@ public sealed partial class BeRpcDispatcher
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint handle, out uint process);
 
-    /// <summary>与 WinUI3 的 <c>GetCharacterSpeakerAlias</c> 一致：<c>chr_0036_jsspsi</c> → <c>jsspsi</c>。</summary>
     private async Task<JsonElement> ManageVoicePacksAsync(string method, JsonElement? parameters, CancellationToken ct)
     {
         await _configurationGate.WaitAsync(ct);
@@ -1170,33 +1171,28 @@ public sealed partial class BeRpcDispatcher
                 var app = await ConfigurationService.LoadAppSettingsAsync();
                 var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
                 ConfigurationService.ResolveInstallRoot(_injectorPath, app.LoaderMode);
-                bool catalogChanged = false;
-                async Task SaveAsync()
+                async Task SaveAsync(bool enabled)
                 {
-                    await VoiceReplacementPackageService.PrepareAsync(ct);
-                    catalogChanged = true;
-                    bool enabled = VoiceReplacementPackageService.HasInstalledPackages();
                     if (enabled == mod.VoiceCustomReplacementsEnabled) return;
                     mod.VoiceCustomReplacementsEnabled = enabled;
                     await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
                 }
-                try
+                switch (method)
                 {
-                    if (method == "voice.importPack")
+                    case "voice.importPack":
                         await VoiceReplacementPackageService.ImportAsync(RequiredText(parameters, "path"), ct, SaveAsync);
-                    else
-                    {
-                        string id = RequiredText(parameters, "id");
-                        if (!VoiceReplacementPackageService.List().Any(pack => pack.Id == id))
-                            throw new ArgumentException("找不到已安装的语音包。");
-                        await VoiceReplacementPackageService.RemoveAsync(id, ct, SaveAsync);
-                    }
-                }
-                catch when (catalogChanged)
-                {
-                    // Import/remove has restored the previous folders after a failed configuration write.
-                    await VoiceReplacementPackageService.PrepareAsync();
-                    throw;
+                        break;
+                    case "voice.removePack":
+                        await VoiceReplacementPackageService.RemoveAsync(RequiredText(parameters, "id"), ct, SaveAsync);
+                        break;
+                    case "voice.setPackEnabled":
+                        await VoiceReplacementPackageService.ChangeAsync(RequiredText(parameters, "id"),
+                            RequiredParameter(parameters, "enabled").GetBoolean(), 0, ct, SaveAsync);
+                        break;
+                    case "voice.movePack":
+                        await VoiceReplacementPackageService.ChangeAsync(RequiredText(parameters, "id"),
+                            null, RequiredParameter(parameters, "shift").GetInt32(), ct, SaveAsync);
+                        break;
                 }
                 EmitConfigChanged("mod.VoiceCustomReplacementsEnabled");
                 EmitModuleStateChanged(app, mod, await ConfigurationService.LoadDisplayConfigurationAsync());

@@ -19,6 +19,9 @@
 namespace betterendfieldnext {
 namespace {
 
+using BetterEndfieldNext::Voice::CustomVoiceCatalog;
+using BetterEndfieldNext::Voice::ExternalVoicePlayback;
+
 constexpr char kCatalogRoot[] = "BETTER_ENDFIELD_NEXT_VOICE_CATALOG_ROOT";
 constexpr char kVoiceRules[] = "BETTER_ENDFIELD_NEXT_VOICE_RULES";
 constexpr int kAkSuccess = 1;
@@ -273,12 +276,10 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
         "VoiceManager",
         "_SpeakNarrative",
         3);
-    const ResolvedMethod external_event = runtime.ResolveMethod(
-        "Audio.Beyond.dll",
-        "Beyond.Audio",
-        "AudioAdapter",
-        "PostEventExternal",
-        8);
+    const ResolvedMethod external_event = runtime.ResolveMethodExact(
+        "Audio.Beyond.dll", "Beyond.Audio", "AudioAdapter", "PostEventExternal",
+        "System.String|System.UInt64|System.String|System.UInt32|Beyond.Audio.AudioCallbackType|Beyond.Audio.AudioEventCallback|System.Object|Beyond.Audio.AudioCodec",
+        "System.UInt32", 8);
     const ResolvedMethod try_load_language_package = runtime.ResolveMethod(
         "Audio.Beyond.dll",
         "Beyond.Audio",
@@ -297,12 +298,9 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
         "VoiceI18n",
         "GetCurrentLanguage",
         0);
-    const ResolvedMethod duration = runtime.ResolveMethod(
-        "Gameplay.Beyond.dll",
-        "Beyond.Gameplay.Audio",
-        "VoiceUtils",
-        "TryGetVoiceDuration",
-        2);
+    const ResolvedMethod duration = runtime.ResolveMethodExact(
+        "Gameplay.Beyond.dll", "Beyond.Gameplay.Audio", "VoiceUtils",
+        "TryGetVoiceDuration", "System.String|System.Single&", "System.Boolean", 2);
     const ResolvedMethod lip_dialog = runtime.ResolveMethod(
         "Gameplay.Beyond.dll",
         "Beyond.Gameplay.Core",
@@ -397,7 +395,7 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
 
     catalogs_.clear();
     routes_.clear();
-    custom_durations_.clear();
+    custom_catalog_.reset();
     rules_.clear();
     rules_.reserve(configured_rules.size());
     for (const auto& [speaker, language] : configured_rules) {
@@ -493,101 +491,21 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
     }
 
     if (has_custom_catalog) {
-        Catalog catalog;
-        catalog.file_name = "voice.custom.becat";
-        if (!ReadFile(custom_catalog_path, catalog.blob)) {
-            return {false, "custom voice catalog could not be read"};
+        custom_catalog_ = std::make_shared<CustomVoiceCatalog>();
+        if (!custom_catalog_->Load(custom_catalog_path)) {
+            return {false, "custom voice catalog missing or invalid"};
         }
-        const auto* header = reinterpret_cast<const CatalogHeader*>(
-            catalog.blob.data());
-        const uint64_t size = catalog.blob.size();
-        const bool entries_in_bounds = header->entry_offset <= size &&
-            header->entry_count <=
-                (size - header->entry_offset) / sizeof(CatalogEntry);
-        const uint64_t duration_offset = header->reserved;
-        if (std::memcmp(header->magic, "BEVCAT01", 8) != 0 ||
-            header->version != 3 || header->language != 0xffff ||
-            !entries_in_bounds || header->data_offset > duration_offset ||
-            duration_offset > size) {
-            return {false, "custom voice catalog header validation failed"};
-        }
-
-        const int active_language = reinterpret_cast<GetCurrentLanguageFn>(
-            get_current_language_)(nullptr);
-        catalogs_.push_back(std::move(catalog));
-        const Catalog& resident = catalogs_.back();
-        header = reinterpret_cast<const CatalogHeader*>(resident.blob.data());
-        const auto* entries = reinterpret_cast<const CatalogEntry*>(
-            resident.blob.data() + header->entry_offset);
-        for (uint32_t index = 0; index < header->entry_count; ++index) {
-            const CatalogEntry& entry = entries[index];
-            if (entry.reserved != static_cast<uint32_t>(active_language)) {
-                continue;
+        if (!custom_catalog_->media.empty()) {
+            const int language = reinterpret_cast<GetCurrentLanguageFn>(get_current_language_)(nullptr);
+            for (const auto& entry : custom_catalog_->media) {
+                if (entry.reserved != static_cast<uint32_t>(language)) continue;
+                const auto [found, inserted] = selected_targets.emplace(entry.source_media_id,
+                    SelectedTarget{entry.target_media_id, routes_.size(), false});
+                Route replacement{entry.source_media_id, 0,
+                    custom_catalog_->file->Bytes().data() + entry.data_offset, entry.data_size, 0};
+                if (inserted) routes_.push_back(replacement);
+                else routes_[found->second.route_index] = replacement;
             }
-            if (entry.source_media_id == 0 || entry.target_media_id == 0 ||
-                entry.data_size == 0 || entry.data_offset < header->data_offset ||
-                entry.data_offset > duration_offset ||
-                entry.data_size > duration_offset - entry.data_offset) {
-                return {false, "custom voice catalog media bounds validation failed"};
-            }
-            const auto [found, inserted] = selected_targets.emplace(
-                entry.source_media_id,
-                SelectedTarget{entry.target_media_id, routes_.size(), false});
-            if (inserted) {
-                routes_.push_back({
-                    entry.source_media_id,
-                    0,
-                    resident.blob.data() + entry.data_offset,
-                    entry.data_size,
-                    0,
-                });
-            } else {
-                routes_[found->second.route_index] = {
-                    entry.source_media_id,
-                    0,
-                    resident.blob.data() + entry.data_offset,
-                    entry.data_size,
-                    0,
-                };
-                found->second.target_media_id = entry.target_media_id;
-                found->second.wildcard = false;
-            }
-        }
-
-        size_t position = static_cast<size_t>(duration_offset);
-        auto read_u32 = [&](uint32_t& value) {
-            if (position > resident.blob.size() ||
-                resident.blob.size() - position < sizeof(value)) {
-                return false;
-            }
-            std::memcpy(&value, resident.blob.data() + position, sizeof(value));
-            position += sizeof(value);
-            return true;
-        };
-        uint32_t count = 0;
-        if (!read_u32(count) || count > 100000) {
-            return {false, "custom voice duration table header is invalid"};
-        }
-        for (uint32_t index = 0; index < count; ++index) {
-            uint32_t length = 0;
-            if (!read_u32(length) || length == 0 || length > 4096 ||
-                position > resident.blob.size() ||
-                resident.blob.size() - position < length + sizeof(float)) {
-                return {false, "custom voice duration table entry is invalid"};
-            }
-            std::string identity(reinterpret_cast<const char*>(
-                resident.blob.data() + position), length);
-            position += length;
-            float seconds = 0.0f;
-            std::memcpy(&seconds, resident.blob.data() + position, sizeof(seconds));
-            position += sizeof(seconds);
-            if (!std::isfinite(seconds) || seconds <= 0.0f || seconds > 3600.0f) {
-                return {false, "custom voice duration is out of range"};
-            }
-            custom_durations_.insert_or_assign(Normalize(std::move(identity)), seconds);
-        }
-        if (position != resident.blob.size()) {
-            return {false, "custom voice duration table has trailing data"};
         }
     }
 
@@ -646,6 +564,42 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
         return {false, std::move(hook_error)};
     }
 
+    if (custom_catalog_) {
+        if (custom_catalog_->HasExternal()) {
+            uint32_t source_cookie = 0;
+            auto field = runtime.ResolveField("Audio.Beyond.dll", "Beyond.Audio",
+                "AudioConstants", "AU_HASH_EXTERNAL_SOURCE_COOKIE");
+            void* boxed = runtime.ReadFieldObject(field, nullptr);
+            if (void* value = boxed ? runtime.Unbox(boxed) : nullptr)
+                std::memcpy(&source_cookie, value, sizeof(source_cookie));
+            const bool ready = ExternalVoicePlayback::Connect(
+                [&](const char* assembly, const char* ns, const char* type, const char* name,
+                    const char* parameters, const char* result, int count) {
+                    return runtime.ResolveMethodExact(assembly, ns, type, name,
+                        parameters, result, count).entry;
+                },
+                [&](int slot, void* target, void* detour, void** original) {
+                    if (target && !hook_broker_.Install(target, detour, original,
+                            profile_stubs_[slot], hook_error)) *original = nullptr;
+                }, source_cookie);
+            LogInfo(Id(), ready ? "profile voice memory sources ready"
+                                : "profile source unavailable; preserving game audio");
+            const auto internal = runtime.ResolveMethodExact("Audio.Beyond.dll", "Beyond.Audio",
+                "AudioAdapter", "_PostEventWithExternalSource",
+                "System.UInt32|System.UInt64|System.String|System.UInt32|Beyond.Audio.AudioCallbackType|Beyond.Audio.AudioEventCallback|System.Object|Beyond.Audio.AudioCodec",
+                "System.UInt32", 8);
+            if (ready && internal.entry && !hook_broker_.Install(internal.entry,
+                    reinterpret_cast<void*>(&HookExternalInternal), &external_internal_original_,
+                    external_internal_stub_, hook_error)) LogError(Id(), hook_error.c_str());
+            const auto leaf = runtime.ResolveMethodExact("Gameplay.Beyond.dll", "Beyond.Gameplay.Audio",
+                "VoiceUtils", "_GetVoDurationFromVoData", "System.Int32|Beyond.Cfg.VoiceData&",
+                "System.Single", 2);
+            if (ready && leaf.entry && !hook_broker_.Install(leaf.entry,
+                    reinterpret_cast<void*>(&HookVoiceDataDuration), &duration_leaf_original_,
+                    duration_leaf_stub_, hook_error)) LogError(Id(), hook_error.c_str());
+        }
+        ExternalVoicePlayback::Publish(custom_catalog_);
+    }
     if (duration_contract_ready && !hook_broker_.Install(
             duration.entry,
             reinterpret_cast<void*>(&HookDuration),
@@ -895,6 +849,10 @@ void CharacterVoiceModule::ReassertTouched(
 
 void CharacterVoiceModule::RemoveHooks() {
     active_.store(nullptr, std::memory_order_release);
+    hook_broker_.Remove(duration_leaf_stub_);
+    hook_broker_.Remove(external_internal_stub_);
+    for (auto& stub : profile_stubs_) hook_broker_.Remove(stub);
+    ExternalVoicePlayback::Disconnect();
     hook_broker_.Remove(narrative_stub_);
     hook_broker_.Remove(play_event_stub_);
     hook_broker_.Remove(channel_play_voice_stub_);
@@ -1106,6 +1064,15 @@ int CharacterVoiceModule::HookUnsetMedia(
     return result;
 }
 
+float CharacterVoiceModule::HookVoiceDataDuration(
+    int32_t voice_id, void* data, const void* method_info) {
+    if (float seconds = ExternalVoicePlayback::Duration(voice_id)) return seconds;
+    auto* module = active_.load(std::memory_order_acquire);
+    using Original = float (*)(int32_t, void*, const void*);
+    return module ? reinterpret_cast<Original>(module->duration_leaf_original_)(
+        voice_id, data, method_info) : 0.0f;
+}
+
 bool CharacterVoiceModule::HookDuration(
     void* voice_id, float* duration, const void* method_info) {
     CharacterVoiceModule* module = active_.load(std::memory_order_acquire);
@@ -1115,11 +1082,11 @@ bool CharacterVoiceModule::HookDuration(
     const uint64_t hit = module->duration_hits_.fetch_add(
         1, std::memory_order_relaxed) + 1;
     const std::string identity = Normalize(module->runtime_->CopyString(voice_id));
-    const auto custom_duration = module->custom_durations_.find(identity);
-    if (custom_duration != module->custom_durations_.end() &&
-        duration != nullptr) {
-        *duration = custom_duration->second;
-        return true;
+    if (duration != nullptr) {
+        if (float seconds = ExternalVoicePlayback::Duration(identity)) {
+            *duration = seconds;
+            return true;
+        }
     }
     const int target_language = module->SelectLanguage(identity, true);
     const bool selected = target_language >= 0;
@@ -1298,6 +1265,18 @@ bool CharacterVoiceModule::HookLipLoad(
     return result;
 }
 
+uint32_t CharacterVoiceModule::HookExternalInternal(
+    uint32_t event_id, uint64_t audio_object_id, void* source, uint32_t external_cookie,
+    uint32_t callback_type, void* callback, void* cookie, uint32_t codec, const void* method_info) {
+    auto* module = active_.load(std::memory_order_acquire);
+    if (!module) return 0;
+    ExternalVoicePlayback::Request request(Normalize(module->runtime_->CopyString(source)),
+        audio_object_id, external_cookie);
+    return reinterpret_cast<decltype(&HookExternalInternal)>(module->external_internal_original_)(
+        event_id, audio_object_id, source, external_cookie, callback_type, callback,
+        cookie, codec, method_info);
+}
+
 uint32_t CharacterVoiceModule::HookExternalEvent(
     void* event_name,
     uint64_t audio_object_id,
@@ -1317,6 +1296,7 @@ uint32_t CharacterVoiceModule::HookExternalEvent(
     const std::string event = Normalize(module->runtime_->CopyString(event_name));
     const std::string source = Normalize(
         module->runtime_->CopyString(external_source_key));
+    ExternalVoicePlayback::Request request(source, audio_object_id, external_cookie);
     int target_language = g_voice_request_route.active
         ? g_voice_request_route.language
         : module->SelectLanguage(source, true);

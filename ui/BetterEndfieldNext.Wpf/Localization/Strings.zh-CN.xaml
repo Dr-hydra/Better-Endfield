@@ -37,6 +37,15 @@
     <sys:String x:Key="Loc.Voice.Korean">韩语</sys:String>
     <sys:String x:Key="Loc.Voice.FollowGlobal">跟随游戏</sys:String>
     <sys:String x:Key="Loc.Voice.Saved">已更新 {0} 的配音语言（{1}）。</sys:String>
+    <sys:String x:Key="Loc.Voice.PackSummary">已启用 {0}/{1} · 重复语音以上方为准</sys:String>
+    <sys:String x:Key="Loc.Voice.PackActive">生效 {0}/{1} 条</sys:String>
+    <sys:String x:Key="Loc.Voice.PackDisabled">已停用 · {0} 条</sys:String>
+    <sys:String x:Key="Loc.Voice.PackDisabledSingle">已停用 · 1 条</sys:String>
+    <sys:String x:Key="Loc.Voice.EnablePack">启用「{0}」</sys:String>
+    <sys:String x:Key="Loc.Voice.DisablePack">停用「{0}」</sys:String>
+    <sys:String x:Key="Loc.Voice.MoveUp">上移</sys:String>
+    <sys:String x:Key="Loc.Voice.MoveDown">下移</sys:String>
+    <sys:String x:Key="Loc.Voice.PackSaved">已保存，下次启动游戏时生效。</sys:String>
     <sys:String x:Key="Loc.Voice.Configured">已配置角色（{0}）</sys:String>
     <sys:String x:Key="Loc.Music.Browse">选择并注册 OmniMixPlayer.Backend.exe</sys:String>
     <sys:String x:Key="Loc.Music.Client">客户端标识  {0}</sys:String>

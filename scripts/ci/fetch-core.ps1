@@ -98,6 +98,14 @@ try {
         throw "Core archive is version $($manifest.version), expected $ExpectedVersion"
     }
 
+    # Keep the two voice indexes together in the target platform's input
+    # directory. Older cores omit the custom list.
+    $customVoices = 'voice/custom-voices.json'
+    if ($manifest.files.PSObject.Properties[$customVoices] -or $zip.GetEntry($customVoices)) {
+        $mediaIndex = $map['voice/voice-catalog-index.json']
+        $map[$customVoices] = Join-Path (Split-Path -Parent $mediaIndex) 'custom-voices.json'
+    }
+
     $restored = @()
     foreach ($name in $map.Keys) {
         $entry = $zip.GetEntry($name)

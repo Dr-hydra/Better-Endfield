@@ -1,5 +1,5 @@
 #include "BetterEndfieldNext/ModuleApi.h"
-#include "BetterEndfieldNext/VoiceCatalog.h"
+#include "BetterEndfieldNext/ExternalVoicePlayback.h"
 
 #include <Windows.h>
 
@@ -80,6 +80,7 @@ struct ResidentCatalog {
     int language = -1;
     bool wildcard = false;
     bool custom = false;
+    std::shared_ptr<CustomVoiceCatalog> custom_catalog;
     std::vector<uint8_t> blob;
     std::vector<CatalogEntry> entries;
     std::unordered_map<std::string, float> duration_by_identity;
@@ -718,6 +719,7 @@ bool SpeakerMatches(std::string_view rule, std::string_view runtime) {
 }
 
 std::string Normalize(std::string value) {
+    std::replace(value.begin(), value.end(), '\\', '/');
     std::transform(value.begin(), value.end(), value.begin(),
         [](unsigned char item) { return static_cast<char>(std::tolower(item)); });
     return value;
@@ -1397,6 +1399,7 @@ bool TryReadVoiceDataString(const MethodContract& getter, void* voice_data,
 // voices) is the fallback for rows whose column is empty.
 float __fastcall HookVoDuration(int32_t voice_id, void* voice_data,
     void* method) {
+    if (float seconds = ExternalVoicePlayback::Duration(voice_id)) return seconds;
     const uint64_t hit = g_vo_duration_hits.fetch_add(
         1, std::memory_order_relaxed) + 1;
     const float source = g_original_vo_duration
@@ -1407,6 +1410,9 @@ float __fastcall HookVoDuration(int32_t voice_id, void* voice_data,
     TryReadVoiceDataString(g_voice_data_speaker, voice_data, speaker);
     TryReadVoiceDataString(g_voice_data_path, voice_data, path);
     const std::string line = ExtractVoiceLineId(path);
+    if (path.find('/') == std::string::npos) {
+        if (float seconds = ExternalVoicePlayback::Duration(line)) return seconds;
+    }
     const bool narrative = path.find("narrating/") != std::string::npos;
     const bool narrative_blocked = narrative &&
         !g_replace_narrative.load(std::memory_order_relaxed);
@@ -1435,6 +1441,7 @@ float __fastcall HookVoDuration(int32_t voice_id, void* voice_data,
             routed = candidate;
             via = "column";
         } else {
+            std::lock_guard lock(g_catalog_mutex);
             auto table = g_duration_by_identity.find(line);
             if (table == g_duration_by_identity.end()) {
                 table = g_duration_by_identity.find(std::to_string(voice_id));
@@ -1461,16 +1468,21 @@ float __fastcall HookVoDuration(int32_t voice_id, void* voice_data,
     return routed;
 }
 
-// The two TryGetVoiceDuration entries only see the native callers (dialog,
-// timeline, EnvTalk, AIBark); Lua reaches the inlined delegate clones instead.
-// The override itself lives in HookVoDuration, these hooks are diagnostics.
+// Native callers can enter here directly. Lua also has inlined copies, so
+// keep the same custom duration priority at the shared leaf above.
 bool __fastcall HookDuration(void* voice_id, float* duration, void* method) {
     const uint64_t hit = g_duration_hits.fetch_add(
         1, std::memory_order_relaxed) + 1;
+    const std::string identity = Normalize(ManagedString(voice_id));
+    if (duration) {
+        if (float seconds = ExternalVoicePlayback::Duration(identity)) {
+            *duration = seconds;
+            return true;
+        }
+    }
     const bool result = g_original_duration
         ? g_original_duration(voice_id, duration, method) : false;
     if (ShouldLog(hit)) {
-        const std::string identity = Normalize(ManagedString(voice_id));
         float value = -1.0f;
         TryReadFloat(duration, value);
         Log("[voice-duration] identity=" +
@@ -1484,6 +1496,12 @@ bool __fastcall HookDuration(void* voice_id, float* duration, void* method) {
 bool __fastcall HookDurationById(int32_t voice_id, float* duration, void* method) {
     const uint64_t hit = g_duration_by_id_hits.fetch_add(
         1, std::memory_order_relaxed) + 1;
+    if (duration) {
+        if (float seconds = ExternalVoicePlayback::Duration(voice_id)) {
+            *duration = seconds;
+            return true;
+        }
+    }
     const bool result = g_original_duration_by_id
         ? g_original_duration_by_id(voice_id, duration, method) : false;
     if (ShouldLog(hit)) {
@@ -1686,6 +1704,8 @@ void* RouteExternalSource(void* event_name, uint32_t event_id,
 uint32_t __fastcall HookExternalEvent(void* event_name, uint64_t audio_object_id,
     void* external_source_key, uint32_t external_cookie, uint32_t callback_type,
     void* callback, void* cookie, uint32_t codec, void* method) {
+    ExternalVoicePlayback::Request request(Normalize(ManagedString(external_source_key)),
+        audio_object_id, external_cookie);
     bool lip_armed = false;
     void* routed_source = RouteExternalSource(
         event_name, 0, "name", external_source_key, lip_armed);
@@ -2029,6 +2049,8 @@ uint32_t __fastcall HookExternalEventById(uint32_t event_id,
     uint64_t audio_object_id, void* external_source_key,
     uint32_t external_cookie, uint32_t callback_type, void* callback,
     void* cookie, uint32_t codec, void* method) {
+    ExternalVoicePlayback::Request request(Normalize(ManagedString(external_source_key)),
+        audio_object_id, external_cookie);
     bool lip_armed = false;
     void* routed_source = RouteExternalSource(
         nullptr, event_id, "id", external_source_key, lip_armed);
@@ -2051,6 +2073,8 @@ uint32_t __fastcall HookExternalEventInternal(uint32_t event_id,
     uint64_t audio_object_id, void* external_source_key,
     uint32_t external_cookie, uint32_t callback_type, void* callback,
     void* cookie, uint32_t codec, void* method) {
+    ExternalVoicePlayback::Request request(Normalize(ManagedString(external_source_key)),
+        audio_object_id, external_cookie);
     bool lip_armed = false;
     void* routed_source = RouteExternalSource(
         nullptr, event_id, "internal", external_source_key, lip_armed);
@@ -2338,114 +2362,52 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
     return !catalog.entries.empty();
 }
 
-bool LoadCustomCatalogFile(
-    const std::filesystem::path& root,
-    ResidentCatalog& catalog) {
-    const std::filesystem::path path = root / "voice.custom.becat";
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    if (!stream) {
-        Log("[voice-catalog] custom catalog file is missing: " + path.string());
+bool g_external_connection_attempted = false;
+
+void ConnectExternalPlayback() {
+    if (g_external_connection_attempted) return;
+    g_external_connection_attempted = true;
+    uint32_t source_cookie = 0;
+    const BE_FieldDescriptorV1 cookie_field{"Audio.Beyond.dll", "Beyond.Audio", "AudioConstants",
+        "AU_HASH_EXTERNAL_SOURCE_COOKIE", "System.UInt32"};
+    BE_ResolvedFieldV1 cookie_info{};
+    if (g_host->object_unbox &&
+        g_host->resolve_field(g_host->context, &cookie_field, &cookie_info) == BE_Result_Ok) {
+        void* boxed = g_host->field_get_value_object(g_host->context, cookie_info.field_info, nullptr);
+        if (void* value = boxed ? g_host->object_unbox(g_host->context, boxed) : nullptr)
+            std::memcpy(&source_cookie, value, sizeof(source_cookie));
+    }
+    const bool profile_ready = ExternalVoicePlayback::Connect(
+        [](const char* assembly, const char* ns, const char* type, const char* name,
+            const char* parameters, const char* result, int count) -> void* {
+            MethodContract contract{name, {assembly, ns, type, name, parameters, result,
+                static_cast<uint32_t>(count)}, false};
+            return ResolveContract(contract) ? contract.pointer : nullptr;
+        },
+        [](int, void* target, void* detour, void** original) {
+            if (target && g_host->create_hook(g_host->context, kModuleId, target,
+                    detour, original) != BE_Result_Ok) *original = nullptr;
+        }, source_cookie);
+    Log(profile_ready ? "[voice-profile] external memory sources ready"
+                      : "[voice-profile] unavailable; preserving game audio");
+}
+
+bool LoadCustomCatalogFile(const std::filesystem::path& root, ResidentCatalog& catalog) {
+    auto custom = std::make_shared<CustomVoiceCatalog>();
+    if (!custom->Load(root / "voice.custom.becat")) {
+        Log("[voice-catalog] custom catalog missing or invalid");
         return false;
     }
-    const std::streamsize size = stream.tellg();
-    if (size < static_cast<std::streamsize>(sizeof(VoiceCatalogHeaderV1))) {
-        Log("[voice-catalog] custom catalog is truncated");
-        return false;
-    }
-    stream.seekg(0, std::ios::beg);
-    catalog = {};
     catalog.custom = true;
-    catalog.blob.resize(static_cast<size_t>(size));
-    if (!stream.read(reinterpret_cast<char*>(catalog.blob.data()), size)) {
-        catalog = {};
-        Log("[voice-catalog] custom catalog could not be read");
-        return false;
+    catalog.entries.reserve(custom->media.size());
+    for (const auto& entry : custom->media) {
+        catalog.entries.push_back({entry.source_media_id, entry.target_media_id,
+            entry.data_offset, entry.data_size, static_cast<int>(entry.reserved)});
     }
-
-    const auto* header = reinterpret_cast<const VoiceCatalogHeaderV1*>(
-        catalog.blob.data());
-    const uint64_t blob_size = catalog.blob.size();
-    const uint64_t duration_offset = header->reserved;
-    const bool entries_in_bounds = header->entry_offset <= blob_size &&
-        header->entry_count <=
-            (blob_size - header->entry_offset) / sizeof(VoiceCatalogEntryV1);
-    if (std::memcmp(header->magic, "BEVCAT01", 8) != 0 ||
-        header->version != 3 || header->language != 0xffff ||
-        !entries_in_bounds || header->data_offset > duration_offset ||
-        duration_offset > blob_size) {
-        catalog = {};
-        Log("[voice-catalog] custom catalog header validation failed");
-        return false;
-    }
-
-    const auto* entries = reinterpret_cast<const VoiceCatalogEntryV1*>(
-        catalog.blob.data() + header->entry_offset);
-    catalog.entries.reserve(header->entry_count);
-    for (uint32_t index = 0; index < header->entry_count; ++index) {
-        const auto& entry = entries[index];
-        if (entry.reserved > 3 || entry.source_media_id == 0 ||
-            entry.target_media_id == 0 || entry.data_size == 0 ||
-            entry.data_offset < header->data_offset ||
-            entry.data_offset > duration_offset ||
-            entry.data_size > duration_offset - entry.data_offset) {
-            catalog = {};
-            Log("[voice-catalog] custom catalog media bounds validation failed");
-            return false;
-        }
-        catalog.entries.push_back({
-            entry.source_media_id, entry.target_media_id,
-            entry.data_offset, entry.data_size,
-            static_cast<int>(entry.reserved)
-        });
-    }
-
-    size_t position = static_cast<size_t>(duration_offset);
-    auto read_u32 = [&](uint32_t& value) {
-        if (position > catalog.blob.size() ||
-            catalog.blob.size() - position < sizeof(value)) {
-            return false;
-        }
-        std::memcpy(&value, catalog.blob.data() + position, sizeof(value));
-        position += sizeof(value);
-        return true;
-    };
-    uint32_t count = 0;
-    if (!read_u32(count) || count > 100000) {
-        catalog = {};
-        Log("[voice-catalog] custom duration table header validation failed");
-        return false;
-    }
-    for (uint32_t index = 0; index < count; ++index) {
-        uint32_t length = 0;
-        if (!read_u32(length) || length == 0 || length > 4096 ||
-            position > catalog.blob.size() ||
-            catalog.blob.size() - position < length + sizeof(float)) {
-            catalog = {};
-            Log("[voice-catalog] custom duration table entry is invalid");
-            return false;
-        }
-        std::string identity(reinterpret_cast<const char*>(
-            catalog.blob.data() + position), length);
-        position += length;
-        float seconds = 0.0f;
-        std::memcpy(&seconds, catalog.blob.data() + position, sizeof(seconds));
-        position += sizeof(seconds);
-        if (!std::isfinite(seconds) || seconds <= 0.0f || seconds > 3600.0f) {
-            catalog = {};
-            Log("[voice-catalog] custom duration is out of range");
-            return false;
-        }
-        catalog.duration_by_identity.insert_or_assign(
-            Normalize(std::move(identity)), seconds);
-    }
-    if (position != catalog.blob.size() || catalog.entries.empty()) {
-        catalog = {};
-        Log("[voice-catalog] custom catalog has invalid trailing data or no routes");
-        return false;
-    }
-    Log("[voice-catalog] custom catalog staged entries=" +
-        std::to_string(catalog.entries.size()) +
-        " durations=" + std::to_string(catalog.duration_by_identity.size()));
+    Log("[voice-catalog] custom catalog media=" + std::to_string(custom->media.size()) +
+        " profiles=" + std::to_string(custom->profiles.size()) +
+        " shared events=" + std::to_string(custom->events.size()));
+    catalog.custom_catalog = std::move(custom);
     return true;
 }
 
@@ -2498,13 +2460,14 @@ bool LoadConfiguredCatalogs(
         if (!LoadCustomCatalogFile(root, catalog)) {
             return false;
         }
-        resident_bytes += catalog.blob.size();
         staged.push_back(std::move(catalog));
     }
 
+    auto custom = custom_replacements ? staged.back().custom_catalog : nullptr;
+    const bool has_external = custom && custom->HasExternal();
     int source_language = -1;
-    if (!TryGetCurrentLanguage(source_language) || source_language < 0 ||
-        source_language > 3) {
+    if ((!active_rules.empty() || (custom && !custom->media.empty())) &&
+        (!TryGetCurrentLanguage(source_language) || source_language < 0 || source_language > 3)) {
         Log("[voice-catalog] current source language is unavailable");
         return false;
     }
@@ -2578,11 +2541,7 @@ bool LoadConfiguredCatalogs(
     std::unordered_map<std::string, float> staged_durations;
     for (const ResidentCatalog& catalog : staged) {
         for (const auto& [identity, seconds] : catalog.duration_by_identity) {
-            if (catalog.custom) {
-                staged_durations.insert_or_assign(identity, seconds);
-            } else {
-                staged_durations.try_emplace(identity, seconds);
-            }
+            staged_durations.try_emplace(identity, seconds);
         }
     }
     g_resident_catalogs = std::move(staged);
@@ -2596,12 +2555,15 @@ bool LoadConfiguredCatalogs(
         const ResidentCatalog& catalog =
             g_resident_catalogs[selection.catalog_index];
         const CatalogEntry& entry = catalog.entries[selection.entry_index];
+        const uint8_t* data = catalog.custom
+            ? catalog.custom_catalog->file->Bytes().data() : catalog.blob.data();
         g_catalog_routes.push_back({
-            entry.source_media_id, 0,
-            catalog.blob.data() + entry.data_offset, entry.data_size, 0
+            entry.source_media_id, 0, data + entry.data_offset, entry.data_size, 0
         });
     }
-    g_catalog_loaded = !g_catalog_routes.empty();
+    if (has_external) ConnectExternalPlayback();
+    ExternalVoicePlayback::Publish(custom);
+    g_catalog_loaded = !g_catalog_routes.empty() || has_external;
     g_catalog_applied = false;
     Log("[voice-catalog] resident set ready catalogs=" +
         std::to_string(g_resident_catalogs.size()) + " entries=" +
@@ -2614,8 +2576,8 @@ bool LoadConfiguredCatalogs(
 
 bool ApplyCatalog() {
     if (g_catalog_routes.empty()) {
-        g_catalog_loaded = false;
-        g_catalog_applied = false;
+        // An archive-only pack does not use SetMedia.
+        g_catalog_applied = g_catalog_loaded;
         return true;
     }
     if (!g_catalog_loaded || !g_original_set_media) {
@@ -2688,11 +2650,14 @@ bool UnapplyCatalog() {
     g_catalog_unset_routes.clear();
     g_catalog_missing_routes.clear();
     g_duration_by_identity.clear();
+    ExternalVoicePlayback::Publish(nullptr);
     g_resident_catalogs.clear();
     return true;
 }
 
 void ClearOriginals() {
+    g_external_connection_attempted = false;
+    ExternalVoicePlayback::Disconnect();
     g_original_play_voice = nullptr;
     g_original_internal_play_voice = nullptr;
     g_original_channel_play = nullptr;
@@ -2862,8 +2827,7 @@ bool InstallHooks() {
     }
 
     g_state.store(ModuleState::Active, std::memory_order_release);
-    Log("[voice-route] v3.1.1 external voice path and auxiliary PCK routing active");
-    Log("[voice-route] native package unload protection is active; short-voice Media routes are resident and deferred until the first configured voice");
+    Log("[voice-route] voice routing active, short media registration deferred until playback");
     return true;
 }
 
@@ -2947,7 +2911,9 @@ bool ParseConfiguration(const char* text, VoiceConfiguration& output,
             output.language_rules.assign(value);
         }
     }
-    std::string rules = output.language_rules;
+    // Saved language preferences remain in the INI while their switch is off.
+    // A custom-only pack must not activate them or require their PCK catalogs.
+    std::string rules = output.routing_enabled ? output.language_rules : std::string{};
     while (!rules.empty()) {
         const size_t separator = rules.find_first_of(",;");
         const std::string item = std::string(Trim(rules.substr(0, separator)));

@@ -46,7 +46,15 @@
     <string name="home_feature_dash">持续冲刺</string>
     <string name="home_model_summary">%1$s · %2$s</string>
     <string name="home_logo_summary">主题色 %1$s</string>
-    <string name="home_voice_summary">%1$d 名角色自定义语言</string>
+    <plurals name="home_voice_rules">
+        <item quantity="other">%1$d 条配音规则</item>
+    </plurals>
+    <plurals name="home_voice_packs">
+        <item quantity="other">%1$d 个语音包</item>
+    </plurals>
+    <plurals name="voice_pack_disabled">
+        <item quantity="other">已停用 · %1$d 条</item>
+    </plurals>
     <string name="home_overlay_summary">透明度 %1$d%%</string>
     <string name="home_mmd_summary">当前作品：%1$s</string>
     <string name="home_mmd_none">未选择作品</string>

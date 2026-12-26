@@ -8,6 +8,7 @@ import java.util.Locale;
 final class ModuleSettings {
     private static final String VOICE_CATALOGS = "voice_catalogs";
     static final String VOICE_RULES = "voice_language_rules";
+    private static final String VOICE_PACK_ORDER = "voice_pack_order";
     private static final String VOICE_REPLACEMENT_PACKS = "voice_replacement_packs";
     private static final String MODEL_ENABLED = "model_replacement_enabled";
     private static final String MODEL_RUNTIME_ENABLED = "model_runtime_enabled";
@@ -872,30 +873,31 @@ final class ModuleSettings {
                 .commit();
     }
 
+    // The original preference stays the active list, including for older readers.
+    // Order also remembers disabled packs. Legacy installs had every pack enabled.
     static java.util.List<String> getVoiceReplacementPacks(Context context) {
-        String value = preferences(context).getString(VOICE_REPLACEMENT_PACKS, "");
+        return voiceIds(preferences(context).getString(VOICE_REPLACEMENT_PACKS, ""));
+    }
+
+    static java.util.List<String> getVoicePackOrder(Context context) {
+        SharedPreferences prefs = preferences(context);
+        return voiceIds(prefs.getString(VOICE_PACK_ORDER, prefs.getString(VOICE_REPLACEMENT_PACKS, "")));
+    }
+
+    private static java.util.List<String> voiceIds(String value) {
         java.util.List<String> result = new java.util.ArrayList<>();
-        if (value == null || value.isEmpty()) return result;
-        for (String id : value.split(";")) {
+        if (value != null) for (String id : value.split(";")) {
             if (!id.isBlank() && !result.contains(id)) result.add(id);
         }
         return result;
     }
 
-    static void addVoiceReplacementPack(Context context, String id) {
-        java.util.List<String> packs = getVoiceReplacementPacks(context);
-        if (!packs.contains(id)) packs.add(id);
-        preferences(context).edit()
-                .putString(VOICE_REPLACEMENT_PACKS, String.join(";", packs))
-                .commit();
-    }
-
-    static void removeVoiceReplacementPack(Context context, String id) {
-        java.util.List<String> packs = getVoiceReplacementPacks(context);
-        packs.removeIf(value -> value.equals(id));
-        preferences(context).edit()
-                .putString(VOICE_REPLACEMENT_PACKS, String.join(";", packs))
-                .commit();
+    static void saveVoicePacks(Context context, java.util.List<String> order,
+            java.util.List<String> active) throws java.io.IOException {
+        if (!preferences(context).edit()
+                .putString(VOICE_PACK_ORDER, String.join(";", order))
+                .putString(VOICE_REPLACEMENT_PACKS, String.join(";", active))
+                .commit()) throw new java.io.IOException(Text.of("无法保存语音包设置"));
     }
 
     // -------------------------------------------------------------- login model

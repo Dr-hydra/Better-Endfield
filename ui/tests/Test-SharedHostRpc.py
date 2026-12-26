@@ -82,8 +82,57 @@ def check_desktop_settings(client, root):
     client.call("voice.importPack", path=str(pack))
     assert client.call("voice.listPacks")["packs"][0]["id"] == "test"
     catalog = root / "profile/catalog/voice.custom.becat"
-    assert catalog.read_bytes().startswith(b"BEVCAT01")
+    assert catalog.read_bytes().startswith(b"BEVCAT01\x03\x00")
     assert client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
+    def update(voices, pack_id="test", marker=b"test", seconds=1.25):
+        with zipfile.ZipFile(pack, "w") as archive:
+            archive.writestr("manifest.json", json.dumps({
+                "schemaVersion": 1, "kind": "betterendfield-voice-pack", "id": pack_id, "name": pack_id,
+                "version": "2", "entries": [{"characterId": "chr_test", "voiceId": v,
+                    "file": f"audio/{v}.wem", "durationSeconds": seconds} for v in voices]}))
+            for voice in voices:
+                archive.writestr(f"audio/{voice}.wem", b"RIFF\x08\0\0\0WAVE" + marker)
+        client.call("voice.importPack", path=str(pack))
+        return catalog.read_bytes() if catalog.exists() else None
+
+    single = update(["chr_test_mono"])
+    assert struct.unpack_from("<HHI", single, 8) == (4, 65535, 0)
+    mixed = update(["chr_test_mono", "test"])
+    assert struct.unpack_from("<HHI", mixed, 8) == (4, 65535, 1)
+    assert b"v1d0/characters/chr_test/chr_test_mono.wem" in mixed
+    assert mixed.endswith(struct.pack("<iIIQI", -123, 4, 0, 64, 16))
+    try:
+        update(["chr_test_mono", "au_dlg_story"])
+    except AssertionError as exc:
+        assert "au_dlg_story" in str(exc)
+    else:
+        raise AssertionError("unlisted story line accepted")
+    assert catalog.read_bytes() == mixed
+    def states():
+        return [(p["id"], p["enabled"], p["effectiveCount"], p["entryCount"])
+                for p in client.call("voice.listPacks")["packs"]]
+
+    extra = update(["chr_test_mono"], "zextra", b"more", 2.5)
+    assert states() == [("zextra", True, 1, 1), ("test", True, 1, 2)]
+    assert b"WAVEmore" in extra and b"WAVEtest" in extra
+    assert b"chr_test_mono" + struct.pack("<f", 2.5) in extra
+    client.call("voice.movePack", id="test", shift=-1)
+    assert states() == [("test", True, 2, 2), ("zextra", True, 0, 1)]
+    assert catalog.read_bytes() == mixed
+    client.call("voice.setPackEnabled", id="test", enabled=False)
+    assert states() == [("test", False, 0, 2), ("zextra", True, 1, 1)]
+    assert b"WAVEtest" not in catalog.read_bytes()
+    client.call("voice.setPackEnabled", id="zextra", enabled=False)
+    assert not catalog.exists() and not client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
+    assert update(["chr_test_mono"], "zextra", b"edit", 3.0) is None
+    assert states() == [("test", False, 0, 2), ("zextra", False, 0, 1)]
+    for name in ("test", "zextra"):
+        client.call("voice.setPackEnabled", id=name, enabled=True)
+    assert catalog.read_bytes() == mixed
+    client.call("voice.movePack", id="test", shift=1)
+    assert b"WAVEedit" in catalog.read_bytes()
+    client.call("voice.removePack", id="zextra")
+    assert catalog.read_bytes() == mixed
     client.call("voice.removePack", id="test")
     assert not catalog.exists() and not client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
 
@@ -196,6 +245,10 @@ def main():
             "schemaVersion": 2, "kind": "betterendfield-voice-catalog-index",
             "catalogs": [{"characterId": "chr_test", "language": 0, "routes": [0, 1, 2],
                           "voiceSources": {"test": [2]}}]}))
+        (core / "voice/custom-voices.json").write_text(json.dumps({
+            "schemaVersion": 1, "kind": "betterendfield-custom-voices",
+            "characters": {"chr_test": {"chr_test_mono": {"audioDialogKey": -123, "codec": 4,
+                "path": "v1d0/characters/chr_test/chr_test_mono.wem"}}}}))
         (core / "manifest.json").write_text(json.dumps({
             "schemaVersion": 1, "kind": "betterendfield-resource-pack", "packageType": "core",
             "platform": "windows", "version": core.name,

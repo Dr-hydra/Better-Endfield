@@ -5,7 +5,7 @@
         <ContentControl Content="配音语言" HorizontalAlignment="Left" Focusable="False" Margin="0,0,0,16"
                         Template="{DynamicResource UiPageHeading}"/>
 
-        <local:MyCard Title="按角色配音" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+        <local:MyCard x:Name="RulesCard" Title="按角色配音" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel x:Name="RuleSection" Margin="{DynamicResource UiCardContentMargin}">
                 <UniformGrid Columns="2" Margin="0,0,-10,14">
                     <local:MyCheckBox x:Name="RouterToggle" Text="启用按角色配音" Margin="0,0,10,0"/>
@@ -39,12 +39,12 @@
             </StackPanel>
         </local:MyCard>
 
-        <local:MyCard Title="自定义语音包" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+        <local:MyCard x:Name="PacksCard" Title="自定义语音包" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel x:Name="PackSection" Margin="{DynamicResource UiCardContentMargin}">
                 <DockPanel>
                     <Button x:Name="ImportPackButton" Content="导入 .bevoice" Style="{DynamicResource UiPrimaryButton}"
                             DockPanel.Dock="Right" Height="34" Padding="18,0" Margin="10,0,0,0"/>
-                    <TextBlock x:Name="EmptyPacks" Text="暂无自定义语音包。" TextWrapping="Wrap" VerticalAlignment="Center"
+                    <TextBlock x:Name="PackSummary" Text="暂无自定义语音包。" TextWrapping="Wrap" VerticalAlignment="Center"
                                Foreground="{DynamicResource UiSecondaryForeground}"/>
                 </DockPanel>
                 <StackPanel x:Name="PackRows"/>
