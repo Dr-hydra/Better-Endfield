@@ -11,6 +11,18 @@ Partial Public Class AppearancePage
             Dim label = DesktopRpc.ValueText(item, "targetName")
             Return If(label.Length > 0, label, TrSource("武器") & " " & id.Split("_"c).Last())
         End If
+        Select Case DesktopRpc.ValueText(item, "targetKind")
+            Case "npc"
+                Return "NPC · " & id
+            Case "enemy"
+                Return TrSource("敌人") & " · " & id
+            Case "effect"
+                Return TrSource("特效") & " · " & id
+            Case "object"
+                Return TrSource("物件") & " · " & id
+            Case "scene"
+                Return TrSource("场景") & " · " & id
+        End Select
         Return LocalizedCharacterName(id, TrSource("角色"))
     End Function
 
@@ -19,7 +31,7 @@ Partial Public Class AppearancePage
         Dim group = If(PendingGroup, TryCast(GroupFilter.SelectedValue, String))
         PendingGroup = Nothing
         CharacterFilter.Items.Clear()
-        AddChoice(CharacterFilter, TrSource("全部角色与武器"), "")
+        AddChoice(CharacterFilter, TrSource("全部目标"), "")
         For Each entry In System.Linq.Enumerable.DistinctBy(Cards, Function(c) DesktopRpc.ValueText(c.Package, "targetKey"))
             AddChoice(CharacterFilter, entry.Target.Text, DesktopRpc.ValueText(entry.Package, "targetKey"))
         Next
@@ -82,8 +94,8 @@ Partial Public Class AppearancePage
         Cards.Clear()
         Notices.Text = String.Join(Environment.NewLine, DesktopRpc.Items(Library, "notices").Select(Function(n) TrSource(n.ToString())))
         Notices.Visibility = If(Notices.Text.Length > 0, Visibility.Visible, Visibility.Collapsed)
-        For Each item In DesktopRpc.Items(Library, "packages").OrderBy(Function(p) TargetLabel(p)).
-                ThenBy(Function(p) DesktopRpc.ValueText(p, "name"))
+        ' Keep the host's name order within each target so the displayed order matches prefab stacking.
+        For Each item In DesktopRpc.Items(Library, "packages").OrderBy(Function(p) TargetLabel(p))
             Dim card As New BemModelCard(item, TargetLabel(item))
             Cards.Add(card)
             Packages.Children.Add(card)
@@ -169,6 +181,9 @@ Partial Public Class AppearancePage
         Dim item = card.Package
         DetailTitle.Content = card.ModelName.Text
         DetailMeta.Text = MetaSummary(item)
+        If card.ScopeBadge.Visibility = Visibility.Visible Then DetailMeta.Text &= "  ·  " & card.ScopeCaption.Text
+        Dim prefabNotice = DesktopRpc.ValueText(item, "prefabNotice")
+        If prefabNotice.Length > 0 Then DetailMeta.Text &= Environment.NewLine & prefabNotice
         DetailCover.Source = card.Cover.Source
         DetailTarget.Text = card.Target.Text
         DetailToggle.Text = TrSource("启用模型")

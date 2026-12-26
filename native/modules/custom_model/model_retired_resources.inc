@@ -1,113 +1,147 @@
-// Default-off experiment: assume retired generated assets may be destroyed after
-// a short grace period. This deliberately does not prove absence of pooled or
-// unobserved game references. Original/game-created assets are never candidates.
-constexpr uint64_t kRetiredResourceDelayMs=1000;
-struct RetiredGeneratedAsset {
-    WeakObject object;
-    uint64_t due=0;
+// A pooled instance, a clone not yet observed by the pump or a game material
+// can still reference a *published* object. Elapsed time can never authorize
+// Object.Destroy. Only uncommitted construction assets use that rollback path.
+// CPU data and obsolete owners are trimmed regardless of the experimental
+// option. An optional, coalesced engine sweep runs in the early PlayerLoop.
+constexpr uint64_t kRetiredResourceDelayMs=1200;
+constexpr uint64_t kRetirementCooldownMs=6000;
+struct ModelRetirement {
+    uint64_t due=0,earliest=0,started=0;
+    uint64_t requests=0,completed=0;
+    StrongReference operation;
+    std::vector<std::shared_ptr<RestorationPin>> restore_pins;
+    bool unavailable=false;
 };
-std::unordered_map<int32_t,RetiredGeneratedAsset> g_retired_generated_assets;
-void CaptureExperimentalGeneratedAssets(CompletedResource& record) {
-    if (!g_release_retired_resources_runtime.load() || !g_construction) return;
-    std::unordered_set<int32_t> seen;
-    for (void* asset:g_construction->assets) {
-        if (!asset || !IsNativeObjectAlive(asset)) continue;
-        WeakObject object;
-        if (object.Set(asset) && seen.insert(object.instance_id).second)
-            record.experimental_assets.push_back(std::move(object));
-    }
+ModelRetirement g_retirement;
+
+void PruneGeneratedMetadata() {
+    PruneCpuGeometry();
+    std::unordered_set<void*> live_morphs;
+    std::erase_if(g_dynamic_meshes,[&](const auto& entry) {
+        if (!entry.second.mesh.handle) return false;
+        void* mesh=entry.second.mesh.Get();
+        if (mesh && !g_driver_dirty_meshes.empty()) live_morphs.insert(mesh);
+        return !mesh;
+    });
+    std::erase_if(g_driver_dirty_meshes,[&](void* mesh){return !live_morphs.contains(mesh);});
+    std::erase_if(g_generated_texture_identity,[](const auto& entry){return !entry.second.object.Get();});
+    std::erase_if(g_generated_texture_order,[](int32_t id){return !g_generated_texture_identity.contains(id);});
 }
-void QueueExperimentalRetiredAssets(CompletedResource& record,uint64_t now) {
-    if (!g_release_retired_resources_runtime.load()) return;
-    size_t queued=0;
-    for (auto& object:record.experimental_assets) {
-        if (!object.instance_id) continue;
-        const int32_t id=object.instance_id;
-        RetiredGeneratedAsset pending{std::move(object),now+kRetiredResourceDelayMs};
-        g_retired_generated_assets.insert_or_assign(id,std::move(pending));++queued;
-    }
-    record.experimental_assets.clear();
-    if (queued) Log("[RetiredResourceCleanup] queued role="+std::string(record.adapter->id)+
-        " selection="+record.selection_key+" objects="+std::to_string(queued)+
-        " delayMs="+std::to_string(kRetiredResourceDelayMs));
+void RequestModelRetirement(uint64_t now) {
+    if (!g_release_retired_resources_runtime.load() || g_retirement.unavailable) return;
+    g_retirement.due=std::max(now+kRetiredResourceDelayMs,g_retirement.earliest);
+    ++g_retirement.requests;
 }
-bool ProtectCleanupMaterialArray(void* materials,std::unordered_set<int32_t>& protected_ids) {
-    if (!materials) return false;
-    const int count=ArrayLength(materials);
-    if (count<0 || count>4096) return false;
-    for (int i=0;i<count;++i) {
-        void* material=ArrayValue(materials,i);if (!material) continue;
-        int32_t id=0;
-        if (!InvokeValue(Contract("object.instance_id"),material,nullptr,id)) return false;
-        if (!protected_ids.insert(id).second) continue;
-        void* slots=Invoke(Contract("material.get_texture_property_ids"),material,nullptr);
-        if (!slots) return false;
-        const int n=ArrayLength(slots);if (n<0 || n>4096) return false;
-        for (int k=0;k<n;++k) {
-            int32_t slot=0;if (!Unbox(ArrayValue(slots,k),slot)) return false;
-            void* args[]{&slot};
-            void* texture=Invoke(Contract("material.get_texture_by_id"),material,args,false);
-            if (!texture) continue;
-            if (!InvokeValue(Contract("object.instance_id"),texture,nullptr,id)) return false;
-            protected_ids.insert(id);
-        }
-    }
-    return true;
+void NoteRetiredResource(CompletedResource& resource,uint64_t now) {
+    if (resource.retirement_noted) return;
+    if (resource.private_prefab) Prefab::ForgetRoot(resource.root.instance_id);
+    resource.retirement_noted=true;
+    resource.last_seen_ms=now;
+    if (!resource.selection_key.empty() || resource.partial) RequestModelRetirement(now);
 }
-bool ProtectCurrentGeneratedAssets(std::unordered_set<int32_t>& protected_ids) {
-    // Protect known current bindings and cross-generation texture reuse. The
-    // experiment still intentionally assumes unobserved retired instances are gone.
-    for (const auto& record:g_completed) {
-        if (!record.root.Get()) continue;
-        for (const auto& binding:record.bindings) {
-            void* renderer=binding.renderer.Get();if (!renderer) continue;
-            if (void* mesh=GetRendererMesh(renderer)) {
-                int32_t id=0;if (!InvokeValue(Contract("object.instance_id"),mesh,nullptr,id)) return false;
-                protected_ids.insert(id);
-            }
+// Preserve only weak Original identities for a retired generation. A queued
+// clone and a live receiver can share its current snapshot: detach from that
+// snapshot before dropping the material-cache array and the native flag leases.
+void RetireOriginalLineage(CompletedResource& record) {
+    if (record.lineage_only) return;
+    record.animated_skeleton.reset();
+    for (auto& binding:record.bindings) {
+        if (auto& original=binding.original) {
+            auto identity=std::make_shared<SavedOriginalBinding>();
+            identity->CopyIdentity(*original);
+            identity->mesh_pin.reset();
+            identity->bones.Set(original->bones.Get());
 #if defined(__ANDROID__) || defined(_WIN32)
-            if (void* mesh=Invoke(Contract("android.shadow_mesh_get"),renderer,nullptr,false)) {
-                int32_t id=0;if (!InvokeValue(Contract("object.instance_id"),mesh,nullptr,id)) return false;
-                protected_ids.insert(id);
-            }
+            identity->shadow_mesh_pin.reset();
+            identity->shadow_mesh.Clone(original->shadow_mesh);
 #endif
-            void* materials=Invoke(Contract("renderer.get_shared_materials"),renderer,nullptr);
-            if (!ProtectCleanupMaterialArray(materials,protected_ids)) return false;
-            void* source=RendererMaterialIdentityBase(renderer,materials);
-            if (source!=materials && !ProtectCleanupMaterialArray(source,protected_ids)) return false;
+            original=std::move(identity);
+        }
+        // The old generation is used only to identify a mesh and its donors.
+        decltype(binding.material_overrides){}.swap(binding.material_overrides);
+        decltype(binding.blend_shapes){}.swap(binding.blend_shapes);
+    }
+    record.lineage_only=true;
+}
+bool ProtectModelRestoration(std::vector<std::shared_ptr<RestorationPin>>& pins) {
+    std::unordered_set<int32_t> seen;
+    const auto protect=[&](void* object) {
+        if (!object) return false;
+        auto pin=AcquireRestorationPin(object);
+        if (!pin) return false;
+        if (!seen.insert(pin->instance_id).second) return true;
+        if (!pin->EnsureProtected()) return false;
+        pins.push_back(std::move(pin));
+        return true;
+    };
+    for (const auto& record:g_completed) {
+        if (record.private_prefab || record.lineage_only || !record.root.Get()) continue;
+        for (const auto& binding:record.bindings) {
+            const auto& original=binding.original;
+            if (!original || !binding.renderer.Get()) continue;
+            if (binding.generated_mesh && !protect(original->ResolveMesh())) return false;
+#if defined(__ANDROID__) || defined(_WIN32)
+            if (original->change_shadow && original->shadow_mesh.instance_id &&
+                !protect(original->shadow_mesh.Get())) return false;
+#endif
+            if (binding.generated_materials || original->material_cache_materials.handle) {
+                if (original->material_present.size()!=original->materials.size()) return false;
+                for (size_t i=0;i<original->materials.size();++i)
+                    if (original->material_present[i] && !protect(original->materials[i].Get())) return false;
+            }
         }
     }
     return true;
 }
-void TickExperimentalRetiredResources(uint64_t now,bool loading_busy) {
-    if (!g_release_retired_resources_runtime.load() || loading_busy || g_retired_generated_assets.empty()) return;
-    if (std::none_of(g_retired_generated_assets.begin(),g_retired_generated_assets.end(),
-        [&](const auto& item){return item.second.due<=now;})) return;
-    std::unordered_set<int32_t> protected_ids;
-    if (!ProtectCurrentGeneratedAssets(protected_ids)) {
-        static uint64_t next_log=0;
-        if (now>=next_log) {next_log=now+10000;Log("[RetiredResourceCleanup] deferred: current binding inspection unavailable");}
+void ReleaseModelRetirementPins() {
+    // This is called on the Unity thread before the hook is disabled.
+    g_retirement={};
+    for (const auto& [id,weak]:g_original_mesh_pins)
+        if (auto lease=weak.lock()) lease->ReleaseAddedFlag();
+}
+void TickExperimentalRetiredResources(uint64_t now,bool busy) {
+    auto& state=g_retirement;
+    if (state.operation.handle) {
+        uint8_t done=0;
+        void* operation=state.operation.Get();
+        if (!operation || !InvokeValue(Contract("async_operation.is_done"),operation,nullptr,done) || !done) return;
+        state.operation.Set(nullptr);
+        state.restore_pins.clear();
+        ++state.completed;
+        state.earliest=now+kRetirementCooldownMs;
+        if (state.due) state.due=std::max(state.due,state.earliest);
+        PruneGeneratedMetadata();
+        Log("[RetiredResourceCleanup] unused-asset sweep complete elapsedMs="+std::to_string(now-state.started));
         return;
     }
-    size_t destroyed=0,gone=0,kept=0,failed=0;
-    for (auto it=g_retired_generated_assets.begin();it!=g_retired_generated_assets.end();) {
-        auto& pending=it->second;
-        if (pending.due>now) {++it;continue;}
-        void* object=pending.object.Get();
-        if (!object) {it=g_retired_generated_assets.erase(it);++gone;continue;}
-        if (protected_ids.contains(it->first)) {pending.due=now+kRetiredResourceDelayMs;++kept;++it;continue;}
-        // DestroyUnityObject is intentionally limited to the current construction
-        // transaction; these are tracked assets from an earlier committed one.
-        void* args[]{object};
-        if (!InvokeVoid(Contract("object.destroy"),nullptr,args)) {pending.due=now+kRetiredResourceDelayMs;++failed;++it;continue;}
-        g_dynamic_meshes.erase(it->first);g_generated_texture_identity.erase(it->first);
-        it=g_retired_generated_assets.erase(it);++destroyed;
+    if (!state.due || state.unavailable || busy || now<state.due) return;
+    if (!g_release_retired_resources_runtime.load()) {state.due=0;return;}
+    const auto* unload=Contract("resources.unload_unused");
+    const auto* done=Contract("async_operation.is_done");
+    if (!unload || !unload->resolved || !done || !done->resolved || !g_weak_target) {
+        state.unavailable=true;state.due=0;
+        Log("[RetiredResourceCleanup] native sweep unavailable, keeping passive retirement");
+        return;
     }
-    static uint64_t next_summary=0;
-    if (destroyed || gone || failed || now>=next_summary) {
-        next_summary=now+10000;
-        Log("[RetiredResourceCleanup] released="+std::to_string(destroyed)+" alreadyGone="+std::to_string(gone)+
-            " currentShared="+std::to_string(kept)+" failed="+std::to_string(failed)+
-            " pending="+std::to_string(g_retired_generated_assets.size()));
+    std::vector<std::shared_ptr<RestorationPin>> pins;
+    if (!ProtectModelRestoration(pins)) {
+        state.due=now+kRetirementCooldownMs;
+        Log("[RetiredResourceCleanup] deferred: cannot protect live Original assets");
+        return;
+    }
+    state.due=0;
+    void* operation=Invoke(unload,nullptr,nullptr);
+    if (!operation) {
+        state.unavailable=true;
+        Log("[RetiredResourceCleanup] native sweep could not start, keeping passive retirement");
+        return;
+    }
+    state.restore_pins=std::move(pins);
+    state.started=now;
+    if (!state.operation.Set(operation)) {
+        // Unity has started a sweep. Retain restoration leases and never
+        // launch another one if we cannot observe this operation's end.
+        state.unavailable=true;
+        Log("[RetiredResourceCleanup] cannot track operation, retaining protection until shutdown");
     }
 }

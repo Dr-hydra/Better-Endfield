@@ -774,6 +774,8 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
     }
     const bool diagnostics=ModelRuntimeDiagnosticsEnabled();
     ConstructionScope scope;
+    // Remove visual deltas first so retargeting samples the real native pose.
+    if (beforeAnimation || g_stopping.load()) LivePrefab::MotionPhase(true);
     for (auto& record:g_completed) {
         auto& skeleton=record.animated_skeleton;
         void* root=skeleton?record.root.Get():nullptr;
@@ -887,6 +889,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             }
         }
     }
+    if (!beforeAnimation && !g_stopping.load()) LivePrefab::MotionPhase(false);
     if (beforeAnimation && g_stopping.load()) {
         g_shutdown_skeleton_pending.store(false);
         if (g_shutdown_other_ready.load()) g_shutdown_ack.store(true);

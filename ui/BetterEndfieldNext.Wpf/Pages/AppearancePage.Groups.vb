@@ -140,9 +140,19 @@ Partial Public Class AppearancePage
         If selected.Count = 0 Then Return
         If selected.Count <> models.Length AndAlso Not PickModels("选择要启用的模型", models, selected) Then Return
         Dim replacements = Cards.Where(Function(c) enabled AndAlso c.EnableModel.Checked AndAlso selected.Overlaps(Conflicts(c))).ToArray()
-        If replacements.Length > 0 AndAlso Not Confirm("替换冲突模型",
-            {TrSource("以下模型占用了相同资源，将被停用。")}.Concat(replacements.Select(Function(c) c.ModelName.Text & " · " & c.Target.Text)),
-            "替换并启用") Then Return
+        Dim globalModels = models.Where(Function(c) enabled AndAlso selected.Contains(c.Id) AndAlso Not c.EnableModel.Checked AndAlso
+            DesktopRpc.Field(c.Package, "hasGlobalScope").ValueKind = JsonValueKind.True).ToArray()
+        Dim warnings As New List(Of String)
+        If globalModels.Length > 0 Then
+            warnings.Add(TrSource("以下模型声明了全局修改，可能影响其他角色或共用资源。"))
+            warnings.AddRange(globalModels.Select(Function(c) c.ModelName.Text & " · " & c.Target.Text))
+        End If
+        If replacements.Length > 0 Then
+            warnings.Add(TrSource("以下模型占用了相同资源，将被停用。"))
+            warnings.AddRange(replacements.Select(Function(c) c.ModelName.Text & " · " & c.Target.Text))
+        End If
+        If warnings.Count > 0 AndAlso Not Confirm(If(globalModels.Length > 0, "启用全局修改", "替换冲突模型"),
+            warnings, If(replacements.Length > 0, "替换并启用", "启用")) Then Return
         Await RunPackageAsync("model.setPackagesEnabled", New With {
             .ids = selected.ToArray(), .enabled = enabled, .replace = replacements.Select(Function(c) c.Id).ToArray()
         }, Nothing, SectionPackages)

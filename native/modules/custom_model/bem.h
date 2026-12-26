@@ -103,14 +103,14 @@ struct BemPayloadSource {
     std::filesystem::path path;
     uint64_t file_size = 0;
     int64_t write_time = 0;
+    bool zip = false; // payload_offset then identifies a ZIP member, not a raw byte offset.
 };
 
-// Section 10 sparse position record as stored in a deformation frame payload.
-// Vertex indices are mesh-local and are validated against the mesh vertex count
-// at load time, so the runtime sampler can apply them without re-reading the
-// package or re-validating each frame.
+// Section 10 sparse position record. During decoding, index is a mesh vertex.
+// Once published it addresses BemMorphSet::vertices and the matching accumulator
+// directly, so a driver tick needs no per-delta vertex lookup.
 struct BemMorphDelta {
-    uint32_t vertex;
+    uint32_t index;
     float dx, dy, dz;
 };
 struct BemMorphFrame {
@@ -201,6 +201,16 @@ struct BemComponent {
     // least one mesh_deformations channel; shared because a component can be
     // built into more than one live mesh (world and UI) with identical samples.
     std::shared_ptr<const BemMorphSet> morph;
+    // Largest number of nonzero influences in a worker-verified skin stream.
+    // Zero means the stream has not been verified. This is never serialized.
+    uint8_t validated_influences = 0;
+    // The live runtime preserves a failed slot so donor IDs stay stable.
+    // Strict import and validation paths never return an omitted component.
+    bool runtime_omitted = false;
+    std::string omission_reason;
+    // Local info.component_id addresses this resource's donor table. Offline
+    // prefab bindings instead refer to the original manifest table.
+    uint32_t manifest_component_id=UINT32_MAX;
     bool BoneNameMatches(size_t i, std::string_view name) const {
         if (bone_names[i] == name) return true;
         if (i < bone_aliases.size())
@@ -230,6 +240,10 @@ struct BemPocData {
     bool loading_optimization = false; // Experimental runtime option, never read from a package.
     // Set only for deferred texture payloads. Metadata only (path/size/time).
     std::shared_ptr<const BemPayloadSource> payload_source;
+    // Wire format, independent of the selected geometry/appearance dialect.
+    uint16_t major = 1, minor = 0;
+    std::string prefab_plan_json;
+    bool HasPrefabPlan() const { return !prefab_plan_json.empty(); }
 };
 
 struct BemSelectionMetadata;
@@ -240,7 +254,7 @@ struct BemResourceInfo {
     std::vector<uint32_t> component_ids; // Manifest-global IDs, lowered per load.
 };
 struct BemPackageInfo {
-    uint16_t minor = 0;
+    uint16_t major = 1, minor = 0;
     std::string package_id, name, author, version, character_id;
     // character_id remains the owner ID for legacy UI integrations.
     std::string target_kind = "character", target_id;
@@ -266,15 +280,27 @@ struct BemPackageInfo {
     // Validated manifest for metadata-only management/selection. No payload bytes.
     std::string manifest_json;
     std::shared_ptr<const BemSelectionMetadata> selection_metadata;
+    // Preserve the authored plan rather than expanding it for a particular
+    // platform, target or game baseline. Empty entries need no runtime work.
+    std::string prefab_plan_json;
+    bool HasPrefabPlan() const { return !prefab_plan_json.empty(); }
+    bool UsesOptions() const { return major==1 ? minor!=0 : !option_groups_json.empty(); }
+    bool prefab_extension=false, global_scope=false, prefab_bundle=false, events_only=false;
+    bool IsPrefabOverlay() const { return prefab_extension; }
+    bool HasGlobalScope() const { return global_scope; }
+    bool HasPrefabBundle() const { return prefab_bundle; }
 };
 struct BemSelection {
     std::string options, parameters, parameters_saved;
     std::vector<std::string> available_groups, available_parameters;
 };
-// Management reads exactly the header and manifest, never the payload directory.
-// Extent/decoded-byte validation remains the responsibility of the existing loader.
+// Deferred texture decoding is also used by strict tools, so runtime recovery
+// is an explicit choice independent of the streaming and creator preferences.
+enum class BemLoadMode { Strict, Runtime };
+// Management reads metadata, including the 1.6 skeleton directory if present.
+// Full validation remains the responsibility of the loader.
 bool ReadBemManagementInfo(const std::filesystem::path&, BemPackageInfo&, std::string& error,
-    bool skip_validation = false);
+    bool skip_validation = false, BemLoadMode mode = BemLoadMode::Strict);
 bool ResolveBemSelection(const BemPackageInfo&, std::string_view options,
     std::string_view parameters_saved, BemSelection&, std::string& error);
 struct BemLoadStats {
@@ -282,7 +308,7 @@ struct BemLoadStats {
     uint64_t decoded_cache_peak_bytes = 0, decoded_cache_remaining_bytes = 0;
     uint64_t payload_copy_bytes = 0, payload_move_bytes = 0;
 };
-// Conservative selected decoded backing bound (cache plus output copies).
+// Conservative decoded backing bound (cache, output copies and morph playback).
 // Excludes compressed input, decoder workspace and metadata allocations.
 struct BemLoadPlan {
     BemPackageInfo package;
@@ -293,8 +319,9 @@ struct BemLoadPlan {
 bool ReadBemLoadPlan(const std::filesystem::path&, BemLoadPlan&, std::string& error,
     std::string_view appearance = {}, bool skip_validation = false,
     std::string_view parameters = {}, bool defer_texture_payloads = false,
-    std::string_view resource_id = {});
-bool ReadBemPackageInfo(const std::filesystem::path&, BemPackageInfo&, std::string& error, bool skip_validation = false);
+    std::string_view resource_id = {}, BemLoadMode mode = BemLoadMode::Strict);
+bool ReadBemPackageInfo(const std::filesystem::path&, BemPackageInfo&, std::string& error, bool skip_validation = false,
+    BemLoadMode mode = BemLoadMode::Strict);
 bool ResolveBemParameters(const BemPackageInfo&, std::string_view requested,
     std::string& canonical, std::string& error);
 
@@ -305,11 +332,14 @@ constexpr int32_t kIndexElementSize = 2;
 bool ParseBem(std::span<const uint8_t> bytes, BemPocData& output, std::string& error,
     bool skip_validation = false, bool loading_optimization = false,
     std::string_view resource_id = {});
+// A failed runtime load may report that every requested change in this
+// resource was omitted. Importers can still inspect another independent root.
 bool LoadBem(const std::filesystem::path& path, BemPocData& output, std::string& error,
     std::string_view appearance = {}, BemLoadStats* stats = nullptr, bool skip_validation = false,
     bool loading_optimization = false, std::string_view parameters = {},
     uint64_t max_decoded_reservation = UINT64_MAX, bool defer_texture_payloads = false,
-    std::string_view resource_id = {});
+    std::string_view resource_id = {}, BemLoadMode mode = BemLoadMode::Strict,
+    bool* all_components_omitted = nullptr);
 // Writes one payload's decoded bytes to `output` (binary BEM and ZIP alike).
 // Used for self-contained driver sound effects: the payload is materialised
 // once on disk because both platform audio backends need a file path.

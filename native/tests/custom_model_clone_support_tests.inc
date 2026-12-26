@@ -89,7 +89,8 @@ void CloneSupportTests() {
         Check(g_model_jobs.empty() && !clone.renderer->enabled,"game visibility change caused a synchronous-mode clone rebuild");
         clone.renderer->enabled=true;
         std::vector<PreparedBinding> restore;
-        Check(PrepareDisabledResource(clone.root,&owner->adapter,restore),"clone Original preparation failed");
+        std::vector<uint32_t> rejected_restore;
+        Check(PrepareDisabledResource(clone.root,&owner->adapter,restore,rejected_restore) && rejected_restore.empty(),"clone Original preparation failed");
         Check(CommitResource<PreparedBinding>(restore,ApplyPreparedBinding,RestorePreparedBinding)==CommitResult::Committed && clone.filter->mesh==original,
             "clone disable did not restore recorded Original");
         std::vector<PreparedBinding> again;

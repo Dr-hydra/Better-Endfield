@@ -420,6 +420,18 @@ set_target_properties(BetterEndfieldNext.MusicProbe PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/research"
 )
 
+# Standalone, opt-in Windows prefab reader. Never install it with the BEM module.
+add_library(BetterEndfieldNext.PrefabLab SHARED EXCLUDE_FROM_ALL
+    research/prefab_lab/module.cpp)
+better_endfield_target_defaults(BetterEndfieldNext.PrefabLab)
+target_link_libraries(BetterEndfieldNext.PrefabLab PRIVATE BetterEndfieldNext.CustomModelCore dxgi psapi)
+set_target_properties(BetterEndfieldNext.PrefabLab PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/research")
+add_executable(BetterEndfieldNext.PrefabLabTests EXCLUDE_FROM_ALL
+    tests/prefab_lab_tests.cpp)
+better_endfield_target_defaults(BetterEndfieldNext.PrefabLabTests)
+add_dependencies(BetterEndfieldNext.PrefabLabTests BetterEndfieldNext.PrefabLab)
+
 # Read-only face probe, built explicitly for local runtime investigation.
 add_library(BetterEndfieldNext.FaceProbe SHARED EXCLUDE_FROM_ALL
     research/face_probe/module.cpp

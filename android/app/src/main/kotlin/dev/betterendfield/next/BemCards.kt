@@ -296,6 +296,8 @@ private fun ModelCard(model: LibraryModel, library: BemLibraryView, modifier: Mo
         }
         Txt(model.name, p.text, 15, weight = FontWeight.SemiBold, maxLines = 1,
             modifier = Modifier.padding(top = 6.dp, start = 6.dp, end = 5.dp))
+        if (model.tags.isNotEmpty()) Txt(model.tags, p.accent, 12, maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp))
         Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt(model.target, if (model.enabled) p.accent else p.text2, 12, maxLines = 1,
                 modifier = Modifier.weight(1f))
@@ -382,7 +384,7 @@ private fun DetailCard(library: BemLibraryView, model: LibraryModel) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Txt(model.target, p.text, 16, weight = FontWeight.Bold)
-                val meta = listOf(model.author, model.version).filter { it.isNotBlank() }
+                val meta = listOf(model.tags, model.author, model.version).filter { it.isNotBlank() }
                 if (meta.isNotEmpty()) Txt(meta.joinToString(" · "), p.text2, 13, maxLines = 3)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Favorite(model, library)

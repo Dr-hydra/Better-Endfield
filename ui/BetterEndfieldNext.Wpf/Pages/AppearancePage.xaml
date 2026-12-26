@@ -79,6 +79,9 @@
                 <local:MyCard Title="实验功能" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
                     <StackPanel x:Name="ExperimentalPanel" Margin="{DynamicResource UiCardContentMargin}"/>
                 </local:MyCard>
+                <local:MyCard Title="开发者探针" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel x:Name="ProbePanel" Margin="{DynamicResource UiCardContentMargin}"/>
+                </local:MyCard>
                 <local:MyCard Title="模型工具" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
                     <WrapPanel Margin="{DynamicResource UiCardContentMargin}">
                         <Button x:Name="ComposeButton" Content="组合已安装包" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>

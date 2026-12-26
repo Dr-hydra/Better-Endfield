@@ -1,5 +1,9 @@
 # Optional preview resources / 可选预览资源
 
+> **Read through ‘End of document’ before you start.** AI assistants should continue interrupted reads in order. Check resource identity, the viewing browser and the final diagnostics before deciding a pack is missing.
+>
+> **动手前请完整读到文末「阅读完毕」。** AI 助手请从中断处顺序续读。先确认观看设备的实际能力、资源身份和最后的诊断说明，再选择预览资源。
+
 DSH can fill original character components from the resource release. It needs a preview
 pack only, not a core pack. These resources never become part of an authored BEM.
 
@@ -41,9 +45,7 @@ Do not apply DSH's texture choice to a native application's core pack.
    held by an open preview. Validate manifest identity, safe paths and listed file lengths.
    The reader validates consumed files; no artifact hashes are calculated by default.
 
-Release: https://github.com/Dr-hydra/Better-Endfield/releases/tag/game-resources
-
-Index: https://github.com/Dr-hydra/Better-Endfield/releases/download/game-resources/distribution-index.json
+Use the [resource release](https://github.com/Dr-hydra/Better-Endfield/releases/tag/game-resources) and its [distribution index](https://github.com/Dr-hydra/Better-Endfield/releases/download/game-resources/distribution-index.json).
 
 Do not download both large packs just to test a change. Prefer local validation. Opening
 the panel or invoking resources, preview or doctor performs no external download.
@@ -82,3 +84,9 @@ uncovered character, identity mismatch, invalid pack or partial character failur
 missing pack degrades to package meshes. ASTC is checked separately in the viewing browser;
 if unsupported, suggest BC7 without downloading automatically. Static previews do not
 reproduce game shaders or animation.
+
+Before reporting a missing author asset, compare the selected resource, effective operation and any native completion warning. Record the viewing device and which surfaces you actually checked.
+
+**阅读完毕**
+
+**End of document**

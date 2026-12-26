@@ -22,6 +22,12 @@
 
 ## 研究与阶段记录
 
+- [BEM 2.0 首轮试用与验收记录](BEM_V2_VALIDATION.md)
+- [BEM 2.0 试验版创作指引](BEM_V2_AUTHORING.md)
+- [BEM 2.0 技术设计与实施计划](BEM_V2_IMPLEMENTATION_PLAN.md)
+- [BEM 2.0 的 22 项设计讨论记录](BEM_V2_DESIGN_NOTES.md)
+- [Prefab 离线预装配实验](PREFAB_ASSEMBLY_PROTOTYPE.md)
+
 九月初更新后资料按用户确认与当前配置归为 1.5.3；旧客户端为 pre-1.5.3，跨版本比较在清单单独登记。同版热更新以资源快照区分，日期只作元数据。阶段实施、来源证据和提案保留验证边界；部分结论已替代不代表整篇无用。
 
 - [1.5.3 研究入口](research/1.5.3/INDEX.md)：60 篇。
@@ -29,7 +35,7 @@
 - [双端模型悬浮窗与 Android 全局 FOV](research/1.5.3/model-overlay/MODEL_OVERLAY_IMPLEMENTATION.md)
 - [BEM Tools 1.5.2 独立 GUI 与验证](research/not_applicable/creator-gui/BEM_TOOLS_STANDALONE_GUI_20261007.md)
 - [BEM 部件组合器双端实现规划](research/not_applicable/bem-composer/BEM_COMPOSER_DUAL_PLATFORM_PLAN.md)：PC 与 Android 原生部件组合，方案稿
-- [凛布料权重与裁剪废弃研究](../../legacy/native-bem-cloth-20261010/BEM_WEIGHT_SKIRT_EXPERIMENT.md)：废弃研究归档，不参与产品构建；保留物理、权重与裁剪试验的历史记录。
+- 凛布料权重与裁剪的早期研究已归档。旧资料名为 `legacy/native-bem-cloth-20261010/BEM_WEIGHT_SKIRT_EXPERIMENT.md`，不随当前源码交付。
 
 ## 历史 BEM 格式与通用工具研究
 

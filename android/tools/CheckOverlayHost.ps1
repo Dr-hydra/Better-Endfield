@@ -23,6 +23,7 @@ $overlaySources = @(
     (Join-Path $overlayMain 'OverlayModelCatalogState.java'),
     (Join-Path $overlayMain 'OverlayReconnectPolicy.java'),
     (Join-Path $overlayMain 'BemOptions.java'),
+    (Join-Path $overlayMain 'BemInstalledResources.java'),
     (Join-Path $overlayMain 'BemParameters.java'),
     (Join-Path $overlayMain 'BemWebModel.java'),
     (Join-Path $overlayMain 'BemHotSwitchUpdate.java'),

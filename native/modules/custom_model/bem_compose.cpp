@@ -101,7 +101,7 @@ void Prepare(const J& request,Context& c) {
         auto outputId=request.at("project_id").get<std::string>(),sourceId=info.package_id;
         for(auto* id:{&outputId,&sourceId}) std::transform(id->begin(),id->end(),id->begin(),[](unsigned char ch){return char(std::tolower(ch));});
         Require(outputId!=sourceId,"COMPOSE_PROJECT_ID: output ID must differ from source IDs");
-        Require(info.minor<=5,"COMPOSE_UNSUPPORTED_FEATURE: unknown BEM format");
+        Require(info.major==1 && info.minor<=5,"COMPOSE_UNSUPPORTED_FEATURE: this legacy exporter cannot preserve a prefab plan or skeleton");
         for(const auto* key:{"parameters","parameter_groups","mesh_deformations","drivers"})
             Require(!raw.contains(key) || raw.at(key).empty(),"COMPOSE_UNSUPPORTED_FEATURE: parameters, deformations and drivers are not implemented");
         Require(!raw.contains("root_offset") && !raw.contains("visual_root_offset"),"COMPOSE_UNSUPPORTED_FEATURE: root offsets are not implemented");
@@ -609,7 +609,7 @@ bool BuildBemCompositionPart(const J& plan,const J& defaults,const std::filesyst
         for(size_t si=0;si<c.sources.size();++si) {
             auto source=c.request.at("sources").at(si);const auto& info=c.sources[si].reader->Info();
             source["package_id"]=info.package_id;source["name"]=info.name;source["version"]=info.version;
-            if(source.value("selection","").empty()) source["selection"]=info.minor?info.default_options:info.default_appearance;
+            if(source.value("selection","").empty()) source["selection"]=info.UsesOptions()?info.default_options:info.default_appearance;
             source["generation"]=c.sources[si].generation;provenance.push_back(std::move(source));
         }
         size_t rules=0;for(const auto& rule:manifest.at("component_rules")) rules+=rule.at("candidates").size();

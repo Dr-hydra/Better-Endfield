@@ -72,9 +72,9 @@ final class OverlayWritePolicy {
                 if (change.getString("generation").equals(candidate.getString("generation"))) entry = candidate;
             }
             if (entry == null) throw new IOException(Text.of("模型包列表已更新，请重新选择"));
-            if ((entry.optInt("bem_minor", 0) >= 1 && change.has("appearance"))
-                    || (entry.optInt("bem_minor", 0) < 1 && change.has("options"))
-                    || (entry.optInt("bem_minor", 0) < 3 && change.has("parameters")))
+            if ((BemOptions.usesOptions(entry) && change.has("appearance"))
+                    || (!BemOptions.usesOptions(entry) && change.has("options"))
+                    || (!BemOptions.supportsParameters(entry) && change.has("parameters")))
                 throw new IOException(Text.of("选项类型与模型包不匹配"));
             if (change.has("options")) entry.put("selected_options", BemOptions.encode(BemOptions.parse(entry, change.getString("options"))));
             if (change.has("appearance")) entry.put("selected_appearance", BemOptions.appearance(entry, change.getString("appearance")));

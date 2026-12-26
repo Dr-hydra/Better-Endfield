@@ -14,6 +14,22 @@ import java.util.Set;
 final class BemOptions {
     private BemOptions() {}
 
+    // Both fixed appearances and option groups are legal in BEM 2.0.
+    // An empty option_groups array is meaningful on a plan-only package.
+    static boolean usesOptions(JSONObject entry) {
+        return entry.optInt("bem_major",1)>=2 ? entry.has("option_groups")
+                : entry.optInt("bem_minor",0)>0;
+    }
+
+    static boolean supportsParameters(JSONObject entry) {
+        return entry.optInt("bem_major",1)>=2 ? usesOptions(entry) && entry.has("parameters")
+                : entry.optInt("bem_minor",0)>=3;
+    }
+
+    private static boolean hasResourceTargets(JSONObject entry) {
+        return entry.optInt("bem_major",1)>=2 || entry.optInt("bem_minor",0)>=4;
+    }
+
     static LinkedHashMap<String,String> parse(JSONObject entry, String encoded) throws Exception {
         JSONArray groups=entry.getJSONArray("option_groups");
         LinkedHashMap<String,String> values=new LinkedHashMap<>();
@@ -58,14 +74,16 @@ final class BemOptions {
     }
 
     static String targetKind(JSONObject entry) throws Exception {
-        String kind=entry.optInt("bem_minor",0)>=4?entry.getString("target_kind"):entry.optString("target_kind","character");
-        if(!kind.equals("character") && !kind.equals("weapon")) throw new IOException(Text.of("无效的模型目标类别"));
+        String kind=hasResourceTargets(entry)?entry.getString("target_kind"):entry.optString("target_kind","character");
+        if(!kind.equals("character") && !kind.equals("weapon") &&
+                !(entry.optInt("bem_major",1)>=2 && Set.of("npc","enemy","effect","scene","object").contains(kind)))
+            throw new IOException(Text.of("无效的模型目标类别"));
         return kind;
     }
 
     static String targetId(JSONObject entry) throws Exception {
         String id=entry.has("target_id")?entry.getString("target_id"):entry.getString("character_id");
-        if(entry.optInt("bem_minor",0)>=4 && !entry.has("target_id")) throw new IOException(Text.of("模型包缺少目标标识"));
+        if(hasResourceTargets(entry) && !entry.has("target_id")) throw new IOException(Text.of("模型包缺少目标标识"));
         requireToken(id);return id;
     }
 
@@ -73,13 +91,21 @@ final class BemOptions {
 
     static String targetLabel(String key) {
         int split=key.indexOf(':');String id=split<0?key:key.substring(split+1);
-        return key.startsWith("weapon:")?Text.of("武器 · ")+id:id;
+        return switch (split<0?"":key.substring(0,split)) {
+            case "weapon" -> Text.of("武器 · ")+id;
+            case "npc" -> "NPC · "+id;
+            case "enemy" -> Text.of("敌人 · ")+id;
+            case "effect" -> Text.of("特效 · ")+id;
+            case "scene" -> Text.of("场景 · ")+id;
+            case "object" -> Text.of("物件 · ")+id;
+            default -> id;
+        };
     }
 
     static Set<String> resourceKeys(JSONObject entry) throws Exception {
         Set<String> keys=new HashSet<>();
         if(!entry.has("resource_keys")) {
-            if(entry.optInt("bem_minor",0)>=4) throw new IOException(Text.of("模型包缺少资源目标"));
+            if(hasResourceTargets(entry)) throw new IOException(Text.of("模型包缺少资源目标"));
             return keys; // Old installed indexes are normalized conservatively by owner.
         }
         JSONArray resources=entry.getJSONArray("resource_keys");
@@ -88,7 +114,7 @@ final class BemOptions {
             String key=resources.getString(i);int split=key.indexOf(':');
             if(split<1) throw new IOException(Text.of("无效的模型资源目标"));
             String platform=key.substring(0,split),name=key.substring(split+1);requireToken(name);
-            if(entry.optInt("bem_minor",0)>=4 && !name.equals(name.toLowerCase(java.util.Locale.ROOT)))
+            if(hasResourceTargets(entry) && !name.equals(name.toLowerCase(java.util.Locale.ROOT)))
                 throw new IOException(Text.of("无效的模型资源目标"));
             if((!platform.equals("windows-x64") && !platform.equals("android-arm64")) || !keys.add(key))
                 throw new IOException(Text.of("无效的模型资源目标"));
@@ -96,9 +122,59 @@ final class BemOptions {
         return keys;
     }
 
+    static boolean canStack(JSONObject entry) {
+        return entry.optInt("bem_major",1)>=2 && "character".equals(entry.optString("target_kind","character")) &&
+                entry.optBoolean("can_stack") && !entry.optBoolean("prefab_bundle");
+    }
+
+    static boolean attachment(JSONObject entry) {
+        return canStack(entry) && entry.optBoolean("prefab_extension");
+    }
+
+    static java.util.Comparator<JSONObject> stackOrder() {
+        java.text.Collator names=java.text.Collator.getInstance();
+        return java.util.Comparator.comparing((JSONObject p)->p.optString("name"),names)
+                .thenComparing(p->p.optString("package_id"));
+    }
+
+    static String stackOrder(JSONArray entries) throws Exception {
+        ArrayList<JSONObject> models=new ArrayList<>();
+        for(int i=0;i<entries.length();++i) if(canStack(entries.getJSONObject(i))) models.add(entries.getJSONObject(i));
+        models.sort(stackOrder());
+        java.util.LinkedHashSet<String> ids=new java.util.LinkedHashSet<>();
+        for(JSONObject entry:models) {
+            String id=entry.optString("package_id");
+            if(!id.isEmpty() && id.indexOf(',')<0 && id.indexOf(';')<0 && id.indexOf('\n')<0 && id.indexOf('\r')<0) ids.add(id);
+        }
+        return String.join(",",ids);
+    }
+
+    // Ordering is shared by the model shelf, hot switch snapshot and registry.
+    // Pausing a layer must leave its enabled flag and saved options untouched.
+    static Set<String> pausedExtensions(JSONArray entries) throws Exception {
+        java.util.Comparator<JSONObject> order=java.util.Comparator
+                .comparing((JSONObject p)->p.optBoolean("events_only")).thenComparing(stackOrder());
+        HashSet<String> paused=new HashSet<>();
+        Map<String,JSONObject> primary=new LinkedHashMap<>();
+        for(int i=0;i<entries.length();++i) {
+            JSONObject entry=entries.getJSONObject(i);
+            if(!canStack(entry) || !entry.optBoolean("enabled",true)) continue;
+            String target=targetKey(entry);
+            JSONObject first=primary.get(target);
+            if(first==null) {primary.put(target,entry);continue;}
+            if(attachment(first) && (!attachment(entry) || order.compare(entry,first)<0)) {
+                paused.add(first.getString("generation"));
+                primary.put(target,entry);
+            } else if(attachment(entry)) paused.add(entry.getString("generation"));
+        }
+        return paused;
+    }
+
     static boolean conflicts(JSONObject first,JSONObject second) throws Exception {
         if(first.has("package_id") && second.has("package_id") && first.getString("package_id").equals(second.getString("package_id"))) return true;
-        if(first.optInt("bem_minor",0)<4 && second.optInt("bem_minor",0)<4 && targetKey(first).equals(targetKey(second))) return true;
+        if(canStack(first) && canStack(second) && targetKey(first).equals(targetKey(second)))
+            return !attachment(first) && !attachment(second);
+        if(!hasResourceTargets(first) && !hasResourceTargets(second) && targetKey(first).equals(targetKey(second))) return true;
         Set<String> a=resourceKeys(first),b=resourceKeys(second);
         if(a.isEmpty() || b.isEmpty()) return targetKey(first).equals(targetKey(second));
         Set<String> androidA=androidResourceNames(a);
@@ -114,7 +190,7 @@ final class BemOptions {
     }
 
     static boolean supportsAndroid(JSONObject entry) throws Exception {
-        if(entry.optInt("bem_minor",0)<4) return true;
+        if(!hasResourceTargets(entry)) return true;
         return !androidResourceNames(resourceKeys(entry)).isEmpty();
     }
 

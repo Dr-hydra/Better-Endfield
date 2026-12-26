@@ -13,7 +13,7 @@ bool ReadGenericMeshIdentity(void* mesh,GenericMatching::DonorOrigin origin,Gene
     if (!mesh || !IsNativeObjectAlive(mesh) ||
         (origin!=GenericMatching::DonorOrigin::Pristine && origin!=GenericMatching::DonorOrigin::SavedOriginal)) return false;
     int32_t submeshes=0;
-    if (!InvokeValue(Contract("mesh.get_sub_mesh_count"),mesh,nullptr,submeshes) || submeshes<=0 || submeshes>256) return false;
+    if (!InvokeValue(Contract("mesh.get_sub_mesh_count"),mesh,nullptr,submeshes) || submeshes<=0) return false;
     uint64_t total=0;
     for (int32_t sub=0;sub<submeshes;++sub) {
         uint32_t count=0; void* args[]{&sub};
@@ -39,27 +39,28 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
     const int count=ArrayLength(renderers);
     auto resource=ObjectName(asset);
     resource=std::string(ResourceBaseName(resource));
-    if (!asset || !renderers || count<=0 || count>4096 ||
+    if (!asset || !renderers || count<=0 ||
         (resource!=adapter.ui_resource && resource!=adapter.world_resource)) {
         Log("BuildGenericRendererIndex reject: resource=" + resource + " world=" + std::string(adapter.world_resource) + " count=" + std::to_string(count));
         return false;
     }
-    std::unordered_map<std::string,void*> paths;
+    std::unordered_map<std::string,size_t> paths;
     for (int i=0;i<count;++i) {
         GenericRendererCandidate c; c.renderer=ArrayValue(renderers,i);
         std::string path;
-        if (!IsModelRenderer(c.renderer) || (!adapter.explicit_resource && IsStaticRenderer(c.renderer))) continue;
-        if (!IsNativeObjectAlive(c.renderer) || !ResourceRelativePath(asset,c.renderer,path) || (!adapter.explicit_resource && path.empty()) ||
-            !paths.emplace(path,c.renderer).second) {
-            Log("BuildGenericRendererIndex path/alive reject: path=" + path);
-            return false;
+        if (!IsNativeObjectAlive(c.renderer) || !IsModelRenderer(c.renderer)) continue;
+        const bool staticRenderer=IsStaticRenderer(c.renderer);
+        if (!adapter.explicit_resource && staticRenderer) continue;
+        if (!ResourceRelativePath(asset,c.renderer,path) || (!adapter.explicit_resource && path.empty())) {
+            if (diagnostics) Log("BuildGenericRendererIndex skipped renderer outside resource: "+path);
+            continue;
         }
         if (adapter.explicit_resource &&
 #if defined(_WIN32)
             GenericMatching::ClassifyReceiver(path)!=GenericMatching::Region::DesktopProxy &&
 #endif
             std::none_of(adapter.components.begin(),adapter.components.end(),[&](const auto& identity){
-            if (identity.static_mesh == IsStaticRenderer(c.renderer)) {
+            if (identity.static_mesh == staticRenderer) {
                 if (path == identity.receiver_path) return true;
 #if defined(__ANDROID__)
                 std::string_view id_path(identity.receiver_path ? identity.receiver_path : "");
@@ -71,20 +72,30 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
             if (diagnostics) Log("BuildGenericRendererIndex path not declared: "+path);
             continue;
         }
+        if (const auto duplicate=paths.find(path);duplicate!=paths.end()) {
+            // Never bind the first of multiple live objects in the same slot.
+            // Keep unrelated slots usable, including those after the duplicate.
+            candidates[duplicate->second].renderer=nullptr;
+            if (diagnostics) Log("BuildGenericRendererIndex skipped ambiguous path: "+path);
+            continue;
+        }
         c.key={adapter.id,resource,path,adapter.explicit_resource?GenericMatching::Region::Explicit:GenericMatching::ClassifyReceiver(path)};
         c.mesh=GetRendererMesh(c.renderer);
         c.materials=Invoke(Contract("renderer.get_shared_materials"),c.renderer,nullptr);
         c.bones=GetRendererBones(c.renderer);
         if (!GetRendererEnabled(c.renderer,c.enabled)) {
             Log("BuildGenericRendererIndex GetRendererEnabled failed for " + path);
-            return false;
+            continue;
         }
         if (diagnostics)
             Log("BuildGenericRendererIndex candidate accepted: path="+path+" mesh="+ObjectName(c.mesh));
+        paths.emplace(std::move(path),candidates.size());
         candidates.push_back(std::move(c));
     }
+    std::erase_if(candidates,[](const auto& c){return !c.renderer;});
     if (candidates.empty()) {
         Log("BuildGenericRendererIndex: zero candidates matched for " + resource);
+        return false;
     }
     return true;
 }
@@ -99,8 +110,10 @@ bool ReadGenericPristineMesh(const CharacterAdapter& adapter,void* asset,
 const char* GenericCandidateContractError(void* asset,const GenericRendererCandidate& candidate,bool static_mesh) {
     if (static_mesh!=IsStaticRenderer(candidate.renderer)) return "renderer-kind";
     const int materials=ArrayLength(candidate.materials),bones=ArrayLength(candidate.bones);
-    if (materials<=0 || materials>256) return "material-count";
-    if (bones<0 || bones>256) return "bone-count";
+    // These arrays belong to the native receiver. Package palette and draw
+    // limits do not describe the size of an existing renderer in the game.
+    if (materials<=0) return "material-count";
+    if (bones<0) return "bone-count";
     for (int i=0;i<materials;++i) {
         void* material=ArrayValue(candidate.materials,i);
         if (!material || !IsNativeObjectAlive(material)) return "material-missing-or-dead";

@@ -209,6 +209,17 @@ class Bem14Tests(unittest.TestCase):
         output = json.loads(result.getvalue())
         self.assertEqual(output['format_version'], '1.4')
         self.assertEqual(output['selection_plan']['resources'], ['weapon'])
+        m, data = bem.read_package(repacked)
+        m.update(schema=2, prefab_plan=dict(version=1, entries=[dict(id='fx', target='weapon')]))
+        m['target']['resources'][2].update(name='weapon_root', asset_path='assets/synthetic/weapon_root.prefab')
+        upgraded = self.root / 'explicit.bem'
+        bem.write_package(upgraded, m, data)
+        result = io.StringIO()
+        with contextlib.redirect_stdout(result):
+            self.assertEqual(main(['inspect', str(upgraded), '--resource', 'weapon_root']), 0)
+        plan = json.loads(result.getvalue())['selection_plan']
+        self.assertEqual(plan['resources'], ['weapon'])
+        self.assertEqual(plan['prefab_entries'], m['prefab_plan']['entries'])
 
     def test_optionless_14_without_morphs_stays_14(self):
         m = self.b.m; m['option_groups'] = []; m['parameters'] = []; m['mesh_deformations'] = []

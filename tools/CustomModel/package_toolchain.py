@@ -18,22 +18,23 @@ def prepare_bem14_example(repo, target):
     return module.create(target/'examples/multi-resource/project')
 
 
-def copy_documents(workspace, names, destination, draft_link):
-    for name in names:
-        source = workspace.document(name)
-        text = source.read_text(encoding='utf-8-sig')
-        if name == 'BEM_V1_4_SPEC.md':
-            text = text.replace(
-                '../../tools/CustomModel/profiles/bem14-drafts/README.md', draft_link)
-        if name == 'BEM_RUNTIME_COMPATIBILITY.md':
-            # The audit contains developer-local evidence and is deliberately
-            # not part of the public toolchain. Preserve its validation scope
-            # without publishing a broken research-workspace hyperlink.
-            text = '\n'.join(
-                'BE 4.0.3 / Windows 游戏 1.6.3 已用现有凛包验证真实开屏模型提交。Android 本轮仅完成静态与离线检查，未进行手机游戏内运行验证；这些结果不代表任意新角色目标都已通过替换验证。'
-                if 'research/1.6.3/bem-chain-audit/BEM_CHAIN_AUDIT.md' in line else line
-                for line in text.split('\n'))
-        (destination/name).write_text(text, encoding='utf-8')
+# All pages use sibling links. Windows ships this same set in the standalone
+# tools, the skill and the desktop application's documentation directory.
+CREATOR_DOCUMENTS = (
+    'BEM_CREATOR_GUIDE.md', 'BEM_CREATOR_GUIDE.en.md',
+    'BEM_SOURCE_MOD_CONVERSION.md', 'BEM_SOURCE_MOD_CONVERSION.en.md',
+    'BEM_FORMAT_SPEC.md', 'BEM_FORMAT_SPEC.en.md',
+    'BEM_V1_4_SPEC.md', 'BEM_V1_6_SPEC.md', 'BEM_WEB_UI.md',
+    'BEM_COMPOSER_PC.md', 'BEM_PREVIEW.md', 'ANDROID_BEM_ZIP_IMPORT.md',
+    'BEM_RUNTIME_COMPATIBILITY.md', 'BEM_RUNTIME_COMPATIBILITY.en.md',
+    'MODEL_SCENE_PROBE.md', 'BEM_V2_AUTHORING.md',
+)
+
+
+def copy_documents(workspace, destination):
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in CREATOR_DOCUMENTS:
+        shutil.copyfile(workspace.document(name), destination/name)
 
 
 def main():
@@ -54,11 +55,8 @@ def main():
     shutil.copytree(composer, target/'BemCompose', dirs_exist_ok=True, ignore=shutil.ignore_patterns('*.pdb'))
     terminal = args.terminal.resolve(strict=True)
     if terminal.name != 'BetterEndfieldNext.BemTools.exe': raise ValueError('Unexpected terminal executable')
-    docs = ['BEM_CREATOR_GUIDE.md', 'BEM_FORMAT_SPEC.md', 'BEM_V1_4_SPEC.md', 'BEM_RUNTIME_COMPATIBILITY.md', 'BEM_SOURCE_MOD_CONVERSION.md',
-            'BEM_CREATOR_GUIDE.en.md', 'BEM_FORMAT_SPEC.en.md', 'BEM_RUNTIME_COMPATIBILITY.en.md', 'BEM_SOURCE_MOD_CONVERSION.en.md', 'BEM_COMPOSER_PC.md']
-    (target/'docs').mkdir(exist_ok=True)
-    copy_documents(workspace, docs, target/'docs', '../profiles/bem14-drafts/README.md')
-    source_ignore = shutil.ignore_patterns('__pycache__', '*.pyc')
+    copy_documents(workspace, target/'docs')
+    source_ignore = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo', '.bem-cli.local', 'prefab-tools.json')
     shutil.copytree(repo/'tools/CustomModel/examples', target/'examples', dirs_exist_ok=True, ignore=source_ignore)
     prepare_bem14_example(repo, target)
     shutil.copytree(repo/'tools/CustomModel/blender_addon', target/'blender_addon', dirs_exist_ok=True, ignore=source_ignore)
@@ -82,8 +80,7 @@ def main():
         'with additional license terms including the unRAR restriction. See License.txt.\n'
         'Source code and releases: https://www.7-zip.org/ and https://github.com/ip7z/7zip/tree/26.03\n', encoding='utf-8')
     shutil.copytree(repo/'tools/CustomModel/skills', target/'skills', dirs_exist_ok=True, ignore=source_ignore)
-    refs = target/'skills/bem-creator/references'; refs.mkdir(exist_ok=True)
-    copy_documents(workspace, docs, refs, '../../../profiles/bem14-drafts/README.md')
+    copy_documents(workspace, target/'skills/bem-creator/references')
     shutil.copyfile(repo/'LICENSE', target/'LICENSE.txt')
     output = target.parent/'BEM-Tools-win-x64.zip'
     # Only the standalone toolchain needs the interactive terminal entry point.
@@ -93,7 +90,7 @@ def main():
             z.write(terminal, 'BEM-Tools/' + terminal.name)
             names = {terminal.name.casefold(), 'readme.md'}
             for file in sorted(target.rglob('*')):
-                if not file.is_file(): continue
+                if not file.is_file() or file.name in ('.bem-cli.local', 'prefab-tools.json'): continue
                 name = file.relative_to(target).as_posix()
                 if name.casefold() in names:
                     raise ValueError(f'Duplicate toolchain archive entry: {name}')

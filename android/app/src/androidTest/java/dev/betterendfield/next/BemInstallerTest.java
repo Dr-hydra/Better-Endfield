@@ -65,7 +65,7 @@ public final class BemInstallerTest extends Instrumentation {
         assertEquals(100,BemInstaller.progressPercent);
         assertTrue(BemInstaller.status.contains("mip"));
         assertEquals(48,report.getJSONArray("textures").getJSONObject(0).getInt("format"));
-        assertEquals(50,report.getJSONArray("textures").getJSONObject(1).getInt("format"));
+        assertEquals(48,report.getJSONArray("textures").getJSONObject(1).getInt("format"));
         assertEquals(2,report.getJSONArray("appearances").length());
         byte[] saved=Files.readAllBytes(output.toPath());
         try {BemInstaller.convertNative(input.getPath(),output.getPath(),"{}",true);fail("Overwrote output");}catch(IOException expected){}

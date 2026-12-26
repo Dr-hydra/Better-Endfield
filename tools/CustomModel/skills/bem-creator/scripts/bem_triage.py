@@ -15,9 +15,9 @@ never be discovered halfway through a manual adaptation.
 Zero third-party dependencies. Reads sources only; never writes inside them.
 
 Usage:
-    python bem_triage.py "F:\\zmd\\伊冯\\伊冯-26W by anlingQWQ"
+    python bem_triage.py "path/to/source"
     python bem_triage.py <package> --json
-    python bem_triage.py --root "F:\\zmd" --limit 20
+    python bem_triage.py --root "path/to/peers" --limit 20
 """
 from __future__ import annotations
 

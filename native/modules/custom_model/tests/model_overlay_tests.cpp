@@ -26,6 +26,14 @@ struct Temporary {
 #pragma pack(push,1)
 struct Header {char magic[8];uint16_t major,minor;uint32_t size;uint64_t file,manifest;uint32_t count,flags;};
 #pragma pack(pop)
+void WriteManifest(const std::filesystem::path& path,const Json& manifest,uint16_t minor=0,bool broken=false) {
+    const auto json=manifest.dump();Header h{};std::memcpy(h.magic,"BEM\0PKG\0",8);
+    h.major=manifest.at("schema").get<uint16_t>();h.minor=minor;h.size=40;h.manifest=json.size();
+    h.count=broken?1:0;h.file=40+json.size()+(broken?48:0);
+    std::ofstream file(path,std::ios::binary);file.write(reinterpret_cast<const char*>(&h),40);file<<json;
+    if(broken) {const std::string garbage(48,'X');file<<garbage;}
+    Check(bool(file),"Fixture write failed");
+}
 void Package(const std::filesystem::path& path,std::string id,std::string role,bool broken_directory=false,
     std::string resource={},std::string kind="character",std::string platform="windows-x64") {
     const auto eq=[](const char* group,const char* value){return Json{{"eq",Json::array({group,value})}};};
@@ -51,11 +59,66 @@ void Package(const std::filesystem::path& path,std::string id,std::string role,b
         auto& component=target["components"][0];component["resource"]="main";component["renderer_kind"]="static";component["renderer_path"]="Mesh";
         m["required_capabilities"].push_back("multi-resource-targets");m["required_capabilities"].push_back("static-meshes");
     }
-    const auto json=m.dump();Header h{};std::memcpy(h.magic,"BEM\0PKG\0",8);h.major=1;h.minor=resource.empty()?3:4;h.size=40;h.manifest=json.size();
-    h.count=broken_directory?1:0;h.file=40+json.size()+(broken_directory?48:0);
-    std::ofstream file(path,std::ios::binary);file.write(reinterpret_cast<const char*>(&h),40);file<<json;
-    if(broken_directory) {const std::string garbage(48,'X');file<<garbage;}
-    Check(bool(file),"Fixture write failed");
+    WriteManifest(path,m,resource.empty()?3:4,broken_directory);
+}
+void PrefabTests(const std::filesystem::path& root,const BemPackageInfo& fixture) {
+    using Kind=Management::ActionKind;
+    auto dir=root/"packages";std::filesystem::create_directories(dir);
+    auto main=Json::parse(fixture.manifest_json);
+    main["schema"]=2;main["package_id"]="base";
+    main["prefab_plan"]={{"version",1},{"scope","global"},{"entries",Json::array({{{"id","root"},{"target","world"}}})}};
+    WriteManifest(dir/"base.bem",main);
+    for(const std::string id:{"event","first","second","fx"}) {
+        Json change={{"id","edit"},{"target","world"}};
+        if(id=="event") change["events"]={{"rules",Json::array()}};
+        else change["nodes"]=Json::array({{{"id","added"},{"name",id}}});
+        Json target={{"character_id",fixture.character_id},{"world_resource",fixture.world_resource},{"ui_resource",fixture.ui_resource}};
+        if(id=="fx") {
+            change["target"]="spark";change["scope"]="global";
+            target={{"kind","effect"},{"id","fx_spark"},{"resources",Json::array({
+                {{"id","spark"},{"name","fx_spark"},{"asset_path","assets/fx_spark.prefab"},{"lod",0},{"platforms",Json::array({"windows-x64"})}}})}};
+        }
+        WriteManifest(dir/(id+".bem"),{{"schema",2},{"package_id",id},{"name",id},{"author","Tests"},
+            {"version","1"},{"target",target},{"prefab_plan",{{"version",1},{"entries",Json::array({change})}}}});
+    }
+    Management::Library library;library.root=root;
+    Settings::Ini ini("[CustomModel]\nstack_order=event,second,first,base\n");
+    library.Refresh(ini);
+    auto find=[&](const std::string& id)->const Management::Package& {
+        const auto* p=library.Find("Mod."+id);Check(p && p->error.empty(),"Unreadable BEM 2.0 picker row "+id+(p?p->error:""));return *p;
+    };
+    Check(library.auto_stack && find("base").NeedsApproval() && find("fx").NeedsApproval(),"Global scope missing");
+    Check(find("event").metadata->info.events_only && !Management::CanStack(find("fx").metadata->info),
+          "Events or explicit non-character targets classified incorrectly");
+    const auto revision=std::to_string(find("base").metadata->revision);
+    auto rejected=[&](Kind kind,const std::string& patch={}) {
+        auto before=ini.Text();bool blocked=false;
+        try {library.Apply(ini,{kind,"Mod.base",{},patch});}
+        catch(const std::runtime_error& e){blocked=std::string(e.what()).find("global changes")!=std::string::npos;}
+        Check(blocked && ini.Text()==before,"Unconfirmed global edit reached runtime.ini");
+    };
+    rejected(Kind::Enable);rejected(Kind::Patch,R"({"options":{"style":"off"}})");rejected(Kind::Defaults);
+    Check(!library.Approve("Mod.base","stale") && library.Approve("Mod.base",revision),"Global review did not track the displayed file");
+    for(const auto* name:{"base","first","event","second"})library.Apply(ini,{Kind::Enable,std::string("Mod.")+name,{},{}});
+    library.Apply(ini,{Kind::Patch,"Mod.base",{},R"({"options":{"style":"off"}})"});
+    library.Apply(ini,{Kind::AutoStack,{},{}, "false"});
+    library.Refresh(ini);
+    Check(!find("base").stack_paused && find("first").stack_paused && find("event").stack_paused &&
+          find("second").stack_paused && ini.Get("Mod.base","options")=="style:off&accessory:hide",
+          "Pausing stacking lost the main model or its web preset");
+    library.Apply(ini,{Kind::Disable,"Mod.base",{},{}});
+    library.Refresh(ini);
+    Check(find("base").NeedsApproval() && !find("second").stack_paused && find("event").stack_paused &&
+          find("first").stack_paused,"An event or alphabetic order displaced a structural add-on");
+    library.Apply(ini,{Kind::AutoStack,{},{}, "true"});library.Refresh(ini);
+    Check(find("second").enabled && find("first").enabled && find("event").enabled && !find("event").stack_paused &&
+          ini.Get("CustomModel","stack_order")=="event,second,first,base","Resuming dropped a layer or reordered the desktop list");
+    Check(library.Approve("Mod.fx",std::to_string(find("fx").metadata->revision)),"Entry-scoped review missing");
+    library.Apply(ini,{Kind::Enable,"Mod.fx",{},{}});
+    Check(ini.Flag("Mod.fx","enabled"),"Explicit 2.0 effect resource rejected");
+    const auto time=std::filesystem::last_write_time(dir/"fx.bem");
+    std::filesystem::last_write_time(dir/"fx.bem",time+std::chrono::seconds(3));library.Refresh(ini);
+    Check(find("fx").NeedsApproval(),"Stale author page consent survived package replacement");
 }
 void ResourceTargetTests(const std::filesystem::path& parent) {
     const auto root=parent/"resource-targets";std::filesystem::create_directories(root/"packages");
@@ -183,6 +246,22 @@ int main() {try {
     Management::Library library;library.root=temp.root;
     library.Refresh(Settings::Ini(initial));const auto reads=library.metadata_reads;
     library.Refresh(Settings::Ini(initial));Check(library.metadata_reads==reads,"Unchanged metadata reread");
+    {
+        Management::Library picker;
+        picker.root=temp.root/"retirement";
+        std::filesystem::create_directories(picker.root/"packages");
+        Package(picker.root/"packages/held.bem","pkg.held","chr_one");
+        picker.Refresh(Settings::Ini{});
+        Settings::Ini removed;
+        const auto metadata=picker.Find("Mod.pkg.held")->metadata;
+        removed.Set("RetiredPackages",Management::RetirementKey(*metadata),Management::PathUtf8(metadata->path));
+        picker.Refresh(removed);
+        Check(!picker.Find("Mod.pkg.held"),"Retired generation leaked back into the overlay");
+        const auto write=std::filesystem::last_write_time(metadata->path);
+        std::filesystem::last_write_time(metadata->path,write+std::chrono::seconds(3));
+        picker.Refresh(removed);
+        Check(picker.Find("Mod.pkg.held")!=nullptr,"Retirement hid a replacement at the same path");
+    }
     auto apply=[&](Management::Action action) {return Settings::Update(runtime,[&](Settings::Ini& ini){library.Apply(ini,action);},error);};
     Check(apply({Management::ActionKind::Enable,"Mod.pkg.two",{}, {}}),error);
     Settings::Ini saved(Settings::ReadLocked(runtime));
@@ -244,6 +323,7 @@ int main() {try {
     Check(!Settings::Ini(Settings::ReadLocked(runtime)).Flag("Mod.missing","enabled"),"Close all tried to validate unreadable/malformed package states first");
     bool duplicate=false;try {Settings::Ini invalid("[CustomModel]\nx=1\nx=2\n");}catch(...) {duplicate=true;}Check(duplicate,"Duplicate INI keys silently accepted");
     ResourceTargetTests(temp.root);
-    std::cout<<"PASS model overlay: "<<checks<<" checks (panel startup, selection, availability, constraints, step, resource/platform and legacy conflicts, defaults, unknown fields, conflict rebase, atomic writers, metadata cache, OEM hotkeys)\n";
+    PrefabTests(temp.root/"prefab",info);
+    std::cout<<"PASS model overlay: "<<checks<<" checks (panel startup, selection, availability, constraints, step, resource/platform and legacy conflicts, defaults, unknown fields, conflict rebase, atomic writers, metadata cache, OEM hotkeys, retirement, 2.0 stacking and global review)\n";
     return 0;
 } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}}

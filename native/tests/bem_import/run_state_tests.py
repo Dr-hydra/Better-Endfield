@@ -28,6 +28,7 @@ interface Editor {Editor putString(String key,String value);boolean commit();}}'
         'android/content/Context.java': '''package android.content;
 public abstract class Context {public static final int MODE_PRIVATE=0;
 public abstract java.io.File getFilesDir();public abstract Context getApplicationContext();
+public String getString(int id){return "resource-"+id;}
 public java.io.File getCacheDir(){throw new UnsupportedOperationException();}
 public abstract SharedPreferences getSharedPreferences(String name,int mode);
 public ContentResolver getContentResolver(){throw new UnsupportedOperationException();}
@@ -92,6 +93,8 @@ static long bemSize(String name){return -1;}
 static boolean removeBem(String name){publishedBem.remove(name);return true;}}''',
         'dev/betterendfield/next/Text.java': '''package dev.betterendfield.next;
 final class Text {static String of(String value){return value;}}''',
+        'dev/betterendfield/next/R.java': '''package dev.betterendfield.next;
+final class R {static final class string {static final int bem_global_imported=1;}}''',
         'dev/betterendfield/next/GameResourceStore.java': '''package dev.betterendfield.next;
 final class GameResourceStore {
 static java.io.InputStream openCore(android.content.Context context,String name){throw new UnsupportedOperationException();}}''',
@@ -102,6 +105,7 @@ static Profile probe(){return new Profile();}
 static final class Profile {
 boolean astc;
 boolean supports(int format){throw new UnsupportedOperationException();}
+long supportedMask(){throw new UnsupportedOperationException();}
 org.json.JSONObject describe(){return new org.json.JSONObject().put("astc",astc);}
 }}''',
         'dev/betterendfield/next/BemImportRequest.java': '''package dev.betterendfield.next;

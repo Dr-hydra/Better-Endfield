@@ -31,7 +31,7 @@ void AndroidLegacyDiscoveryTests(const std::filesystem::path& input) {
     std::vector<GenericMatching::ExactLodRelation> relations;
     const GenericMatching::AssetScope scope{"Android","synthetic-legacy-discovery"};
     for (size_t i=0;i<adapter.components.size();++i) {
-        uint64_t world_indices=31+i;if (world_indices==adapter.components[i].indices) ++world_indices;
+        uint64_t world_indices=33+3*i;if (world_indices==adapter.components[i].indices) world_indices+=3;
         relations.push_back({scope,adapter.id,adapter.ui_resource,adapter.world_resource,
             "Mesh_all/lod0/part"+std::to_string(i)+"_lod0",adapter.components[i].name,
             "Mesh_all/lod1/part"+std::to_string(i)+"_lod1","mobile_mesh"+std::to_string(i)+"_lod1",
@@ -68,7 +68,7 @@ void AndroidLegacyDiscoveryTests(const std::filesystem::path& input) {
     auto ui=receiver(true,adapter.ui_resource);fake_legacy_ui_donor=ui.root;
     auto world=receiver(false,adapter.world_resource);
     auto clone=receiver(false,std::string(adapter.world_resource)+"(Clone)#27",&world);
-    std::vector<Receiver> invalid;
+    std::vector<Receiver> invalid,partial;
     for (const auto* defect:{"mesh","count","lod","bones","foreign-bone","material","shader","type","dead"}) {
         auto root=receiver(false,std::string(adapter.world_resource)+"(Clone)#"+std::to_string(100+invalid.size()));
         const std::string_view kind=defect;
@@ -82,20 +82,38 @@ void AndroidLegacyDiscoveryTests(const std::filesystem::path& input) {
         if (kind=="shader") static_cast<Fake*>(static_cast<Fake*>(ArrayValue(root.renderers.front()->materials,0))->shader)->alive=false;
         if (kind=="type") root.root->runtime_class=Make("TextureClass");
         if (kind=="dead") root.root->alive=false;
-        invalid.push_back(std::move(root));
+        if (kind=="type" || kind=="dead" || kind=="lod") invalid.push_back(std::move(root));
+        else partial.push_back(std::move(root));
     }
     const auto queued=[&](Fake* root){return std::any_of(g_instance_rebind_queue.begin(),g_instance_rebind_queue.end(),[&](const auto& ref){return ref->Get()==root;});};
-    const auto scan=[&]{ConstructionScope construction;return ScanSceneInstancesForRebind(ModelDiscoveryPlatform::Android,route);};
-    const auto check_pair=[&](const ModelAndroidDiscoveryRoute& selected,std::string& reason) {
+    const auto scan=[&]{
+        bool done=false;
+        do {ConstructionScope construction;done=ScanSceneInstancesForRebind(ModelDiscoveryPlatform::Android,route);}
+        while (ModelDiscoveryInProgress());
+        return done;
+    };
+    const auto check_pair=[&](const ModelAndroidDiscoveryRoute& selected,std::string& reason,bool first_only=false) {
         ConstructionScope construction;
-        return HasCompatibleModelTarget(g_registry.enabled.front(),world.root,reason,ModelDiscoveryPlatform::Android,selected);
+        auto mod=g_registry.enabled.front();
+        auto role=*mod.adapter;
+        if (first_only) role.components=role.components.first(1);
+        mod.adapter=&role;
+        return HasCompatibleModelTarget(mod,world.root,reason,ModelDiscoveryPlatform::Android,selected);
     };
     const auto builds=fake_mesh_builds;
     Check(g_completed.empty() && g_model_targets.empty(),"legacy first enable already owns a generation");
     Check(InstallRegistryUpdate(enabled),"legacy first-enable registry rejected");
     Check(scan(),"legacy first-enable paired scanner failed");
-    Check(queued(world.root) && queued(clone.root) && queued(ui.root) && g_instance_rebind_queue.size()==3,
+    Check(queued(world.root) && queued(clone.root) && queued(ui.root) && g_instance_rebind_queue.size()==3+partial.size(),
         "legacy first enable failed to queue exactly cached world/UI and natural clone");
+    for (const auto& root:partial) {
+        Check(queued(root.root),"unrelated failed pair blocked an independent UI/world pair");
+        ConstructionScope slotScope;std::string refusal;
+        auto first=g_registry.enabled.front();
+        auto slot=*first.adapter;slot.components=slot.components.first(1);first.adapter=&slot;
+        Check(!HasCompatibleModelTarget(first,root.root,refusal,ModelDiscoveryPlatform::Android,route),
+            "partial preflight allowed the defective world receiver itself");
+    }
     for (const auto& root:invalid) Check(!queued(root.root),"legacy paired preflight admitted a mismatched/dead/foreign receiver");
     Check(fake_mesh_builds==builds,"legacy discovery constructed a replacement Mesh");
     for (size_t i=0;i<world.renderers.size();++i)
@@ -110,13 +128,14 @@ void AndroidLegacyDiscoveryTests(const std::filesystem::path& input) {
     Check(!check_pair(wrong_scope,reason),"legacy discovery borrowed a relation from an unrelated snapshot");
     auto ambiguous_relations=relations;ambiguous_relations.push_back(relations.front());
     auto ambiguous=route;ambiguous.relations=ambiguous_relations;
-    Check(!check_pair(ambiguous,reason) && reason=="Android-legacy-ambiguous-LOD-relation",
+    Check(!check_pair(ambiguous,reason,true) && reason=="Android-legacy-ambiguous-LOD-relation",
         "legacy discovery accepted an ambiguous UI/world mapping");
+    Check(check_pair(ambiguous,reason),"ambiguous mapping blocked another independent pair");
     ++ui.originals.front()->index_count;
-    Check(!check_pair(route,reason),"legacy discovery compared only world without validating the paired UI donor");
+    Check(!check_pair(route,reason,true) && check_pair(route,reason),"UI count mismatch must affect only its own pair");
     --ui.originals.front()->index_count;
     const auto ui_bones=ui.renderers.front()->bones;ui.renderers.front()->bones=Array({Make("foreign-UI-bone")});
-    Check(!check_pair(route,reason),"legacy paired preflight accepted UI bones outside the donor resource");
+    Check(!check_pair(route,reason,true) && check_pair(route,reason),"foreign UI bones must affect only their own pair");
     ui.renderers.front()->bones=ui_bones;
     const auto ui_name=ui.root->name;ui.root->name="wrong-UI-resource";
     Check(!check_pair(route,reason) && reason=="Android-legacy-UI-donor-identity-mismatch",
@@ -129,7 +148,7 @@ void AndroidLegacyDiscoveryTests(const std::filesystem::path& input) {
     Check(!scan() && g_pending_model_resources.contains(adapter.world_resource),"missing UI donor lost the pending world discovery");
     Check(queued(ui.root) && !queued(world.root) && !queued(clone.root),"missing paired donor incorrectly queued world receivers");
     fake_legacy_ui_donor=ui.root;
-    Check(scan() && g_pending_model_resources.empty() && g_instance_rebind_queue.size()==3,
+    Check(scan() && g_pending_model_resources.empty() && g_instance_rebind_queue.size()==3+partial.size(),
         "legacy discovery failed to retry when the exact UI donor became available");
     g_instance_rebind_queue.clear();
     // A/B lineage is carried by the real completion/Original bookkeeping.
@@ -155,7 +174,7 @@ void AndroidLegacyDiscoveryTests(const std::filesystem::path& input) {
     publish_previous(ui);publish_previous(world);publish_previous(clone);
     Check(check_pair(route,reason),"legacy paired preflight lost pristine donor identity after an A/B generation");
     g_pending_model_resources.emplace(adapter.world_resource);g_pending_model_resources.emplace(adapter.ui_resource);
-    Check(scan() && g_instance_rebind_queue.size()==3 && queued(world.root) && queued(clone.root) && queued(ui.root),
+    Check(scan() && g_instance_rebind_queue.size()==3+partial.size() && queued(world.root) && queued(clone.root) && queued(ui.root),
         "legacy A/B generations were not queued through saved Original identity");
     g_instance_rebind_queue.clear();
     g_completed.clear();g_model_targets.clear();g_pending_model_resources.clear();g_original_mesh_pins.clear();

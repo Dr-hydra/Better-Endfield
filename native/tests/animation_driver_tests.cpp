@@ -2,6 +2,7 @@
 // The Python validator asserts the same manifest rules, so these checks pin the
 // native side of that contract.
 #include "../modules/custom_model/animation_driver.h"
+#include "../modules/custom_model/prefab/events.h"
 #include "../shared/third_party/nlohmann/json.hpp"
 #include <array>
 #include <cmath>
@@ -272,6 +273,130 @@ void PlaybackModes() {
     }
 }
 
+
+void PrefabEvents() {
+    using namespace BetterEndfieldNext::CustomModel::Prefab::Events;
+    Check(!Compile(J::object()),"empty events should not allocate a runtime");
+    std::vector<std::string> warnings;
+    auto program=Compile(J::parse(R"({
+      "initial":"idle","variables":{"n":0},
+      "rules":[
+        {"on":"enter","actions":[
+          {"op":"script","value":"never"},{"op":"active","path":"../Other","value":true},
+          {"op":"active","path":"Missing","value":true},{"op":"set","var":"ready","value":true},
+          {"op":"trs","path":"Lamp","position":[0,1,2],"rotation":[0,0,0,2],"scale":[2,2,2]}]},
+        {"on":"timer","state":"idle","after_ms":100,"every_ms":50,
+         "when":{"all":[{"eq":["ready",true]},{"any":[{"eq":["outfit","a"]},{"eq":["outfit","c"]}]}]},
+         "actions":[{"op":"add","var":"n","value":1},{"op":"active","path":"Lamp","value":true}]},
+        {"on":"timer","state":"idle","after_ms":100,"every_ms":50,"when":{"ge":["n",2]},
+         "actions":[{"op":"state","value":"lit"}]},
+        {"on":"state_enter","state":"lit","actions":[
+          {"op":"light","path":"Lamp","enabled":true,"range":5,"intensity":3,"color":[2,0,0]}]},
+        {"on":"timer","state":"lit","after_ms":5,"actions":[{"op":"light","path":"Lamp","enabled":false}]},
+        {"on":"exit","when":{"not":{"eq":["state","idle"]}},"actions":[{"op":"active","path":"Lamp","value":false}]}
+      ]})"),&warnings);
+    Check(program && warnings.size()==2,"invalid action affected unrelated rule or escaped allowlist");
+    Instance a(program),b(program);
+    std::vector<Action> writes;
+    const Sink sink=[&](const Action& action) {
+        if(action.path=="Missing") throw std::runtime_error("unavailable node");
+        writes.push_back(action);
+        return action.kind!=Action::Kind::Active;
+    };
+    a.Enter(100,sink,{{"outfit","a"}});a.Enter(101,sink);
+    Check(writes.size()==1 && writes[0].kind==Action::Kind::Trs && writes[0].position->at(1)==1 &&
+          writes[0].rotation->at(3)==1 && writes[0].scale->at(0)==2,"bad TRS or duplicate entry");
+    b.Enter(100,sink,{{"outfit","b"}});
+    a.Tick(199,sink);b.Tick(999,sink);
+    Check(writes.size()==2 && a.HasTimers(),"timer ran early or leaked across instances");
+    a.Tick(999,sink);a.Tick(999,sink);
+    Check(writes.size()==3 && a.State()=="idle","overdue timer replayed missed frames");
+    a.Tick(1000,sink);
+    Check(writes.size()==5 && a.State()=="lit" && b.State()=="idle" && writes.back().enabled==true &&
+          writes.back().range==5 && writes.back().intensity==3 && writes.back().color->at(3)==1,
+          "timer phase, instance locality or light properties lost");
+    a.Tick(1004,sink);Check(writes.size()==5,"state timer started before transition");
+    a.Tick(1005,sink);Check(!a.HasTimers() && writes.back().enabled==false,"one-shot did not expire");
+    a.Exit(1006,sink);a.Exit(1006,sink);a.Tick(1100,sink);
+    Check(!a.Active() && writes.size()==7 && writes.back().active==false,"exit did not disarm");
+    a.Enter(10,sink,{{"outfit","a"}});a.Tick(110,sink);
+    Check(a.State()=="idle","pooled instance retained counters");
+    Instance cycle(Compile(J::parse(R"({"rules":[
+      {"on":"signal","actions":[{"op":"state","value":"a"}]},
+      {"on":"state_enter","state":"a","actions":[{"op":"state","value":"b"}]},
+      {"on":"state_enter","state":"b","actions":[{"op":"state","value":"a"}]},
+      {"on":"timer","every_ms":1,"actions":[{"op":"active","path":"Lamp","value":true}]}]})")));
+    cycle.Enter(UINT64_MAX-1,sink);cycle.Emit("signal",UINT64_MAX-1,sink);
+    Check(cycle.State()=="b","cycle did not stop at last distinct state");
+    cycle.Tick(UINT64_MAX,sink);
+    Check(!cycle.HasTimers(),"deadline overflow rearmed a timer");
+}
+
+void PrefabMotion() {
+    using namespace BetterEndfieldNext::CustomModel::Prefab::Events;
+    Instance events(Compile(J::parse(R"({"rules":[
+      {"on":"animation_enter","actions":[{"op":"active","path":"Enter","value":true}]},
+      {"on":"animation_exit","when":{"eq":["animation_id",-7]},
+       "actions":[{"op":"active","path":"Exit","value":true}]},
+      {"on":"animation_time","at":0,"when":{"eq":["animation_id",42]},
+       "actions":[{"op":"active","path":"Start","value":true}]},
+      {"on":"animation_time","at":0.125,"actions":[{"op":"active","path":"Head","value":true}]},
+      {"on":"animation_time","at":0.5,"actions":[{"op":"active","path":"Mid","value":true}]},
+      {"on":"animation_loop","when":{"all":[{"eq":["animation_cycle",5]},{"eq":["animation_time",0.25]}]},
+       "actions":[{"op":"active","path":"Loop","value":true}]}
+    ]})")));
+    Check(events.Motion() && events.Motion()->animator.empty() && events.Motion()->layer==0,
+          "motion rules did not request default Animator sampling");
+    std::vector<std::string> order;
+    const Sink sink=[&](const Action& a){order.push_back(a.path);return true;};
+    events.Enter(10,sink);
+    events.Animate(MotionSample{-7,.25f,true},10,sink,{});
+    events.Animate(MotionSample{-7,.75f,true},10,sink,{});
+    events.Animate(MotionSample{-7,5.25f,true},12,sink,{});
+    events.Animate(MotionSample{-7,5.25f,true},12,sink,{});
+    Check(order==std::vector<std::string>{"Enter","Mid","Mid","Loop","Head"},
+          "motion attached late, skipped a crossing or replayed missed cycles");
+    order.clear();
+    events.Animate(MotionSample{42,0,false},13,sink,{});
+    events.Animate(MotionSample{-7,0,false},14,sink,{});
+    events.Animate({},15,sink,{});events.Animate({},16,sink,{});
+    events.Animate(MotionSample{-7,0,false},17,sink,{});
+    events.Exit(17,sink);events.Enter(17,sink);
+    events.Animate(MotionSample{-7,0,false},17,sink,{});
+    Check(order==std::vector<std::string>{"Exit","Enter","Start","Enter","Exit","Enter","Exit","Enter"},
+          "action change, lost sample or pool reuse retained a stale motion");
+
+    std::vector<std::string> warnings;
+    Instance tracks(Compile(J::parse(R"({"motion":{"animator":"Rig","layer":2,"tracks":[
+      {"state_id":-7,"path":"Rig/Bone","keys":[
+        {"t":1,"rotation":[0,0,-2,-2]}, {"t":0.75,"position":[9,0,0]},
+        {"t":0,"rotation":[0,0,0,4]}, {"t":0.25,"scale":[1,1.5,1],"position":[1,0,0],"rotation":[0,0,0,0]},
+        {"t":0.75,"position":[3,0,0]}]},
+      {"state_id":42,"path":"Rig/Bone","keys":[{"t":0.25,"position":[4,5,6]}]},
+      {"state_id":-7,"path":"../Other","keys":[]}
+    ]}})"),&warnings));
+    Check(tracks.Motion() && tracks.Motion()->animator=="Rig" && tracks.Motion()->layer==2 &&
+          tracks.Motion()->paths==std::vector<std::string>{"Rig/Bone"} && warnings.size()==2,
+          "motion-only source, valid channels or unique binding paths lost");
+    std::vector<Action> deltas;
+    const Sink delta=[&](const Action& a){deltas.push_back(a);return true;};
+    tracks.Enter(0,{});
+    tracks.Animate(MotionSample{-7,.25f,true},1,{},delta);
+    tracks.Animate(MotionSample{-7,.5f,true},1,{},delta);
+    tracks.Animate(MotionSample{-7,.5f,true},1,{},delta);
+    tracks.Animate(MotionSample{-7,1.875f,true},3,{},delta);
+    tracks.Animate(MotionSample{42,2,false},4,{},delta);
+    Check(deltas.size()==5 && deltas[0].kind==Action::Kind::Trs && deltas[0].rotation &&
+          Near((*deltas[0].rotation)[2],0.1950903f) && Near((*deltas[0].rotation)[3],0.9807853f),
+          "relative rotation did not take the normalized short arc");
+    Check(deltas[1].position && Near((*deltas[1].position)[0],2) &&
+          deltas[2].position==deltas[1].position && deltas[2].rotation==deltas[1].rotation,
+          "two frames with the same clock tick lost a pose delta");
+    Check(!deltas[3].position && deltas[3].scale && Near((*deltas[3].scale)[1],1.5f) &&
+          deltas[4].position && Near((*deltas[4].position)[0],4) && !deltas[4].rotation && !deltas[4].scale,
+          "sparse channels, duplicate times, track boundaries or single-key constants changed");
+}
+
 }  // namespace
 
 int main() {
@@ -280,7 +405,9 @@ int main() {
         Parsing();
         Dispatch();
         PlaybackModes();
-        std::cout << "PASS: BEM 1.5 animation driver waveforms, manifest quotas, dispatch and speed ("
+        PrefabEvents();
+        PrefabMotion();
+        std::cout << "PASS: BEM 1.5 animation drivers and BEM 2.0 prefab event rules ("
                   << checks << " checks)\n";
         return 0;
     } catch (const std::exception& error) {

@@ -84,7 +84,12 @@ struct MeshIdentity {
     bool indices_known=false;
     std::string detail; // Why lineage was refused; diagnostics only, never identity.
 };
-struct Candidate { ReceiverKey key; void* renderer=nullptr; MeshIdentity pristine; };
+struct Candidate {
+    ReceiverKey key;
+    void* renderer=nullptr;
+    MeshIdentity pristine;
+    size_t source_index=SIZE_MAX; // Position in the live renderer index for this resource.
+};
 struct Request {
     std::string_view character,resource,mesh_name;
     Region region=Region::Lod0;
@@ -105,12 +110,16 @@ Match SelectUnique(std::span<const Candidate> candidates,const Request& request,
         const auto& c=candidates[i];
         if (!c.renderer || c.key.character!=request.character || c.key.resource!=request.resource ||
             c.key.region!=request.region || (request.region!=Region::Explicit && ClassifyReceiver(c.key.path)!=c.key.region)) continue;
-        for (size_t j=0;j<i;++j) if (candidates[j].key==c.key) return {MatchStatus::InvalidIndex,0,0};
         if ((request.region==Region::Explicit || !request.verified_receiver_path.empty()) && c.key.path!=request.verified_receiver_path) continue;
         const auto& identity=c.pristine;
         if ((identity.origin!=DonorOrigin::Pristine && identity.origin!=DonorOrigin::SavedOriginal) ||
             !identity.mesh || identity.name!=request.mesh_name ||
-            (request.check_indices && (!identity.indices_known || identity.indices!=request.indices)) || !validate(c)) continue;
+            (request.check_indices && (!identity.indices_known || identity.indices!=request.indices))) continue;
+        // Most candidates belong to other components. Only a duplicate of a
+        // potential receiver can invalidate this component's binding.
+        for (size_t j=0;j<candidates.size();++j)
+            if (j!=i && candidates[j].key==c.key) return {MatchStatus::InvalidIndex,0,0};
+        if (!validate(c)) continue;
         result.index=i; ++result.valid_count;
     }
     result.status=result.valid_count==1?MatchStatus::Matched:
@@ -140,6 +149,77 @@ inline std::string_view StripKnownMeshSuffix(std::string_view name) {
     if (name.ends_with("_8")) return name.substr(0,name.size()-2);
     if (name.ends_with("_20")) return name.substr(0,name.size()-3);
     return name;
+}
+// An Android World prefab may only have the sibling LOD. Select by the
+// declared slot and prefer the highest detail available, never child order.
+// This is platform routing even for a package without a game baseline.
+template<class Validate>
+Match SelectAndroidSibling(std::span<const Candidate> candidates,const Request& request,Validate&& validate) {
+    Match result;
+    if (request.region!=Region::Explicit) return result;
+    Region best=Region::Unknown;
+    for (size_t i=0;i<candidates.size();++i) {
+        const auto& c=candidates[i];
+        if (!c.renderer || c.key.character!=request.character || c.key.resource!=request.resource ||
+            c.key.region!=request.region || !c.pristine.mesh ||
+            (request.check_indices && (!c.pristine.indices_known || !c.pristine.indices || c.pristine.indices%3)) ||
+            (c.pristine.origin!=DonorOrigin::Pristine && c.pristine.origin!=DonorOrigin::SavedOriginal) ||
+            !SiblingLodPathMatches(request.verified_receiver_path,c.key.path)) continue;
+        const auto detail=ClassifyReceiver(c.key.path);
+        if (detail<Region::Lod0 || detail>Region::Lod3) continue;
+        // Don't reinterpret a failed rename as a cross-LOD match at the same path.
+        if (request.verified_receiver_path==c.key.path &&
+            StripKnownMeshSuffix(request.mesh_name)!=StripKnownMeshSuffix(c.pristine.name)) continue;
+        if ((best!=Region::Unknown && detail>best) || !validate(c)) continue;
+        if (detail!=best) { best=detail; result.valid_count=0; }
+        result.index=i; ++result.valid_count;
+    }
+    result.status=result.valid_count==1?MatchStatus::Matched:
+        result.valid_count?MatchStatus::Ambiguous:MatchStatus::Missing;
+    return result;
+}
+
+// Resolve the live target without mutating the authored request. An exact
+// resource + path + Mesh name identifies an explicit donor across topology
+// edits. Counts still disambiguate path-less packages and all repair proofs.
+template<class Validate>
+Match SelectNativeFallback(std::span<const Candidate> candidates,const Request& request,
+                           Match match,Validate&& validate) {
+    if (match.status==MatchStatus::Missing && request.region==Region::Explicit) {
+        if (request.check_indices) {
+            auto by_path=request;
+            by_path.check_indices=false;
+            auto found=SelectUnique(candidates,by_path,[&](const Candidate& c) {
+                return c.pristine.indices_known && c.pristine.indices && c.pristine.indices%3==0 &&
+                       c.pristine.indices!=request.indices && validate(c);
+            });
+            if (found.status!=MatchStatus::Missing) return found;
+        }
+#if defined(__ANDROID__)
+        return SelectAndroidSibling(candidates,request,validate);
+#endif
+    }
+    if (match.status!=MatchStatus::Ambiguous || request.region==Region::Explicit ||
+        !request.verified_receiver_path.empty() || match.index>=candidates.size()) return match;
+    // A shared Mesh can be referenced by an effect and its original renderer.
+    // The owner is provable only when all hits share the same native Mesh AND
+    // exactly one renderer's full leaf equals the unmodified mesh name.
+    const auto* shared=candidates[match.index].pristine.mesh;
+    size_t owner=candidates.size();
+    for (size_t i=0;i<candidates.size();++i) {
+        const auto& c=candidates[i];
+        if (!c.renderer || c.key.character!=request.character || c.key.resource!=request.resource ||
+            c.key.region!=request.region || ClassifyReceiver(c.key.path)!=c.key.region ||
+            c.pristine.name!=request.mesh_name ||
+            (request.check_indices && (!c.pristine.indices_known || c.pristine.indices!=request.indices))) continue;
+        if (c.pristine.mesh!=shared || (c.pristine.origin!=DonorOrigin::Pristine &&
+            c.pristine.origin!=DonorOrigin::SavedOriginal)) return match;
+        const auto path=std::string_view(c.key.path);
+        if (path.substr(path.rfind('/')+1)!=request.mesh_name) continue;
+        if (owner!=candidates.size() || !validate(c)) return match;
+        owner=i;
+    }
+    return owner==candidates.size()?match:Match{MatchStatus::Matched,owner,1};
 }
 inline std::string CanonicalLodLeaf(std::string_view name,Region lod) {
     name=StripKnownMeshSuffix(name);

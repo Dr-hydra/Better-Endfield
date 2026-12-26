@@ -185,6 +185,18 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
         // A second transition spans multiple frames and receives another
         // selection before draining. Templates must never acquire a competing
         // Job while any instance of this adapter is pending.
+        if (!static_mesh) {
+            auto layer=std::make_shared<OwnedCharacterAdapter>();
+            layer->adapter=owner->adapter;layer->adapter.bem2=true;layer->adapter.components={};
+            g_registry.owned_adapters.push_back(layer);
+            EnabledMod only;
+            only.adapter=&layer->adapter;only.attachment=only.events_only=true;
+            only.selection_key="scene-events-only";
+            g_registry.enabled={only};pump_switch();
+            Check(mesh(clones[0].renderers[0])==original_meshes[0] &&
+                mesh(prefab.renderers[0])==original_meshes[0] && g_model_jobs.empty(),
+                "leaving only a visual attachment kept the retired primary mesh on a clone or its template");
+        }
         g_registry.enabled.clear();pump_switch();
         EnabledMod c=b;c.selection_key="scene-selection-C";cache(c);
         EnabledMod d=b;d.selection_key="scene-selection-D";cache(d);
@@ -204,7 +216,42 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
             Check(latest,"revision arriving mid-queue left a verified clone on an older selection");
         }
         Check(g_model_jobs.empty() && g_model_targets.size()==(static_mesh?1u:2u),"natural clones leaked into targets or competing Jobs survived");
-        if (static_mesh) {
+        if (!static_mesh) {
+            // The owner can reject removal, or the pool can produce another
+            // clone of the stale prefab. Neither arrives through Finish again.
+            auto active=receiver(owner->world+"(Clone)#41");
+            auto recycled=natural_clone(prefab,owner->world+"(Clone)#42");
+            auto* component=Make();component->game_object=active.root;
+            host.runtime_invoke=[](void* ctx,const void* method,void* object,void** args,void** exception)->void* {
+                const auto key=std::string_view(static_cast<const MethodContract*>(method)->key);
+                if (key=="entity.is_valid" || key=="entity.uid") return Scalar(1);
+                if (key=="entity.get_model_com") return object;
+                if (key=="model.get_model_go") return static_cast<Fake*>(object)->game_object;
+                if (key=="model.remove_main_part") {*exception=Make();return nullptr;}
+                if (key=="entity.get_animator_com") return nullptr;
+                return InvokeFake(ctx,method,object,args,exception);
+            };
+            auto task=std::make_unique<OwnerReloadTask>();task->entity_uid=1;task->resource=owner->world;
+            task->old_root_id=ModelInstanceId(active.root);task->revision=g_model_revision;
+            Check(task->entity.Set(component) && task->component.Set(component) && task->root.Set(active.root),"owner fixture rooting failed");
+            for (auto& target:g_model_targets) target.verified_selection.clear();
+            g_owner_reload_tasks.push_back(std::move(task));g_pump_thread=GetCurrentThreadId();PumpOwnerReload();g_pump_thread=0;
+            Check(g_owner_reload_tasks.empty() && g_instance_rebind_queue.size()==1 &&
+                g_instance_rebind_queue.front()->Get()==active.root && LogContains("Managed exception from model.remove_main_part"),
+                "owner removal refusal stalled or dropped the active clone");
+            {ConstructionScope scope;PumpInstanceRebind(++fake_frame);}
+            Check(IsCompletedResource(owner->adapter,active.root,d.selection_key),"failed owner reload did not recover in place");
+            component->game_object=recycled.root;g_registry.enabled.clear();++g_model_revision;
+            OwnerReloadTask disabled;disabled.resource=owner->world;
+            {ConstructionScope scope;FinishOwnerReload(disabled,component);FinishOwnerReload(disabled,component);}
+            Check(g_instance_rebind_queue.size()==1 && g_instance_rebind_queue.front()->Get()==recycled.root,
+                "disable missed a pooled predecessor or queued it twice");
+            g_instance_rebind_handled=g_model_revision;
+            {ConstructionScope scope;PumpInstanceRebind(++fake_frame);}
+            Check(mesh(recycled.renderers[0])==original_meshes[0] && !InstanceRebindOutstanding(),
+                "pooled predecessor retained generated output after disable");
+            host.runtime_invoke=InvokeFake;
+        } else {
             // Exercise the actual ProcessResource failure/pump boundary: failed
             // roots retry with backoff, do not block healthy work, and retain an
             // unresolved lease after the per-revision attempt bound is reached.
@@ -260,6 +307,18 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
             g_failed_instance_rebinds.clear();
             Check(!InstanceRebindOutstanding() && IsCompletedResource(owner->adapter,clones[0].root,latest.selection_key),
                 "new revision did not retry an exhausted root with the latest selection");
+            // A failed disable belongs to the physical root. Re-enabling
+            // with a different adapter shape must revive it without waiting
+            // for an old donor retry deadline or changing validation mode.
+            auto prior=std::make_shared<OwnedCharacterAdapter>();prior->id=owner->id;prior->world=owner->world;prior->ui="legacy_ui";
+            prior->adapter={prior->id.c_str(),prior->world.c_str(),prior->ui.c_str(),"",false,{}};
+            auto failed=std::make_unique<PendingInstanceRebind>();Check(failed->Set(clones[0].root),"retired adapter root handle failed");
+            failed->adapter=&prior->adapter;failed->adapter_owner=prior;failed->revision=g_model_revision;
+            failed->attempts=kInstanceRebindAttempts;failed->ReleaseRetryRoot();
+            g_failed_instance_rebinds.push_back(std::move(failed));g_instance_scan_retry_ms=GetTickCount64()+1000;
+            g_registry.enabled={retry};++g_model_revision;g_instance_rebind_handled=g_model_revision;pump();
+            Check(!InstanceRebindOutstanding() && !g_instance_scan_retry_ms && IsCompletedResource(owner->adapter,clones[0].root,retry.selection_key),
+                "retired adapter suppressed a fresh selection for the same physical root");
             // A normal later resource delivery can also resolve a refusal;
             // otherwise a destroyed native root must release its strong handle.
             g_registry.enabled={refused_mod};++g_model_revision;g_instance_rebind_handled=g_model_revision;

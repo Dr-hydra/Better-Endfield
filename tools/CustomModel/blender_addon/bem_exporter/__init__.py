@@ -1,4 +1,4 @@
-"""Minimal Blender -> BEM editable-project exporter.
+"""Blender exporter for editable BEM projects and local animation samples.
 
 The add-on intentionally exports a BEM project, not a final container.  The
 portable BEM CLI remains responsible for validation, compression, version
@@ -8,7 +8,7 @@ same ``bem_component_id`` custom property) are exported as replacements.
 bl_info = {
     "name": "Better Endfield BEM Exporter",
     "author": "Better Endfield",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Sidebar > BEM",
     "category": "Import-Export",
@@ -20,11 +20,14 @@ import os
 import re
 import struct
 import uuid
+from itertools import chain
 from pathlib import Path
 
 try:
     import bpy
-    from bpy.props import BoolProperty, EnumProperty, StringProperty
+    from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
+    from bpy_extras.io_utils import ExportHelper
+    from mathutils import Matrix
 except ImportError:  # Allows syntax checking outside Blender.
     bpy = None
 
@@ -324,6 +327,195 @@ class BEM_OT_export_project(bpy.types.Operator):
             self.report({"ERROR"}, str(error)); return {"CANCELLED"}
 
 
+def _motion_armature(context):
+    active = context.active_object
+    if active and active.type == "ARMATURE" and active.mode in {"POSE", "OBJECT"} and active.select_get():
+        return active
+    selected = [obj for obj in context.selected_objects
+                if obj.type == "ARMATURE" and obj.mode in {"POSE", "OBJECT"}]
+    return selected[0] if len(selected) == 1 else None
+
+
+def _motion_paths(armature, scene):
+    mapping = {}
+    if scene.bem_motion_map:
+        with open(bpy.path.abspath(scene.bem_motion_map), encoding="utf-8-sig") as stream:
+            mapping = json.load(stream)
+        if not isinstance(mapping, dict):
+            _fail("Bone map JSON must be an object mapping Blender names to relative game paths")
+
+    def relative(value):
+        if (not isinstance(value, str) or "\\" in value or "\0" in value or re.match(r"^[A-Za-z]:", value)
+                or any(part in ("", ".", "..") for part in value.split("/"))):
+            _fail(f"Invalid relative Prefab bone path {value!r}")
+        return value
+
+    prefix = relative(scene.bem_motion_prefix) if scene.bem_motion_prefix else ""
+    paths = {}
+
+    def path_of(bone):
+        if bone.name in paths:
+            return paths[bone.name]
+        if bone.name in mapping:
+            path = relative(mapping[bone.name])
+        else:
+            parent = path_of(bone.parent) if bone.parent else prefix
+            path = relative(f"{parent}/{bone.name}" if parent else bone.name)
+        paths[bone.name] = path
+        return path
+
+    # Blender 5 stores the selection on PoseBone. Older rigs expose it on Bone.
+    selected = []
+    if scene.bem_motion_selected and armature.mode == "POSE":
+        selected = [p for p in armature.pose.bones if getattr(p, "select", getattr(p.bone, "select", False))]
+    chosen = {}
+    for bone in selected or armature.pose.bones:
+        path = path_of(bone)
+        if path in chosen:
+            _fail(f"Both {chosen[path]} and {bone.name} map to {path}")
+        chosen[path] = bone.name
+    if not chosen:
+        _fail("The selected armature has no bones")
+    return chosen
+
+
+def _motion_frames(scene):
+    if scene.bem_motion_custom:
+        start, end = scene.bem_motion_start, scene.bem_motion_end
+    elif scene.use_preview_range:
+        start, end = scene.frame_preview_start, scene.frame_preview_end
+    else:
+        start, end = scene.frame_start, scene.frame_end
+    if end < start:
+        _fail("Motion end frame must be at or after the start frame")
+    # Always include the last frame, even when the step does not divide the range.
+    return start, end, chain(range(start, end, scene.bem_motion_step), (end,))
+
+
+def _editable_rig_channels(armature):
+    # Returning to the old frame alone discards unkeyed edits on animated
+    # channels. Preserve every pose bone, including unselected IK controls.
+    for target in chain((armature,), armature.pose.bones):
+        rotation = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
+            target.rotation_mode, "rotation_euler")
+        channels = ["location", rotation, "scale"]
+        if target == armature:
+            channels.extend(("delta_location", "delta_rotation_euler", "delta_rotation_quaternion", "delta_scale"))
+        for key in channels:
+            if not target.is_property_readonly(key):
+                yield target, key, tuple(getattr(target, key))
+
+
+def sample_motion(context, armature):
+    """Sample the evaluated local pose, including the rest transform and constraints."""
+    scene = context.scene
+    start, end, frames = _motion_frames(scene)
+    chosen = _motion_paths(armature, scene)
+    meters = scene.bem_motion_units or scene.unit_settings.scale_length
+    swap_axes = scene.bem_motion_basis == "BLENDER"
+    # x,y,z -> x,z,y is its own inverse. Conjugate to change both local bases.
+    swap = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+    samples = {path: [] for path in chosen}
+    previous = {}
+    sheared = set()
+    saved = scene.frame_current, scene.frame_subframe
+    rig_channels = list(_editable_rig_channels(armature))
+    try:
+        for frame in frames:
+            scene.frame_set(frame)
+            pose = armature.evaluated_get(context.evaluated_depsgraph_get()).pose
+            t = (frame - start) / (end - start) if end != start else 0.0
+            for path, name in chosen.items():
+                bone = pose.bones[name]
+                try:
+                    local = bone.parent.matrix.inverted() @ bone.matrix if bone.parent else bone.matrix.copy()
+                except ValueError as exc:
+                    raise ValueError(f"Cannot invert the parent of {name} at frame {frame}") from exc
+                if swap_axes:
+                    local = swap @ local @ swap
+                position, rotation, scale = local.decompose()
+                rotation.normalize()
+                if (rotation.dot(previous[path]) if path in previous else rotation.w) < 0:
+                    rotation.negate()
+                previous[path] = rotation
+                # A non-uniformly scaled parent can introduce shear. Preserve
+                # its closest TRS and tell the creator which bones were affected.
+                if path not in sheared:
+                    rebuilt = Matrix.LocRotScale(position, rotation, scale)
+                    if any(not math.isclose(local[r][c], rebuilt[r][c], abs_tol=1e-5, rel_tol=1e-5)
+                           for r in range(3) for c in range(3)):
+                        sheared.add(path)
+                samples[path].append(dict(t=t, position=list(position * meters),
+                                          rotation=[rotation.x, rotation.y, rotation.z, rotation.w],
+                                          scale=list(scale)))
+    finally:
+        scene.frame_set(saved[0], subframe=saved[1])
+        changed = False
+        for target, key, value in rig_channels:
+            if tuple(getattr(target, key)) != value:
+                setattr(target, key, value)
+                changed = True
+        if changed:
+            context.view_layer.update()
+    metadata = dict(start_frame=start, end_frame=end, step=scene.bem_motion_step,
+                    fps=scene.render.fps / scene.render.fps_base, source_basis=scene.bem_motion_basis,
+                    meters_per_unit=meters, coordinate_system="unity-y-up-left-handed")
+    if sheared:
+        metadata["approximated_shear"] = sorted(sheared)
+    return dict(bones=samples, metadata=metadata)
+
+
+class BEM_OT_export_motion(bpy.types.Operator, ExportHelper):
+    bl_idname = "bem.export_motion"
+    bl_label = "Export motion samples"
+    bl_description = "Export the active rig's evaluated local pose for BEM motion-delta"
+    filename_ext = ".json"
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
+
+    @classmethod
+    def poll(cls, context):
+        if not _motion_armature(context):
+            cls.poll_message_set("Select one armature in Object or Pose Mode")
+            return False
+        return True
+
+    def invoke(self, context, event):
+        armature = _motion_armature(context)
+        directory = context.scene.bem_output_directory or "//"
+        self.filepath = os.path.join(bpy.path.abspath(directory), bpy.path.clean_name(armature.name) + ".motion.json")
+        return super().invoke(context, event)
+
+    def execute(self, context):
+        try:
+            if not self.filepath:
+                _fail("Choose a JSON file for motion samples")
+            output = Path(bpy.path.ensure_ext(bpy.path.abspath(self.filepath), self.filename_ext))
+            mapping = context.scene.bem_motion_map
+            if mapping and output.resolve() == Path(bpy.path.abspath(mapping)).resolve():
+                _fail("Choose an output separate from the bone map")
+            armature = _motion_armature(context)
+            if armature.data.pose_position == "REST":
+                self.report({"WARNING"}, "The armature is in Rest Position. Animation may be static.")
+            result = sample_motion(context, armature)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            temporary = output.with_name(output.name + "." + uuid.uuid4().hex + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump(result, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                os.replace(temporary, output)
+            finally:
+                temporary.unlink(missing_ok=True)
+            sheared = result["metadata"].get("approximated_shear", [])
+            if sheared:
+                self.report({"WARNING"}, f"Approximated shear on {len(sheared)} bones. See JSON metadata.")
+            bones = result["bones"]
+            self.report({"INFO"}, f"Exported {len(bones)} bone tracks to {output}")
+            return {"FINISHED"}
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+
+
 class BEM_PT_exporter(bpy.types.Panel):
     bl_label = "BEM Exporter"
     bl_idname = "BEM_PT_exporter"
@@ -339,9 +531,28 @@ class BEM_PT_exporter(bpy.types.Panel):
         layout.prop(scene, "bem_option_groups_json"); layout.prop(scene, "bem_component_rules_json")
         layout.prop(scene, "bem_selection_constraints_json"); layout.prop(scene, "bem_deformations_path")
         layout.operator(BEM_OT_export_project.bl_idname)
+        motion = layout.box()
+        motion.label(text="Motion samples", icon="ACTION")
+        motion.prop(scene, "bem_motion_selected")
+        motion.prop(scene, "bem_motion_custom")
+        if scene.bem_motion_custom:
+            row = motion.row(align=True)
+            row.prop(scene, "bem_motion_start")
+            row.prop(scene, "bem_motion_end")
+        else:
+            start, end = ((scene.frame_preview_start, scene.frame_preview_end) if scene.use_preview_range
+                          else (scene.frame_start, scene.frame_end))
+            source = "Preview range" if scene.use_preview_range else "Timeline"
+            motion.label(text=f"{source} {start} – {end}")
+        motion.prop(scene, "bem_motion_step")
+        motion.prop(scene, "bem_motion_basis")
+        motion.prop(scene, "bem_motion_units")
+        motion.prop(scene, "bem_motion_prefix")
+        motion.prop(scene, "bem_motion_map")
+        motion.operator(BEM_OT_export_motion.bl_idname, icon="EXPORT")
 
 
-_CLASSES = (BEM_OT_export_project, BEM_PT_exporter)
+_CLASSES = (BEM_OT_export_project, BEM_OT_export_motion, BEM_PT_exporter)
 
 
 def register():
@@ -359,6 +570,21 @@ def register():
     bpy.types.Scene.bem_component_rules_json = StringProperty(name="Component rules JSON", default="")
     bpy.types.Scene.bem_selection_constraints_json = StringProperty(name="Selection constraints JSON", default="")
     bpy.types.Scene.bem_deformations_path = StringProperty(name="BEM 1.3 deformation JSON", subtype="FILE_PATH")
+    bpy.types.Scene.bem_motion_selected = BoolProperty(name="Prefer selected pose bones", default=True,
+        description="If no bones are selected, sample the whole armature")
+    bpy.types.Scene.bem_motion_custom = BoolProperty(name="Custom frame range", default=False)
+    bpy.types.Scene.bem_motion_start = IntProperty(name="Start", default=1, min=-1048574, max=1048574)
+    bpy.types.Scene.bem_motion_end = IntProperty(name="End", default=250, min=-1048574, max=1048574)
+    bpy.types.Scene.bem_motion_step = IntProperty(name="Frame step", default=1, min=1)
+    bpy.types.Scene.bem_motion_basis = EnumProperty(name="Local axes", items=(
+        ("BLENDER", "Blender Z up", "Blender +Y forward, +Z up. Swap Y and Z for Unity"),
+        ("UNITY", "Unity Y up", "Local matrices already use Unity axes. Keep them unchanged")))
+    bpy.types.Scene.bem_motion_units = FloatProperty(name="Meters per unit", default=0, min=0, precision=5,
+        description="0 uses the scene unit scale. Set 1 when positions already use meters")
+    bpy.types.Scene.bem_motion_prefix = StringProperty(name="Path prefix",
+        description="Optional target path before the first bone, relative to the Prefab root")
+    bpy.types.Scene.bem_motion_map = StringProperty(name="Bone map JSON", subtype="FILE_PATH",
+        description="Optional JSON object mapping Blender bone names to full relative paths")
 
 
 def unregister():
@@ -366,7 +592,9 @@ def unregister():
     for name in ("bem_catalog_path", "bem_character_id", "bem_output_directory", "bem_project_name",
                  "bem_package_id", "bem_package_name", "bem_package_author", "bem_package_version",
                  "bem_option_groups_json", "bem_component_rules_json", "bem_selection_constraints_json",
-                 "bem_deformations_path"):
+                 "bem_deformations_path", "bem_motion_selected", "bem_motion_custom",
+                 "bem_motion_start", "bem_motion_end", "bem_motion_step", "bem_motion_basis",
+                 "bem_motion_units", "bem_motion_prefix", "bem_motion_map"):
         if hasattr(bpy.types.Scene, name): delattr(bpy.types.Scene, name)
     for cls in reversed(_CLASSES): bpy.utils.unregister_class(cls)
 

@@ -6,6 +6,7 @@
 #include "../../shared/third_party/miniz/miniz.h" 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -13,10 +14,12 @@
 #include <set>
 #include <stdexcept>
 #include <functional>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <charconv>
 #include <source_location>
+#include <type_traits>
 
 namespace BetterEndfieldNext::CustomModel {
 struct BemSelectionMetadata {
@@ -30,22 +33,142 @@ struct Header { char magic[8]; uint16_t major,minor; uint32_t size; uint64_t fil
 struct Entry { uint32_t codec,reserved; uint64_t offset,stored,decoded; };
 #pragma pack(pop)
 static_assert(sizeof(Header)==40 && sizeof(Entry)==32);
-void Check(bool ok,const std::string& message) { if(!ok) throw std::runtime_error(message); }
+bool Supported(uint16_t major,uint16_t minor) {
+    return (major==1 && minor<=6) || (major==2 && minor==0);
+}
+void Check(bool ok,std::string_view message) { if(!ok) throw std::runtime_error(std::string(message)); }
+// Only failures explicitly attributable to the selected slot can be recovered.
+// File, codec, allocation, selection and shared resource errors stay fatal.
+struct ComponentDataError final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct NoUsableChanges final : std::runtime_error { using std::runtime_error::runtime_error; };
+void CheckData(bool ok,std::string_view message) { if(!ok) throw ComponentDataError(std::string(message)); }
 // Per header minor. 1.0 has no option rules; its selected-state budget is 512 MiB.
-struct Limits { size_t choices,rules,textures; uint64_t textureBytes,budget; uint32_t directory; };
+struct Limits { size_t choices,rules,textures; uint64_t budget; uint32_t directory; };
 Limits LimitsFor(uint16_t minor) {
-    if(minor>=2) return {64,4096,kMaxBemTextures,kMaxBemTextureBytes,kMaxBemResidentBytes,16384};
-    if(minor==1) return {16,512,32,64*MiB,768*MiB,4096};
-    return {0,0,32,64*MiB,Budget,4096};
+    if(minor>=2) return {64,4096,kMaxBemTextures,kMaxBemResidentBytes,16384};
+    if(minor==1) return {16,512,32,768*MiB,4096};
+    return {0,0,32,Budget,4096};
 }
 uint32_t U(const J& j) {
     Check(j.is_number_unsigned() || j.is_number_integer(),"Expected unsigned integer");
     auto n=j.get<int64_t>(); Check(n>=0 && n<=UINT32_MAX,"Integer out of range"); return static_cast<uint32_t>(n);
 }
+uint32_t DataU(const J& j) {
+    Check(j.is_number_integer(),"Expected integer data");
+    const auto n=j.get<int64_t>();
+    CheckData(n>=0 && n<=UINT32_MAX,"Component integer out of range");
+    return static_cast<uint32_t>(n);
+}
+
+// Unity receives the packed stream itself on both platforms. Normalize once
+// on the worker, in the selected component's own storage, never in the file
+// or the decoded payload shared by multiple consumers.
+template<class Weight,class Index>
+void PrepareWeightedSkin(BemComponent& component,uint32_t paletteSize) {
+    constexpr bool floating=std::is_same_v<Weight,float>;
+    constexpr size_t stride=4*(sizeof(Weight)+sizeof(Index));
+    auto& h=component.info;
+    uint8_t maximum=0;
+    for (size_t v=0;v<h.vertex_count;++v) {
+        auto* row=component.streams[2].data()+v*stride;
+        Weight weights[4];
+        Index indices[4];
+        std::memcpy(weights,row,sizeof(weights));
+        std::memcpy(indices,row+sizeof(weights),sizeof(indices));
+        if (!component.skip_validation) {
+            if constexpr (floating) {
+                double sum=0;
+                for (const auto w:weights) {
+                    CheckData(w>=0 && std::isfinite(w),"Invalid skin weight");
+                    sum+=w;
+                }
+                CheckData(sum>0,"No active skin weights");
+                if (std::abs(sum-1)>4*std::numeric_limits<float>::epsilon()) {
+                    for (auto& w:weights) w=static_cast<float>(w/sum);
+                    std::memcpy(row,weights,sizeof(weights));
+                }
+            } else {
+                const uint32_t sum=uint32_t(weights[0])+weights[1]+weights[2]+weights[3];
+                CheckData(sum>0,"No active skin weights");
+                if (sum!=65535) {
+                    const auto largest=std::max_element(std::begin(weights),std::end(weights));
+                    int remainder=65535;
+                    for (auto& w:weights) {
+                        w=static_cast<uint16_t>((uint64_t(w)*65535+sum/2)/sum);
+                        remainder-=w;
+                    }
+                    // Assign the rounding residual to the largest influence.
+                    *largest=static_cast<uint16_t>(*largest+remainder);
+                    std::memcpy(row,weights,sizeof(weights));
+                }
+            }
+        }
+        uint8_t active=0;
+        for (size_t k=0;k<4;++k) {
+            if (!weights[k]) {
+                // Some exporters fill unused lanes with an out-of-range
+                // sentinel. Never let that sentinel reach a shader lookup.
+                if (indices[k]>=paletteSize) std::memset(row+sizeof(weights)+k*sizeof(Index),0,sizeof(Index));
+                continue;
+            }
+            if (indices[k]>=paletteSize) {
+                CheckData(component.skip_validation && paletteSize,"Skin index outside palette");
+                indices[k]=0;
+                std::memset(row+sizeof(weights)+k*sizeof(Index),0,sizeof(Index));
+            }
+            h.max_bone=std::max(h.max_bone,uint32_t(indices[k]));
+            ++active;
+        }
+        maximum=std::max(maximum,active);
+    }
+    if (!component.skip_validation) component.validated_influences=maximum;
+}
+
+void PrepareSkin(BemComponent& component,uint32_t paletteSize) {
+    auto& h=component.info;
+    if (h.stride2==32) return PrepareWeightedSkin<float,uint32_t>(component,paletteSize);
+    if (h.stride2==12) return PrepareWeightedSkin<uint16_t,uint8_t>(component,paletteSize);
+    // In the 4-byte layout the first lane is the sole, implicit unit weight.
+    for (size_t v=0;v<h.vertex_count;++v) {
+        auto* row=component.streams[2].data()+v*4;
+        if (row[0]>=paletteSize) {
+            CheckData(component.skip_validation && paletteSize,"Skin index outside palette");
+            row[0]=0;
+        }
+        h.max_bone=std::max(h.max_bone,uint32_t(row[0]));
+        for (size_t k=1;k<4;++k) if (row[k]>=paletteSize) row[k]=0;
+    }
+    if (!component.skip_validation) component.validated_influences=1;
+}
+
+template<class Index>
+void PrepareIndices(BemComponent& component) {
+    const auto& h=component.info;
+    if (h.vertex_count>std::numeric_limits<Index>::max()) return;
+    Index last=0;
+    for (size_t n=0;n<h.index_count;++n) {
+        Index index;
+        std::memcpy(&index,component.indices.data()+n*sizeof(Index),sizeof(Index));
+        last=std::max(last,index);
+    }
+    if (last<h.vertex_count) return;
+    CheckData(component.skip_validation,"Index outside vertex buffer");
+    // A creator preview can still display the valid triangles. Degenerate
+    // only the faulty ones without changing submesh offsets or draw counts.
+    for (size_t n=0;n<h.index_count;++n) {
+        Index index;
+        std::memcpy(&index,component.indices.data()+n*sizeof(Index),sizeof(Index));
+        if (index<h.vertex_count) continue;
+        const size_t start=n-n%3;
+        std::memset(component.indices.data()+start*sizeof(Index),0,
+            std::min<size_t>(3,h.index_count-start)*sizeof(Index));
+    }
+}
+
 std::string S(const J& j,size_t limit=256,const std::source_location& location=std::source_location::current()) {
     auto s=j.get<std::string>();
-    Check(!s.empty() && s.size()<=limit && s.find('\0')==s.npos,
-        "Invalid string at bem.cpp:"+std::to_string(location.line()));
+    if(s.empty() || s.size()>limit || s.find('\0')!=s.npos)
+        throw std::runtime_error("Invalid string at bem.cpp:"+std::to_string(location.line()));
     return s;
 }
 void ReadMaterialRenderState(const J& overrides, BemMaterialOverrides* out = nullptr) {
@@ -76,7 +199,7 @@ std::string Id(const J& j) {
 // and must never become a load precondition.
 void ReadBaseline(const J& m,BemPackageInfo& info) {
     auto it=m.find("game_baseline");
-    if(it==m.end() || !it->is_object()) return;
+    if(it==m.end() || !it->is_object() || it->size()!=3) return;
     const auto& b=*it;
     auto text=[&](const char* key) {
         auto entry=b.find(key);
@@ -95,8 +218,11 @@ void ReadBaseline(const J& m,BemPackageInfo& info) {
             if(value>=0 && value<=static_cast<long long>(std::numeric_limits<int>::max())) hotfix=static_cast<int>(value);
         } else if(h->is_string()) {
             auto raw=h->get<std::string>();
-            if(!raw.empty() && raw.size()<=9 && std::all_of(raw.begin(),raw.end(),[](char c){return c>='0'&&c<='9';}))
-                hotfix=std::stoi(raw);
+            if(!raw.empty() && raw.size()<=10 && raw.front()>='0' && raw.front()<='9') {
+                int counter=0;
+                const auto parsed=std::from_chars(raw.data(),raw.data()+raw.size(),counter);
+                if(parsed.ec==std::errc{} && parsed.ptr==raw.data()+raw.size()) hotfix=counter;
+            }
         }
     }
     if(windows.empty() || android.empty() || hotfix<0) return;
@@ -328,6 +454,28 @@ static size_t ZipReadFunc(void *pOpaque, mz_uint64 file_ofs, void *pBuf, size_t 
     return bytes.size();
 }
 
+template<class Fn> void VisitPayloadReferences(const J& value,const Fn& visit) {
+    if(value.is_object()) {
+        for(const auto& [key,item]:value.items()) {
+            if(key=="payload") visit(item);
+            else VisitPayloadReferences(item,visit);
+        }
+    } else if(value.is_array()) {
+        for(const auto& item:value) VisitPayloadReferences(item,visit);
+    }
+}
+J ParseManifest(std::string_view json) {
+    std::vector<std::set<std::string>> keys;
+    auto callback=[&](int depth,J::parse_event_t event,J& value) {
+        Check(depth<=48,"Manifest nesting exceeds 48");
+        if(event==J::parse_event_t::object_start) keys.emplace_back();
+        if(event==J::parse_event_t::key) Check(keys.back().insert(value.get<std::string>()).second,"Duplicate manifest key");
+        if(event==J::parse_event_t::object_end) keys.pop_back();
+        return true;
+    };
+    return J::parse(json.begin(),json.end(),callback);
+}
+
 struct Container {
     bool manifestOnly=false;
     bool skip_validation=false;
@@ -335,14 +483,32 @@ struct Container {
     // Texture payloads are described, not read; their decoded bytes are
     // excluded from consumer counts and from the load-plan reservation.
     bool deferTextures=false;
-    void Validate(bool ok,const std::string& message) const { if(!skip_validation) Check(ok,message); }
-    uint16_t minor=0;
+    bool runtime=false;
+    void Validate(bool ok,std::string_view message) const { if(!skip_validation) Check(ok,message); }
+    void ValidateData(bool ok,std::string_view message) const { if(!skip_validation) CheckData(ok,message); }
+    // 2.0 can carry either the fixed 1.0 mesh/index layout or option-driven
+    // draws. Neither the selection syntax nor skeleton presence follows from
+    // the header minor alone.
+    uint16_t major=1,minor=0;
+    bool usesOptions=false;
+    bool Since(uint16_t version) const { return major==2 || minor>=version; }
     Limits limits=LimitsFor(0);
+    void ConfigureLimits() {
+        limits=LimitsFor(major==2 ? 6 : minor);
+        if(runtime || skip_validation) {
+            // Candidate lists live in the bounded manifest. Texture masks
+            // still have exactly 64 bits on both backends.
+            limits.choices=SIZE_MAX; limits.rules=SIZE_MAX; limits.textures=kMaxBemTextures;
+        }
+        if(skip_validation) { limits.budget=UINT64_MAX; limits.directory=UINT32_MAX; }
+    }
     BemLoadStats* stats=nullptr;
     // BEM 1.2: target component -> bone index -> alias names.
     std::vector<std::map<uint32_t,std::vector<std::string>>> boneAliases;
     std::vector<std::map<uint32_t,std::array<std::vector<std::string>,2>>> boneAliasResources;
     std::set<std::string> slotIds;
+    std::map<uint32_t,std::string> invalidMorphMeshes;
+    std::set<uint32_t> invalidTextures;
     J manifest;
     std::vector<Entry> directory;
     std::function<std::vector<uint8_t>(uint64_t,size_t)> read;
@@ -369,30 +535,18 @@ struct Container {
             Check(size>=sizeof(Header),"Invalid BEM file size");
             Validate(size<=2ull*1024*MiB,"Invalid BEM file size");
             Header h{}; std::memcpy(&h,probe.data(),sizeof(h));
-            Check(std::memcmp(h.magic,"BEM\0PKG\0",8)==0 && h.major==1 && h.minor<=6 && h.size==sizeof(h) && !h.flags,
-                "Only BEM 1.0 through 1.6 packages are supported");
-            minor=h.minor; limits=LimitsFor(minor);
-            if(skip_validation) {
-                limits.choices=SIZE_MAX; limits.rules=SIZE_MAX; limits.textures=kMaxBemTextures;
-                limits.textureBytes=UINT32_MAX; limits.budget=UINT64_MAX; limits.directory=UINT32_MAX;
-            }
+            Check(Supported(h.major,h.minor) && h.size==sizeof(h) && !h.flags,
+                "Only BEM 1.0 through 1.6 and 2.0 packages are supported");
+            major=h.major; minor=h.minor; ConfigureLimits();
             Check(h.file==size && h.manifest>0 && h.manifest<=size-sizeof(h) &&
                 uint64_t(h.count)<=(size-sizeof(h)-h.manifest)/sizeof(Entry),"Invalid BEM directory sizes");
             Validate(h.manifest<=4*MiB && h.count<=limits.directory,"Invalid BEM directory sizes");
             if(manifestOnly) Check(h.count<=65536 && h.manifest<=16*MiB,"Management metadata exceeds limit");
             auto json=read(sizeof(h),static_cast<size_t>(h.manifest));
-            std::vector<std::set<std::string>> keys;
-            auto callback=[&](int depth,nlohmann::json::parse_event_t event,J& value) {
-                Check(depth<=48,"Manifest nesting exceeds 48");
-                if(event==J::parse_event_t::object_start) keys.emplace_back();
-                if(event==J::parse_event_t::key) Check(keys.back().insert(value.get<std::string>()).second,"Duplicate manifest key");
-                if(event==J::parse_event_t::object_end) keys.pop_back();
-                return true;
-            };
-            manifest=J::parse(json.begin(),json.end(),callback);
+            manifest=ParseManifest({reinterpret_cast<const char*>(json.data()),json.size()});
             if(manifestOnly) {
                 directory.resize(h.count);
-                if(minor>=6) {
+                if(Since(6)) {
                     auto table=read(sizeof(h)+h.manifest,h.count*sizeof(Entry));
                     Check(table.size()==h.count*sizeof(Entry),"Truncated payload directory");
                     if(!table.empty()) std::memcpy(directory.data(),table.data(),table.size());
@@ -405,7 +559,7 @@ struct Container {
             for(const auto& e:directory) {
                 Check(e.codec<=1 && !e.reserved && e.offset==end && e.stored>0 &&
                     e.decoded>0 && e.stored<=size-end,"Invalid payload extent/codec/budget");
-                Validate(e.stored<=Budget && e.decoded<=Budget,"Invalid payload extent/codec/budget");
+                Validate(e.decoded<=limits.budget,"Payload exceeds decoded budget");
                 Check(e.codec || e.stored==e.decoded,"Raw payload size differs"); end+=e.stored;
             }
             Check(end==size,"Trailing or missing BEM bytes");
@@ -446,13 +600,13 @@ struct Container {
                 "ZIP contains BEM bundle members, not a single BEM model manifest" : 
                 "ZIP package is missing manifest.json");
 
-            size_t manifest_size = 0;
-            void* pManifest = mz_zip_reader_extract_to_heap(&zip, manifest_file_index, &manifest_size, 0);
-            Check(pManifest != nullptr, "Failed to extract manifest.json from ZIP");
-            std::string manifest_str(reinterpret_cast<const char*>(pManifest), manifest_size);
-            mz_free(pManifest);
-
-            manifest = J::parse(manifest_str);
+            mz_zip_archive_file_stat manifestStat{};
+            Check(mz_zip_reader_file_stat(&zip,manifest_file_index,&manifestStat) && manifestStat.m_uncomp_size &&
+                manifestStat.m_uncomp_size<=SIZE_MAX && manifestStat.m_uncomp_size<=size_t(16*MiB), "Invalid ZIP manifest size");
+            std::string manifest_str(static_cast<size_t>(manifestStat.m_uncomp_size),'\0');
+            Check(mz_zip_reader_extract_to_mem(&zip,manifest_file_index,manifest_str.data(),manifest_str.size(),0),
+                "Failed to extract manifest.json from ZIP");
+            manifest=ParseManifest(manifest_str);
 
             // A ZIP container carries no binary header, so the minor version must come from
             // the manifest: an explicit format_version wins, otherwise the presence of
@@ -460,24 +614,30 @@ struct Container {
             // The default used to be 1, which rejected every BEM 1.0 package because 1.x
             // manifests are then required to carry option_groups.
             minor = 0;
-            if (manifest.contains("format_version") && manifest["format_version"].is_string()) {
-                std::string fv = manifest["format_version"].get<std::string>();
-                if (fv.starts_with("1.")) {
-                    try { minor = static_cast<uint16_t>(std::stoi(fv.substr(2))); } catch (...) {}
+            if (manifest.contains("format_version")) {
+                const auto fv=manifest.at("format_version").get<std::string>();
+                if(fv=="2.0") major=2;
+                else {
+                    Check(fv.size()==3 && fv.starts_with("1.") && fv[2]>='0' && fv[2]<='6',
+                        "Unsupported BEM ZIP format version");
+                    minor=static_cast<uint16_t>(fv[2]-'0');
                 }
+            } else if(manifest.value("schema",0)==2) {
+                major=2;
             } else {
                 if (manifest.contains("option_groups")) minor = std::max<uint16_t>(minor, 1);
                 if (manifest.contains("texture_slots")) minor = std::max<uint16_t>(minor, 2);
                 if (manifest.contains("parameters") || manifest.contains("mesh_deformations"))
                     minor = std::max<uint16_t>(minor, 3);
-                if (manifest.contains("resources")) minor = std::max<uint16_t>(minor, 4);
+                if (manifest.contains("resources") || (manifest.contains("target") && manifest.at("target").contains("resources")))
+                    minor = std::max<uint16_t>(minor, 4);
                 if (manifest.contains("root_offset") || manifest.contains("drivers"))
                     minor = std::max<uint16_t>(minor, 5);
                 if (manifest.contains("target") && (manifest["target"].contains("skeletons") ||
                     manifest["target"].contains("prop_offsets")))
                     minor = std::max<uint16_t>(minor, 6);
             }
-            if (manifest.contains("required_capabilities") && manifest["required_capabilities"].is_array()) {
+            if (major==1 && manifest.contains("required_capabilities") && manifest["required_capabilities"].is_array()) {
                 for (const auto& cap : manifest["required_capabilities"]) {
                     // Both the documented capability names and the early prototype spellings
                     // are honoured here; Metadata() keeps validating against the documented set.
@@ -497,89 +657,47 @@ struct Container {
                         minor = std::max<uint16_t>(minor, 1);
                 }
             }
-            limits = LimitsFor(minor);
-            if (skip_validation) {
-                limits.choices = SIZE_MAX; limits.rules = SIZE_MAX; limits.textures = kMaxBemTextures;
-                limits.textureBytes = UINT32_MAX; limits.budget = UINT64_MAX; limits.directory = UINT32_MAX;
-            }
+            ConfigureLimits();
 
-            std::map<std::string, int> name_to_zip_idx;
-            for (mz_uint i = 0; i < num_files; ++i) {
+            // Numbered payloads are the ZIP directory. Do not infer its end
+            // from geometry: precompiled prefabs, extension data and audio
+            // are independently addressable, including plan-only packages.
+            std::map<uint32_t,mz_uint> payloads;
+            for (mz_uint i=0;i<num_files;++i) {
                 mz_zip_archive_file_stat stat;
-                if (!mz_zip_reader_file_stat(&zip, i, &stat)) continue;
+                if(!mz_zip_reader_file_stat(&zip,i,&stat) || stat.m_is_directory) continue;
                 std::string name(stat.m_filename);
-                for (char& c : name) if (c == '\\') c = '/';
-                if (!zip_prefix.empty() && name.starts_with(zip_prefix)) {
-                    name = name.substr(zip_prefix.size());
-                }
-                if(!stat.m_is_directory && (name=="preview.png" || name.starts_with("ui/"))){
+                std::replace(name.begin(),name.end(),'\\','/');
+                if(!name.starts_with(zip_prefix)) continue;
+                name.erase(0,zip_prefix.size());
+                if(name=="preview.png" || name.starts_with("ui/")) {
                     Check(zipAssets.emplace(name,i).second,"Duplicate package asset");
+                    continue;
                 }
-                name_to_zip_idx[name] = static_cast<int>(i);
+                if(!name.ends_with(".bin")) continue;
+                auto digits=std::string_view(name);
+                if(digits.starts_with("payloads/")) digits.remove_prefix(9);
+                digits.remove_suffix(4);
+                uint32_t id=0;
+                const auto end=digits.data()+digits.size();
+                const auto result=std::from_chars(digits.data(),end,id);
+                if(result.ec!=std::errc{} || result.ptr!=end) continue;
+                Check(id<limits.directory && id<std::max(65536u,num_files),"ZIP payload index exceeds directory");
+                Check(payloads.emplace(id,i).second,"Duplicate ZIP payload number");
             }
-
             if(zipAssets.size()>zipAssets.count("preview.png"))
                 Check(zipAssets.contains("ui/index.html"),"Missing ui/index.html");
-            uint32_t max_payload_id = 0;
-            bool found_any_payload = false;
-            auto inspect_payload = [&](const J& ref) {
-                if (ref.is_number_integer()) {
-                    uint32_t pid = ref.get<uint32_t>();
-                    max_payload_id = std::max(max_payload_id, pid);
-                    found_any_payload = true;
-                }
-            };
-
-            for (const auto& mesh : manifest.value("meshes", J::array())) {
-                for (const auto& s : mesh.value("streams", J::array())) if (s.contains("payload")) inspect_payload(s["payload"]);
-                if (mesh.contains("indices")) inspect_payload(mesh["indices"]);
-                for (const auto& d : mesh.value("draws", J::array())) if (d.contains("indices")) inspect_payload(d["indices"]);
+            const size_t count=payloads.empty()?0:size_t(payloads.rbegin()->first)+1;
+            if(!runtime && major==2) Check(count==payloads.size(),"Missing numbered ZIP payload");
+            directory.resize(count);
+            zip_payload_file_indices.resize(count,-1);
+            for(const auto& [id,idx]:payloads) {
+                mz_zip_archive_file_stat stat{};
+                Check(mz_zip_reader_file_stat(&zip,idx,&stat) && stat.m_uncomp_size>0 &&
+                    stat.m_uncomp_size<=limits.budget && stat.m_uncomp_size<=SIZE_MAX,"Invalid ZIP payload size");
+                directory[id]={0,0,idx,stat.m_comp_size,stat.m_uncomp_size};
+                zip_payload_file_indices[id]=static_cast<int>(idx);
             }
-            for (const auto& t : manifest.value("textures", J::array())) if (t.contains("payload")) inspect_payload(t["payload"]);
-            for (const auto& ch : manifest.value("mesh_deformations", J::array())) {
-                for (const auto& f : ch.value("frames", J::array())) if (f.contains("payload")) inspect_payload(f["payload"]);
-            }
-
-            // Section 13 driver sound effects reference their audio payload the same
-            // way, so a ZIP container must register those payload ids too.
-            for (const auto& driver : manifest.value("drivers", J::array())) {
-                if (!driver.is_object()) continue;
-                if (driver.contains("sound") && driver["sound"].is_object() &&
-                    driver["sound"].contains("payload")) inspect_payload(driver["sound"]["payload"]);
-            }
-
-            size_t total_payloads = found_any_payload ? (max_payload_id + 1) : 0;
-            directory.resize(total_payloads);
-            zip_payload_file_indices.resize(total_payloads, -1);
-
-            for (uint32_t pid = 0; pid < total_payloads; ++pid) {
-                char buf[64];
-                snprintf(buf, sizeof(buf), "payloads/%04u.bin", pid);
-                std::string c1 = buf;
-                snprintf(buf, sizeof(buf), "payloads/%u.bin", pid);
-                std::string c2 = buf;
-                snprintf(buf, sizeof(buf), "%u.bin", pid);
-                std::string c3 = buf;
-
-                int zip_idx = -1;
-                if (auto it = name_to_zip_idx.find(c1); it != name_to_zip_idx.end()) zip_idx = it->second;
-                else if (auto it = name_to_zip_idx.find(c2); it != name_to_zip_idx.end()) zip_idx = it->second;
-                else if (auto it = name_to_zip_idx.find(c3); it != name_to_zip_idx.end()) zip_idx = it->second;
-
-                if (zip_idx >= 0) {
-                    mz_zip_archive_file_stat stat;
-                    mz_zip_reader_file_stat(&zip, zip_idx, &stat);
-                    Entry e{};
-                    e.codec = 0;
-                    e.reserved = 0;
-                    e.offset = static_cast<uint64_t>(zip_idx);
-                    e.stored = stat.m_comp_size;
-                    e.decoded = stat.m_uncomp_size;
-                    directory[pid] = e;
-                    zip_payload_file_indices[pid] = zip_idx;
-                }
-            }
-
             Metadata();
             return;
         }
@@ -590,15 +708,102 @@ struct Container {
     void TextureRefs(const J& refs,const std::string& message) const {
         std::set<uint32_t> fixed; std::set<std::string> named;
         for(const auto& ref:refs) {
-            if(ref.is_object()) {Check(minor>=2 && ref.size()==1,message);
+            if(ref.is_object()) {Check(Since(2) && ref.size()==1,message);
                 auto slot=Id(ref.at("slot"));Check(slotIds.contains(slot) && named.insert(slot).second,message);}
-            else Check(U(ref)<manifest.at("textures").size() && fixed.insert(U(ref)).second,message);
+            else {
+                const auto id=U(ref);
+                // Recheck the chosen texture list with its owning component.
+                if(!runtime) Check(id<manifest.at("textures").size() && fixed.insert(id).second,message);
+            }
+        }
+    }
+    uint32_t RuntimeVertexCount(const J& mesh) const {
+        // Extra whole vertices are usable when *all* streams agree. Never
+        // truncate a longer stream or invent missing bytes for a short one.
+        const auto declared=DataU(mesh.at("vertex_count"));
+        CheckData(declared>0,"Missing vertex count");
+        uint32_t available=0;
+        for(const auto& stream:mesh.at("streams")) {
+            const auto id=U(stream.at("payload")),stride=DataU(stream.at("stride"));
+            CheckData(id<directory.size() && stride>0,"Invalid stream payload or stride");
+            const auto bytes=directory[id].decoded;
+            CheckData(bytes<=INT32_MAX && bytes%stride==0,"Invalid vertex stream byte length");
+            const auto count=static_cast<uint32_t>(bytes/stride);
+            CheckData(count>=declared && (!available || count==available),"Vertex stream counts disagree");
+            available=count;
+        }
+        return available;
+    }
+    void ReadPrefabPlan() {
+        auto& m=manifest;
+        if(const auto plan=m.find("prefab_plan");plan!=m.end()) {
+            const bool recognizable=plan->is_object() && plan->contains("version") && plan->at("version")==1 &&
+                plan->contains("entries") && plan->at("entries").is_array();
+            if(!runtime) Check(recognizable,"Invalid prefab_plan version or entries");
+            if(recognizable) {
+                // Operations stay opaque to the container. Runtime consumers
+                // validate individual members on access so a missing optional
+                // asset cannot disable an otherwise independent renderer.
+                if(!runtime) VisitPayloadReferences(*plan,[&](const J& reference) {
+                    const auto id=U(reference);
+                    Check(id<directory.size() && directory[id].decoded,"Missing prefab plan payload");
+                });
+                if(!plan->at("entries").empty()) info.prefab_plan_json=plan->dump();
+                const auto global=[](const J& entry) {
+                    return entry.is_object() && entry.contains("scope") && entry.at("scope")=="global";
+                };
+                info.global_scope=global(*plan);
+                const auto onDevice=[](const J& row) {
+#if defined(__ANDROID__)
+                    constexpr auto platform="android-arm64";
+#else
+                    constexpr auto platform="windows-x64";
+#endif
+                    if (!row.is_object() || (row.contains("platform") && row.at("platform")!=platform)) return false;
+                    const auto list=row.find("platforms");
+                    return list==row.end() || (list->is_array() && std::find(list->begin(),list->end(),platform)!=list->end());
+                };
+                bool local=false,events=false;
+                for (const auto& entry:plan->at("entries")) if (entry.is_object()) {
+                    info.global_scope|=global(entry);
+                    info.prefab_bundle|=entry.contains("bundle") && entry.at("bundle").is_object();
+                    if (!onDevice(entry)) continue;
+                    events|=entry.contains("events") && entry.at("events").is_object();
+                    for (auto key:{"nodes","operations","cloth"}) {
+                        if (auto changes=entry.find(key);changes!=entry.end() && changes->is_array())
+                            local|=std::any_of(changes->begin(),changes->end(),onDevice);
+                    }
+                }
+                info.prefab_extension=(local || events) && !info.prefab_bundle;
+                for (auto key:{"meshes","appearances","component_rules"})
+                    if (m.contains(key) && !m.at(key).empty()) info.prefab_extension=false;
+                info.events_only=info.prefab_extension && events && !local;
+            }
+        }
+        auto& target=m.at("target");
+        Check(target.is_object(),"Invalid prefab target");
+        if(!target.contains("resources") && target.contains("character_id")) {
+            const auto id=Id(target.at("character_id"));
+            if(!target.contains("world_resource")) target["world_resource"]=id+"_postmodel";
+            if(!target.contains("ui_resource")) target["ui_resource"]=id+"_uimodel";
+        }
+        // An attachment-only work has no dummy source mesh, draw or payload.
+        if(!target.contains("components")) target["components"]=J::array();
+        for(const char* field:{"required_capabilities","meshes","textures"})
+            if(!m.contains(field)) m[field]=J::array();
+        if(!m.contains("appearances")) {
+            if(!m.contains("option_groups")) m["option_groups"]=J::array();
+            if(!m.contains("component_rules") && target.at("components").empty())
+                m["component_rules"]=J::array();
         }
     }
     void Metadata() {
         const auto& m=manifest;
         info.manifest_json=m.dump();
-        Check(U(m.at("schema"))==1,"Unknown manifest schema");
+        Check(U(m.at("schema"))==major,"Unknown manifest schema");
+        info.major=major;
+        if(major==2) ReadPrefabPlan();
+        usesOptions=major==2 ? !m.contains("appearances") : minor!=0;
         info.package_id=Id(m.at("package_id")); info.name=S(m.at("name")); info.author=S(m.at("author"));
         info.version=S(m.at("version")); info.minor=minor;
         ReadBaseline(m,info);
@@ -609,16 +814,17 @@ struct Container {
             const auto limit=std::string_view(field)=="preview"?8u:512u;
             Check(directory[id].decoded<=limit*1024*1024,"Package asset exceeds size limit");
         }
-        Check(m.contains("option_groups")==bool(minor),"BEM version/manifest mismatch");
-        if(minor) Check(!m.contains("appearances") && !m.contains("default_appearance_id"),
+        Check(m.contains("option_groups")==usesOptions,"BEM version/manifest mismatch");
+        if(usesOptions) Check(!m.contains("appearances") && !m.contains("default_appearance_id"),
             "BEM 1.1 must not enumerate fixed appearances");
-        if(!minor) info.default_appearance=Id(m.at("default_appearance_id"));
+        if(!usesOptions) info.default_appearance=Id(m.at("default_appearance_id"));
         std::set<std::string> caps{"native-materials","palette-u8","indices-u32","fixed-appearances","texture-astc","composable-options","keep-material-textures"};
-        if(minor>=2) caps.insert({"texture-slots","resource-bone-aliases"});
-        if(minor>=3) caps.insert({"body-parameters","mesh-position-deltas"});
-        if(minor>=4) caps.insert({"multi-resource-targets","static-meshes"});
-        if(minor>=5) caps.insert({"material-overrides-v1", kMaterialRenderStateCapability, "root-offset-v1", "dynamic-drivers-v1", kMaterialParameterCapability});
-        if(minor>=6) caps.insert({"skeleton-v1", "skeleton-animation-retarget-v1", kPropOffsetCapability});
+        if(Since(2)) caps.insert({"texture-slots","resource-bone-aliases"});
+        if(Since(3)) caps.insert({"body-parameters","mesh-position-deltas"});
+        if(Since(4)) caps.insert({"multi-resource-targets","static-meshes"});
+        if(Since(5)) caps.insert({"material-overrides-v1", kMaterialRenderStateCapability, "root-offset-v1", "dynamic-drivers-v1", kMaterialParameterCapability});
+        if(Since(6)) caps.insert({"skeleton-v1", "skeleton-animation-retarget-v1", kPropOffsetCapability});
+        if(major==2) caps.insert("prefab-assembly-v1");
         bool composable=false,fixed=false,keepTextureCapability=false,slotCapability=false,aliasCapability=false;
         std::set<std::string> declared;
         for(const auto& c:m.at("required_capabilities")) {auto cap=S(c);Validate(caps.contains(cap),"Unsupported required capability");
@@ -626,16 +832,21 @@ struct Container {
             composable|=cap=="composable-options";fixed|=cap=="fixed-appearances";
             keepTextureCapability|=cap=="keep-material-textures";
             slotCapability|=cap=="texture-slots";aliasCapability|=cap=="resource-bone-aliases";}
-        Validate(minor?composable&&!fixed:!composable,"BEM capability/version mismatch");
-        const auto& t=m.at("target"); Validate(S(t.at("platform"))=="windows-x64","Unsupported target platform");
-        Id(t.at("profile_id")); info.revision=Id(t.at("revision"));
+        Validate(usesOptions?(composable || major==2)&&!fixed:!composable,"BEM capability/version mismatch");
+        const auto& t=m.at("target");
+        if(major==1) {
+            Validate(S(t.at("platform"))=="windows-x64","Unsupported target platform");
+            Id(t.at("profile_id")); info.revision=Id(t.at("revision"));
+        } else if(auto revision=t.find("revision");revision!=t.end() && revision->is_string()) {
+            info.revision=revision->get<std::string>();
+        }
         // The target structure, not the header minor version, picks the parsing
         // route: 1.5 extends 1.3, and the 1.4 explicit resource targets remain an
         // optional branch that only applies when the target actually carries them.
         const bool explicit_targets=t.contains("resources");
         if(explicit_targets) {
-            Check(declared.contains("multi-resource-targets"),"Multi-resource capability is required");
-            ReadResourceTargets(t,info);
+            Check(major==2 || declared.contains("multi-resource-targets"),"Multi-resource capability is required");
+            ReadResourceTargets(t,info,runtime);
             const bool hasStatic=std::any_of(info.component_static.begin(),info.component_static.end(),[](bool value){return value;});
             Check(!hasStatic || declared.contains("static-meshes"),"Static mesh capability is required");
         } else {
@@ -647,16 +858,20 @@ struct Container {
             for(const char* platform:{"windows-x64","android-arm64"}) for(const auto* root:{&info.world_resource,&info.ui_resource})
                 info.resource_keys.push_back(std::string(platform)+":"+*root);
         }
-        const auto& cs=t.at("components"); Check(cs.is_array() && !cs.empty(),"Invalid target components");
-        Validate(cs.size()<=64,"Invalid target components");
+        const auto& cs=t.at("components");
+        Check(cs.is_array() && (!cs.empty() || info.HasPrefabPlan()) && cs.size()<=INT32_MAX,"Invalid target components");
+        Validate(runtime || cs.size()<=kMaxBemComponents,"Invalid target components");
         std::set<std::string> names; bool hasAliases=false; boneAliases.assign(cs.size(),{}); boneAliasResources.assign(cs.size(),{});
         for(size_t i=0;i<cs.size();++i) {
-            const auto& c=cs[i]; auto name=S(c.at("mesh_name")); auto count=U(c.at("original_index_count"));
-            Check(U(c.at("id"))==i && count,"Invalid target identity");
-            Validate(names.insert(explicit_targets?info.component_resources[i]+":"+name:name).second && count%3==0,"Invalid target identity");
+            const auto& c=cs[i]; auto name=S(c.at("mesh_name"));
+            const auto count=major==2 && !c.contains("original_index_count") ? 0u : U(c.at("original_index_count"));
+            Check(U(c.at("id"))==i && (count || major==2),"Invalid target identity");
+            Validate(names.insert(explicit_targets?info.component_resources[i]+":"+name:name).second &&
+                (runtime || major==2 || count%3==0),"Invalid target identity");
             if(!explicit_targets) Check(!c.contains("renderer_kind") && !c.contains("resource") && !c.contains("renderer_path"),"Resource components require explicit resource targets");
             Check(c.at("bone_names").is_array() && c.at("materials").is_array(),"Invalid target donor tables");
-            Validate(c.at("bone_names").size()<=65536 && c.at("materials").size()<=256,"Invalid target donor tables");
+            Check(c.at("bone_names").size()<=INT32_MAX && c.at("materials").size()<=INT32_MAX,"Invalid target donor tables");
+            Validate(runtime || (c.at("bone_names").size()<=65536 && c.at("materials").size()<=256),"Invalid target donor tables");
             if(c.contains("bone_name_aliases")) {
                 const auto& aliases=c.at("bone_name_aliases"); Check(aliases.is_array(),"Invalid bone name aliases");
                 std::set<std::pair<uint32_t,std::string>> seen;
@@ -675,7 +890,7 @@ struct Container {
         // Supported requirements may be a superset of the features actually used.
         Validate(!hasAliases || aliasCapability,"Bone name alias capability mismatch");
         if (t.contains("prop_offsets")) {
-            Check(minor>=6 && declared.contains(kPropOffsetCapability),"Prop offsets require prop-offsets-v1");
+            Check(Since(6) && declared.contains(kPropOffsetCapability),"Prop offsets require prop-offsets-v1");
             const auto& resources=t.at("prop_offsets");
             Check(resources.is_object() && !resources.empty(),"Invalid prop offset resources");
             for (const auto& [id,entries]:resources.items()) {
@@ -686,17 +901,23 @@ struct Container {
                 ReadPropOffsets(entries);
             }
         }
-        if (minor>=6 && !t.contains("skeletons") && t.contains("prop_offsets"))
+        if (Since(6) && !t.contains("skeletons") && (major==2 || t.contains("prop_offsets")))
             for (const auto& component:cs)
                 Check(!component.contains("bone_paths") && !component.contains("bind_space"),
                     "Skeleton palettes require target.skeletons");
-        if(minor>=6 && (t.contains("skeletons") || !t.contains("prop_offsets") ||
-            declared.contains("skeleton-v1") || declared.contains("skeleton-animation-retarget-v1"))) {
+        if(Since(6) && (t.contains("skeletons") || (major==1 && (!t.contains("prop_offsets") ||
+            declared.contains("skeleton-v1") || declared.contains("skeleton-animation-retarget-v1"))))) {
             Check(declared.contains("skeleton-v1"),"BEM 1.6 skeleton data requires skeleton-v1");
             const auto& skeletons=t.at("skeletons"); Check(skeletons.is_object(),"Invalid target skeletons");
             std::vector<std::string> resourceIds;
             if(explicit_targets) for(const auto& resource:info.resources) resourceIds.push_back(resource.id);
-            else resourceIds={info.world_resource,info.ui_resource};
+            else {
+                resourceIds={info.world_resource,info.ui_resource};
+                // A 2.0 character can supply a rig for just one hierarchy.
+                // The absent role must never inherit the other role's palette.
+                if(major==2)
+                    std::erase_if(resourceIds,[&](const auto& id){return !skeletons.contains(id);});
+            }
             std::set<std::string> requiredSkeletons;
             for(size_t i=0;i<cs.size();++i) if(!cs[i].at("bone_names").empty()) {
                 if(explicit_targets) requiredSkeletons.insert(info.component_resources[i]);
@@ -760,7 +981,7 @@ struct Container {
                 for(const auto& resourceId:applicable) {
                     Check(paths.contains(resourceId) && spaces.contains(resourceId),"Component skeleton palette is missing");
                     const auto& palette=paths.at(resourceId); const auto& binding=spaces.at(resourceId);
-                    Check(palette.is_array() && !palette.empty() && palette.size()<=256 &&
+                    Check(palette.is_array() && !palette.empty() && palette.size()<=INT32_MAX && (runtime || skip_validation || palette.size()<=256) &&
                         binding.at("mode")=="package" && binding.at("encoding")=="matrix4x4-f32-colmajor" &&
                         U(binding.at("count"))==palette.size(),"Invalid component skeleton palette");
                     std::set<std::string> unique;
@@ -776,8 +997,8 @@ struct Container {
             }
         }
         ChoiceTable optionChoices;size_t candidateCount=0;bool hasKeepTextures=false;
-        if(!minor) {
-            const auto& apps=m.at("appearances"); Check(apps.is_array() && !apps.empty(),"Invalid appearances"); Validate(apps.size()<=64,"Invalid appearances");
+        if(!usesOptions) {
+            const auto& apps=m.at("appearances"); Check(apps.is_array() && !apps.empty(),"Invalid appearances"); Validate(runtime || apps.size()<=64,"Invalid appearances");
             std::set<std::string> ids;
             for(const auto& a:apps) {
                 auto id=Id(a.at("id")); S(a.at("name")); Check(ids.insert(id).second,"Duplicate appearance ID");
@@ -793,7 +1014,7 @@ struct Container {
             }
             Check(ids.contains(info.default_appearance),"Default appearance missing");
         } else {
-            const auto& groups=m.at("option_groups");Check(groups.is_array() && (!groups.empty() || minor>=3),"Invalid option groups"); Validate(groups.size()<=64,"Invalid option groups");
+            const auto& groups=m.at("option_groups");Check(groups.is_array() && (!groups.empty() || Since(3)),"Invalid option groups"); Validate(runtime || groups.size()<=64,"Invalid option groups");
             std::set<std::string> earlier;
             for(const auto& group:groups) {
                 auto id=Id(group.at("id"));S(group.at("name"));
@@ -814,7 +1035,7 @@ struct Container {
                 for(const auto& condition:m.at("selection_constraints")) Condition(condition,optionChoices);}
             info.selection_constraints_json=m.value("selection_constraints",J::array()).dump();
             if(m.contains("texture_slots")) {
-                const auto& slots=m.at("texture_slots");Check(slots.is_array(),"Invalid texture slots"); Validate(slots.size()<=1024,"Invalid texture slots");
+                const auto& slots=m.at("texture_slots");Check(slots.is_array(),"Invalid texture slots"); Validate(runtime || slots.size()<=1024,"Invalid texture slots");
                 for(const auto& slot:slots) {
                     Check(slot.is_object() && slot.size()==2,"Invalid texture slot");
                     Check(slotIds.insert(Id(slot.at("id"))).second,"Duplicate texture slot");
@@ -845,7 +1066,7 @@ struct Container {
                     if(candidate.contains("material_overrides")) {
                         hasKeepTextures=true;
                         const auto& overrides=candidate.at("material_overrides");
-                        Check(overrides.is_array()&&!overrides.empty(),"Invalid keep material overrides"); Validate(overrides.size()<=256,"Invalid keep material overrides");
+                        Check(overrides.is_array()&&!overrides.empty()&&overrides.size()<=INT32_MAX,"Invalid keep material overrides");
                         std::set<uint32_t> slots;
                         for(const auto& override:overrides) {
                             auto slot=U(override.at("material_slot"));
@@ -863,26 +1084,28 @@ struct Container {
         }
         Validate(!hasKeepTextures || keepTextureCapability,"Keep material override capability mismatch");
         Check(m.at("meshes").is_array() && m.at("textures").is_array(),"Invalid resource tables");
-        Validate(m.at("meshes").size()<=4096 && m.at("textures").size()<=4096,"Invalid resource tables");
-        if(explicit_targets) ValidateResourceMeshes(m,info);
-        if(m.contains("root_offset")||m.contains("visual_root_offset")) ReadRootOffset(m,skip_validation);
+        Validate(runtime || (m.at("meshes").size()<=4096 && m.at("textures").size()<=4096),"Invalid resource tables");
+        if(explicit_targets) ValidateResourceMeshes(m,info,runtime);
+        // Retain legacy fields when copying an archive. Position changes
+        // belong to the 1.6+ skeleton path and never block loading a 1.5 skin.
+        if(Since(6) && (m.contains("root_offset")||m.contains("visual_root_offset"))) ReadRootOffset(m,skip_validation);
         for(const auto& mesh:m.at("meshes")) {
             const bool isStatic=explicit_targets && RendererStatic(mesh);
             Check(explicit_targets || !mesh.contains("renderer_kind"),"Renderer kind requires explicit resource targets");
             Check(!isStatic || declared.contains("static-meshes"),"Static mesh capability is required");
             Check(mesh.at("streams").is_array() && (isStatic ? !mesh.at("streams").empty() && mesh.at("streams").size()<=3 : mesh.at("streams").size()==3),"Invalid stream count for renderer kind");
-            for(const auto& s:mesh.at("streams")) Check(U(s.at("payload"))<directory.size(),"Missing stream payload");
-            if(!minor) Check(U(mesh.at("indices"))<directory.size(),"Missing index payload");
+            for(const auto& s:mesh.at("streams")) Check(U(s.at("payload"))<directory.size() || runtime,"Missing stream payload");
+            if(!usesOptions) Check(U(mesh.at("indices"))<directory.size() || runtime,"Missing index payload");
             const auto& draws=mesh.at("draws");
-            if(minor) Check(draws.is_array() && !draws.empty() && draws.size()<=limits.rules,"Invalid draw candidates");
+            Check(draws.is_array() && !draws.empty() && (!usesOptions || draws.size()<=limits.rules),"Invalid draw candidates");
             for(const auto& d:draws) {
-                if(minor) {Check(U(d.at("indices"))<directory.size(),"Missing draw index payload");
-                    Check(U(d.at("count"))>0,"Invalid draw index count"); Validate(U(d.at("count"))%3==0,"Invalid draw index count");}
-                if(minor) {++candidateCount;if(d.contains("when")) Condition(d.at("when"),optionChoices);}
+                if(usesOptions) {Check(U(d.at("indices"))<directory.size() || runtime,"Missing draw index payload");
+                    Check(U(d.at("count"))>0 || runtime,"Invalid draw index count"); Validate(runtime || U(d.at("count"))%3==0,"Invalid draw index count");}
+                if(usesOptions) {++candidateCount;if(d.contains("when")) Condition(d.at("when"),optionChoices);}
                 if (d.contains("material_overrides")) {
                     const auto& overrides = d.at("material_overrides");
                     if (overrides.contains("render_queue") || overrides.contains("shader_passes")) {
-                        Check(minor >= 5 && declared.contains("material-overrides-v1") &&
+                        Check(Since(5) && declared.contains("material-overrides-v1") &&
                               declared.contains(kMaterialRenderStateCapability),
                               "Draw render state requires material-overrides-v1 and material-render-state-v1");
                         ReadMaterialRenderState(overrides);
@@ -892,11 +1115,11 @@ struct Container {
                 TextureRefs(d.at("textures"),"Missing texture reference");
             }
         }
-        if(minor) Check(candidateCount<=limits.rules,"More than "+std::to_string(limits.rules)+" candidate rules/draws");
-        for(const auto& texture:m.at("textures")) Check(U(texture.at("payload"))<directory.size(),"Missing texture payload");
+        if(usesOptions) Check(candidateCount<=limits.rules,"More than "+std::to_string(limits.rules)+" candidate rules/draws");
+        for(const auto& texture:m.at("textures")) Check(U(texture.at("payload"))<directory.size() || runtime,"Missing texture payload");
         if(m.contains("parameters")) {
-            Check(minor>=3 && m.at("parameters").is_array(),"Parameters require BEM 1.3");
-            Validate(m.at("parameters").size()<=64,"More than 64 body parameters");
+            Check(Since(3) && m.at("parameters").is_array(),"Parameters require BEM 1.3");
+            Validate(runtime || m.at("parameters").size()<=64,"More than 64 body parameters");
             std::set<std::string> ids;
             for(auto parameter:m.at("parameters")) {
                 const auto id=Id(parameter.at("id")); S(parameter.at("name"));
@@ -917,11 +1140,11 @@ struct Container {
         info.parameter_groups_json=parameters.dump();
         info.parameter_frame_values.resize(parameters.size());
         const auto defaultTicks = ParseParameters(parameters,{},&info.default_parameters);
-        if (minor < 5) Check(!declared.contains(kMaterialParameterCapability), "Material parameters require BEM 1.5");
+        if (!Since(5)) Check(!declared.contains(kMaterialParameterCapability), "Material parameters require BEM 1.5");
         for (const auto& mesh : m.at("meshes")) for (const auto& draw : mesh.at("draws")) {
             const auto bindings = draw.find("material_parameter_bindings");
             if (bindings == draw.end()) continue;
-            Check(minor >= 5 && declared.contains(kMaterialParameterCapability) &&
+            Check(Since(5) && declared.contains(kMaterialParameterCapability) &&
                   declared.contains("body-parameters"), "Material parameter bindings require their capabilities");
             const auto staticOverrides = draw.find("material_overrides");
             ResolveDrawMaterialParameters(*bindings, parameters, defaultTicks);
@@ -936,8 +1159,8 @@ struct Container {
             }
         }
         if(m.contains("mesh_deformations")) {
-            Check(minor>=3 && m.at("mesh_deformations").is_array(),"Mesh deformations require BEM 1.3");
-            Validate(m.at("mesh_deformations").size()<=4096,"More than 4096 mesh deformation channels");
+            Check(Since(3) && m.at("mesh_deformations").is_array(),"Mesh deformations require BEM 1.3");
+            Validate(runtime || m.at("mesh_deformations").size()<=4096,"More than 4096 mesh deformation channels");
             std::set<std::pair<uint32_t,std::string>> channels;
             for(const auto& channel:m.at("mesh_deformations")) {
                 const auto mesh=U(channel.at("mesh")); const auto id=Id(channel.at("parameter"));
@@ -946,30 +1169,46 @@ struct Container {
                 for(size_t index=0;index<parameters.size();++index) if(parameters.at(index).at("id")==id) {parameter=&parameters.at(index);parameterIndex=index;}
                 Check(parameter,"Unknown deformation parameter");
                 const auto min=U(parameter->at("min")),max=U(parameter->at("max")),neutral=U(parameter->at("neutral")),step=U(parameter->at("step"));
-                const auto& frames=channel.at("frames");
-                Check(frames.is_array() && frames.size()>=2 && frames.size()<=64,"Invalid deformation frame count");
-                bool hasNeutral=false; uint32_t previous=0;
-                for(size_t i=0;i<frames.size();++i) {
-                    const auto& frame=frames.at(i); const auto value=U(frame.at("value"));
-                    Check(value>=min && value<=max && (value-min)%step==0 && (!i || value>previous),"Deformation frame values must be ordered and in parameter range");
-                    previous=value;
-                    auto& samples=info.parameter_frame_values.at(parameterIndex);
-                    if(std::find(samples.begin(),samples.end(),value)==samples.end()) samples.push_back(value);
-                    if(frame.value("neutral",false)) {
-                        Check(value==neutral && !hasNeutral && !frame.contains("payload") && !frame.contains("count") && !frame.contains("encoding"),"Invalid neutral deformation frame");
-                        hasNeutral=true;
-                    } else {
-                        Check(value!=neutral && U(frame.at("payload"))<directory.size() &&
-                            U(frame.at("count"))<=U(m.at("meshes").at(mesh).at("vertex_count")) && S(frame.at("encoding"))=="sparse-position-f32","Invalid deformation payload reference/count/encoding");
-                        const auto id=U(frame.at("payload"));
-                        if(!manifestOnly) Check(directory[id].decoded>=4ull+16ull*U(frame.at("count")),"Truncated position delta payload");
+                try {
+                    const auto& frames=channel.at("frames");
+                    Check(frames.is_array(),"Invalid deformation frames");
+                    CheckData(frames.size()>=2 && (runtime || frames.size()<=64),"Invalid deformation frame count");
+                    bool hasNeutral=false; uint32_t previous=0;
+                    for(size_t i=0;i<frames.size();++i) {
+                        const auto& frame=frames.at(i); const auto value=U(frame.at("value"));
+                        CheckData(value>=min && value<=max && (value-min)%step==0 && (!i || value>previous),"Deformation frame values must be ordered and in parameter range");
+                        previous=value;
+                        if(frame.value("neutral",false)) {
+                            CheckData(value==neutral && !hasNeutral && !frame.contains("payload") && !frame.contains("count") && !frame.contains("encoding"),"Invalid neutral deformation frame");
+                            hasNeutral=true;
+                        } else {
+                            const auto& target=m.at("meshes").at(mesh);
+                            const auto count=U(frame.at("count"));
+                            CheckData(value!=neutral && U(frame.at("payload"))<directory.size() &&
+                                (manifestOnly || count<=U(target.at("vertex_count")) || count<=RuntimeVertexCount(target)) &&
+                                S(frame.at("encoding"))=="sparse-position-f32","Invalid deformation payload reference/count/encoding");
+                            const auto id=U(frame.at("payload"));
+                            if(!manifestOnly) {
+                                const uint64_t records=4ull+16ull*count;
+                                CheckData(directory[id].decoded>records && directory[id].decoded<=records+MiB,
+                                    "Position delta payload extent differs");
+                            }
+                        }
                     }
+                    CheckData(hasNeutral && U(frames.front().at("value"))==min && U(frames.back().at("value"))==max,"Deformation frames must include neutral and range endpoints");
+                    const auto& meshDefinition=m.at("meshes").at(mesh); bool validPosition=false;
+                    for(const auto& a:meshDefinition.at("attributes")) if(a.is_array() && a.size()==5 && U(a.at(0))==0)
+                        validPosition=U(a.at(1))==0 && U(a.at(2))==3;
+                    CheckData(validPosition,"Position deformations require Float32 XYZ position attribute");
+                    auto& samples=info.parameter_frame_values.at(parameterIndex);
+                    for(const auto& frame:frames) {
+                        const auto value=U(frame.at("value"));
+                        if(std::find(samples.begin(),samples.end(),value)==samples.end()) samples.push_back(value);
+                    }
+                } catch(const ComponentDataError& issue) {
+                    if(!runtime) throw;
+                    invalidMorphMeshes.try_emplace(mesh,issue.what());
                 }
-                Check(hasNeutral && U(frames.front().at("value"))==min && U(frames.back().at("value"))==max,"Deformation frames must include neutral and range endpoints");
-                const auto& meshDefinition=m.at("meshes").at(mesh); bool validPosition=false;
-                for(const auto& a:meshDefinition.at("attributes")) if(a.is_array() && a.size()==5 && U(a.at(0))==0)
-                    validPosition=U(a.at(1))==0 && U(a.at(2))==3;
-                Check(validPosition,"Position deformations require Float32 XYZ position attribute");
             }
             Validate(m.at("mesh_deformations").empty() || declared.contains("mesh-position-deltas"),"Position delta capability mismatch");
         }
@@ -977,7 +1216,7 @@ struct Container {
         // its presence and size can be checked here; the platform decoder is the
         // authority on whether the bytes are playable.
         if(m.contains("drivers")) {
-            Check(minor>=5 && m.at("drivers").is_array(),"Driver sound attachments require BEM 1.5");
+            Check(Since(5) && m.at("drivers").is_array(),"Driver sound attachments require BEM 1.5");
             for(const auto& driver:m.at("drivers")) {
                 if(!driver.is_object() || !driver.contains("sound")) continue;
                 const auto& sound=driver.at("sound");
@@ -1000,7 +1239,9 @@ struct Container {
     }
     uint64_t decoded=0;
     std::map<uint32_t,std::vector<uint8_t>> cache;
-    std::map<uint32_t,size_t> payloadUses;
+    using PayloadUses=std::map<uint32_t,size_t>;
+    PayloadUses payloadUses;
+    PayloadUses* currentUses=nullptr;
     uint64_t cacheBytes=0;
     // Stored bytes of one payload, container-agnostic. In a ZIP container the directory
     // offset field holds the entry index, so a raw file read would return the wrong bytes;
@@ -1045,7 +1286,7 @@ struct Container {
         Check(e.decoded==expected,"Payload decoded size differs from resource description");
         auto it=cache.find(id); if(it!=cache.end()) return it->second;
         const uint64_t decodedBudget=limits.budget;
-        Check(decoded<=decodedBudget-e.decoded,"Selected appearance exceeds decoded payload budget"); decoded+=e.decoded;
+        Check(e.decoded<=decodedBudget-decoded,"Selected appearance exceeds decoded payload budget"); decoded+=e.decoded;
         if(stats) stats->payload_ids.push_back(id);
         std::vector<uint8_t> bytes=DecodePayloadBytes(id);
         cacheBytes+=bytes.size();
@@ -1055,17 +1296,28 @@ struct Container {
         }
         return cache.emplace(id,std::move(bytes)).first->second;
     }
-    void ReleasePayload(uint32_t id) {
-        if(!loading_optimization) return;
+    void RetireUses(uint32_t id,size_t count,bool consumed) {
         auto use=payloadUses.find(id);
-        Check(use!=payloadUses.end() && use->second,"Selected payload consumer count differs");
-        if(--use->second==0) {
+        Check(use!=payloadUses.end() && count && use->second>=count,"Selected payload consumer count differs");
+        if((use->second-=count)==0) {
             auto entry=cache.find(id);
-            Check(entry!=cache.end(),"Selected payload missing from cache");
-            cacheBytes-=directory[id].decoded;
-            cache.erase(entry); payloadUses.erase(use);
+            Check(entry!=cache.end() || !consumed,"Selected payload missing from cache");
+            if(entry!=cache.end()) {
+                cacheBytes-=directory[id].decoded;
+                cache.erase(entry);
+            }
+            payloadUses.erase(use);
             if(stats) stats->decoded_cache_remaining_bytes=cacheBytes;
         }
+    }
+    void ReleasePayload(uint32_t id) {
+        if(!loading_optimization) return;
+        if(currentUses) {
+            auto& remaining=currentUses->at(id);
+            Check(remaining>0,"Component payload consumer count differs");
+            --remaining;
+        }
+        RetireUses(id,1,true);
     }
     std::vector<uint8_t> TakePayload(const J& reference,uint64_t expected) {
         const auto id=U(reference); const auto& bytes=Payload(reference,expected);
@@ -1090,7 +1342,7 @@ struct Container {
     Selection Select(std::string_view requested,const J* management_manifest=nullptr) const {
         const auto& m=management_manifest?*management_manifest:manifest;
         Selection result;
-        if(!minor) {
+        if(!usesOptions) {
             const auto choice=requested.empty()?info.default_appearance:std::string(requested);
             for(const auto& appearance:m.at("appearances")) if(appearance.at("id")==choice) {
                 result.operations=appearance.at("components");return result;
@@ -1133,7 +1385,7 @@ struct Container {
         return result;
     }
     struct WeightedFrame { const J* frame; double weight; };
-    std::vector<WeightedFrame> MorphFrames(uint32_t mesh,const ParameterTicks& ticks) const {
+    std::vector<WeightedFrame> MorphFrames(uint32_t mesh,const ParameterTicks& ticks,bool includeNeutral=false) const {
         std::vector<WeightedFrame> result;
         if(!manifest.contains("mesh_deformations")) return result;
         for(const auto& channel:manifest.at("mesh_deformations")) {
@@ -1142,7 +1394,9 @@ struct Container {
             const auto& frames=channel.at("frames");
             auto right=std::lower_bound(frames.begin(),frames.end(),tick,[](const J& frame,uint32_t value){return U(frame.at("value"))<value;});
             Check(right!=frames.end(),"Deformation interpolation outside parameter range");
-            auto add=[&](const J& frame,double weight) {if(weight>0 && !frame.value("neutral",false)) result.push_back({&frame,weight});};
+            auto add=[&](const J& frame,double weight) {
+                if(weight>0 && (includeNeutral || !frame.value("neutral",false))) result.push_back({&frame,weight});
+            };
             if(U(right->at("value"))==tick) {add(*right,1);continue;}
             Check(right!=frames.begin(),"Deformation interpolation outside parameter range");
             const auto& left=*(right-1);
@@ -1156,65 +1410,53 @@ struct Container {
     std::pair<uint32_t,uint32_t> MorphAttribute(uint32_t mesh) const {
         uint32_t stream=0,offset=0;bool found=false;
         for(const auto& attribute:manifest.at("meshes").at(mesh).at("attributes")) if(U(attribute.at(0))==0) {
-            Check(!found && U(attribute.at(1))==0 && U(attribute.at(2))==3,"Position deformations require one Float32 XYZ position attribute");
+            CheckData(!found && U(attribute.at(1))==0 && U(attribute.at(2))==3,"Position deformations require one Float32 XYZ position attribute");
             stream=U(attribute.at(3));offset=U(attribute.at(4));found=true;
         }
-        Check(found && stream<3,"Missing morph position stream");
+        CheckData(found && stream<3,"Missing morph position stream");
         return {stream,offset};
     }
-    void ApplyMorph(uint32_t mesh,const ParameterTicks& ticks,BemComponent& component) {
-        const auto frames=MorphFrames(mesh,ticks); if(frames.empty()) return;
-        const auto attribute=MorphAttribute(mesh);const auto stream=attribute.first,offset=attribute.second;
-        const uint32_t strides[]{component.info.stride0,component.info.stride1,component.info.stride2};
-        Check(offset<=strides[stream] && 12<=strides[stream]-offset,"Morph position attribute exceeds stream stride");
-        // Each load starts with immutable package bytes. Channels only add position
-        // deltas; skin, directions, UVs, indices and material ownership are unchanged.
-        for(const auto& selected:frames) {
-            const auto& frame=*selected.frame; const auto id=U(frame.at("payload"));
-            const auto& bytes=Payload(frame.at("payload"),directory.at(id).decoded);
-            uint32_t jsonLength=0; Check(bytes.size()>=4,"Truncated position delta header");
-            std::memcpy(&jsonLength,bytes.data(),4);
-            const auto count=U(frame.at("count"));
-            Check(jsonLength>0 && jsonLength<=MiB && uint64_t(jsonLength)+4+uint64_t(count)*16==bytes.size(),"Position delta payload extent differs");
-            const auto header=J::parse(bytes.begin()+4,bytes.begin()+4+jsonLength);
-            Check(header.is_object() && header.size()==2 && U(header.at("count"))==count &&
-                S(header.at("encoding"))=="sparse-position-f32","Position delta header differs from frame");
-            std::set<uint32_t> vertices;
-            for(uint32_t n=0;n<count;++n) {
-                const auto* record=bytes.data()+4+jsonLength+size_t(n)*16;
-                uint32_t vertex=0;float delta[3];std::memcpy(&vertex,record,4);std::memcpy(delta,record+4,12);
-                Check(vertex<component.info.vertex_count && vertices.insert(vertex).second,"Position delta vertex is outside mesh or duplicated");
-                const auto address=size_t(vertex)*strides[stream]+offset;
-                auto* target=component.streams[stream].data()+address;float position[3];std::memcpy(position,target,12);
-                for(size_t axis=0;axis<3;++axis) {
-                    Check(std::isfinite(delta[axis]) && std::isfinite(position[axis]),"Non-finite morph position/delta");
-                    const double next=double(position[axis])+selected.weight*double(delta[axis]);
-                    position[axis]=static_cast<float>(next);
-                    Check(std::isfinite(position[axis]),"Morphed position overflow");
-                }
-                std::memcpy(target,position,12);
-            }
-            ReleasePayload(id);
-        }
-    }
-    // Lowers every mesh_deformations channel of `mesh` into a self-contained
-    // sample set and snapshots the unmorphed position stream. Runs once per
-    // load, before ApplyMorph; the driver runtime then never parses again.
-    // Returns null when this mesh has no deformation channels, which is the
-    // normal case for every package that predates 1.3.
-    std::shared_ptr<BemMorphSet> CaptureMorph(uint32_t mesh,const BemComponent& component,const ParameterTicks& ticks) {
-        if(!manifest.contains("mesh_deformations")) return nullptr;
+    // Playback retains all frame deltas even when the initial choice is
+    // neutral. Account for them in scheduling without turning inactive frames
+    // into selected payloads or imposing another package acceptance limit.
+    void ReserveMorph(uint32_t mesh,uint32_t vertices,BemLoadPlan& plan) const {
+        if(!manifest.contains("mesh_deformations")) return;
+        uint64_t records=0,temporary=0;
         bool present=false;
-        for(const auto& channel:manifest.at("mesh_deformations")) if(U(channel.at("mesh"))==mesh) {present=true;break;}
-        if(!present) return nullptr;
-        const auto attribute=MorphAttribute(mesh);const auto stream=attribute.first,offset=attribute.second;
+        for(const auto& channel:manifest.at("mesh_deformations")) {
+            if(U(channel.at("mesh"))!=mesh) continue;
+            present=true;
+            for(const auto& frame:channel.at("frames")) if(frame.contains("payload")) {
+                records+=U(frame.at("count"));
+                temporary=std::max(temporary,directory.at(U(frame.at("payload"))).decoded);
+            }
+        }
+        if(!present) return;
+        const auto& stream=manifest.at("meshes").at(mesh).at("streams").at(MorphAttribute(mesh).first);
+        const uint64_t base=directory.at(U(stream.at("payload"))).decoded;
+        const uint64_t scratch=((uint64_t(vertices)+63)/64)*(2*sizeof(uint64_t)+sizeof(uint32_t));
+        const uint64_t bound=base+temporary+scratch+records*sizeof(BemMorphDelta)+
+            std::min<uint64_t>(vertices,records)*sizeof(uint32_t);
+        Check(plan.reservation_bytes<=UINT64_MAX-bound,"Decoded reservation overflow");
+        plan.reservation_bytes+=bound;
+    }
+    // Lower sparse frame records once on the worker. Selected frames also
+    // apply their full-precision load-time weights to the owned position stream.
+    std::shared_ptr<BemMorphSet> CaptureMorph(uint32_t mesh,BemComponent& component,const ParameterTicks& ticks) {
+        const auto selected=MorphFrames(mesh,ticks,true);
+        if(selected.empty()) return nullptr;
+        const auto [stream,offset]=MorphAttribute(mesh);
         const uint32_t strides[]{component.info.stride0,component.info.stride1,component.info.stride2};
-        Check(offset<=strides[stream] && 12<=strides[stream]-offset,"Morph position attribute exceeds stream stride");
-        const auto& source=component.streams[stream];
-        Check(source.size()>=size_t(component.info.vertex_count)*strides[stream],"Position stream is shorter than the vertex count");
-
+        const auto stride=strides[stream];
+        auto& positions=component.streams[stream];
+        CheckData(offset<=stride && 12<=stride-offset,"Morph position attribute exceeds stream stride");
+        CheckData(positions.size()>=size_t(component.info.vertex_count)*stride,"Position stream is shorter than the vertex count");
         auto morph=std::make_shared<BemMorphSet>();
-        morph->stream=stream;morph->offset=offset;morph->stride=strides[stream];
+        morph->stream=stream;morph->offset=offset;morph->stride=stride;
+        morph->base=positions;
+        const auto words=(size_t(component.info.vertex_count)+63)/64;
+        std::vector<uint64_t> touched(words),seen(words);
+        size_t next=0;
         std::map<std::string,std::array<uint32_t,4>> domains;
         if(manifest.contains("parameters")) for(const auto& parameter:manifest.at("parameters"))
             domains.emplace(parameter.at("id").get<std::string>(),std::array<uint32_t,4>{
@@ -1222,67 +1464,74 @@ struct Container {
         for(const auto& channel:manifest.at("mesh_deformations")) {
             if(U(channel.at("mesh"))!=mesh) continue;
             BemMorphChannel lowered;lowered.parameter=channel.at("parameter").get<std::string>();
-            const auto domain=domains.find(lowered.parameter);
-            if(domain!=domains.end()) {
-                lowered.min_tick=domain->second[0];lowered.max_tick=domain->second[1];
-                lowered.step=domain->second[2]?domain->second[2]:1;lowered.neutral_tick=domain->second[3];
-            }
+            const auto& domain=domains.at(lowered.parameter);
+            lowered.min_tick=domain[0];lowered.max_tick=domain[1];
+            lowered.step=domain[2];lowered.neutral_tick=domain[3];
+            lowered.frames.reserve(channel.at("frames").size());
             for(const auto& frame:channel.at("frames")) {
-                BemMorphFrame lowered_frame;lowered_frame.tick=U(frame.at("value"));lowered_frame.neutral=frame.value("neutral",false);
-                if(!lowered_frame.neutral) {
-                    const auto id=U(frame.at("payload"));
-                    // Transient decode: capture must not disturb the planned
-                    // payload closure or the streaming cache.
-                    const auto bytes=DecodePayloadBytes(id);
-                    uint32_t jsonLength=0;Check(bytes.size()>=4,"Truncated position delta header");
-                    std::memcpy(&jsonLength,bytes.data(),4);
-                    const auto count=U(frame.at("count"));
-                    Check(jsonLength>0 && jsonLength<=MiB && uint64_t(jsonLength)+4+uint64_t(count)*16==bytes.size(),"Position delta payload extent differs");
-                    const auto header=J::parse(bytes.begin()+4,bytes.begin()+4+jsonLength);
-                    Check(header.is_object() && header.size()==2 && U(header.at("count"))==count &&
-                        S(header.at("encoding"))=="sparse-position-f32","Position delta header differs from frame");
-                    lowered_frame.deltas.reserve(count);
-                    std::set<uint32_t> seen;
-                    for(uint32_t n=0;n<count;++n) {
-                        const auto* record=bytes.data()+4+jsonLength+size_t(n)*16;
-                        BemMorphDelta delta{};std::memcpy(&delta.vertex,record,4);
-                        std::memcpy(&delta.dx,record+4,4);std::memcpy(&delta.dy,record+8,4);std::memcpy(&delta.dz,record+12,4);
-                        Check(delta.vertex<component.info.vertex_count && seen.insert(delta.vertex).second,
-                            "Position delta vertex is outside mesh or duplicated");
-                        Check(std::isfinite(delta.dx) && std::isfinite(delta.dy) && std::isfinite(delta.dz),"Non-finite morph delta");
-                        lowered_frame.deltas.push_back(delta);
+                const double weight=next<selected.size() && selected[next].frame==&frame?selected[next++].weight:0.0;
+                if(weight>0) lowered.settled.emplace_back(uint32_t(lowered.frames.size()),float(weight));
+                auto& sample=lowered.frames.emplace_back();
+                sample.tick=U(frame.at("value"));sample.neutral=frame.value("neutral",false);
+                if(sample.neutral) continue;
+                const auto id=U(frame.at("payload"));
+                // Active frames consume the planned cache entry. Inactive ones
+                // are decoded transiently for the driver's future samples.
+                std::vector<uint8_t> transient;
+                if(!weight) transient=DecodePayloadBytes(id);
+                const auto& bytes=weight?Payload(frame.at("payload"),directory.at(id).decoded):transient;
+                uint32_t jsonLength=0;CheckData(bytes.size()>=4,"Truncated position delta header");
+                std::memcpy(&jsonLength,bytes.data(),4);
+                const auto count=U(frame.at("count"));
+                CheckData(jsonLength>0 && jsonLength<=MiB && uint64_t(jsonLength)+4+uint64_t(count)*16==bytes.size(),"Position delta payload extent differs");
+                const auto header=J::parse(bytes.begin()+4,bytes.begin()+4+jsonLength,nullptr,false);
+                CheckData(header.is_object() && header.size()==2 && header.contains("count") && header.at("count").is_number_integer() &&
+                    header.at("count")==count && header.contains("encoding") &&
+                    header.at("encoding")=="sparse-position-f32","Position delta header differs from frame");
+                static_assert(sizeof(BemMorphDelta)==16);
+                sample.deltas.resize(count);
+                if(count) std::memcpy(sample.deltas.data(),bytes.data()+4+jsonLength,size_t(count)*16);
+                for(const auto& delta:sample.deltas) {
+                    const auto vertex=delta.index,word=vertex/64;
+                    const auto bit=uint64_t{1}<<(vertex%64);
+                    CheckData(vertex<component.info.vertex_count && !(seen[word]&bit),"Position delta vertex is outside mesh or duplicated");
+                    seen[word]|=bit;touched[word]|=bit;
+                    CheckData(std::isfinite(delta.dx) && std::isfinite(delta.dy) && std::isfinite(delta.dz),"Non-finite morph delta");
+                    if(!weight) continue;
+                    auto* target=positions.data()+size_t(vertex)*stride+offset;
+                    float position[3];std::memcpy(position,target,12);
+                    const float displacement[]{delta.dx,delta.dy,delta.dz};
+                    for(size_t axis=0;axis<3;++axis) {
+                        const double value=double(position[axis])+weight*double(displacement[axis]);
+                        CheckData(std::abs(value)<=std::numeric_limits<float>::max(),"Morphed position overflow");
+                        position[axis]=static_cast<float>(value);
                     }
+                    std::memcpy(target,position,12);
                 }
-                lowered.frames.push_back(std::move(lowered_frame));
+                for(const auto& delta:sample.deltas) seen[delta.index/64]=0;
+                if(weight) ReleasePayload(id);
             }
-            if(!lowered.frames.empty()) {
-                // Load-time weights, computed the same way MorphFrames blends a
-                // tick but clamped rather than fatal: the runtime keeps these so
-                // a driver taking over another parameter leaves this one alone.
-                const auto tick=ticks.find(lowered.parameter);
-                if(tick!=ticks.end()) {
-                    const auto value=tick->second;
-                    auto right=std::lower_bound(lowered.frames.begin(),lowered.frames.end(),value,
-                        [](const BemMorphFrame& frame,uint32_t probe){return frame.tick<probe;});
-                    if(right==lowered.frames.end()) right=std::prev(lowered.frames.end());
-                    if(right->tick==value) lowered.settled.push_back({uint32_t(right-lowered.frames.begin()),1.0f});
-                    else if(right!=lowered.frames.begin()) {
-                        const auto& left=*(right-1);
-                        const double blend=double(value-left.tick)/double(right->tick-left.tick);
-                        if(blend<1.0) lowered.settled.push_back({uint32_t((right-1)-lowered.frames.begin()),float(1.0-blend)});
-                        if(blend>0.0) lowered.settled.push_back({uint32_t(right-lowered.frames.begin()),float(blend)});
-                    }
-                }
-                morph->channels.push_back(std::move(lowered));
-            }
+            morph->channels.push_back(std::move(lowered));
         }
-        if(morph->channels.empty()) return nullptr;
+        Check(next==selected.size(),"Deformation selection differs from frame ladder");
 
-        std::set<uint32_t> touched;
-        for(const auto& channel:morph->channels) for(const auto& frame:channel.frames)
-            for(const auto& delta:frame.deltas) touched.insert(delta.vertex);
-        morph->vertices.assign(touched.begin(),touched.end());
-        morph->base=source;
+        // The prefix counts map a mesh vertex to its ordinal among the set
+        // bits. Only the sorted vertex list and packed frame records survive.
+        std::vector<uint32_t> prefix(words);
+        uint32_t count=0;
+        for(size_t i=0;i<words;++i) {
+            prefix[i]=count;count+=std::popcount(touched[i]);
+        }
+        morph->vertices.reserve(count);
+        for(size_t i=0;i<words;++i)
+            for(auto word=touched[i];word;word&=word-1)
+                morph->vertices.push_back(uint32_t(i*64+std::countr_zero(word)));
+        for(auto& channel:morph->channels) for(auto& frame:channel.frames)
+            for(auto& delta:frame.deltas) {
+                const auto word=delta.index/64;
+                const auto below=(uint64_t{1}<<(delta.index%64))-1;
+                delta.index=prefix[word]+std::popcount(touched[word]&below);
+            }
         return morph;
     }
 
@@ -1303,7 +1552,7 @@ struct Container {
             const auto found=componentMap.find(id); Check(found!=componentMap.end(),"Cross-resource selected donor");return found->second;
         };
         std::vector<std::string> skeletonResources;
-        if(minor>=6 && m.at("target").contains("skeletons")) {
+        if(Since(6) && m.at("target").contains("skeletons")) {
             if(!resourceSelection.empty()) skeletonResources.emplace_back(resourceSelection);
             else if(m.at("target").contains("resources"))
                 for(const auto& resource:m.at("target").at("resources"))
@@ -1314,7 +1563,10 @@ struct Container {
         auto ticks=ParseParameters(parameters,parameterSelection);
         for(const auto& parameter:parameters) if(parameter.contains("available_when") && !Evaluate(parameter.at("available_when"),selection.effective))
             ticks.at(parameter.at("id").get<std::string>())=U(parameter.at("neutral"));
-        out.header.version=1;
+        out.major=major;
+        out.minor=minor;
+        out.prefab_plan_json=info.prefab_plan_json;
+        out.header.version=major;
         out.header.component_count=static_cast<uint32_t>(componentMap.size());
         std::map<uint32_t,uint32_t> textures;
         std::map<std::string,std::optional<uint32_t>> slots;
@@ -1328,17 +1580,22 @@ struct Container {
             const auto& texture=selected->at("texture");
             slots[slot.at("id").get<std::string>()]=texture.is_null()?std::nullopt:std::optional<uint32_t>(U(texture));
         }
-        if(loading_optimization || plan) {
-            // Count exactly the selected consumers before decoding any payload.
-            // A payload may back several streams, textures or concatenated draws;
-            // only its last consumer may take ownership of the cached vector.
+        // Keep a ledger per runtime slot. A rejected component can release
+        // only its unread consumers, including repeated references to bytes
+        // also needed by a later component. Strict tools use just the global
+        // consumer map and pay no per-component bookkeeping cost.
+        struct SlotPlan { PayloadUses uses; std::string issue; };
+        std::vector<SlotPlan> schedule(runtime?componentMap.size():0);
+        if(loading_optimization || plan || runtime) {
             std::set<uint32_t> selectedTextures;
-            auto add=[&](const J& reference,std::optional<uint64_t> expected=std::nullopt) {
-                const auto id=U(reference);Check(id<directory.size(),"Missing payload");
-                if(expected) Check(directory[id].decoded==*expected,"Payload decoded size differs from resource description");
-                ++payloadUses[id];
+            auto add=[&](PayloadUses& uses,const J& reference,std::optional<uint64_t> expected=std::nullopt) {
+                const auto id=U(reference);
+                CheckData(id<directory.size(),"Missing payload");
+                if(expected) CheckData(directory[id].decoded==*expected,"Payload decoded size differs from resource description");
+                ++uses[id];
             };
             auto addTextures=[&](const J& refs) {
+                if(deferTextures) return;
                 for(const auto& ref:refs) {
                     const auto id=ref.is_object()?slots.at(ref.at("slot").get<std::string>()):std::optional<uint32_t>(U(ref));
                     if(id) selectedTextures.insert(*id);
@@ -1349,38 +1606,54 @@ struct Container {
                 if(action=="keep" && op.contains("material_overrides"))
                     for(const auto& material:op.at("material_overrides")) addTextures(material.at("textures"));
                 if(action!="replace") continue;
-                const auto& mesh=m.at("meshes").at(U(op.at("mesh")));
-                for(const auto& frame:MorphFrames(U(op.at("mesh")),ticks)) add(frame.frame->at("payload"));
-                for(const auto& stream:mesh.at("streams"))
-                    add(stream.at("payload"),uint64_t(U(mesh.at("vertex_count")))*U(stream.at("stride")));
-                if(!minor) add(mesh.at("indices"),uint64_t(U(mesh.at("index_count")))*U(mesh.at("index_size")));
-                for(const auto& draw:mesh.at("draws")) {
-                    if(minor && draw.contains("when") && !Evaluate(draw.at("when"),selection.effective)) continue;
-                    if(minor) add(draw.at("indices"),uint64_t(U(draw.at("count")))*U(mesh.at("index_size")));
-                    addTextures(draw.at("textures"));
-                }
-            }
-            if(!deferTextures) for(auto id:selectedTextures) add(m.at("textures").at(id).at("payload"));
-            if(minor>=6) {
-                for(const auto& resourceId:skeletonResources) {
-                    const auto& poses=m.at("target").at("skeletons").at(resourceId).at("rest_poses");
-                    add(poses.at("source_payload"),uint64_t(U(poses.at("source_count")))*40);
-                    add(poses.at("target_payload"),uint64_t(U(poses.at("target_count")))*40);
-                }
-                if(m.contains("target") && m.at("target").contains("skeletons"))
-                    for(const auto& op:selection.operations) if(op.at("operation")=="replace") {
-                        const auto cid=U(op.at("target"));
-                        if(info.component_static.at(cid)) continue;
-                        const auto& component=m.at("target").at("components").at(cid);
-                        const auto& spaces=component.at("bind_space");
+                const auto cid=U(op.at("target")),meshId=U(op.at("mesh"));
+                const auto& mesh=m.at("meshes").at(meshId);
+                auto* slot=runtime?&schedule.at(localComponent(cid)):nullptr;
+                auto& uses=slot?slot->uses:payloadUses;
+                try {
+                    if(auto error=invalidMorphMeshes.find(meshId);error!=invalidMorphMeshes.end())
+                        throw ComponentDataError(error->second);
+                    const auto vertices=RuntimeVertexCount(mesh);
+                    const auto element=DataU(mesh.at("index_size"));
+                    CheckData(element==2 || element==4,"Invalid geometry counts/index type");
+                    for(const auto& stream:mesh.at("streams")) add(uses,stream.at("payload"));
+                    for(const auto& frame:MorphFrames(meshId,ticks)) add(uses,frame.frame->at("payload"));
+                    if(!usesOptions) add(uses,mesh.at("indices"),uint64_t(U(mesh.at("index_count")))*element);
+                    for(const auto& draw:mesh.at("draws")) {
+                        if(usesOptions && draw.contains("when") && !Evaluate(draw.at("when"),selection.effective)) continue;
+                        if(usesOptions) add(uses,draw.at("indices"),uint64_t(U(draw.at("count")))*element);
+                        addTextures(draw.at("textures"));
+                    }
+                    if(!skeletonResources.empty() && !info.component_static.at(cid)) {
+                        const auto& spaces=m.at("target").at("components").at(cid).at("bind_space");
                         for(const auto& resourceId:skeletonResources) if(spaces.contains(resourceId)) {
                             const auto& binding=spaces.at(resourceId);
-                            add(binding.at("poses"),uint64_t(U(binding.at("count")))*64);
+                            add(uses,binding.at("poses"),uint64_t(U(binding.at("count")))*64);
                         }
                     }
+                    if(plan) ReserveMorph(meshId,vertices,*plan);
+                    if(slot) for(const auto& [id,count]:uses) payloadUses[id]+=count;
+                } catch(const ComponentDataError& issue) {
+                    if(!slot) throw;
+                    slot->issue=issue.what();
+                    slot->uses.clear();
+                }
+            }
+            for(auto id:selectedTextures) add(payloadUses,m.at("textures").at(id).at("payload"));
+            for(const auto& resourceId:skeletonResources) {
+                const auto& poses=m.at("target").at("skeletons").at(resourceId).at("rest_poses");
+                add(payloadUses,poses.at("source_payload"),uint64_t(U(poses.at("source_count")))*40);
+                add(payloadUses,poses.at("target_payload"),uint64_t(U(poses.at("target_count")))*40);
             }
         }
         if(plan) {
+            if(runtime) {
+                const auto bad=std::find_if(schedule.begin(),schedule.end(),[](const auto& slot){return !slot.issue.empty();});
+                if(!info.HasPrefabPlan() && bad!=schedule.end() && std::none_of(selection.operations.begin(),selection.operations.end(),[&](const auto& op) {
+                    return schedule.at(localComponent(U(op.at("target")))).issue.empty() &&
+                        (op.at("operation")!="keep" || op.contains("material_overrides"));
+                })) throw NoUsableChanges(bad->issue);
+            }
             plan->package=info;
             for(const auto& [id,uses]:payloadUses) {
                 Check(id<directory.size(),"Missing payload");
@@ -1388,8 +1661,7 @@ struct Container {
                 Check(bytes<=limits.budget && plan->decoded_payload_bytes<=limits.budget-bytes,
                     "Selected appearance exceeds decoded payload budget");
                 plan->decoded_payload_bytes+=bytes;
-                // One cached allocation plus every selected consumer. This also
-                // safely covers repeated references and temporary morph backing.
+                // One cached allocation plus every selected consumer.
                 Check(uses<UINT64_MAX && bytes<=UINT64_MAX/(uses+1),"Decoded reservation overflow");
                 const auto bound=bytes*(uses+1);
                 Check(plan->reservation_bytes<=UINT64_MAX-bound,"Decoded reservation overflow");
@@ -1398,7 +1670,7 @@ struct Container {
             }
             return; // Metadata and directory only; no payload reads/decompression.
         }
-        if(minor>=6) for(const auto& resourceId:skeletonResources) {
+        if(Since(6)) for(const auto& resourceId:skeletonResources) {
             const auto& source=m.at("target").at("skeletons").at(resourceId);
             const auto& nodes=source.at("nodes");
             const auto& poseInfo=source.at("rest_poses");
@@ -1427,33 +1699,63 @@ struct Container {
         uint64_t resident=0;
         const uint64_t selectedBudget=limits.budget;
         auto reserve=[&](uint64_t bytes) { Check(bytes<=selectedBudget-resident,"Appearance exceeds runtime memory budget"); resident+=bytes; };
-        auto selectTexture=[&](const J& ref)->uint32_t {
-                    auto id=U(ref); auto found=textures.find(id); uint32_t tid;
-                    if(found==textures.end()) {
-                        Check(textures.size()<limits.textures,"Appearance exceeds "+std::to_string(limits.textures)+" texture bindings");
-                        const auto& t=m.at("textures").at(id); BemTexture tex;
-                        auto& ti=tex.info; ti.width=U(t.at("width")); ti.height=U(t.at("height")); ti.mip_count=U(t.at("mips"));
-                        ti.create_format=int32_t(U(t.at("format"))); ti.create_srgb=t.at("srgb").get<bool>()?1:0;
-                        uint32_t block=0,pixel=0,blockWidth=4; switch(ti.create_format) {case 4:pixel=4;break;case 63:pixel=1;Validate(!ti.create_srgb,"R8 texture must be linear");break;case 10:case 26:block=8;break;case 12:case 25:case 27:block=16;break;case 48:block=16;break;case 49:block=16;blockWidth=5;break;case 50:block=16;blockWidth=6;break;default:Check(false,"Unsupported texture format");}
-                        Check(ti.width && ti.height && ti.mip_count && ti.mip_count<=32,"Invalid texture dimensions");
-                        Validate(ti.width<=32768 && ti.height<=32768 && (pixel || ti.create_format>=48 || (ti.width%4==0 && ti.height%4==0)) && ti.mip_count<=16,"Invalid texture dimensions");
-                        uint64_t size=0; for(uint32_t level=0;level<ti.mip_count;++level) {
-                            const uint64_t mipWidth=std::max(ti.width>>level,1u),mipHeight=std::max(ti.height>>level,1u);
-                            const uint64_t units=pixel?mipWidth*mipHeight:((mipWidth+blockWidth-1)/blockWidth)*((mipHeight+blockWidth-1)/blockWidth);
-                            const uint64_t unitBytes=pixel?pixel:block;
-                            Check(units<=(UINT32_MAX-size)/unitBytes,"Texture exceeds upload size representation"); size+=units*unitBytes;
-                        }
-                        Check(size<=limits.textureBytes,"Texture exceeds "+std::to_string(limits.textureBytes/MiB)+" MiB"); reserve(size);
-                        if(deferTextures) {
-                            const auto pid=U(t.at("payload")); Check(pid<directory.size(),"Missing payload");
-                            const auto& e=directory[pid];
-                            Check(e.decoded==size,"Payload decoded size differs from resource description");
-                            tex.payload_id=pid; tex.payload_codec=e.codec; tex.payload_offset=e.offset; tex.payload_stored=e.stored;
-                        } else tex.data=TakePayload(t.at("payload"),size);
-                        ti.data_size=static_cast<uint32_t>(size); ti.reserved=2; tex.original_name=S(t.at("original_name")); tex.name=tex.original_name;
-                        ti.explicit_slot=static_cast<int32_t>(Crc(tex.original_name));
-                        tid=static_cast<uint32_t>(out.textures.size()); textures[id]=tid; out.textures.push_back(std::move(tex));
-                    } else tid=found->second;
+        auto readTexture=[&](uint32_t id) {
+            CheckData(id<m.at("textures").size(),"Missing texture reference");
+            const auto& t=m.at("textures").at(id);
+            BemTexture tex;
+            auto& ti=tex.info;
+            ti.width=DataU(t.at("width")); ti.height=DataU(t.at("height")); ti.mip_count=DataU(t.at("mips"));
+            ti.create_format=int32_t(DataU(t.at("format"))); ti.create_srgb=t.at("srgb").get<bool>()?1:0;
+            uint32_t block=0,pixel=0,blockWidth=4;
+            switch(ti.create_format) {
+                case 4:pixel=4;break;
+                case 63:pixel=1;ValidateData(!ti.create_srgb,"R8 texture must be linear");break;
+                case 10:case 26:block=8;break;
+                case 12:case 25:case 27:case 48:block=16;break;
+                case 49:block=16;blockWidth=5;break;
+                case 50:block=16;blockWidth=6;break;
+                default:throw ComponentDataError("Unsupported texture format");
+            }
+            CheckData(ti.width && ti.height && ti.mip_count && ti.mip_count<=32,"Invalid texture dimensions");
+            ValidateData(ti.width<=32768 && ti.height<=32768 && ti.mip_count<=16 &&
+                (pixel || ti.create_format>=48 || (ti.width%4==0 && ti.height%4==0)),"Invalid texture dimensions");
+            uint64_t size=0;
+            for(uint32_t level=0;level<ti.mip_count;++level) {
+                const uint64_t mipWidth=std::max(ti.width>>level,1u),mipHeight=std::max(ti.height>>level,1u);
+                const uint64_t units=pixel?mipWidth*mipHeight:((mipWidth+blockWidth-1)/blockWidth)*((mipHeight+blockWidth-1)/blockWidth);
+                const uint64_t unitBytes=pixel?pixel:block;
+                CheckData(units<=(INT32_MAX-size)/unitBytes,"Texture exceeds upload size representation");
+                size+=units*unitBytes;
+            }
+            const auto pid=U(t.at("payload"));
+            CheckData(pid<directory.size(),"Missing payload");
+            const auto& e=directory[pid];
+            CheckData(e.decoded==size,"Payload decoded size differs from resource description");
+            tex.original_name=t.at("original_name").get<std::string>();
+            CheckData(!tex.original_name.empty() && tex.original_name.find('\0')==std::string::npos &&
+                (runtime || tex.original_name.size()<=256),"Invalid texture name");
+            reserve(size);
+            if(deferTextures) {
+                tex.payload_id=pid;tex.payload_codec=e.codec;tex.payload_offset=e.offset;tex.payload_stored=e.stored;
+            } else tex.data=TakePayload(t.at("payload"),size);
+            ti.data_size=static_cast<uint32_t>(size);ti.reserved=2;tex.name=tex.original_name;
+            ti.explicit_slot=static_cast<int32_t>(Crc(tex.original_name));
+            return tex;
+        };
+        auto selectTexture=[&](uint32_t id)->uint32_t {
+            if(auto found=textures.find(id);found!=textures.end()) return found->second;
+            if(textures.size()>=limits.textures)
+                throw ComponentDataError("Appearance exceeds "+std::to_string(limits.textures)+" texture bindings");
+            BemTexture tex;
+            try {
+                tex=readTexture(id);
+            } catch(const ComponentDataError&) {
+                if(runtime) invalidTextures.insert(id);
+                throw;
+            }
+            const auto tid=static_cast<uint32_t>(out.textures.size());
+            textures.emplace(id,tid);
+            out.textures.push_back(std::move(tex));
             return tid;
         };
         // Selected texture ids of a draw/keep list; a null slot keeps the native texture.
@@ -1463,15 +1765,15 @@ struct Container {
                 std::optional<uint32_t> id;
                 if(ref.is_object()) id=slots.at(ref.at("slot").get<std::string>()); else id=U(ref);
                 if(!id) continue;
-                auto tid=selectTexture(J(*id));
-                Check(!(mask&(uint64_t{1}<<tid)),duplicate); mask|=uint64_t{1}<<tid;
+                const auto tid=selectTexture(*id);
+                CheckData(tid<std::numeric_limits<uint64_t>::digits,"Texture binding exceeds mask width");
+                const auto bit=uint64_t{1}<<tid;
+                CheckData(!(mask&bit),duplicate);mask|=bit;
             }
             return mask;
         };
-        for(const auto& op:selection.operations) {
-            BemComponent c; c.skip_validation=skip_validation; auto cid=U(op.at("target")); c.info.component_id=localComponent(cid); c.info.original_index_count=info.original_counts[cid];
-            c.static_mesh=!info.component_static.empty() && info.component_static.at(cid);
-            if(minor>=6 && op.at("operation")=="replace" && !c.static_mesh) {
+        auto decodeComponent=[&](const J& op,uint32_t cid,BemComponent& c) {
+            if(!skeletonResources.empty() && op.at("operation")=="replace" && !c.static_mesh) {
                 const auto& targetComponent=m.at("target").at("components").at(cid);
                 for(const auto& resourceId:skeletonResources) {
                     if(!targetComponent.at("bone_paths").contains(resourceId)) continue;
@@ -1498,81 +1800,84 @@ struct Container {
                         c.keep_material_overrides.push_back({U(override.at("material_slot")),Crc(name),mask});
                         c.keep_material_names.push_back(name);
                     }
-                out.components.push_back(std::move(c)); continue;
+                return;
             }
             const auto& mesh=m.at("meshes").at(U(op.at("mesh")));
-            auto& h=c.info; h.vertex_count=U(mesh.at("vertex_count"));
+            auto& h=c.info; h.vertex_count=RuntimeVertexCount(mesh);
             h.index_element_size=U(mesh.at("index_size")); h.stream_count=static_cast<uint32_t>(mesh.at("streams").size());
-            J chosenDraws=J::array();
-            if(minor) {
+            std::vector<std::reference_wrapper<const J>> chosenDraws;
+            if(usesOptions) {
                 uint64_t count=0;
                 for(const auto& draw:mesh.at("draws"))
                     if(!draw.contains("when") || Evaluate(draw.at("when"),selection.effective)) {
-                        count+=U(draw.at("count"));Check(count<=UINT32_MAX,"Index count exceeds upload representation");
-                        Validate(count<=16777216,"Selected index count exceeds limit");
-                        chosenDraws.push_back(draw);
+                        count+=U(draw.at("count"));CheckData(count<=UINT32_MAX,"Index count exceeds upload representation");
+                        chosenDraws.emplace_back(draw);
                     }
-                Check(!chosenDraws.empty(),"Selected draw limit exceeded"); Validate(chosenDraws.size()<=256,"Selected draw limit exceeded");
+                CheckData(!chosenDraws.empty(),"No selected draws");
                 h.index_count=static_cast<uint32_t>(count);
-            } else {h.index_count=U(mesh.at("index_count"));chosenDraws=mesh.at("draws");}
-            Check(h.vertex_count && h.index_count &&
+            } else {
+                h.index_count=U(mesh.at("index_count"));
+                for(const auto& draw:mesh.at("draws")) chosenDraws.emplace_back(draw);
+            }
+            CheckData(h.vertex_count && h.index_count &&
                 (h.index_element_size==2||h.index_element_size==4),"Invalid geometry counts/index type");
-            Validate(h.vertex_count<=1048576 && h.index_count<=16777216 && h.index_count%3==0,"Invalid geometry counts/index type");
+            // Vertex/index buffer counts and byte lengths are signed Int32 in
+            // the native upload API. The selected payload budget still applies.
+            CheckData(h.index_count<=INT32_MAX/h.index_element_size,
+                "Geometry exceeds native upload representation");
+            ValidateData(h.index_count%3==0,"Invalid triangle index count");
             std::array<uint32_t,3> strides{};
             for(size_t s=0;s<h.stream_count;++s) {
                 const auto& stream=mesh.at("streams")[s]; strides[s]=U(stream.at("stride"));
-                Check(strides[s],"Invalid stream stride"); Validate(strides[s]<=64,"Invalid stream stride");
-                const auto size=uint64_t(h.vertex_count)*strides[s]; reserve(size); c.streams[s]=TakePayload(stream.at("payload"),size);
+                CheckData(strides[s],"Invalid stream stride"); ValidateData(runtime || strides[s]<=64,"Invalid stream stride");
+                const auto size=uint64_t(h.vertex_count)*strides[s];
+                reserve(size); c.streams[s]=TakePayload(stream.at("payload"),size);
             }
             h.stride0=strides[0]; h.stride1=strides[1]; h.stride2=strides[2];
-            Check(c.static_mesh || h.stride2==4||h.stride2==12||((minor>=2||skip_validation)&&h.stride2==32),"Unsupported skin layout");
+            CheckData(c.static_mesh || h.stride2==4||h.stride2==12||((Since(2)||skip_validation)&&h.stride2==32),"Unsupported skin layout");
             const auto& attrs=mesh.at("attributes"); Check(attrs.is_array() && !attrs.empty() && attrs.size()<=16,"Invalid attributes");
             std::array<uint32_t,3> offsets{}; std::set<uint32_t> semantics;
             constexpr uint32_t sizes[]{4,2,1,1,2,2,1,1,2,2,4,4};
             for(const auto& a:attrs) {
                 Check(a.is_array() && a.size()==5,"Attribute needs semantic/format/dimension/stream/offset");
                 auto sem=U(a[0]),fmt=U(a[1]),dim=U(a[2]),stream=U(a[3]),off=U(a[4]);
-                Check(sem<=13 && fmt<12 && dim>=1 && dim<=4 && stream<h.stream_count,"Invalid vertex attribute");
-                Check(!c.static_mesh || (sem!=12 && sem!=13),"Static mesh has skin attributes"); Validate(semantics.insert(sem).second,"Invalid vertex attribute");
-                Validate(off==offsets[stream],"Invalid vertex attribute offset"); offsets[stream]+=sizes[fmt]*dim;
+                CheckData(sem<=13 && fmt<12 && dim>=1 && dim<=4 && stream<h.stream_count,"Invalid vertex attribute");
+                CheckData(!c.static_mesh || (sem!=12 && sem!=13),"Static mesh has skin attributes"); ValidateData(semantics.insert(sem).second,"Invalid vertex attribute");
+                ValidateData(off==offsets[stream],"Invalid vertex attribute offset"); offsets[stream]+=sizes[fmt]*dim;
                 c.attributes.push_back({int32_t(sem),int32_t(fmt),int32_t(dim),int32_t(stream)});
             }
             // Stride 32 (float weights, UInt32 indices) is BEM 1.2's uncompressed native skin layout.
             const bool skin32=h.stride2==32;
-            Validate(offsets==strides && (c.static_mesh || c.attributes.back()==std::array<int32_t,4>{13,skin32?10:6,4,2}),"Declaration/stride or skin indices differ");
+            ValidateData(offsets==strides && (c.static_mesh || c.attributes.back()==std::array<int32_t,4>{13,skin32?10:6,4,2}),"Declaration/stride or skin indices differ");
             std::vector<std::array<int32_t,4>> skinAttributes;
             for(const auto& a:c.attributes) if(a[3]==2) skinAttributes.push_back(a);
             const std::vector<std::array<int32_t,4>> expectedSkin=h.stride2==4?
                 std::vector<std::array<int32_t,4>>{{13,6,4,2}}:skin32?
                 std::vector<std::array<int32_t,4>>{{12,0,4,2},{13,10,4,2}}:
                 std::vector<std::array<int32_t,4>>{{12,4,4,2},{13,6,4,2}};
-            Validate(c.static_mesh || skinAttributes==expectedSkin,"Unsupported skin declaration");
+            ValidateData(c.static_mesh || skinAttributes==expectedSkin,"Unsupported skin declaration");
             c.layout_crc=Crc(std::string_view(reinterpret_cast<const char*>(c.attributes.data()),c.attributes.size()*16));
-            // Capture before morphing so `base` is the authored position; the
-            // load-time frame weights travel with each channel so a driver can
-            // take over one parameter and hand it back on pause.
-            const auto morphMesh=U(op.at("mesh"));
-            auto morphSource=CaptureMorph(morphMesh,c,ticks);
-            ApplyMorph(morphMesh,ticks,c);
-            if(morphSource) c.morph=std::move(morphSource);
+            c.morph=CaptureMorph(U(op.at("mesh")),c,ticks);
             auto indexBytes=uint64_t(h.index_count)*h.index_element_size; reserve(indexBytes);
-            if(minor) {
+            if(usesOptions) {
                 if(loading_optimization && chosenDraws.size()==1)
-                    c.indices=TakePayload(chosenDraws[0].at("indices"),indexBytes);
+                    c.indices=TakePayload(chosenDraws.front().get().at("indices"),indexBytes);
                 else {
                     c.indices.reserve(static_cast<size_t>(indexBytes));
-                    for(const auto& draw:chosenDraws)
+                    for(const J& draw:chosenDraws)
                         AppendPayload(draw.at("indices"),uint64_t(U(draw.at("count")))*h.index_element_size,c.indices);
                 }
-                Check(c.indices.size()==indexBytes,"Selected index buffer differs");
+                CheckData(c.indices.size()==indexBytes,"Selected index buffer differs");
             } else c.indices=TakePayload(mesh.at("indices"),indexBytes);
-            for(size_t n=0;n<h.index_count;++n) { uint32_t index=0; std::memcpy(&index,c.indices.data()+n*h.index_element_size,h.index_element_size); Validate(index<h.vertex_count,"Index outside vertex buffer"); }
+            if (h.index_element_size==2) PrepareIndices<uint16_t>(c);
+            else PrepareIndices<uint32_t>(c);
             const auto& bones=mesh.at("bones"); Check(bones.is_array() && (c.static_mesh?bones.empty():!bones.empty()),"Invalid palette");
-            Validate(bones.size()<=256,"Invalid palette");
+            CheckData(bones.size()<=INT32_MAX,"Invalid palette");
+            ValidateData(runtime || bones.size()<=256,"Invalid palette");
             for(const auto& b:bones) {
                 auto donor=U(b.at("component")), index=U(b.at("index")); auto name=S(b.at("name"));
-                Check(donor<info.component_names.size() && index<m.at("target").at("components").at(donor).at("bone_names").size(),"Bone reference outside donor table");
-                Validate(index<65536 && m.at("target").at("components").at(donor).at("bone_names").at(index)==name,"Bone identity differs");
+                CheckData(donor<info.component_names.size() && index<m.at("target").at("components").at(donor).at("bone_names").size(),"Bone reference outside donor table");
+                ValidateData(m.at("target").at("components").at(donor).at("bone_names").at(index)==name,"Bone identity differs");
                 c.bones.push_back({localComponent(donor),index,Crc(name)}); c.bone_names.push_back(name);
                 const auto& aliases=boneAliases.at(donor); auto alias=aliases.find(index);
                 c.bone_aliases.push_back(alias==aliases.end()?std::vector<std::string>{}:alias->second);
@@ -1582,34 +1887,23 @@ struct Container {
                 c.bone_aliases_by_resource.push_back(std::move(resourceAliases));
             }
             uint32_t skinPaletteCount=static_cast<uint32_t>(c.bones.size());
-            if(minor>=6 && !c.static_mesh) {
+            if(Since(6) && !c.static_mesh) {
                 const auto& targetComponent=m.at("target").at("components").at(cid);
                 for(const auto& resourceId:skeletonResources) if(targetComponent.at("bone_paths").contains(resourceId))
                     skinPaletteCount=std::max(skinPaletteCount,static_cast<uint32_t>(targetComponent.at("bone_paths").at(resourceId).size()));
             }
-            if(!c.static_mesh) for(uint32_t n=0;n<h.vertex_count;++n) for(uint32_t k=0;k<4;++k) {
-                uint32_t b=0;
-                if(h.stride2==32) std::memcpy(&b,c.streams[2].data()+size_t(n)*32+16+k*4,4);
-                else b=c.streams[2][size_t(n)*h.stride2+h.stride2-4+k];
-                Validate(b<skinPaletteCount,"Skin index outside palette"); h.max_bone=std::max(h.max_bone,b);
-            }
-            if(!c.static_mesh && h.stride2==32) for(uint32_t n=0;n<h.vertex_count;++n) {
-                float w[4]; std::memcpy(w,c.streams[2].data()+size_t(n)*32,16);
-                const float sum=w[0]+w[1]+w[2]+w[3];
-                Validate(std::isfinite(sum) && sum>=0.99f && sum<=1.01f && w[0]>=0 && w[1]>=0 && w[2]>=0 && w[3]>=0,"Invalid skin weight sum");
-            }
-            if(!c.static_mesh && h.stride2==12) for(uint32_t n=0;n<h.vertex_count;++n) {
-                uint16_t w[4]; std::memcpy(w,c.streams[2].data()+size_t(n)*12,8);
-                const uint32_t sum=uint32_t(w[0])+w[1]+w[2]+w[3];
-                Validate(sum>=64880 && sum<=66190,"Invalid skin weight sum");
-            }
-            const auto& draws=chosenDraws; Check(draws.is_array() && !draws.empty(),"Invalid draws"); Validate(draws.size()<=256,"Invalid draws");
+            if(!c.static_mesh) PrepareSkin(c,skinPaletteCount);
+            CheckData(!chosenDraws.empty() && chosenDraws.size()<=INT32_MAX,"Invalid draws");
+            ValidateData(runtime || chosenDraws.size()<=256,"Selected draw limit exceeded");
+            c.draws.reserve(chosenDraws.size()); c.material_names.reserve(chosenDraws.size());
+            c.draw_material_overrides.reserve(chosenDraws.size());
             uint64_t end=0;
-            for(const auto& d:draws) {
-                auto start=minor?static_cast<uint32_t>(end):U(d.at("start"));
+            for(const J& d:chosenDraws) {
+                auto start=usesOptions?static_cast<uint32_t>(end):U(d.at("start"));
                 auto count=U(d.at("count")),donor=U(d.at("material_component")),slot=U(d.at("material_slot")); auto name=S(d.at("material_name"));
-                Check(count && donor<info.component_names.size() && slot<m.at("target").at("components").at(donor).at("materials").size(),"Material reference outside donor table");
-                Validate(start==end && count%3==0 && slot<256 && m.at("target").at("components").at(donor).at("materials").at(slot)==name,"Invalid material draw"); end+=count;
+                CheckData(start<=h.index_count && count<=h.index_count-start,"Draw exceeds index buffer");
+                CheckData(count && donor<info.component_names.size() && slot<m.at("target").at("components").at(donor).at("materials").size(),"Material reference outside donor table");
+                ValidateData(start==end && count%3==0 && m.at("target").at("components").at(donor).at("materials").at(slot)==name,"Invalid material draw"); end+=count;
                 const auto mask=selectTextures(d.at("textures"),"Duplicate draw texture");
                 BemMaterialOverrides overrides;
                 if(d.contains("material_overrides")) {
@@ -1618,7 +1912,7 @@ struct Container {
                     ReadMaterialRenderState(ov, &overrides);
                     if(ov.contains("floats")) {
                         const auto& fl=ov.at("floats"); Check(fl.is_object(),"floats must be an object");
-                        Validate(fl.size()<=(skip_validation?128u:32u),"Too many float overrides");
+                        Validate(runtime || fl.size()<=32u,"Too many float overrides");
                         for(auto it=fl.begin();it!=fl.end();++it) {
                             Validate(ValidOverrideProperty(it.key(),skip_validation),"Invalid float property name");
                             float val=it.value().get<float>();
@@ -1629,7 +1923,7 @@ struct Container {
                     }
                     if(ov.contains("colors")) {
                         const auto& cl=ov.at("colors"); Check(cl.is_object(),"colors must be an object");
-                        Validate(cl.size()<=(skip_validation?64u:16u),"Too many color overrides");
+                        Validate(runtime || cl.size()<=16u,"Too many color overrides");
                         for(auto it=cl.begin();it!=cl.end();++it) {
                             Validate(ValidOverrideProperty(it.key(),skip_validation),"Invalid color property name");
                             const auto& arr=it.value(); Check(arr.is_array()&&arr.size()==4,"Color must have 4 channels");
@@ -1643,7 +1937,7 @@ struct Container {
                     }
                     if(ov.contains("vectors")) {
                         const auto& vl=ov.at("vectors"); Check(vl.is_object(),"vectors must be an object");
-                        Validate(vl.size()<=(skip_validation?32u:8u),"Too many vector overrides");
+                        Validate(runtime || vl.size()<=8u,"Too many vector overrides");
                         for(auto it=vl.begin();it!=vl.end();++it) {
                             Validate(ValidOverrideProperty(it.key(),skip_validation),"Invalid vector property name");
                             const auto& arr=it.value(); Check(arr.is_array()&&arr.size()==4,"Vector must have 4 components");
@@ -1657,7 +1951,7 @@ struct Container {
                     }
                     if(ov.contains("disable_keywords")) {
                         const auto& dk=ov.at("disable_keywords"); Check(dk.is_array(),"disable_keywords must be an array");
-                        Validate(dk.size()<=(skip_validation?64u:16u),"Too many disable_keywords");
+                        Validate(runtime || dk.size()<=16u,"Too many disable_keywords");
                         for(const auto& kw:dk) {
                             std::string kws=kw.get<std::string>();
                             Validate(ValidOverrideKeyword(kws,skip_validation),"Invalid keyword in disable_keywords");
@@ -1666,7 +1960,7 @@ struct Container {
                     }
                     if(ov.contains("enable_keywords")) {
                         const auto& ek=ov.at("enable_keywords"); Check(ek.is_array(),"enable_keywords must be an array");
-                        Validate(ek.size()<=(skip_validation?64u:16u),"Too many enable_keywords");
+                        Validate(runtime || ek.size()<=16u,"Too many enable_keywords");
                         for(const auto& kw:ek) {
                             std::string kws=kw.get<std::string>();
                             Validate(ValidOverrideKeyword(kws,skip_validation),"Invalid keyword in enable_keywords");
@@ -1680,24 +1974,74 @@ struct Container {
                 c.draw_material_overrides.push_back(std::move(overrides));
                 c.material_names.push_back(name);
             }
-            Validate(end==h.index_count,"Draws must partition IB"); h.reserved0=static_cast<uint32_t>(c.bones.size()); h.reserved1=static_cast<uint32_t>(c.draws.size());
+            ValidateData(end==h.index_count,"Draws must partition IB"); h.reserved0=static_cast<uint32_t>(c.bones.size()); h.reserved1=static_cast<uint32_t>(c.draws.size());
+        };
+        out.components.reserve(componentMap.size());
+        for(const auto& op:selection.operations) {
+            const auto cid=U(op.at("target")),local=localComponent(cid);
+            auto* slot=runtime?&schedule.at(local):nullptr;
+            const auto init=[&] {
+                BemComponent c;
+                c.skip_validation=skip_validation;
+                c.info.component_id=local;
+                c.manifest_component_id=cid;
+                c.info.original_index_count=info.original_counts.at(cid);
+                c.static_mesh=info.component_static.at(cid);
+                return c;
+            };
+            auto c=init();
+            const auto previousResident=resident;
+            const auto previousTextures=out.textures.size();
+            if(!slot || slot->issue.empty()) {
+                currentUses=slot && loading_optimization?&slot->uses:nullptr;
+                try {
+                    decodeComponent(op,cid,c);
+                } catch(const ComponentDataError& issue) {
+                    if(!slot) throw;
+                    // Undo only new texture reservations and retire all reads
+                    // still owned by this slot. Earlier texture IDs and shared
+                    // cache entries remain valid for independent components.
+                    if(currentUses) for(const auto& [id,count]:*currentUses)
+                        if(count) RetireUses(id,count,false);
+                    resident=previousResident;
+                    out.textures.resize(previousTextures);
+                    std::erase_if(textures,[&](const auto& item){return item.second>=previousTextures;});
+                    slot->issue=issue.what();
+                }
+                currentUses=nullptr;
+            }
+            if(slot && !slot->issue.empty()) {
+                c=init();
+                c.info.flags=kComponentFlagNoGeometry;
+                c.runtime_omitted=true;
+                c.omission_reason=std::move(slot->issue);
+            }
             out.components.push_back(std::move(c));
         }
         out.header.texture_count=static_cast<uint32_t>(out.textures.size());
-        out.root_offset=ReadRootOffset(m,skip_validation);
+        if(Since(6)) out.root_offset=ReadRootOffset(m,skip_validation);
         if (const auto propOffsets=m.at("target").find("prop_offsets"); propOffsets!=m.at("target").end())
             for (const auto& [id,entries]:propOffsets->items())
                 if (resourceSelection.empty() || id==resourceSelection)
                     out.prop_offsets.emplace_back(id,ReadPropOffsets(entries));
         Check(!loading_optimization || (payloadUses.empty() && cache.empty() && cacheBytes==0),
             "Selected payload consumers were not exhausted");
+        if(runtime) {
+            const auto failed=std::find_if(out.components.begin(),out.components.end(),
+                [](const auto& c){return c.runtime_omitted;});
+            if(!info.HasPrefabPlan() && failed!=out.components.end() && std::none_of(out.components.begin(),out.components.end(),[](const auto& c) {
+                return !c.runtime_omitted && (!(c.info.flags&kComponentFlagNoGeometry) ||
+                    (c.info.flags&kComponentFlagHidden) || !c.keep_material_overrides.empty());
+            })) throw NoUsableChanges(failed->omission_reason);
+        }
     }
 };
-template<class F> bool File(const std::filesystem::path& path,std::string& error,F action,bool skip_validation=false,bool loading_optimization=false,bool defer_textures=false,bool manifest_only=false) {
+template<class F> bool File(const std::filesystem::path& path,std::string& error,F action,bool skip_validation=false,bool loading_optimization=false,bool defer_textures=false,bool manifest_only=false,BemLoadMode mode=BemLoadMode::Strict) {
     error.clear(); try {
         std::ifstream in(path,std::ios::binary|std::ios::ate); Check(bool(in),"BEM package cannot be opened");
         auto size=in.tellg(); Check(size>=0,"BEM size unavailable"); Container c; c.skip_validation=skip_validation; c.loading_optimization=loading_optimization;
         c.deferTextures=defer_textures;
+        c.runtime=mode==BemLoadMode::Runtime;
         c.manifestOnly=manifest_only;
         c.read=[&](uint64_t off,size_t count) {
             Check(off<=static_cast<uint64_t>(size) && count<=static_cast<uint64_t>(size)-off,"Truncated BEM");
@@ -1716,9 +2060,14 @@ struct BemPackageReader::Impl {
 BemPackageReader::BemPackageReader() = default;
 BemPackageReader::~BemPackageReader() = default;
 bool BemPackageReader::Open(const std::filesystem::path& path,std::string& error) {
+    return Open(path,error,BemLoadMode::Strict);
+}
+bool BemPackageReader::Open(const std::filesystem::path& path,std::string& error,BemLoadMode mode,bool skip_validation) {
     error.clear(); impl_.reset();
     try {
         auto state=std::make_unique<Impl>();
+        state->container.runtime=mode==BemLoadMode::Runtime;
+        state->container.skip_validation=skip_validation;
         state->file.open(path,std::ios::binary|std::ios::ate);
         Check(bool(state->file),"BEM package cannot be opened");
         const auto size=state->file.tellg(); Check(size>=0,"BEM size unavailable");
@@ -1774,9 +2123,9 @@ bool BemPackageReader::Snapshot(std::string_view requested,J& out,std::string& e
         for(const auto id:meshes) {
             auto& mesh=out["meshes"].at(id); J draws=J::array();
             for(auto draw:mesh.at("draws")) {
-                if(c.minor && draw.contains("when") && !Evaluate(draw.at("when"),selected.effective)) continue;
+                if(c.usesOptions && draw.contains("when") && !Evaluate(draw.at("when"),selected.effective)) continue;
                 draw.erase("when"); textures(draw["textures"]);
-                if(!c.minor) {
+                if(!c.usesOptions) {
                     const auto width=U(mesh.at("index_size"));
                     draw["indices"]=c.directory.size()+impl_->slices.size();
                     impl_->slices.push_back({U(mesh.at("indices")),uint64_t(U(draw.at("start")))*width,uint64_t(U(draw.at("count")))*width});
@@ -1796,7 +2145,7 @@ bool BemPackageReader::Composition(std::string_view requested,J& out,std::string
         Check(bool(impl_),"Package reader is not open");
         auto& c=impl_->container; c.Select(requested);
         impl_->slices.clear(); out=c.manifest;
-        if(c.minor) {
+        if(c.usesOptions) {
             std::map<std::string,std::string> saved;
             while(!requested.empty()) {
                 const auto end=requested.find('&'), colon=requested.find(':');
@@ -1856,6 +2205,19 @@ bool BemPackageReader::ReadPayload(uint32_t id,uint64_t expected,std::vector<uin
         c.cache.clear();c.decoded=0;return true;
     } catch(const std::exception& e) {error=e.what();return false;}
 }
+bool BemPackageReader::ReadAsset(uint32_t id,std::vector<uint8_t>& out,std::string& error) {
+    error.clear(); out.clear();
+    try {
+        Check(bool(impl_),"Package reader is not open");
+        auto& c=impl_->container;
+        Check(id<c.directory.size(),"Missing prefab asset payload");
+        const auto n=c.directory[id].decoded;
+        Check(n && n<=c.limits.budget && n<=INT32_MAX,"Invalid prefab asset payload extent");
+        out=c.DecodePayloadBytes(id);
+        Check(out.size()==n,"Prefab asset payload size changed");
+        return true;
+    } catch(const std::exception& e) { out.clear(); error=e.what(); return false; }
+}
 bool BemPackageReader::CopyPayload(uint32_t id,std::ostream& out,uint32_t& codec,
         uint64_t& stored,uint64_t& decoded,const std::function<void()>& checkpoint,std::string& error) {
     error.clear();
@@ -1888,11 +2250,11 @@ bool BemPackageReader::CopyPayload(uint32_t id,std::ostream& out,uint32_t& codec
         return true;
     } catch(const std::exception& e) { error=e.what(); return false; }
 }
-bool ReadBemPackageInfo(const std::filesystem::path& path,BemPackageInfo& out,std::string& error,bool skip_validation) {
-    out={}; return File(path,error,[&](Container& c){out=c.info;},skip_validation);
+bool ReadBemPackageInfo(const std::filesystem::path& path,BemPackageInfo& out,std::string& error,bool skip_validation,BemLoadMode mode) {
+    out={}; return File(path,error,[&](Container& c){out=c.info;},skip_validation,false,false,false,mode);
 }
-bool ReadBemManagementInfo(const std::filesystem::path& path,BemPackageInfo& out,std::string& error,bool skip_validation) {
-    out={}; return File(path,error,[&](Container& c){out=c.info;},skip_validation,false,false,true);
+bool ReadBemManagementInfo(const std::filesystem::path& path,BemPackageInfo& out,std::string& error,bool skip_validation,BemLoadMode mode) {
+    out={}; return File(path,error,[&](Container& c){out=c.info;},skip_validation,false,false,true,mode);
 }
 bool ResolveBemSelection(const BemPackageInfo& info,std::string_view requested,
     std::string_view remembered,BemSelection& out,std::string& error) {
@@ -1900,10 +2262,10 @@ bool ResolveBemSelection(const BemPackageInfo& info,std::string_view requested,
     try {
         Check(bool(info.selection_metadata),"Selection metadata unavailable");
         const auto& manifest=info.selection_metadata->manifest;
-        Container c; c.info.default_appearance=info.default_appearance; c.minor=info.minor;
+        Container c; c.info.default_appearance=info.default_appearance; c.usesOptions=info.UsesOptions();
         const auto selected=c.Select(requested,&manifest); // same availability/constraints/operations as Decode
         BemSelection result;
-        if(!info.minor) result.options=requested.empty()?info.default_appearance:std::string(requested);
+        if(!info.UsesOptions()) result.options=requested.empty()?info.default_appearance:std::string(requested);
         else {
             std::map<std::string,std::string> saved;
             auto remaining=requested;
@@ -1970,9 +2332,8 @@ void SampleMorphChannel(const BemMorphChannel& channel,const BemMorphSet& set,
         const auto& frame=channel.frames[resolved[i].first];
         if(frame.neutral) continue;
         for(const auto& delta:frame.deltas) {
-            const auto local=std::lower_bound(set.vertices.begin(),set.vertices.end(),delta.vertex);
-            if(local==set.vertices.end() || *local!=delta.vertex) continue;
-            const size_t base=size_t(local-set.vertices.begin())*3;
+            if(delta.index>=set.vertices.size()) continue;
+            const size_t base=size_t(delta.index)*3;
             accumulated[base]+=resolved[i].second*delta.dx;
             accumulated[base+1]+=resolved[i].second*delta.dy;
             accumulated[base+2]+=resolved[i].second*delta.dz;
@@ -1984,13 +2345,15 @@ bool ResolveBemParameters(const BemPackageInfo& info,std::string_view requested,
     try { ParseParameters(info.parameter_groups_json.empty()?J::array():J::parse(info.parameter_groups_json),requested,&canonical);return true; }
     catch(const std::exception& e) {error=e.what();canonical.clear();return false;}
 }
-bool ReadBemLoadPlan(const std::filesystem::path& path,BemLoadPlan& out,std::string& error,std::string_view appearance,bool skip_validation,std::string_view parameters,bool defer_texture_payloads,std::string_view resource_id) {
+bool ReadBemLoadPlan(const std::filesystem::path& path,BemLoadPlan& out,std::string& error,std::string_view appearance,bool skip_validation,std::string_view parameters,bool defer_texture_payloads,std::string_view resource_id,BemLoadMode mode) {
     out={};BemLoadPlan plan;
-    if(!File(path,error,[&](Container& c){BemPocData unused;c.Decode(appearance,unused,parameters,&plan,resource_id);},skip_validation,false,defer_texture_payloads)) return false;
+    if(!File(path,error,[&](Container& c){BemPocData unused;c.Decode(appearance,unused,parameters,&plan,resource_id);},skip_validation,false,defer_texture_payloads,false,defer_texture_payloads?mode:BemLoadMode::Strict)) return false;
     out=std::move(plan);return true;
 }
-bool LoadBem(const std::filesystem::path& path,BemPocData& out,std::string& error,std::string_view appearance,BemLoadStats* stats,bool skip_validation,bool loading_optimization,std::string_view parameters,uint64_t max_decoded_reservation,bool defer_texture_payloads,std::string_view resource_id) {
+bool LoadBem(const std::filesystem::path& path,BemPocData& out,std::string& error,std::string_view appearance,BemLoadStats* stats,bool skip_validation,bool loading_optimization,std::string_view parameters,uint64_t max_decoded_reservation,bool defer_texture_payloads,std::string_view resource_id,BemLoadMode mode,bool* all_components_omitted) {
     out={}; if(stats) *stats={};BemPocData parsed;
+    if(all_components_omitted) *all_components_omitted=false;
+    bool empty=false;
     std::shared_ptr<BemPayloadSource> source;
     if(defer_texture_payloads) {
         std::error_code size_error,time_error; source=std::make_shared<BemPayloadSource>(); source->path=path;
@@ -1999,13 +2362,20 @@ bool LoadBem(const std::filesystem::path& path,BemPocData& out,std::string& erro
         if(size_error || time_error) { error="BEM package generation unavailable"; return false; }
     }
     if(!File(path,error,[&](Container& c){
-        if(max_decoded_reservation!=UINT64_MAX) {
-            BemLoadPlan plan;BemPocData unused;c.Decode(appearance,unused,parameters,&plan,resource_id);
-            Check(plan.reservation_bytes<=max_decoded_reservation,"Decoded reservation changed before load");
-            c.payloadUses.clear();
+        if(source) source->zip=c.is_zip;
+        try {
+            if(max_decoded_reservation!=UINT64_MAX) {
+                BemLoadPlan plan;BemPocData unused;c.Decode(appearance,unused,parameters,&plan,resource_id);
+                Check(plan.reservation_bytes<=max_decoded_reservation,"Decoded reservation changed before load");
+                c.payloadUses.clear();
+            }
+            c.stats=stats;c.Decode(appearance,parsed,parameters,nullptr,resource_id);
+        } catch(const NoUsableChanges& issue) {
+            if(!all_components_omitted) throw;
+            empty=true;
+            error=issue.what();
         }
-        c.stats=stats;c.Decode(appearance,parsed,parameters,nullptr,resource_id);
-    },skip_validation,loading_optimization,defer_texture_payloads)) return false;
+    },skip_validation,loading_optimization,defer_texture_payloads,false,defer_texture_payloads?mode:BemLoadMode::Strict)) return false;
     if(source) {
         // The parsed directory belongs to the generation recorded above.
         std::error_code size_error,time_error;
@@ -2015,6 +2385,10 @@ bool LoadBem(const std::filesystem::path& path,BemPocData& out,std::string& erro
             static_cast<int64_t>(time.time_since_epoch().count())!=source->write_time) {
             error="BEM package changed while loading"; return false;
         }
+    }
+    if(empty) {
+        *all_components_omitted=true;
+        return false;
     }
     parsed.payload_source=std::move(source);
     out=std::move(parsed); return true;
@@ -2041,15 +2415,50 @@ bool VisitBemTexturePayload(const BemPayloadSource& source,const BemTexture& tex
     try {
         const uint64_t expected=texture.info.data_size;
         Check(texture.payload_id!=UINT32_MAX && texture.payload_codec<=1 && expected && texture.payload_stored &&
-            texture.payload_stored<=Budget && expected<=Budget && (texture.payload_codec || texture.payload_stored==expected),
+            expected<=INT32_MAX && (source.zip || texture.payload_codec || texture.payload_stored==expected),
             "Invalid deferred texture payload extent");
         std::error_code ec;
         const auto size=std::filesystem::file_size(source.path,ec);
         Check(!ec && size==source.file_size,"BEM package changed since the selection was loaded");
         const auto time=std::filesystem::last_write_time(source.path,ec);
         Check(!ec && static_cast<int64_t>(time.time_since_epoch().count())==source.write_time,"BEM package changed since the selection was loaded");
-        Check(texture.payload_offset<=size && texture.payload_stored<=size-texture.payload_offset,"Truncated BEM");
         std::ifstream in(source.path,std::ios::binary);Check(bool(in),"BEM package cannot be opened");
+        if(source.zip) {
+            // Each worker owns its reader. Do not reopen or reparse any JSON.
+            struct Reader {
+                mz_zip_archive zip{};
+                ~Reader() { mz_zip_reader_end(&zip); }
+            } reader;
+            reader.zip.m_pIO_opaque=&in;
+            reader.zip.m_pRead=[](void* opaque,mz_uint64 offset,void* buffer,size_t count)->size_t {
+                auto& file=*static_cast<std::ifstream*>(opaque);
+                file.seekg(static_cast<std::streamoff>(offset));
+                return file.read(static_cast<char*>(buffer),static_cast<std::streamsize>(count))?count:0;
+            };
+            mz_zip_archive_file_stat member{};
+            const auto index=static_cast<mz_uint>(texture.payload_offset);
+            Check(index==texture.payload_offset && mz_zip_reader_init(&reader.zip,size,0) &&
+                mz_zip_reader_file_stat(&reader.zip,index,&member) && member.m_comp_size==texture.payload_stored &&
+                member.m_uncomp_size==expected,"Invalid deferred ZIP texture entry");
+            struct Sink {
+                const std::function<void(std::span<const uint8_t>)>& consume;
+                uint64_t extent,received=0;
+                std::exception_ptr failure{};
+            } sink{consume,expected};
+            auto write=[](void* opaque,mz_uint64 offset,const void* data,size_t count)->size_t {
+                auto& output=*static_cast<Sink*>(opaque);
+                if(offset!=output.received || count>output.extent-offset) return 0;
+                try {output.consume({static_cast<const uint8_t*>(data),count});}
+                catch(...){output.failure=std::current_exception();return 0;}
+                output.received+=count;
+                return count;
+            };
+            const auto ok=mz_zip_reader_extract_to_callback(&reader.zip,index,write,&sink,0);
+            if(sink.failure) std::rethrow_exception(sink.failure);
+            Check(ok && sink.received==expected,"Incomplete deferred ZIP texture entry");
+            return true;
+        }
+        Check(texture.payload_offset<=size && texture.payload_stored<=size-texture.payload_offset,"Truncated BEM");
         in.seekg(static_cast<std::streamoff>(texture.payload_offset));
         std::vector<uint8_t> chunk(static_cast<size_t>(std::min<uint64_t>(texture.payload_stored,MiB)));
         uint64_t remaining=texture.payload_stored;
@@ -2086,7 +2495,7 @@ bool VisitBemTexturePayload(const BemPayloadSource& source,const BemTexture& tex
 bool DecodeBemTexturePayload(const BemPayloadSource& source,const BemTexture& texture,std::vector<uint8_t>& out,std::string& error) {
     out.clear();error.clear();
     try {
-        Check(texture.info.data_size && texture.info.data_size<=Budget,"Invalid deferred texture payload extent");
+        Check(texture.info.data_size && texture.info.data_size<=INT32_MAX,"Invalid deferred texture payload extent");
         out.resize(texture.info.data_size);size_t offset=0;
         if(VisitBemTexturePayload(source,texture,[&](std::span<const uint8_t> bytes){
             Check(bytes.size()<=out.size()-offset,"Texture exceeds declared size");
@@ -2112,11 +2521,12 @@ bool InsertBemManifestField(const std::filesystem::path& input,const std::filesy
         std::ifstream in(input,std::ios::binary); Check(bool(in),"Cannot open package");
         Header header{}; in.read(reinterpret_cast<char*>(&header),sizeof(header));
         Check(in.gcount()==static_cast<std::streamsize>(sizeof(header)),"Truncated BEM header");
-        Check(std::memcmp(header.magic,"BEM\0PKG\0",8)==0 && header.major==1 && header.size==sizeof(Header) && !header.flags,
+        Check(std::memcmp(header.magic,"BEM\0PKG\0",8)==0 && Supported(header.major,header.minor) && header.size==sizeof(Header) && !header.flags,
             "Unsupported BEM header");
         Check(header.manifest>0 && header.manifest<=4*MiB,"Invalid BEM manifest size");
         auto fileSize=std::filesystem::file_size(input);
-        Check(header.file==fileSize,"Invalid BEM file length");
+        Check(header.file==fileSize && fileSize>=sizeof(Header)+header.manifest &&
+            header.count<=(fileSize-sizeof(Header)-header.manifest)/sizeof(Entry),"Invalid BEM file length");
         std::string manifest(static_cast<size_t>(header.manifest),'\0');
         in.read(manifest.data(),static_cast<std::streamsize>(manifest.size()));
         Check(in.gcount()==static_cast<std::streamsize>(manifest.size()),"Truncated BEM manifest");
@@ -2131,23 +2541,24 @@ bool InsertBemManifestField(const std::filesystem::path& input,const std::filesy
             end+=e.stored;
         }
         Check(end==fileSize,"Trailing or missing package bytes");
-        // A repeated backfill must be a no-op rather than a rewrite.
-        if(manifest.find("\""+std::string(name)+"\"")!=std::string::npos) {error="Field already present";return false;}
+        // Extension data can contain a key or a string with the same name.
+        // Only the root field makes a backfill redundant.
+        if(ParseManifest(manifest).contains(std::string(name))) {error="Field already present";return false;}
         auto open=manifest.find_first_not_of(" \t\r\n");
         Check(open!=std::string::npos && manifest[open]=='{',"Manifest does not open with an object");
         auto next=manifest.find_first_not_of(" \t\r\n",open+1);
         const bool empty=next!=std::string::npos && manifest[next]=='}';
-        std::string fragment; fragment.reserve(name.size()+value.size()+4);
-        fragment+='"'; fragment+=name; fragment+="\":"; fragment+=value;
+        std::string fragment=J(std::string(name)).dump();
+        fragment+=':'; fragment+=value;
         if(!empty) fragment+=',';
         manifest.insert(open+1,fragment);
         Check(manifest.size()<=4*MiB,"Manifest too large after insertion");
-        Check(J::parse(manifest).contains(std::string(name)),"Inserted field does not read back");
+        Check(ParseManifest(manifest).contains(std::string(name)),"Inserted field does not read back");
         uint64_t offset=sizeof(Header)+manifest.size()+entries.size()*sizeof(Entry);
         for(auto& e:entries) {e.offset=offset;offset+=e.stored;}
         Check(offset<=2ull*1024*MiB,"Package exceeds 2 GiB");
         Header written{}; std::memcpy(written.magic,"BEM\0PKG\0",8);
-        written.major=1; written.minor=header.minor; written.size=sizeof(Header);
+        written.major=header.major; written.minor=header.minor; written.size=sizeof(Header);
         written.file=offset; written.manifest=manifest.size(); written.count=header.count;
         std::ofstream out(output,std::ios::binary); Check(bool(out),"Cannot create output package");
         out.write(reinterpret_cast<const char*>(&written),sizeof(written));
@@ -2170,20 +2581,56 @@ bool InsertBemManifestField(const std::filesystem::path& input,const std::filesy
     }
 }
 
+std::vector<std::string> AndroidInstallResources(const BemPackageInfo& info) {
+    if(info.resources.empty()) return {""};
+    std::vector<std::string> ids;
+    for(const auto platform:{"android-arm64","windows-x64"}) {
+        for(const auto& resource:info.resources)
+            if(std::find(resource.platforms.begin(),resource.platforms.end(),platform)!=resource.platforms.end())
+                ids.push_back(resource.id);
+        if(!ids.empty()) break;
+    }
+    return ids;
+}
 bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem::path& output,
-    const TextureTransform& transform,const std::function<void()>& checkpoint,std::string& report,std::string& error) {
+    const TextureTransform& transform,const std::function<void()>& checkpoint,std::string& report,std::string& error,
+    bool skip_validation,BemLoadMode mode) {
     // Caller owns a unique staging directory. Never overwrite a published package.
     if (std::filesystem::exists(output)) { error="Output already exists"; return false; }
     auto spool=output; spool += ".payloads";
     if (std::filesystem::exists(spool)) { error="Staging payload file already exists"; return false; }
     bool ok=File(input,error,[&](Container& c) {
         std::vector<std::string> validationSelections=c.info.appearances;
-        if(c.minor) validationSelections.push_back(c.info.default_options);
-        for(const auto& appearance:validationSelections) {
-            checkpoint(); BemPocData parsed; c.cache.clear(); c.decoded=0;
-            c.Decode(appearance,parsed);
+        if(c.usesOptions) validationSelections.push_back(c.info.default_options);
+        // Each resource has its own component IDs, texture mask and budget.
+        // A staged conversion may preserve existing omissions but never cause
+        // a previously usable slot to disappear.
+        const auto resources=c.runtime?AndroidInstallResources(c.info):std::vector<std::string>{""};
+        auto omitted=[](const BemPocData& parsed) {
+            std::vector<std::pair<uint32_t,std::string>> result;
+            for(const auto& component:parsed.components) if(component.runtime_omitted)
+                result.emplace_back(component.info.component_id,component.omission_reason);
+            return result;
+        };
+        struct Selection {
+            std::string appearance,resource,emptyReason;
+            std::vector<std::pair<uint32_t,std::string>> omissions;
+        };
+        std::vector<Selection> checks;
+        bool anyUsable=false;
+        for(const auto& appearance:validationSelections) for(const auto& resource:resources) {
+            checkpoint(); BemPocData parsed;c.decoded=0;
+            auto& check=checks.emplace_back();
+            check.appearance=appearance;check.resource=resource;
+            try {
+                c.Decode(appearance,parsed,{},nullptr,resource);
+                check.omissions=omitted(parsed);
+                anyUsable=true;
+            } catch(const NoUsableChanges& issue) {
+                check.emptyReason=issue.what();
+            }
         }
-        c.cache.clear(); c.decoded=0;
+        Check(anyUsable,"No usable resource selection before texture conversion");
         std::ofstream data(spool,std::ios::binary); Check(bool(data),"Cannot create staging payloads");
         std::vector<Entry> entries;
         auto append=[&](uint32_t codec,uint64_t decoded,const std::vector<uint8_t>& bytes) {
@@ -2192,47 +2639,155 @@ bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem
             data.write(reinterpret_cast<const char*>(bytes.data()),bytes.size()); Check(bool(data),"Staging disk write failed");
             return id;
         };
-        std::map<uint32_t,size_t> copied;
-        auto copy=[&](BemJson& ref) {
-            auto old=U(ref); auto it=copied.find(old);
-            if(it==copied.end()) { checkpoint(); const auto& e=c.directory.at(old);
-                auto bytes=c.Stored(old); auto codec=e.codec;
-                // ZIP payloads are stored raw, so an installed package would balloon.
-                // Compress them here to keep the rewritten package at normal size.
-                if(!codec && !bytes.empty()) {
-                    std::vector<uint8_t> packed(ZSTD_compressBound(bytes.size()));
-                    auto written=ZSTD_compress(packed.data(),packed.size(),bytes.data(),bytes.size(),9);
-                    if(!ZSTD_isError(written) && written<bytes.size()) {
-                        packed.resize(written); bytes.swap(packed); codec=1;
+        // A full RGBA mip chain may already occupy hundreds of MiB. Stream
+        // the compressed frame into the existing spool instead of allocating
+        // another full-sized output buffer. We never write more than the raw
+        // size, so a raw fallback overwrites every byte of a partial frame.
+        std::unique_ptr<ZSTD_CCtx,decltype(&ZSTD_freeCCtx)> compressor(ZSTD_createCCtx(),ZSTD_freeCCtx);
+        std::vector<uint8_t> packed(ZSTD_CStreamOutSize());
+        auto appendPacked=[&](const std::vector<uint8_t>& bytes,int level) {
+            const auto start=data.tellp();
+            Check(start>=0,"Staging payload position unavailable");
+            auto* ctx=compressor.get();
+            if(ctx && !ZSTD_isError(ZSTD_CCtx_reset(ctx,ZSTD_reset_session_only)) &&
+                !ZSTD_isError(ZSTD_CCtx_setParameter(ctx,ZSTD_c_compressionLevel,level)) &&
+                !ZSTD_isError(ZSTD_CCtx_setPledgedSrcSize(ctx,bytes.size()))) {
+                ZSTD_inBuffer inputBytes{bytes.data(),0,0};
+                size_t stored=0;
+                for(;;) {
+                    checkpoint();
+                    inputBytes.size=std::min(bytes.size(),inputBytes.pos+size_t(MiB));
+                    const bool last=inputBytes.size==bytes.size();
+                    ZSTD_outBuffer outputBytes{packed.data(),packed.size(),0};
+                    const auto before=inputBytes.pos;
+                    const auto status=ZSTD_compressStream2(ctx,&outputBytes,&inputBytes,
+                        last?ZSTD_e_end:ZSTD_e_continue);
+                    if(ZSTD_isError(status) || outputBytes.pos>=bytes.size()-stored ||
+                        (!outputBytes.pos && before==inputBytes.pos && (status || !last))) break;
+                    if(outputBytes.pos) {
+                        data.write(reinterpret_cast<const char*>(packed.data()),outputBytes.pos);
+                        Check(bool(data),"Staging disk write failed");
+                        stored+=outputBytes.pos;
+                    }
+                    if(last && status==0 && inputBytes.pos==bytes.size()) {
+                        Check(entries.size()<c.limits.directory,"Installed payload directory exceeds limit");
+                        entries.push_back({1,0,0,stored,bytes.size()});
+                        return entries.size()-1;
                     }
                 }
-                it=copied.emplace(old,append(codec,e.decoded,bytes)).first; }
+                data.seekp(start);
+                Check(bool(data),"Staging payload rewind failed");
+            }
+            return append(0,bytes.size(),bytes);
+        };
+        std::map<uint32_t,size_t> copied;
+        auto copy=[&](BemJson& ref,const std::vector<uint8_t>* raw=nullptr) {
+            auto old=U(ref); auto it=copied.find(old);
+            if(it==copied.end()) { checkpoint(); const auto& e=c.directory.at(old);
+                const auto id=e.codec?append(e.codec,e.decoded,c.Stored(old)):
+                    raw?appendPacked(*raw,9):appendPacked(c.Stored(old),9);
+                it=copied.emplace(old,id).first; }
             ref=it->second;
         };
         auto manifest=c.manifest;
         // A ZIP container has no binary header, so a packer may record the version in the
         // manifest instead. The rewritten binary carries it in the header, so drop the hint.
         if(c.is_zip) manifest.erase("format_version");
-        for(auto& mesh:manifest["meshes"]) {
-            for(auto& stream:mesh["streams"]) copy(stream["payload"]);
-            if(c.minor) for(auto& draw:mesh["draws"]) copy(draw["indices"]);
-            else copy(mesh["indices"]);
-        }
-        if(manifest.contains("mesh_deformations")) for(auto& channel:manifest["mesh_deformations"])
-            for(auto& frame:channel["frames"]) if(frame.contains("payload")) copy(frame["payload"]);
-        auto& target=manifest.at("target");
-        if(auto skeletons=target.find("skeletons");skeletons!=target.end()) {
-            for(auto& skeleton:*skeletons) {
-                auto& poses=skeleton.at("rest_poses");
-                copy(poses.at("source_payload"));
-                copy(poses.at("target_payload"));
+        BemJson changes=BemJson::array();
+        // Identical texture descriptors share converted output; geometry/texture aliases are kept separate.
+        std::map<std::string,BemJson> converted;
+        auto convertTexture=[&](size_t i) {
+            auto& texture=manifest["textures"][i];
+            checkpoint(); auto key=texture.dump(); auto found=converted.find(key);
+            if(found!=converted.end()) { texture=found->second; return; }
+            auto original=texture; auto id=U(texture.at("payload"));
+            Check(c.directory.at(id).decoded<=c.limits.budget && c.directory[id].decoded<=INT32_MAX,
+                "Texture exceeds native upload or selection budget");
+            auto bytes=c.DecodePayloadBytes(id);
+            // A descriptor already rejected by the source validation cannot
+            // be fed to a codec. Preserve its bytes and identity unchanged.
+            if(!c.invalidTextures.contains(static_cast<uint32_t>(i))) transform(c.manifest,texture,bytes);
+            Check(!bytes.empty() && bytes.size()<=c.limits.budget && bytes.size()<=INT32_MAX,
+                "Converted texture exceeds native upload or selection budget");
+            if(texture == original) {
+                if(c.directory[id].codec) std::vector<uint8_t>().swap(bytes);
+                copy(texture["payload"],&bytes);
+            } else {
+                texture["payload"]=appendPacked(bytes,3);
             }
-            for(auto& component:target.at("components")) {
-                if(auto bindings=component.find("bind_space");bindings!=component.end())
-                    for(auto& binding:*bindings) copy(binding.at("poses"));
+            converted.emplace(key,texture);
+            changes.push_back({{"name",texture.at("original_name")},{"source_format",original.at("format")},
+                {"format",texture.at("format")},{"bytes",entries.at(U(texture.at("payload"))).decoded}});
+        };
+        std::set<size_t> prepared;
+        if(c.major==2) {
+            // Keep every original payload ID. This preserves author extensions
+            // and nested plans even if an optional operation is unknown here.
+            // A texture may be transformed in its existing directory slot only
+            // when it is the sole use. Aliases to other assets retain the
+            // original bytes and any converted variants get new IDs.
+            std::map<uint32_t,size_t> exclusive;
+            std::set<uint32_t> aliases;
+            for(size_t i=0;i<manifest.at("textures").size();++i) {
+                const auto id=U(manifest.at("textures")[i].at("payload"));
+                if(!exclusive.emplace(id,i).second) aliases.insert(id);
             }
+            const auto protect=[&](const J& ref) {
+                if(ref.is_number_integer()) aliases.insert(U(ref));
+            };
+            for(const auto& [key,item]:manifest.items()) {
+                if(key=="preview" || key=="ui") protect(item);
+                else if(key!="textures") VisitPayloadReferences(item,protect);
+            }
+            for(const auto& mesh:manifest.at("meshes")) {
+                if(c.usesOptions) for(const auto& draw:mesh.at("draws")) protect(draw.at("indices"));
+                else protect(mesh.at("indices"));
+            }
+            const auto& target=manifest.at("target");
+            if(auto skeletons=target.find("skeletons");skeletons!=target.end()) {
+                for(const auto& skeleton:*skeletons) {
+                    const auto& poses=skeleton.at("rest_poses");
+                    protect(poses.at("source_payload"));
+                    protect(poses.at("target_payload"));
+                }
+                for(const auto& component:target.at("components"))
+                    if(auto bindings=component.find("bind_space");bindings!=component.end())
+                        for(const auto& binding:*bindings) protect(binding.at("poses"));
+            }
+            for(uint32_t id=0;id<c.directory.size();++id) {
+                if(auto owner=exclusive.find(id);owner!=exclusive.end() && !aliases.contains(id)) {
+                    convertTexture(owner->second);
+                    prepared.insert(owner->second);
+                } else {
+                    J ref=id;
+                    copy(ref);
+                }
+                Check(entries.size()==size_t(id)+1,"Rewritten directory ordering changed");
+            }
+        } else {
+            for(auto& mesh:manifest["meshes"]) {
+                for(auto& stream:mesh["streams"]) copy(stream["payload"]);
+                if(c.usesOptions) for(auto& draw:mesh["draws"]) copy(draw["indices"]);
+                else copy(mesh["indices"]);
+            }
+            if(manifest.contains("mesh_deformations")) for(auto& channel:manifest["mesh_deformations"])
+                for(auto& frame:channel["frames"]) if(frame.contains("payload")) copy(frame["payload"]);
+            auto& target=manifest.at("target");
+            if(auto skeletons=target.find("skeletons");skeletons!=target.end()) {
+                for(auto& skeleton:*skeletons) {
+                    auto& poses=skeleton.at("rest_poses");
+                    copy(poses.at("source_payload"));
+                    copy(poses.at("target_payload"));
+                }
+                for(auto& component:target.at("components")) {
+                    if(auto bindings=component.find("bind_space");bindings!=component.end())
+                        for(auto& binding:*bindings) copy(binding.at("poses"));
+                }
+            }
+            if(manifest.contains("drivers")) for(auto& driver:manifest["drivers"])
+                if(driver.contains("sound") && driver.at("sound").contains("payload")) copy(driver["sound"]["payload"]);
+            for(const auto* field:{"preview","ui"}) if(manifest.contains(field)) copy(manifest[field]);
         }
-        for(const auto* field:{"preview","ui"}) if(manifest.contains(field)) copy(manifest[field]);
         // Named ZIP members are not numbered payloads. Only materialize them
         // when rewriting the archive as a binary package, never during rendering.
         if(!c.zipAssets.empty()){
@@ -2274,45 +2829,19 @@ bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem
                 manifest["ui"]=append(0,length,std::vector<uint8_t>(begin,begin+length));
             }
         }
-        BemJson changes=BemJson::array();
-        // Identical texture descriptors share converted output; geometry/texture aliases are kept separate.
-        std::map<std::string,BemJson> converted;
-        for(auto& texture:manifest["textures"]) {
-            checkpoint(); auto key=texture.dump(); auto found=converted.find(key);
-            if(found!=converted.end()) { texture=found->second; continue; }
-            auto original=texture; auto id=U(texture.at("payload"));
-            c.cache.clear(); c.decoded=0;
-            auto bytes=c.Payload(id,c.directory.at(id).decoded); c.cache.clear();
-            Check(bytes.size()<=c.limits.textureBytes,"Texture exceeds format limit");
-            transform(c.manifest,texture,bytes);
-            Check(!bytes.empty() && bytes.size()<=c.limits.textureBytes,"Converted texture exceeds format limit");
-            if(texture == original) {
-                copy(texture["payload"]);
-            } else {
-                size_t bound = ZSTD_compressBound(bytes.size());
-                std::vector<uint8_t> compressed(bound);
-                size_t cSize = ZSTD_compress(compressed.data(), compressed.size(), bytes.data(), bytes.size(), 3);
-                if (!ZSTD_isError(cSize) && cSize < bytes.size()) {
-                    compressed.resize(cSize);
-                    texture["payload"] = append(1, bytes.size(), compressed);
-                } else {
-                    texture["payload"] = append(0, bytes.size(), bytes);
-                }
-            }
-            converted.emplace(key,texture);
-            changes.push_back({{"name",texture.at("original_name")},{"source_format",original.at("format")},
-                {"format",texture.at("format")},{"bytes",bytes.size()}});
-        }
+        for(size_t i=0;i<manifest["textures"].size();++i) if(!prepared.contains(i)) convertTexture(i);
         data.close(); Check(bool(data),"Payload flush failed"); checkpoint();
         bool astc=false; for(const auto& t:manifest["textures"]) if(U(t["format"])>=48 && U(t["format"])<=50) astc=true;
-        if(astc && std::find(manifest["required_capabilities"].begin(),manifest["required_capabilities"].end(),"texture-astc")==manifest["required_capabilities"].end())
-            manifest["required_capabilities"].push_back("texture-astc");
-        manifest["android_install"]={{"revision",1},{"source_platform",manifest["target"]["platform"]}};
+        auto& capabilities=manifest["required_capabilities"];
+        const auto astcCapability=std::find(capabilities.begin(),capabilities.end(),"texture-astc");
+        if(astc && astcCapability==capabilities.end()) capabilities.push_back("texture-astc");
+        if(!astc && astcCapability!=capabilities.end()) capabilities.erase(astcCapability);
+        manifest["android_install"]={{"revision",1},{"source_platform",manifest["target"].value("platform","windows-x64")}};
         auto json=manifest.dump(); Check(json.size()<=4*MiB,"Installed manifest exceeds limit");
         uint64_t offset=sizeof(Header)+json.size()+entries.size()*sizeof(Entry);
         for(auto& e:entries) {e.offset=offset;offset+=e.stored;}
         Check(offset<=2ull*1024*MiB,"Installed package exceeds 2 GiB");
-        Header header{}; std::memcpy(header.magic,"BEM\0PKG\0",8); header.major=1;header.minor=c.minor;header.size=sizeof(Header);
+        Header header{}; std::memcpy(header.magic,"BEM\0PKG\0",8); header.major=c.major;header.minor=c.minor;header.size=sizeof(Header);
         header.file=offset;header.manifest=json.size();header.count=static_cast<uint32_t>(entries.size());
         std::ofstream out(output,std::ios::binary); Check(bool(out),"Cannot create installed package");
         out.write(reinterpret_cast<const char*>(&header),sizeof(header)); out.write(json.data(),json.size());
@@ -2320,15 +2849,25 @@ bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem
         std::ifstream payloads(spool,std::ios::binary); std::array<char,65536> buffer{};
         while(payloads) {checkpoint();payloads.read(buffer.data(),buffer.size());out.write(buffer.data(),payloads.gcount());}
         Check(payloads.eof(),"Staging read failed"); out.close(); Check(bool(out),"Installed package flush failed");
-        for(const auto& appearance:validationSelections) {checkpoint();BemPocData parsed;std::string failure;
-            // Evaluate the load before building the message: argument evaluation order is
-            // unspecified, so inlining it would report an empty failure string.
-            const bool loaded=LoadBem(output,parsed,failure,appearance);
-            Check(loaded,"Installed validation: "+failure);}
+        for(const auto& check:checks) {
+            checkpoint();BemPocData parsed;std::string failure;bool empty=false;
+            const bool loaded=LoadBem(output,parsed,failure,check.appearance,nullptr,skip_validation,true,{},
+                UINT64_MAX,true,check.resource,mode,&empty);
+            if(!loaded && empty && check.emptyReason==failure) continue;
+            Check(loaded,"Installed validation: "+failure);
+            Check(check.emptyReason.empty() && omitted(parsed)==check.omissions,
+                "Texture conversion changed the set of usable components");
+            for(const auto& texture:parsed.textures) {
+                checkpoint();
+                if(!VisitBemTexturePayload(*parsed.payload_source,texture,
+                    [&](std::span<const uint8_t>){checkpoint();},failure))
+                    throw std::runtime_error("Installed texture validation: "+failure);
+            }
+        }
         BemJson summary={{"package_id",c.info.package_id},{"character_id",c.info.character_id},{"name",c.info.name},
             {"target_kind",c.info.target_kind},{"target_id",c.info.target_id},{"resource_keys",c.info.resource_keys},
-            {"textures",changes},{"bytes",offset},{"revision",1},{"bem_minor",c.minor}};
-        if(c.minor) {summary["default_options"]=c.info.default_options;
+            {"textures",changes},{"bytes",offset},{"revision",1},{"bem_major",c.major},{"bem_minor",c.minor}};
+        if(c.usesOptions) {summary["default_options"]=c.info.default_options;
             summary["option_groups"]=manifest.at("option_groups");
             summary["selection_constraints"]=manifest.value("selection_constraints",J::array());}
         else {summary["default_appearance"]=c.info.default_appearance;summary["appearances"]=c.info.appearances;}
@@ -2336,7 +2875,7 @@ bool RewriteBemTextures(const std::filesystem::path& input,const std::filesystem
         summary["parameter_groups_json"]=c.info.parameter_groups_json;
         summary["default_parameters"]=c.info.default_parameters;
         report=summary.dump();
-    });
+    },skip_validation,true,true,false,mode);
     std::error_code ignored; std::filesystem::remove(spool,ignored);
     if(!ok) std::filesystem::remove(output,ignored);
     return ok;

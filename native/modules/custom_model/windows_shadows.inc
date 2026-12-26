@@ -7,13 +7,17 @@
 bool PrepareWindowsShadows(const CharacterAdapter& adapter,const BemPocData& bem,
     void* asset,std::vector<PreparedBinding>& bindings) {
     const auto decline=[](const std::string& why) {Log("Windows shadow takeover declined: "+why);return false;};
-    if (bindings.size()!=bem.components.size()) return decline("component transaction is incomplete");
+    if (bindings.empty()) return false;
     auto prepared=bindings;
     std::vector<bool> changed(bindings.size(),false);
     bool any_changed=false,restoring=false;
     for (size_t i=0;i<bindings.size();++i) {
-        changed[i]=!(bem.components[i].info.flags&kComponentFlagNoGeometry) ||
-            (bem.components[i].info.flags&kComponentFlagHidden);
+        const auto component=std::find_if(bem.components.begin(),bem.components.end(),[&](const auto& c){
+            return c.info.component_id==bindings[i].component_id;
+        });
+        if (component==bem.components.end()) return false;
+        changed[i]=!(component->info.flags&kComponentFlagNoGeometry) ||
+            (component->info.flags&kComponentFlagHidden);
         any_changed|=changed[i];
         if (!changed[i]) restoring|=RestoreSavedShadowState(prepared[i]);
     }
@@ -79,7 +83,7 @@ bool PrepareWindowsShadows(const CharacterAdapter& adapter,const BemPocData& bem
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
     const int count=ArrayLength(renderers);
-    if (!renderers || count<0 || count>4096) return decline("renderer enumeration unavailable");
+    if (!renderers || count<0) return decline("renderer enumeration unavailable");
     for (int n=0;n<count;++n) {
         void* renderer=ArrayValue(renderers,n);std::string path;
         if (!IsModelRenderer(renderer) || !ResourceRelativePath(asset,renderer,path) ||

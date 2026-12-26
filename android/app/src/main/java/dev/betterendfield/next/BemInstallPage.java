@@ -115,7 +115,9 @@ final class BemInstallPage {
                 .append(settings.getBoolean(BemInstaller.HOT_SWITCH, false))
                 .append(settings.getBoolean(BemInstaller.CLONE_SUPPORT, false))
                 .append(settings.getBoolean(BemInstaller.RELEASE_RETIRED_RESOURCES, false))
-                .append(settings.getBoolean(BemInstaller.FAST_LOADING, false))
+                .append(settings.getBoolean(BemInstaller.FAST_LOADING, true))
+                .append(settings.getBoolean(BemInstaller.AUTO_STACK, true))
+                .append(settings.getInt(BemInstaller.PROBE_LEVEL, 0))
                 .append(settings.getBoolean(BemInstaller.KEEP_LOCAL_COPIES, true))
                 .append(settings.getBoolean(BemInstaller.FORCE_APPLY, false))
                 .append('\u0001').append(library.revision())
@@ -188,6 +190,29 @@ final class BemInstallPage {
                     activity.getString(R.string.bem_force_apply), busy);
 
             android.content.SharedPreferences settings = FrameworkSettings.open(activity);
+            rows.add(new BemToggle("auto_stack",activity.getString(R.string.bem_auto_stack),
+                    settings.getBoolean(BemInstaller.AUTO_STACK,true),!busy,enabled->{
+                if (!settings.edit().putBoolean(BemInstaller.AUTO_STACK,enabled).commit()) {
+                    saveError(new IllegalStateException(Text.of("实验选项保存失败")));return;
+                }
+                BemInstaller.status=settings.getBoolean(BemInstaller.HOT_SWITCH,false)
+                        ?Text.of("设置已保存。"):Text.of("设置已保存，重启游戏后生效。");
+                render();
+            }));
+            String[] levels={activity.getString(R.string.bem_probe_off),activity.getString(R.string.bem_probe_roles),
+                    activity.getString(R.string.bem_probe_renderers),activity.getString(R.string.bem_probe_full)};
+            int current=Math.max(0,Math.min(3,settings.getInt(BemInstaller.PROBE_LEVEL,0)));
+            rows.add(new BemChoice("probe_level",activity.getString(R.string.bem_probe),levels[current],
+                    ()->new android.app.AlertDialog.Builder(activity).setTitle(R.string.bem_probe)
+                            .setSingleChoiceItems(levels,current,(dialog,which)->{
+                                dialog.dismiss();
+                                if (current==which) return;
+                                if (!settings.edit().putInt(BemInstaller.PROBE_LEVEL,which).commit()) {
+                                    saveError(new IllegalStateException(Text.of("实验选项保存失败")));return;
+                                }
+                                BemInstaller.status=Text.of("实验设置已保存，重启游戏后生效。");
+                                render();
+                            }).setNegativeButton(android.R.string.cancel,null).show()));
             rows.add(new BemCaption("storage_caption", activity.getString(R.string.bem_storage)));
             rows.add(new BemToggle("keep_local_copies",
                     activity.getString(R.string.bem_keep_local_copies),
@@ -230,9 +255,14 @@ final class BemInstallPage {
 
     private void experimentRow(List<BemRow> rows, String id, String key, String title, boolean busy) {
         android.content.SharedPreferences settings = FrameworkSettings.open(activity);
-        rows.add(new BemToggle(id, title, settings.getBoolean(key, false), !busy, checked -> {
-            if (settings.getBoolean(key, false) == checked) return;
-            if (!settings.edit().putBoolean(key, checked).commit()) {
+        // Keep the existing preference and runtime flag. The visible control
+        // opts into split uploads, the inverse of fast_loading.
+        boolean split = BemInstaller.FAST_LOADING.equals(key);
+        boolean visible = settings.getBoolean(key,split) != split;
+        rows.add(new BemToggle(id, title, visible, !busy, checked -> {
+            boolean stored=checked!=split;
+            if (settings.getBoolean(key,split) == stored) return;
+            if (!settings.edit().putBoolean(key,stored).commit()) {
                 saveError(new IllegalStateException(Text.of("实验选项保存失败")));
                 return;
             }
@@ -277,10 +307,9 @@ final class BemInstallPage {
                                             BemInstaller.convertToAstc(activity, generation))
                                     .show()),
                     new BemActionItem(Text.of("移除"), false, () -> confirmRemove(generation, name)))));
-            int minor = entry.optInt("bem_minor", 0);
-            if (minor >= 1) {
+            if (BemOptions.usesOptions(entry)) {
                 optionRows(rows, entry, generation, busy);
-                if (minor >= 3) parameterRows(rows, entry, generation, busy);
+                if (BemOptions.supportsParameters(entry)) parameterRows(rows, entry, generation, busy);
             } else {
                 appearanceRow(rows, entry, generation, busy);
             }

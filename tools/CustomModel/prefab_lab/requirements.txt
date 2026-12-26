@@ -1,0 +1,4 @@
+UnityPy==1.25.2
+lz4==4.4.5
+numpy>=1.24
+zstandard>=0.22

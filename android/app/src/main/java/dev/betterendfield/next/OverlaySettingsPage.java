@@ -183,6 +183,16 @@ final class OverlaySettingsPage {
         renderedHot = hot;
         ++render; mutations.clear(); root.removeAllViews();
         modelState = label(preview ? Text.of("预览模式") : hot ? Text.of("热切换：已启用") : Text.of("热切换：未启用")); root.addView(modelState);
+        if (!preview && BemInstalledResources.probeLevel>0) {
+            TextView capture=button(Text.of("导出在场角色")); root.addView(capture,height(44));
+            capture.setOnClickListener(v->{
+                boolean queued=false;
+                try { queued=RuntimeBootstrap.loaded() && NativeCommandBridge.requestModelSceneProbe(); }
+                catch (LinkageError ignored) {}
+                Toast.makeText(activity,queued?Text.of("场景探针已排队，输出目录为 ")+BemInstalledResources.probeDirectory
+                        :Text.of("场景探针未就绪或正在导出"),Toast.LENGTH_LONG).show();
+            });
+        }
         if (!modelCatalog.hasCatalog() || modelCatalog.hasError()) {
             root.addView(label(modelCatalog.message()));
             if (modelCatalog.hasError()) addModelReadRetry();
@@ -190,6 +200,7 @@ final class OverlaySettingsPage {
         }
         try {
             JSONArray entries = new JSONArray(index); TreeSet<String> characters = new TreeSet<>(); boolean enabled = false;
+            Set<String> paused=BemInstalledResources.autoStack?Set.of():BemOptions.pausedExtensions(entries);
             for (int i = 0; i < entries.length(); ++i) {
                 JSONObject entry = entries.getJSONObject(i); characters.add(BemOptions.targetKey(entry));
                 enabled |= entry.optBoolean("enabled", true);
@@ -212,7 +223,7 @@ final class OverlaySettingsPage {
             for (int i = 0; i < entries.length(); ++i) {
                 JSONObject entry = entries.getJSONObject(i);
                 if (!character.isEmpty() && !character.equals(BemOptions.targetKey(entry))) continue;
-                addModel(entry);
+                addModel(entry,paused);
             }
             updateEnabled();
         } catch (Exception error) {
@@ -224,21 +235,35 @@ final class OverlaySettingsPage {
         TextView retry = button(Text.of("重试读取")); root.addView(retry, height(44));
         retry.setOnClickListener(v -> refresh());
     }
-    private void addModel(JSONObject entry) throws Exception {
+    private void addModel(JSONObject entry,Set<String> paused) throws Exception {
         String generation = entry.getString("generation"); final int version = render;
         LinearLayout card = column(); card.setPadding(dp(10), dp(8), dp(10), dp(8)); card.setBackground(background());
         LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, -2); space.topMargin = dp(10); root.addView(card, space);
         card.addView(label(entry.getString("name")));
+        if (entry.optBoolean("global_scope")) card.addView(label(Text.of("全局修改")));
+        if (paused.contains(generation)) card.addView(label(Text.of("叠加已暂停")));
+        else if (BemOptions.attachment(entry)) card.addView(label(Text.of("附加包")));
         Switch enabled = new Switch(activity); enabled.setTextColor(INK); enabled.setTextSize(13); enabled.setMinimumHeight(dp(48));
         enabled.setText(BemOptions.targetLabel(BemOptions.targetKey(entry)) + " · " + (hot ? Text.of("启用（热切换）") : Text.of("启用（重启后生效）")));
         enabled.setChecked(entry.optBoolean("enabled", true)); card.addView(enabled); mutations.add(enabled);
-        enabled.setOnCheckedChangeListener((v, checked) -> { if (version == render) modelPatch(generation, "enabled", checked); });
+        enabled.setOnCheckedChangeListener((v, checked) -> {
+            if (version!=render) return;
+            if (checked && entry.optBoolean("global_scope")) {
+                new android.app.AlertDialog.Builder(activity).setTitle(Text.of("启用全局修改"))
+                        .setMessage(Text.of("此模型的修改可能影响其他角色或共用资源。")+"\n"+entry.optString("name"))
+                        .setPositiveButton(Text.of("启用"),(dialog,which)->{
+                            if (version==render) modelPatch(generation,"enabled",true);
+                        })
+                        .setNegativeButton(android.R.string.cancel,(dialog,which)->renderModels())
+                        .setOnCancelListener(dialog->renderModels()).show();
+            } else modelPatch(generation,"enabled",checked);
+        });
         TextView details = button(expanded.contains(generation) ? Text.of("收起详细选项 ▴") : Text.of("详细选项 ▾")); card.addView(details, height(44));
         details.setOnClickListener(v -> {
             if (!expanded.remove(generation)) expanded.add(generation); renderModels();
         });
         if (!expanded.contains(generation)) return;
-        if (entry.optInt("bem_minor", 0) < 1) {
+        if (!BemOptions.usesOptions(entry)) {
             JSONArray apps = entry.getJSONArray("appearances"); String[] ids = new String[apps.length()];
             for (int i = 0; i < ids.length; ++i) ids[i] = apps.getString(i);
             choice(card, Text.of("外观"), ids, ids, entry.optString("selected_appearance", entry.getString("default_appearance")),

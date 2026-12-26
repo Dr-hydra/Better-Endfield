@@ -9,7 +9,12 @@
 
 namespace BetterEndfieldNext::CustomModel::GenericMatching {
 
-// chr_0036_jsspsi / 1.6.5 dedup: the two vfxpart slots in both the world and UI
+// The 20261105-1.6.3-identities2 catalog first records the shared slots.
+// Its platform releases are 1.6.3 / 1.6.4 hf1 (config/game-baseline-map.json).
+// Only the preceding hf0 catalog still declares the old layout.
+inline constexpr PackageBaseline kSiBeforeSharedSlots{"1.6.3","1.6.4",0};
+
+// chr_0036_jsspsi: the two vfxpart slots in both the world and UI
 // prefabs now share the mesh object of cloth_06 / cloth_08 (verified on Windows
 // and Android: same mesh id, same vertex/index counts, same bind poses). The
 // receiver paths and every other component identity are unchanged, so the only
@@ -23,22 +28,22 @@ inline constexpr DataRepairRecord kCompatDataRecords[] = {
         "chr_0036_jsspsi","chr_0036_jsspsi_postmodel",-1,
         "S_actor_jsspsi_vfxpart_01_lod0",4680,true,
         "S_actor_jsspsi_cloth_06_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418"},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots},
     {"jsspsi-vfxpart04-cloth08-world",
         "chr_0036_jsspsi","chr_0036_jsspsi_postmodel",-1,
         "S_actor_jsspsi_vfxpart_04_lod0",1752,true,
         "S_actor_jsspsi_cloth_08_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418"},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots},
     {"jsspsi-vfxpart01-cloth06-ui",
         "chr_0036_jsspsi","chr_0036_jsspsi_uimodel",-1,
         "S_actor_jsspsi_vfxpart_01_lod0",4680,true,
         "S_actor_jsspsi_cloth_06_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418"},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots},
     {"jsspsi-vfxpart04-cloth08-ui",
         "chr_0036_jsspsi","chr_0036_jsspsi_uimodel",-1,
         "S_actor_jsspsi_vfxpart_04_lod0",1752,true,
         "S_actor_jsspsi_cloth_08_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418"},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots},
 
     // The other half of the same dedup. Once the vfxpart slots point at the
     // cloth meshes, both slots carry the same mesh name, so a package that
@@ -50,22 +55,22 @@ inline constexpr DataRepairRecord kCompatDataRecords[] = {
         "chr_0036_jsspsi","chr_0036_jsspsi_postmodel",-1,
         "S_actor_jsspsi_cloth_06_lod0",4680,true,
         "S_actor_jsspsi_cloth_06_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418",true},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots,true},
     {"jsspsi-cloth08-slot-world",
         "chr_0036_jsspsi","chr_0036_jsspsi_postmodel",-1,
         "S_actor_jsspsi_cloth_08_lod0",1752,true,
         "S_actor_jsspsi_cloth_08_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418",true},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots,true},
     {"jsspsi-cloth06-slot-ui",
         "chr_0036_jsspsi","chr_0036_jsspsi_uimodel",-1,
         "S_actor_jsspsi_cloth_06_lod0",4680,true,
         "S_actor_jsspsi_cloth_06_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418",true},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots,true},
     {"jsspsi-cloth08-slot-ui",
         "chr_0036_jsspsi","chr_0036_jsspsi_uimodel",-1,
         "S_actor_jsspsi_cloth_08_lod0",1752,true,
         "S_actor_jsspsi_cloth_08_lod0",0,false,
-        "2954fa80-23c1-1579-2b22-4ecfd6d70418",true},
+        "2954fa80-23c1-1579-2b22-4ecfd6d70418",kSiBeforeSharedSlots,true},
 };
 
 // Hand written repairs live in compat_handlers.inc, which needs the runtime

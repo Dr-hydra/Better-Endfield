@@ -12,7 +12,7 @@
 #include <vector>
 
 namespace {
-bool inspect=false;
+bool inspect=false, diagnostics=false;
 uint64_t fixture_now=1000;
 unsigned reads=0,enumerations=0,array_reads=0,request_reads=0,checks=0;
 uint32_t current_thread=7;
@@ -44,6 +44,7 @@ std::string AndroidTextureMipRequestToken() {
 }
 }
 namespace BetterEndfieldNext::CustomModel {
+bool ModelRuntimeDiagnosticsEnabled() {return diagnostics;}
 struct {void* type_object=reinterpret_cast<void*>(1);} g_texture2d_class;
 std::unordered_map<int32_t,std::string> g_generated_texture_identity;
 std::atomic<uint32_t> g_pump_thread{7};
@@ -97,6 +98,10 @@ std::string ObjectName(void* object) {return static_cast<Texture*>(object)->name
 int main() {
     try {
         using namespace BetterEndfieldNext::CustomModel;
+        ObserveAndroidTextureStreamingBeforeUpload();ObserveAndroidTextureStreamingAfterUpload(true,2,1234,567,890);
+        ObserveAndroidTextureStreamingPeriodic();
+        Check(!reads && !enumerations && !request_reads && logs.empty(),"disabled diagnostics performed Unity work");
+        diagnostics=true;
         current_thread=6;
         ObserveAndroidTextureStreamingBeforeUpload();ObserveAndroidTextureStreamingAfterUpload(true,2,1234,567,890);
         Check(!reads && !enumerations && logs.empty(),"unconfirmed resource thread ran Unity diagnostics");

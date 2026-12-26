@@ -21,13 +21,15 @@ This probe answers it statically:
 Zero third-party dependencies. Read-only.
 
 Usage:
-    python bem_state_probe.py "F:\\zmd\\伊冯\\某包"
+    python bem_state_probe.py path/to/source
     python bem_state_probe.py <package> --limit 256 --json
     python bem_state_probe.py <package> --ini mod.ini --state '{"$swapkey0":1}'
 """
 from __future__ import annotations
 
 import argparse
+import ast
+import math
 import itertools
 import json
 import re
@@ -101,11 +103,11 @@ def parse_key_sections(documents, exclude_ui: bool = True) -> tuple[dict[str, li
                             variables[variable].append(value)
             if not variables:
                 continue
-            ui_named = [name for name in variables if UI_VARIABLE.match(name)]
-            for name in ui_named:
-                variables.pop(name)
-                if name not in excluded:
-                    excluded.append(name)
+            ui_named = [key for key in variables if exclude_ui and UI_VARIABLE.match(key)]
+            for key in ui_named:
+                variables.pop(key)
+                if key not in excluded:
+                    excluded.append(key)
             if not variables:
                 continue
             for variable, values in variables.items():
@@ -122,6 +124,118 @@ def parse_key_sections(documents, exclude_ui: bool = True) -> tuple[dict[str, li
     for variable in domain:
         domain[variable].sort()
     return domain, sections, excluded
+
+
+def bounded_condition(expression: str, constants: dict) -> bool:
+    def need(test, message):
+        if not test:
+            raise ValueError(message)
+    rewritten = re.sub(r'\$(\w+)', r'v_\1', expression).replace('&&', ' and ').replace('||', ' or ')
+    rewritten = re.sub(r'!(?!=)', ' not ', rewritten).strip()
+    tree = ast.parse(rewritten, mode='eval')
+    need(sum(1 for _ in ast.walk(tree)) <= 4096, 'STATE_EXPRESSION: too complex')
+
+    def visit(n):
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float):
+            need(math.isfinite(n.value), 'STATE_EXPRESSION: nonfinite')
+            return n.value
+        if isinstance(n, ast.Name) and n.id.startswith('v_'):
+            key = '$' + n.id[2:]
+            need(key in constants, 'STATE_EXPRESSION: unknown ' + key)
+            return constants[key]
+        if isinstance(n, ast.Name) and n.id in constants:
+            return constants[n.id]
+        if isinstance(n, ast.UnaryOp):
+            v = visit(n.operand)
+            if isinstance(n.op, ast.Not): return not v
+            if isinstance(n.op, ast.USub): return -v
+            if isinstance(n.op, ast.UAdd): return v
+        if isinstance(n, ast.BinOp):
+            a, b = visit(n.left), visit(n.right)
+            if isinstance(n.op, ast.Mod):
+                need(b != 0, 'STATE_EXPRESSION: modulo zero')
+                return math.fmod(a, b)
+            if isinstance(n.op, ast.Add): return a + b
+            if isinstance(n.op, ast.Sub): return a - b
+            if isinstance(n.op, ast.Mult): return a * b
+        if isinstance(n, ast.BoolOp):
+            if isinstance(n.op, ast.And): return all(bool(visit(v)) for v in n.values)
+            if isinstance(n.op, ast.Or): return any(bool(visit(v)) for v in n.values)
+        if isinstance(n, ast.Compare) and len(n.ops) == 1:
+            a, b = visit(n.left), visit(n.comparators[0])
+            op = n.ops[0]
+            if isinstance(op, ast.Eq): return a == b
+            if isinstance(op, ast.NotEq): return a != b
+            if isinstance(op, ast.Lt): return a < b
+            if isinstance(op, ast.LtE): return a <= b
+            if isinstance(op, ast.Gt): return a > b
+            if isinstance(op, ast.GtE): return a >= b
+        raise ValueError('STATE_EXPRESSION: unsupported ' + expression)
+
+    return bool(visit(tree.body))
+
+
+def cycle_states(documents, defaults, assumed, budget, *, exclude_ui=False):
+    """Reachable assignments for integer cycle keys, including linked values and guards."""
+    keys, variables = [], []
+    for rel, table in documents:
+        if exclude_ui and _is_ui_ini(rel):
+            continue
+        for name, section in table.items():
+            if not KEY_SECTION.match(name):
+                continue
+            if not any(line.startswith("$") for line in section.lines):
+                continue
+            if (section.value("type") or "").lower() != "cycle" or name.lower().startswith("preset"):
+                raise ValueError(f"STATE_PROGRAM: review non-cycle assignments in [{name}]")
+            values = {}
+            for line in section.lines:
+                if re.fullmatch(r"(?:condition|key|back|type)\s*=.*", line, re.I):
+                    continue
+                match = re.fullmatch(r"(\$[\w.]+)\s*=\s*(-?\d+(?:\s*,\s*-?\d+)*)", line)
+                if not match:
+                    raise ValueError(f"STATE_PROGRAM: unsupported cycle statement in [{name}]: {line}")
+                var = match[1]
+                if exclude_ui and UI_VARIABLE.match(var):
+                    continue
+                if var not in defaults:
+                    raise ValueError(f"STATE_DEFAULT: cannot infer {var} in [{name}]")
+                if var in values:
+                    raise ValueError(f"STATE_CYCLE: duplicate {var} in [{name}]")
+                values[var] = tuple(int(v) for v in match[2].split(","))
+                if var not in variables:
+                    variables.append(var)
+            if not values:
+                continue
+            if len({len(seq) for seq in values.values()}) != 1:
+                raise ValueError(f"STATE_CYCLE: unequal cycle lengths in [{name}]")
+            steps = list(zip(*values.values()))
+            if len(set(steps)) != len(steps):
+                raise ValueError(f"STATE_CYCLE: ambiguous repeated step in [{name}]")
+            keys.append((tuple(values), steps, section.value("condition") or "1", bool(section.value("back"))))
+    dynamic = {k: v for k, v in assumed.items() if k not in variables and
+               any(k in guard for _, _, guard, _ in keys)}
+    initial = tuple(defaults[name] for name in variables)
+    seen = {initial}
+    queue = [initial]
+    for current in queue:
+        state = dict(zip(variables, current))
+        env = {**defaults, **dynamic, **state}
+        for names, steps, guard, has_back in keys:
+            if not bounded_condition(guard, env):
+                continue
+            key = tuple(state[name] for name in names)
+            index = steps.index(key) if key in steps else None
+            for direction in ((1, -1) if has_back else (1,)):
+                at = (index + direction) % len(steps) if index is not None else (0 if direction > 0 else -1)
+                updated = {**state, **dict(zip(names, steps[at]))}
+                item = tuple(updated[name] for name in variables)
+                if item not in seen:
+                    if len(queue) >= budget:
+                        return [dict(zip(variables, row)) for row in queue], True, dynamic
+                    seen.add(item)
+                    queue.append(item)
+    return [dict(zip(variables, row)) for row in queue], False, dynamic
 
 
 def build_states(domain: dict[str, list[int]], persisted: dict[str, str],
@@ -158,11 +272,12 @@ def build_states(domain: dict[str, list[int]], persisted: dict[str, str],
         if name in domain and value not in domain[name]:
             extra[name] = value
     if extra:
-        template = dict(states[0]) if states else {}
+        template = {v: int(persisted[v]) if v in persisted and re.fullmatch(r"-?\d+", persisted[v])
+                    else domain[v][0] for v in variables}
         template.update(extra)
         if template not in states:
-            states.append(template)
-    return states, truncated
+            states.insert(0, template)
+    return states[:budget], truncated or len(states) > budget
 
 
 def walk(section_lines: list[str], scenario: Scenario) -> tuple[list[str], list[dict]]:
@@ -299,39 +414,47 @@ def probe(package: str | Path, ini_filter: str | None = None, state_filter: dict
         raise SystemExit("No active INI matched.")
 
     domain, key_sections, ui_inis_excluded = parse_key_sections(documents)
-    runtime, persisted = parse_constants(documents[0][1]) if len(documents) == 1 else ({}, {})
+    runtime, persisted = parse_constants(documents[0][1])
     for _, table in documents[1:]:
         extra_runtime, extra_persisted = parse_constants(table)
         runtime = {**extra_runtime, **runtime}
         persisted = {**extra_persisted, **persisted}
 
-    states, truncated = build_states(domain, persisted, limit)
-    if state_filter:
-        merged = dict(states[0]) if states else {}
-        merged.update({key: int(value) for key, value in state_filter.items()})
-        states = [merged]
+    if limit <= 0:
+        raise SystemExit("--limit must be positive")
+    defaults = {key: int(v) for key, v in {**runtime, **persisted}.items() if re.fullmatch(r"-?\d+", v)}
 
     # The probe fixes the values the game would supply, and records that it did.
     # `DRAW_TYPE` is a bare pseudo-variable (no `$`), unlike the author variables.
     baseline = {"$object_detected": 1.0, "$lod_detected": 0.0, "$lod_level": 0.0,
                 "$mod_enabled": 1.0, "$DRAW_TYPE": 4.0, "DRAW_TYPE": 4.0,
                 "$active": 0.0, "$costume": 0.0, "$credits": 0.0}
-    resolved = resolve_textures(documents, states, baseline)
-
     risks = []
+    method = "integer-cycles"
+    try:
+        states, truncated, _ = cycle_states(documents, defaults, baseline, limit, exclude_ui=True)
+    except (ValueError, SyntaxError, ArithmeticError, RecursionError) as error:
+        method = "candidate-product"
+        states, truncated = build_states(domain, persisted, limit)
+        risks.append({"code": "STATE_REACHABILITY_UNKNOWN", "detail": str(error)})
+    if state_filter is not None:
+        method = "requested"
+        states = [{**states[0], **state_filter}]
+        truncated = False
+    resolved = resolve_textures(documents, states, {**defaults, **baseline})
+
     if truncated:
         risks.append({"code": "STATE_SPACE_TRUNCATED",
-                      "detail": f"Reachable space exceeds the {limit}-state budget; "
+                      "detail": f"State search exceeds the {limit}-state budget; "
                                 f"the listing covers the first {limit} combinations only."})
     unique = {json.dumps(item["textures"], sort_keys=True, ensure_ascii=False) for item in resolved}
     if len(unique) == 1 and len(resolved) > 1:
         risks.append({"code": "TEXTURE_PLAN_INVARIANT",
-                      "detail": "Every reachable state resolves to the same texture overrides. The "
-                                "switches drive draw selection or visibility, not material output; "
-                                "keep them as draw-level options, not material parameters."})
+                      "detail": "All inspected states have the same texture plan. "
+                                "Check their draw, visibility and runtime conditions separately."})
     if persisted:
         outside = {name: value for name, value in persisted.items()
-                   if name in domain and value.isdigit() and int(value) not in domain[name]}
+                   if name in domain and re.fullmatch(r"-?\d+", value) and int(value) not in domain[name]}
         if outside:
             risks.append({"code": "PERSISTED_DEFAULT_OUTSIDE_CYCLE", "detail": outside,
                           "note": "A saved value the key cycle never reaches; the first launch "
@@ -341,7 +464,8 @@ def probe(package: str | Path, ini_filter: str | None = None, state_filter: dict
         "source": str(root),
         "inis": [rel for rel, _ in documents],
         "switch_variables": {name: values for name, values in domain.items()},
-        "key_sections": key_sections[:32],
+        "key_sections": key_sections,
+        "state_method": method,
         "ui_inis_excluded": [item for item in ui_inis_excluded if not item.startswith("$")],
         "ui_variables_excluded": sorted(item for item in ui_inis_excluded if item.startswith("$")),
         "persisted_defaults": persisted,
@@ -349,7 +473,7 @@ def probe(package: str | Path, ini_filter: str | None = None, state_filter: dict
         "state_space_truncated": truncated,
         "distinct_texture_plans": len(unique),
         "assumed_values": baseline,
-        "states": resolved[: min(len(resolved), 64)],
+        "states": resolved,
         "zero_draws": find_zero_draws(documents),
         "risks": risks,
         "note": "Texture resolution is static. It reports which resource a branch selects, not "
@@ -362,7 +486,7 @@ def render(report: dict) -> str:
         f"source        : {report['source']}",
         f"active INIs   : {', '.join(report['inis'])}",
         f"switch vars   : {len(report['switch_variables'])}",
-        f"reachable     : {report['state_count']} states "
+        f"state method  : {report['state_method']}, {report['state_count']} states "
         f"({'TRUNCATED' if report['state_space_truncated'] else 'complete'}), "
         f"{report['distinct_texture_plans']} distinct texture plans",
         f"assumed       : " + ", ".join(f"{k}={int(v)}" for k, v in report["assumed_values"].items()),

@@ -33,25 +33,22 @@ def _path(value, label, *, empty=False):
     return value
 
 
-def validate_target(m):
-    target = m['target']
-    bem.require(target.get('kind') in ('character', 'weapon'), 'Invalid target kind')
+def validate_resources(target, *, extended=False):
+    """The resource table also applies to BEM 2.0 attachments without renderer donors."""
+    kinds = ('character', 'weapon')
+    if extended:
+        kinds += ('npc', 'enemy', 'effect', 'object', 'scene')
+    bem.require(target.get('kind') in kinds, 'Invalid target kind')
     bem.require(not any(k in target for k in ('character_id', 'world_resource', 'ui_resource')),
                 'BEM 1.4 target must use explicit resources')
-    for key in ('id', 'profile_id', 'revision'):
-        bem.identity(target[key])
-    bem.require(target['platform'] == 'windows-x64', 'Invalid target platform')
-    bem.require(isinstance(target.get('snapshot'), str) and '\0' not in target['snapshot'] and
-                0 < len(target['snapshot'].encode('utf-8')) <= 256,
-                'Invalid target snapshot')
-    caps = m['required_capabilities']
-    bem.require('multi-resource-targets' in caps, 'Multi-resource target capability mismatch')
+    bem.identity(target.get('id'))
     resources = target['resources']
     bem.require(isinstance(resources, list) and 0 < len(resources) <= MAX_RESOURCES, 'Invalid target resources')
     ids, names, assets, resource_lods = set(), set(), set(), {}
     for resource in resources:
-        bem.require(isinstance(resource, dict) and set(resource) ==
-                    {'id', 'name', 'asset_path', 'platforms', 'lod'}, 'Invalid resource fields')
+        required = {'id', 'name', 'asset_path', 'platforms', 'lod'}
+        bem.require(isinstance(resource, dict) and required <= resource.keys() and
+                    (extended or len(resource) == len(required)), 'Invalid resource fields')
         rid = bem.identity(resource['id'])
         bem.require(rid not in ids, 'Duplicate resource ID'); ids.add(rid)
         name = bem.identity(resource['name'])
@@ -69,6 +66,21 @@ def validate_target(m):
             names.add((platform, name)); assets.add((platform, path))
         bem.require(type(resource['lod']) is int and 0 <= resource['lod'] <= 3, 'Invalid resource LOD')
         resource_lods[rid] = resource['lod']
+    return resource_lods
+
+
+def validate_target(m):
+    target = m['target']
+    for key in ('profile_id', 'revision'):
+        bem.identity(target[key])
+    bem.require(target['platform'] == 'windows-x64', 'Invalid target platform')
+    bem.require(isinstance(target.get('snapshot'), str) and '\0' not in target['snapshot'] and
+                0 < len(target['snapshot'].encode('utf-8')) <= 256,
+                'Invalid target snapshot')
+    caps = m['required_capabilities']
+    bem.require('multi-resource-targets' in caps, 'Multi-resource target capability mismatch')
+    resource_lods = validate_resources(target)
+    ids = set(resource_lods)
     components = target['components']
     bem.require(isinstance(components, list) and 0 < len(components) <= 64, 'Invalid target components')
     meshes, paths, occupied = set(), set(), set()
@@ -151,6 +163,12 @@ def selection_plan(m, options=None, *, resource=None, platform=None, parameters=
     import bem_v13
     bem.require(platform is None or platform in PLATFORMS, 'Unknown target platform')
     resources = {r['id']: r for r in m['target']['resources']}
+    if m.get('schema') == 2 and resource is not None and resource not in resources:
+        matches = [rid for rid, r in resources.items() if r['name'] == resource and
+                   (platform is None or platform in r['platforms'])]
+        bem.require(len(matches) <= 1, 'Several resource IDs share this root. Specify --platform or the resource ID')
+        if matches:
+            resource = matches[0]
     bem.require(resource is None or resource in resources, 'Unknown target resource')
     selected = {rid for rid, r in resources.items() if (resource is None or rid == resource) and
                 (platform is None or platform in r['platforms'])}

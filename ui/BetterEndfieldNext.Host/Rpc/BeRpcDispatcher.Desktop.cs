@@ -730,6 +730,7 @@ public sealed partial class BeRpcDispatcher
                 case "model.listPackages":
                     if (installRoot != null)
                         await service.EnsurePanelAssetsAsync(installRoot, ct);
+                    await service.EnsurePrefabCachesAsync(ct, retryFailures: OptionalFlag(parameters, "refresh"));
                     var collection = ModelCollection.Load(service);
                     return DesktopResult(new
                     {
@@ -737,7 +738,7 @@ public sealed partial class BeRpcDispatcher
                         // effectiveOptions / availableParameters are server-side logic (AvailableWhen
                         // conditions are evaluated against the current selection); without them a
                         // headless client cannot tell which option groups and sliders apply right now.
-                        packages = service.Packages.Select(package => new
+                        packages = service.LibraryOrder.Select(package => new
                         {
                             package.Id,
                             package.Name,
@@ -752,7 +753,12 @@ public sealed partial class BeRpcDispatcher
                             authorStamp = AuthorStamp(package),
                             favorite = collection.Favorites.Contains(package.Id),
                             conflicts = service.Packages.Where(p => p != package && p.ConflictsWith(package)).Select(p => p.Id),
+                            package.FormatMajor,
                             package.FormatMinor,
+                            package.HasGlobalScope,
+                            package.IsAttachment,
+                            package.StackPaused,
+                            prefabNotice = BemPrefabCache.Notice(package),
                             package.Size,
                             package.Enabled,
                             package.IsComposable,
@@ -776,11 +782,12 @@ public sealed partial class BeRpcDispatcher
                         groups = collection.Groups.Select(g => new { name = g.Key, ids = g.Value }),
                         notices = service.Notices,
                         directory = service.PackageDirectory,
+                        probeDirectory = Path.Combine(service.Root, "scene-probes"),
                         settings = new
                         {
-                            service.StandaloneLod, service.SkipValidation, service.ForceApply, service.HotSwitch, service.CloneSupport,
-                            service.ReleaseRetiredResources, service.FastLoading, service.ModelOverlayEnabled,
-                            service.ModelOverlayVisible, service.ModelOverlayHotkey
+                            service.StandaloneLod, service.SkipValidation, service.ForceApply, service.HotSwitch, service.AutoStack, service.CloneSupport,
+                            service.ReleaseRetiredResources, service.FastLoading, service.SplitUpload, service.ModelOverlayEnabled,
+                            service.ModelOverlayVisible, service.ModelOverlayHotkey, service.ProbeLevel, service.ProbeHotkey
                         }
                     });
                 case "model.importPackage":
@@ -828,12 +835,20 @@ public sealed partial class BeRpcDispatcher
                         case "forceApply": service.ForceApply = value.GetBoolean(); break;
                         case "skipValidation": service.SkipValidation = value.GetBoolean(); break;
                         case "hotSwitch": service.HotSwitch = value.GetBoolean(); break;
+                        case "autoStack": service.AutoStack = value.GetBoolean(); break;
                         case "cloneSupport": service.CloneSupport = value.GetBoolean(); break;
                         case "releaseRetiredResources": service.ReleaseRetiredResources = value.GetBoolean(); break;
                         case "fastLoading": service.FastLoading = value.GetBoolean(); break;
+                        case "splitUpload": service.SplitUpload = value.GetBoolean(); break;
                         case "modelOverlayEnabled": service.ModelOverlayEnabled = value.GetBoolean(); break;
                         case "modelOverlayVisible": service.ModelOverlayVisible = value.GetBoolean(); break;
                         case "modelOverlayHotkey": service.ModelOverlayHotkey = ParseHotkey(value); break;
+                        case "probeHotkey": service.ProbeHotkey = ParseHotkey(value); break;
+                        case "probeLevel":
+                            int level = value.GetInt32();
+                            if (level is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(level));
+                            service.ProbeLevel = level;
+                            break;
                         default: throw new ArgumentException("不支持的外观配置。");
                     }
                     await service.SaveAsync();
@@ -872,6 +887,10 @@ public sealed partial class BeRpcDispatcher
                 return;
             case "model.removePackage":
                 await service.RemoveAsync(package);
+                var remaining = ModelCollection.Load(service);
+                bool changed = remaining.Favorites.Remove(id);
+                foreach (var group in remaining.Groups.Values) changed |= group.Remove(id);
+                if (changed) remaining.Save(service);
                 return;
             case "model.setAppearance":
                 string appearance = RequiredText(parameters, "appearanceId");
@@ -1075,6 +1094,7 @@ public sealed partial class BeRpcDispatcher
             package.Name,
             package.Author,
             package.Version,
+            package.FormatMajor,
             package.FormatMinor,
             package.TargetKind,
             package.TargetKey,

@@ -106,6 +106,12 @@ final class RuntimeBootstrap {
             Os.setenv("BETTER_ENDFIELD_NEXT_ACTIONS_ASSET_ROOT", actionPoseRoot, true);
             Os.setenv("BETTER_ENDFIELD_NEXT_CUSTOM_MODEL_PROBE", debugResourceProbe() ? "1" : "0", true);
             Os.setenv("BETTER_ENDFIELD_NEXT_CUSTOM_MODEL_CONFIG", customModelConfig(), true);
+            if (BemInstalledResources.probeLevel!=0) {
+                File files=context.getExternalFilesDir(null);
+                File probes=new File(files==null?context.getFilesDir():files,"betterendfieldnext/scene-probes");
+                BemInstalledResources.probeDirectory=probes.getAbsolutePath();
+                Os.setenv("BETTER_ENDFIELD_NEXT_SCENE_PROBE_ROOT",probes.getAbsolutePath(),true);
+            }
             Os.setenv("BETTER_ENDFIELD_NEXT_VOICE_CATALOG_ROOT",
                     new File(context.getFilesDir(), "betterendfieldnext/catalog").getAbsolutePath(), true);
             Os.setenv("BETTER_ENDFIELD_NEXT_DIAGNOSTICS_PATH",

@@ -30,10 +30,14 @@ Partial Public Class AppearancePage
         End Sub
     End Sub
 
-    Friend Async Function LoadAsync() As Task
+    Friend Function LoadAsync() As Task
+        Return LoadLibraryAsync(False)
+    End Function
+
+    Private Async Function LoadLibraryAsync(refresh As Boolean) As Task
         LoadVersion += 1
         Dim version = LoadVersion
-        Dim result = Await Backend.CallAsync("model.listPackages")
+        Dim result = Await Backend.CallAsync("model.listPackages", New With {.refresh = refresh})
         If version <> LoadVersion Then Return
         Loading = True
         Try
@@ -68,26 +72,61 @@ Partial Public Class AppearancePage
         SettingsPanel.Children.Add(ToggleSetting(preferences, "standaloneLod", "锁定高精度 LOD",
             If(forcedLod, "已启用模型，自动锁定高精度 LOD。全部停用后恢复原设置。", Nothing), forcedOn:=forcedLod))
         ExperimentalPanel.Children.Add(ToggleSetting(preferences, "hotSwitch", "模型热切换",
-            "重启游戏后生效。切换配队或重新打开详情可刷新模型，会增加内存占用。"))
-        ExperimentalPanel.Children.Add(ToggleSetting(preferences, "cloneSupport", "克隆模型支持", Nothing))
-        ExperimentalPanel.Children.Add(ToggleSetting(preferences, "releaseRetiredResources", "释放旧模型资源", Nothing))
-        SettingsPanel.Children.Add(ToggleSetting(preferences, "fastLoading", "加载速度优先", Nothing))
+            "更改后需重启游戏。开启后可实时新增、更新、移除和切换模型。新包需手动启用。"))
+        ExperimentalPanel.Children.Add(ToggleSetting(preferences, "releaseRetiredResources", "释放旧模型资源",
+            "更改后需重启游戏。模型切换后，Unity 会在空闲时异步回收未使用的资源。"))
+        SettingsPanel.Children.Add(ToggleSetting(preferences, "splitUpload", "分片上传",
+            "分批上传贴图，降低内存和显存峰值。画质不变，加载可能稍慢。重启游戏后生效。"))
+        SettingsPanel.Children.Add(ToggleSetting(preferences, "autoStack", "自动叠加附加包",
+            "同角色的 BEM 2.0 主模型优先，附加包按列表顺序叠加。关闭后暂停叠加，保留启用记录和选项。含预编译资源包的模型不参与叠加。"))
         ExperimentalPanel.Children.Add(ToggleSetting(preferences, "skipValidation", "关闭模型校验",
-            "跳过兼容性和容量校验可能导致崩溃或模型错乱。重启游戏后生效。"))
+            "跳过兼容性和容量校验可能导致崩溃或模型错乱。已开启热切换的游戏会实时更新。"))
         ExperimentalPanel.Children.Add(ToggleSetting(preferences, "forceApply", "强制应用模型修改",
-            "忽略运行时校验且失败不回滚，可能导致游戏崩溃。重启游戏后生效。"))
+            "忽略运行时校验且失败不回滚，可能导致游戏崩溃。已开启热切换的游戏会实时更新。"))
         OverlayPanel.Children.Add(ToggleSetting(preferences, "modelOverlayEnabled", "模型悬浮窗", Nothing))
         OverlayPanel.Children.Add(ToggleSetting(preferences, "modelOverlayVisible", "进入游戏时显示", Nothing))
 
-        Dim hotkey = DesktopRpc.ValueText(preferences, "modelOverlayHotkey")
-        Dim keycap As New MyHotkeyBox With {.Hotkey = hotkey}
+        OverlayPanel.Children.Add(HotkeySetting(preferences, "modelOverlayHotkey", "显示／隐藏快捷键"))
+        BuildProbeSettings(preferences)
+    End Sub
+
+    Private Function HotkeySetting(preferences As JsonElement, key As String, label As String) As BeRow
+        Dim keycap As New MyHotkeyBox With {.Hotkey = DesktopRpc.ValueText(preferences, key)}
         AddHandler keycap.HotkeyCaptured, Async Sub(shortcut)
             Await Backend.RunAsync(Async Function()
-                Await Backend.CallAsync("model.setSetting", New With {.key = "modelOverlayHotkey", .value = shortcut})
+                Await Backend.CallAsync("model.setSetting", New With {.key = key, .value = shortcut})
                 keycap.Hotkey = shortcut
             End Function, keycap)
         End Sub
-        OverlayPanel.Children.Add(New BeRow(TrSource("显示／隐藏快捷键"), keycap))
+        Return New BeRow(TrSource(label), keycap)
+    End Function
+
+    Private Sub BuildProbeSettings(preferences As JsonElement)
+        ProbePanel.Children.Clear()
+        Dim levels As New MyComboBox With {.Height = 32}
+        For Each label In {"关闭", "基础信息", "渲染详情", "完整诊断"}
+            levels.Items.Add(New MyComboBoxItem With {.Content = TrSource(label)})
+        Next
+        Dim previous = DesktopRpc.Field(preferences, "probeLevel").GetInt32()
+        levels.SelectedIndex = previous
+        AddHandler levels.SelectionChanged, Async Sub()
+            If Loading OrElse levels.SelectedIndex < 0 OrElse previous = levels.SelectedIndex OrElse Not levels.IsEnabled Then Return
+            Await CommitSettingAsync("probeLevel", levels.SelectedIndex, Sub() levels.SelectedIndex = previous, levels)
+            previous = levels.SelectedIndex
+        End Sub
+        ProbePanel.Children.Add(New BeRow(TrSource("采集级别（重启游戏后生效）"), levels))
+        ProbePanel.Children.Add(HotkeySetting(preferences, "probeHotkey", "导出在场角色信息"))
+        Dim browse As New Button With {.Content = TrSource("打开探针目录"), .Height = 32}
+        browse.SetResourceReference(StyleProperty, "UiActionButton")
+        AddHandler browse.Click, Sub()
+            Try
+                Dim folder = Directory.CreateDirectory(DesktopRpc.ValueText(Library, "probeDirectory"))
+                Process.Start(New ProcessStartInfo(folder.FullName) With {.UseShellExecute = True})
+            Catch ex As Exception
+                Hint(ex.Message, HintType.Red)
+            End Try
+        End Sub
+        ProbePanel.Children.Add(New BeRow(TrSource("采集文件"), browse))
     End Sub
 
     Private Function ToggleSetting(preferences As JsonElement, key As String, title As String, hint As String,
@@ -115,6 +154,7 @@ Partial Public Class AppearancePage
         Await Backend.RunAsync(Async Function()
             Try
                 Await Backend.CallAsync("model.setSetting", New With {.key = key, .value = value})
+                If key = "autoStack" Then Await LoadAsync()
             Catch
                 revert()
                 Throw
@@ -358,7 +398,7 @@ Partial Public Class AppearancePage
     Private Async Sub RefreshPackages(sender As Object, e As EventArgs) Handles RefreshButton.Click
         If Not Backend.Connected Then Return
         Icons.Clear()
-        Await Backend.RunAsync(AddressOf LoadAsync, RefreshButton)
+        Await Backend.RunAsync(Function() LoadLibraryAsync(True), RefreshButton)
     End Sub
 
     Private Async Sub OpenPackageFolder(sender As Object, e As EventArgs) Handles FolderButton.Click

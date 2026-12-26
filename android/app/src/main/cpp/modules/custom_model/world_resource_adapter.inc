@@ -7,7 +7,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
     void* asset,std::vector<PreparedBinding>& bindings,
     std::vector<PreparedBinding>* prepared_ui=nullptr,void** prepared_ui_asset=nullptr,
     std::span<const GenericMatching::ExactLodRelation> lod_relations={},
-    const GenericMatching::AssetScope& asset_scope={}) {
+    const GenericMatching::AssetScope& asset_scope={},void* ready_ui=nullptr) {
     auto refuse=[](const std::string& reason) {
         Log("Android world adapter refused: "+reason); return false;
     };
@@ -16,7 +16,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         void*& handle; uint32_t& root;
         ~DonorLifetime() { betterendfieldnext::AndroidReleaseUiDonor(handle,root); }
     } lifetime{handle,handle_root};
-    void* donor=RootTemporary(betterendfieldnext::AndroidLoadUiDonor(adapter.ui_resource,handle,handle_root));
+    void* donor=ready_ui?ready_ui:RootTemporary(betterendfieldnext::AndroidLoadUiDonor(adapter.ui_resource,handle,handle_root));
     if (!donor || (!bem.skip_validation && ObjectName(donor)!=adapter.ui_resource)) { Log("Android UI donor unavailable."); return false; }
     std::vector<PreparedBinding> sources;
     const bool committed_ui=ReadCompletedAndroidDonor(adapter,bem,donor,sources);
@@ -26,7 +26,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         // Publish this freshly built donor with world in the caller's paired
         // transaction, including normal mode. Otherwise ensure_ui rebuilds it.
     }
-    if (sources.size()!=bem.components.size()) return refuse("UI component mapping incomplete");
+    if (sources.empty()) return refuse("UI component mapping empty");
     if (!PreparePackageSkeletons(adapter,bem,asset)) return refuse("World skeleton preparation failed");
     // Compare UI/world receiver placement relative to their own resource roots.
     // A scene instance (hot switch rebind) carries its world pose; templates
@@ -41,13 +41,13 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
     int count=ArrayLength(renderers);
     BE_ResolvedClassV1 transform_class{};
-    if (count<=0 || (!bem.skip_validation && count>4096) || g_host->resolve_class(g_host->context,"UnityEngine.CoreModule.dll",
+    if (count<=0 || g_host->resolve_class(g_host->context,"UnityEngine.CoreModule.dll",
         "UnityEngine","Transform",&transform_class)!=BE_Result_Ok || !transform_class.type_object)
         return refuse("renderer/Transform enumeration unavailable; renderers="+std::to_string(count));
     void* transform_args[]{transform_class.type_object,&inactive};
     void* transforms=Invoke(Contract("game_object.renderers"),asset,transform_args);
     const int transform_count=ArrayLength(transforms);
-    if (transform_count<=0 || (!bem.skip_validation && transform_count>8192))
+    if (transform_count<=0)
         return refuse("world Transform count="+std::to_string(transform_count));
     std::vector<GenericRendererCandidate> candidates;
     if (!BuildGenericRendererIndex(adapter,asset,renderers,candidates))
@@ -55,9 +55,10 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
     std::unordered_map<std::string,void*> world_bones;
     for (int i=0;i<transform_count;++i) {
         void* bone=ArrayValue(transforms,i); std::string path;
-        if (!ResourceRelativePath(asset,bone,path)) return refuse("world Transform outside resource root");
-        if (!path.empty() && !world_bones.emplace(path,bone).second)
-            return refuse("duplicate world Transform path: "+path);
+        if (!bone || !ResourceRelativePath(asset,bone,path) || path.empty()) continue;
+        auto [it,unique]=world_bones.try_emplace(path,bone);
+        // Duplicate decoration names do not invalidate unrelated bone paths.
+        if (!unique && it->second!=bone) it->second=nullptr;
     }
     std::vector<void*> visible_pristine_meshes;
     std::vector<const GenericRendererCandidate*> lod_candidates;
@@ -73,16 +74,17 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         if (!ReadGenericPristineMesh(adapter,asset,candidate,identity) || !identity.mesh ||
             (identity.origin!=GenericMatching::DonorOrigin::Pristine &&
              identity.origin!=GenericMatching::DonorOrigin::SavedOriginal))
-            return refuse("world pristine Mesh unavailable: "+candidate.key.path+
-                (identity.detail.empty()?std::string{}:" ("+identity.detail+")"));
+            identity={}; // Only calls selecting this receiver will decline.
+
         visible_pristine_meshes.push_back(identity.mesh);
         lod_candidates.push_back(&candidate);
-        lod_match_candidates.push_back({candidate.key,candidate.renderer,std::move(identity)});
+        lod_match_candidates.push_back({candidate.key,candidate.renderer,std::move(identity),lod_match_candidates.size()});
     }
     std::vector<PreparedBinding> targets;
     std::vector<size_t> target_visible_indices;
-    for (size_t i=0;i<sources.size();++i) {
-        auto& source=sources[i];
+    // Preserve UI/world pairing per component. Keep arrays for successful
+    // bindings parallel even if a different renderer no longer exists.
+    const auto prepare_counterpart=[&](const PreparedBinding& source) -> bool {
         const auto component_it=std::find_if(bem.components.begin(),bem.components.end(),[&](const auto& c) {
             return c.info.component_id==source.component_id;
         });
@@ -103,10 +105,9 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
             const auto fuzzy=GenericMatching::SelectBoundedAndroidLod1(lod_match_candidates,
                 {adapter.id,adapter.world_resource,source_path,adapter.components[source.component_id].name},
                 [&](const auto& candidate) {
-                    auto it=std::find_if(lod_candidates.begin(),lod_candidates.end(),
-                        [&](const auto* value) { return value->renderer==candidate.renderer; });
-                    return it!=lod_candidates.end() && (*it)->materials && (*it)->bones &&
-                        ArrayLength((*it)->materials)>0 && ArrayLength((*it)->bones)>0;
+                    const auto i=candidate.source_index;
+                    return i<lod_candidates.size() && lod_candidates[i]->renderer==candidate.renderer &&
+                        ArrayLength(lod_candidates[i]->materials)>0 && ArrayLength(lod_candidates[i]->bones)>0;
                 });
             if (fuzzy.status==GenericMatching::MatchStatus::Ambiguous ||
                 fuzzy.status==GenericMatching::MatchStatus::InvalidIndex)
@@ -156,7 +157,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                     else if (const auto p=relation.target_mesh.find("_lod1"); p!=std::string::npos) {
                         relation.target_mesh.replace(p,5,"_lod0");
                     }
-                    Log("Android world renderer fallback to lod0 accepted: "+lod0_target);
+                    Log("Android World LOD1 renderer with _lod0 leaf name accepted: "+lod0_target);
                 }
                 ++visible_index;
             }
@@ -170,17 +171,17 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
             // renderer Transform. Its generated-Mesh lineage is checked below.
             if (!g_instance_rebind_active) { Log("Android world mesh space differs: "+target_name); return false; }
         }
-        used_receivers.push_back(renderer);
-        if (!GenericMatching::DistinctReceivers(used_receivers)) return refuse("components share a world receiver");
-        GenericMatching::MeshIdentity world_identity;
-        if (!ReadGenericPristineMesh(adapter,asset,*matched,world_identity) || !world_identity.mesh ||
+        if (std::find(used_receivers.begin(),used_receivers.end(),renderer)!=used_receivers.end())
+            return refuse("components share a world receiver");
+        const auto& world_identity=lod_match_candidates[matched_visible_index].pristine;
+        if (!world_identity.mesh ||
             (world_identity.origin!=GenericMatching::DonorOrigin::Pristine &&
             world_identity.origin!=GenericMatching::DonorOrigin::SavedOriginal) ||
             world_identity.mesh!=visible_pristine_meshes[matched_visible_index])
             return refuse("world original identity unavailable: "+relation.target_path+
                 (world_identity.detail.empty()?std::string{}:" ("+world_identity.detail+")"));
         PreparedBinding target;
-        target.component_id=source.component_id; target.renderer=renderer;
+        target.component_id=source.component_id; target.renderer=renderer;target.receiver_key=matched->key;
         target.original_mesh=matched->mesh; target.original_bones=matched->bones;
         target.original_materials=matched->materials; target.original_enabled=matched->enabled;
         // World Original materials are not pinned. A world switch needs them
@@ -191,8 +192,8 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         if (target.saved_original && !target.donor_materials && !component.keep_material_overrides.empty())
             return refuse("world Original materials were unloaded; keep material overrides cannot be validated: "+target_name);
         if (!bem.skip_validation && (world_identity.name!=relation.target_mesh ||
-            ObjectName(DonorMesh(target))!=world_identity.name || !world_identity.indices_known ||
-            (relation.target_indices_known && relation.target_indices!=world_identity.indices)))
+            ObjectName(DonorMesh(target))!=world_identity.name || !world_identity.indices_known || !world_identity.indices ||
+            (relation.target_indices_known && relation.target_indices!=world_identity.indices && world_identity.indices%3!=0)))
             return refuse("world mesh identity differs: expected="+relation.target_mesh+" actual="+world_identity.name);
         target.custom_enabled=(component.info.flags&kComponentFlagHidden)?false:
             (target.saved_original?target.donor_enabled:target.original_enabled);
@@ -257,12 +258,12 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         target.custom_materials=source.custom_materials;
         target.material_overrides=source.material_overrides;
         if (!target.custom_materials) return refuse("UI custom materials unavailable: "+source_path);
-        if (generated_mesh) {
+        if (generated_mesh && AndroidShadowContractsAvailable() &&
+            InvokeValue(Contract("android.shadow_get"),renderer,nullptr,target.original_shadow) &&
+            target.original_shadow>=0 && target.original_shadow<=3 &&
+            ReadNullableObject(Contract("android.shadow_mesh_get"),renderer,target.original_shadow_mesh)) {
             target.change_shadow=true;
             target.custom_shadow=1; // ShadowCastingMode.On, using the new visible mesh.
-            if (!InvokeValue(Contract("android.shadow_get"),renderer,nullptr,target.original_shadow))
-                return refuse("world shadow mode unavailable: "+target_name);
-            target.original_shadow_mesh=Invoke(Contract("android.shadow_mesh_get"),renderer,nullptr);
         }
         if (generated_mesh && FindSkeletonPalette(component,adapter.world_resource)) {
             void* poses=nullptr;
@@ -293,7 +294,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                     }
                     found=alias_match;
                 }
-                if (found==world_bones.end()) {
+                if (found==world_bones.end() || !found->second) {
                     Log("Android world bone path missing: "+path); return false;
                 }
                 if (!bem.skip_validation && !component.BoneNameMatchesForResource(static_cast<size_t>(b),ObjectName(found->second),0)) {
@@ -320,16 +321,30 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                 target.bone_names.push_back(ObjectName(found->second));
             }
         }
-        targets.push_back(target); target_visible_indices.push_back(matched_visible_index);
-        changes_shadow.push_back(generated_mesh || (component.info.flags&kComponentFlagHidden));
+        used_receivers.push_back(renderer);
+        targets.push_back(std::move(target)); target_visible_indices.push_back(matched_visible_index);
+        changes_shadow.push_back(targets.back().change_shadow || (component.info.flags&kComponentFlagHidden));
         std::string expected_proxy;
         if (relation.target_renderer.ends_with("_lod1")) {
             auto stem=relation.target_renderer; stem.resize(stem.size()-5);
             expected_proxy="Shadow_Proxy/SP_Mobile/"+stem+"_shadowProxyMobile";
         }
         expected_proxy_paths.push_back(std::move(expected_proxy));
-    }
-    size_t proxies=0;
+        return true;
+    };
+    std::erase_if(sources,[&](const auto& source) {
+        if (prepare_counterpart(source)) return false;
+        Log("Android world retains original binding for C"+std::to_string(source.component_id));
+        return true;
+    });
+    if (sources.empty() || g_construction->failed) return refuse("no usable UI/world pair");
+    // Resolve all proxy ownership before appending any write. Losing proof
+    // on one proxy must not disable another component's unrelated caster.
+    std::vector<std::pair<size_t,PreparedBinding>> mapped_proxies;
+    const auto native_projection=[&](size_t i) {
+        changes_shadow[i]=false;
+        targets[i].change_shadow=false;
+    };
     for (const auto& candidate:candidates) {
         if (std::none_of(changes_shadow.begin(),changes_shadow.end(),[](bool changed) {return changed;})) break;
         if (candidate.key.region!=GenericMatching::Region::MobileProxy) continue;
@@ -337,14 +352,16 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         if (!ReadGenericPristineMesh(adapter,asset,candidate,identity) || !identity.mesh ||
             (identity.origin!=GenericMatching::DonorOrigin::Pristine &&
              identity.origin!=GenericMatching::DonorOrigin::SavedOriginal))
-            return refuse("proxy pristine Mesh unavailable: "+candidate.key.path+
-                (identity.detail.empty()?std::string{}:" ("+identity.detail+")"));
+        {
+            for (size_t i=0;i<sources.size();++i)
+                if (candidate.key.path==expected_proxy_paths[i]) native_projection(i);
+            continue;
+        }
         const auto owner=GenericMatching::FindProxyOwner(identity.mesh,visible_pristine_meshes);
         if (owner.status==GenericMatching::ProxyOwnerStatus::Ambiguous) {
-            bool changed_owner=false;
             for (size_t i=0;i<sources.size();++i)
-                if (changes_shadow[i] && visible_pristine_meshes[target_visible_indices[i]]==identity.mesh) changed_owner=true;
-            if (changed_owner) return refuse("ambiguous mobile proxy owner: "+candidate.key.path);
+                if (visible_pristine_meshes[target_visible_indices[i]]==identity.mesh) native_projection(i);
+            Log("Android retained native projection for ambiguous mobile proxy: "+candidate.key.path);
             continue;
         }
         // SP_Mobile proxies normally carry their own reduced Mesh, so they share
@@ -354,8 +371,9 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         if (owner.status==GenericMatching::ProxyOwnerStatus::Missing) {
             for (size_t i=0;i<expected_proxy_paths.size();++i) {
                 if (!changes_shadow[i] || expected_proxy_paths[i].empty() || candidate.key.path!=expected_proxy_paths[i]) continue;
-                if (dedicated_owner!=sources.size()) return refuse("ambiguous dedicated mobile proxy: "+candidate.key.path);
-                dedicated_owner=i;
+                if (dedicated_owner!=sources.size()) {
+                    native_projection(dedicated_owner);native_projection(i);
+                } else dedicated_owner=i;
             }
             if (dedicated_owner==sources.size()) continue;
         }
@@ -369,16 +387,23 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
             proxy.original_bones=candidate.bones; proxy.original_enabled=candidate.enabled;
             if (!proxy.original_mesh || !proxy.original_materials ||
                 !UseSavedOriginal(asset,proxy,false) || DonorMesh(proxy)!=identity.mesh)
-                return refuse("shadow proxy original binding unavailable: "+candidate.key.path);
+            {
+                native_projection(i);
+                break;
+            }
             proxy.custom_enabled=false;
-            targets.push_back(proxy); ++proxies;
+            mapped_proxies.emplace_back(i,std::move(proxy));
             break;
         }
     }
     if (g_construction->failed) return refuse("temporary object rooting failed");
-    bindings.insert(bindings.end(),targets.begin(),targets.end());
-    if (!committed_ui && prepared_ui && prepared_ui_asset) { *prepared_ui=sources; *prepared_ui_asset=donor; }
-    Log("Android shadow transaction prepared: replacement meshes cast; matching mobile proxies="+std::to_string(proxies));
+    size_t proxies=0;
+    for (auto& [i,proxy]:mapped_proxies) if (changes_shadow[i]) {
+        targets.push_back(std::move(proxy));++proxies;
+    }
+    bindings.insert(bindings.end(),std::make_move_iterator(targets.begin()),std::make_move_iterator(targets.end()));
+    if (!committed_ui && prepared_ui && prepared_ui_asset) { *prepared_ui=std::move(sources); *prepared_ui_asset=donor; }
+    Log("Android shadow transaction prepared: verified mobile proxies="+std::to_string(proxies));
     Log(std::string("Android UI LOD0 -> world LOD1 prepared (")+ (bem.skip_validation?"unchecked":"validated")+
         ") with live world bones: "+
         std::to_string(bindings.size())+" components");

@@ -150,7 +150,7 @@ public final class BemComposeActivity extends ModuleActivity {
             return;
         }
 
-        list.add(new BemText("version", "BEM 1." + compose.plan.optInt("bem_minor")
+        list.add(new BemText("version", "BEM " + compose.plan.optInt("bem_major",1) + "." + compose.plan.optInt("bem_minor")
                 + " · " + compose.plan.optString("package_version")));
         for (JSONObject group : compose.groups()) renderGroup(list, group);
         renderSourceOptions(list);
@@ -209,7 +209,7 @@ public final class BemComposeActivity extends ModuleActivity {
                         for (JSONObject entry : BemComposeState.objects(index))
                             if (generation.equals(entry.optString("generation"))) found = entry;
                         if (found == null) throw new IOException(Text.of("源包已更新，请重新打开预览。"));
-                        String selection = found.optInt("bem_minor", 0) > 0
+                        String selection = BemOptions.usesOptions(found)
                                 ? found.optString("selected_options", found.optString("default_options"))
                                 : found.optString("selected_appearance", found.optString("default_appearance"));
                         inputs.put(new JSONObject()

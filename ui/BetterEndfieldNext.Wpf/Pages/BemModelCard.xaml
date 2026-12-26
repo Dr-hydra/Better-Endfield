@@ -35,6 +35,12 @@
                             Padding="7,3" Visibility="Collapsed">
                         <TextBlock x:Name="AuthorCaption" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ColorBrush2}"/>
                     </Border>
+                    <Border x:Name="ScopeBadge" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="5"
+                            Background="{DynamicResource UiHistorySurface}" CornerRadius="{DynamicResource UiCardRadius}"
+                            Padding="7,3" Visibility="Collapsed">
+                        <TextBlock x:Name="ScopeCaption" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ColorBrush2}"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </Border>
                 </Grid>
             </Border>
             <TextBlock x:Name="ModelName" Grid.Row="1" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ColorBrush1}"

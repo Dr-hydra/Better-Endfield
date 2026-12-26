@@ -16,18 +16,25 @@ final class BemHotSwitchUpdater {
             boolean forceApply,Consumer<String> log) {
         if(!hotSwitch) return;
         Thread worker=new Thread(()->{
-            BemHotSwitchUpdate transaction=new BemHotSwitchUpdate(initialIndex);
+            // Include the stack toggle in the snapshot key. A paused stack
+            // intentionally does not edit any model's persistent enabled flag.
+            BemHotSwitchUpdate transaction=new BemHotSwitchUpdate((BemInstalledResources.autoStack?"1":"0")+initialIndex);
             String lastFailure="";
             while(!Thread.currentThread().isInterrupted()) {
                 try {
                     if(RuntimeBootstrap.loaded()) {
                         boolean queued=transaction.update(
-                            ()->preferences.get().getString(BemInstaller.INDEX,"[]"),
-                            index->BemInstalledResources.prepare(context,index,source,log,
-                                skipValidation,true,fastLoading,false,cloneSupport,releaseRetiredResources,forceApply),
+                            ()->{
+                                SharedPreferences current=preferences.get();
+                                return (current.getBoolean(BemInstaller.AUTO_STACK,true)?"1":"0")+current.getString(BemInstaller.INDEX,"[]");
+                            },
+                            index->BemInstalledResources.prepare(context,index.substring(1),source,log,
+                                skipValidation,true,fastLoading,false,cloneSupport,releaseRetiredResources,forceApply,
+                                BemInstalledResources.probeLevel,index.startsWith("1")),
                             configuration->{
                                 if(!NativeCommandBridge.updateCustomModelConfig(configuration)) return false;
                                 BemInstalledResources.configuration=configuration;
+                                BemInstalledResources.autoStack=configuration.contains(";auto_stack=1;");
                                 return true;
                             });
                         if(queued) log.accept("Experimental BEM selection queued for runtime refresh");

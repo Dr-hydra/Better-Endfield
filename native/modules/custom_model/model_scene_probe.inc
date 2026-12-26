@@ -1,0 +1,346 @@
+// One-shot, read-only inspection at the confirmed Canvas pump. Unlike the
+// offline catalog sweep this has no request file, consumes no deliveries and
+// never changes model selection, renderer state, texture policy or LOD.
+enum class SceneProbePhase { Off, Ready, Requested, Busy };
+std::atomic<SceneProbePhase> g_scene_probe_phase{SceneProbePhase::Off};
+
+bool RequestSceneProbe() {
+    auto expected=SceneProbePhase::Ready;
+    return g_enabled.load() && !g_stopping.load() &&
+        g_scene_probe_phase.compare_exchange_strong(expected,SceneProbePhase::Requested);
+}
+
+std::string ProbeBool(bool value) { return value?"true":"false"; }
+std::string ProbeFlag(const char* key,void* object) {
+    uint8_t value=0;
+    return object && Unbox(Invoke(Contract(key),object,nullptr,false),value)?ProbeBool(value!=0):"null";
+}
+bool IsSceneCharacter(std::string_view base) {
+    return base.starts_with("chr_") && (base.ends_with("_postmodel") || base.ends_with("_uimodel"));
+}
+// A renderer can move to another clone between discovery and the next pump.
+// Verify the nearest model ancestor by instance ID, not by the resource name
+// shared by both clones. Never include scene ancestors above that root.
+std::string SceneRendererPath(void* renderer,int32_t root_id) {
+    void* node=Invoke(Contract("component.get_transform"),renderer,nullptr,false);
+    std::string path;
+    for (int depth=0;node && depth<64 && IsNativeObjectAlive(node);++depth) {
+        const auto name=ObjectName(node);
+        if (IsSceneCharacter(ResourceBaseName(name))) {
+            void* object=Invoke(Contract("component.get_game_object"),node,nullptr,false);
+            if (!IsGameObjectResource(object) || ModelInstanceId(object)!=root_id) return {};
+            return std::string(ResourceBaseName(name))+"/"+path;
+        }
+        path=path.empty()?name:name+"/"+path;
+        node=Invoke(Contract("transform.get_parent"),node,nullptr,false);
+    }
+    return {};
+}
+
+#include "model_scene_cloth.inc"
+
+// Keep only the user's requested observation alive between frames. In
+// particular, never use a raw managed pointer from the preceding callback.
+struct SceneCapture {
+    static constexpr size_t kMaxBytes=24u*1024*1024;
+    int level=0;
+    uint64_t started=GetTickCount64(),revision=g_model_revision;
+    StrongReference discovery,children;
+    SceneClothProbe cloth;
+    int cursor=0,total=0,child=0,child_count=0;
+    std::vector<WeakObject> roots;
+    std::unordered_set<int32_t> observed;
+    size_t current=0,inactive=0,disappeared=0;
+    std::string characters,row,resource;
+    bool first=true,truncated=false;
+
+    void Observe(void* object) {
+        if (!IsGameObjectResource(object) || !IsNativeObjectAlive(object)) return;
+        const auto id=ModelInstanceId(object);
+        if (!id || observed.contains(id) || !IsSceneCharacter(ResourceBaseName(ObjectName(object)))) return;
+        WeakObject root;
+        if (!root.Set(object)) {++disappeared;return;}
+        observed.insert(id);roots.push_back(std::move(root));
+    }
+    void Begin(int requested) {
+        level=requested;
+        // The global renderer list includes every prop in the scene. Discover
+        // character roots from skinned renderers, then query all their children
+        // (including static pieces). Also include already-bound rigid roots.
+        for (const auto& record:g_completed) Observe(record.root.Get());
+        const auto* game_object=Contract("component.get_game_object");
+        if (!game_object || !game_object->resolved) {truncated=true;return;}
+        void* args[]{g_skinned_renderer_class.type_object};
+        void* all=args[0]?Invoke(Contract("resources.find_all"),nullptr,args,false):nullptr;
+        int dimension=0;void* length_args[]{&dimension};
+        if (!all || !InvokeValue(Contract("array.get_length"),all,length_args,total) ||
+            total<0 || !discovery.Set(all)) {
+            truncated=true;total=0;
+        }
+    }
+    void Discover(void* renderer) {
+        if (!renderer || !IsNativeObjectAlive(renderer)) return;
+        void* transform=Invoke(Contract("component.get_transform"),renderer,nullptr,false);
+        for (int depth=0;transform && depth<64 && IsNativeObjectAlive(transform);++depth) {
+            if (IsSceneCharacter(ResourceBaseName(ObjectName(transform)))) {
+                Observe(Invoke(Contract("component.get_game_object"),transform,nullptr,false));
+                break;
+            }
+            transform=Invoke(Contract("transform.get_parent"),transform,nullptr,false);
+        }
+    }
+    bool BeginCharacter(void* root) {
+        const auto name=ObjectName(root);
+        const auto base=ResourceBaseName(name);
+        if (!IsSceneCharacter(base)) {++disappeared;return false;}
+        const auto active=ProbeFlag("audit.active_hierarchy",root);
+        resource=base;
+        if (active=="false") {
+            ++inactive;
+            if (level<3) return false;
+        }
+        const auto* mod=g_registry.Match(base);
+        const auto record=std::find_if(g_completed.begin(),g_completed.end(),
+            [root](const auto& entry) {return entry.root.Is(root);});
+        const bool bound=record!=g_completed.end();
+        row="{\"resource\":"+ProbeJson(base)+",\"instance_id\":"+std::to_string(roots[current].instance_id)+
+            ",\"kind\":"+ProbeJson(base.ends_with("_uimodel")?"ui":"world")+
+            ",\"clone\":"+ProbeBool(name.find("(Clone)")!=name.npos)+
+            ",\"active_in_hierarchy\":"+active+",\"active_self\":"+ProbeFlag("audit.active_self",root)+
+            ",\"configured\":"+ProbeBool(mod!=nullptr)+",\"published_here\":"+ProbeBool(bound)+
+            ",\"published_bindings\":"+std::to_string(bound?record->bindings.size():0);
+        if (level==3) {
+            row+=",\"selection_current\":";
+            row+=bound && mod?ProbeBool(record->selection_key==mod->selection_key):"null";
+            row+=",\"partial\":"+ProbeBool(bound && record->partial);
+            row+=",\"private_prefab\":"+ProbeBool(bound && record->private_prefab);
+            if (active!="false" && mod && mod->adapter->bem2 && (!bound || record->selection_key==mod->selection_key)) {
+                try {cloth.Inspect(root,roots[current].instance_id,base,*mod);}
+                catch (...) {Log("Scene probe: optional cloth data unavailable for "+std::string(base));}
+            }
+            auto state=active=="false"?std::optional<LivePrefab::MotionSample>{}:
+                LivePrefab::ReadMotion(LivePrefab::FindAnimator(root));
+            row+=",\"animation\":";
+            if (state) row+="{\"state_id\":"+std::to_string(state->id)+",\"layer\":0,\"normalized_time\":"+
+                std::to_string(state->normalized)+",\"loop\":"+ProbeBool(state->loop)+"}";
+            else row+="null";
+            row+=",\"building\":"+ProbeBool(std::any_of(g_model_jobs.begin(),g_model_jobs.end(),
+                [root](const auto& job){return job->target.Is(root);}));
+        }
+        child=child_count=0;first=true;
+        if (active=="false") return true; // inactive objects may be templates or pooled instances
+        bool include_inactive=true;
+        void* args[]{ModelRendererType(),&include_inactive};
+        void* array=args[0]?Invoke(Contract("game_object.renderers"),root,args,false):nullptr;
+        int dimension=0;void* length_args[]{&dimension};int count=0;
+        if (!array || !InvokeValue(Contract("array.get_length"),array,length_args,count) || count<0) {
+            row+=",\"renderer_count\":null";truncated=true;return true;
+        }
+        row+=",\"renderer_count\":"+std::to_string(count);
+        if (level==1) return true;
+        if (!children.Set(array)) {truncated=true;return true;}
+        child_count=count;row+=",\"renderers\":[";
+        return true;
+    }
+    void AppendRenderer(void* renderer) {
+        if (!IsNativeObjectAlive(renderer)) {++disappeared;return;}
+        if (!IsModelRenderer(renderer)) return;
+        void* mesh=GetRendererMesh(renderer);
+        if (!mesh || !IsNativeObjectAlive(mesh)) return;
+        const int32_t id=ModelInstanceId(renderer),mesh_id=ModelInstanceId(mesh);
+        auto path=SceneRendererPath(renderer,roots[current].instance_id);
+        if (path.empty()) {++disappeared;return;}
+        bool complete=true;
+        NativeProbeItem item{resource,std::move(path),ObjectName(mesh),std::to_string(id)};
+        auto detail=ProbeRenderer(item,renderer,complete,level);
+        const bool generated=std::any_of(g_completed.begin(),g_completed.end(),[mesh_id](const auto& record) {
+            return mesh_id && std::any_of(record.bindings.begin(),record.bindings.end(),[mesh_id](const auto& binding) {
+                return binding.generated_mesh && binding.mesh.instance_id==mesh_id;
+            });
+        });
+        if (!first) row+=',';
+        first=false;
+        row+="{\"renderer_id\":"+std::to_string(id)+",\"mesh_id\":"+std::to_string(mesh_id)+
+            ",\"static\":"+ProbeBool(IsStaticRenderer(renderer))+",\"enabled\":"+ProbeFlag("renderer.get_enabled",renderer)+
+            ",\"visible\":"+ProbeFlag("renderer.is_visible",renderer)+",\"known_generated_mesh\":"+ProbeBool(generated)+
+            ",\"detail\":"+detail+"}";
+    }
+    bool Advance() {
+        // Bound the observations per pump. A single engine getter remains
+        // synchronous; the entire scene is never serialized in a tight loop.
+        const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(3);
+        for (int step=0;step<128;++step) {
+            if (g_stopping.load() || revision!=g_model_revision ||
+                GetTickCount64()-started>30000 || characters.size()+row.size()>kMaxBytes) {
+                truncated=true;return true; // never emit a partial JSON object
+            }
+            if (step && std::chrono::steady_clock::now()>=until) return false;
+            ConstructionScope observation;
+            if (cursor<total) {
+                Discover(ArrayValue(discovery.Get(),cursor++));
+                continue;
+            }
+            if (discovery.handle) discovery.Set(nullptr);
+            if (current>=roots.size()) return cloth.Finished(GetTickCount64());
+            void* root=roots[current].Get();
+            if (!root || (!row.empty() && ResourceBaseName(ObjectName(root))!=resource)) {
+                ++disappeared;row.clear();children.Set(nullptr);++current;continue;
+            }
+            if (row.empty() && !BeginCharacter(root)) {++current;continue;}
+            if (child<child_count) {
+                AppendRenderer(ArrayValue(children.Get(),child++));
+                continue;
+            }
+            if (children.handle) {row+=']';children.Set(nullptr);}
+            if (!characters.empty()) characters+=',';
+            characters+=row;characters+='}';row.clear();++current;
+        }
+        return false;
+    }
+    std::string Header() const {
+        std::string result="{\"schema\":1,\"kind\":\"bem-scene-probe\",\"detail\":"+std::to_string(level)+
+            ",\"elapsed_ms\":"+std::to_string(GetTickCount64()-started)+
+            ",\"start_revision\":"+std::to_string(revision)+",\"end_revision\":"+std::to_string(g_model_revision)+
+            ",\"truncated\":"+ProbeBool(truncated)+",\"inactive_or_templates\":"+std::to_string(inactive)+
+            ",\"disappeared\":"+std::to_string(disappeared)+",\"lod_lock_applied\":"+ProbeBool(g_lod.applied);
+        if (level==3) {
+            result+=cloth.Report();
+            const auto loader=g_model_loader?g_model_loader->Snapshot():AsyncBemLoader::Counters{};
+            const auto stream=g_texture_streamer?g_texture_streamer->Snapshot():TexturePayloadStreamer::Counters{};
+            const auto& upload=g_upload_stats;
+            const auto& retirement=g_retirement;
+            const auto engine_bytes=[](const char* key) -> std::string {
+                uint64_t value=0;
+                return Unbox(Invoke(Contract(key),nullptr,nullptr,false),value)?std::to_string(value):"null";
+            };
+            const auto retired=std::count_if(g_completed.begin(),g_completed.end(),
+                [](const auto& record){return record.retirement_noted;});
+            const auto in_flight=std::count_if(g_model_jobs.begin(),g_model_jobs.end(),
+                [](const auto& job){return HasPendingModelUpload(*job);});
+            result+=",\"runtime\":{\"jobs\":"+std::to_string(g_model_jobs.size())+
+                ",\"targets\":"+std::to_string(g_model_targets.size())+",\"published\":"+std::to_string(g_completed.size())+
+                ",\"mesh_cache_entries\":"+std::to_string(g_model_assets.size())+
+                ",\"plans\":"+std::to_string(g_model_plans.size())+",\"cpu_geometry_bytes\":"+std::to_string(g_cpu_geometry_bytes)+
+                ",\"morph_sources\":"+std::to_string(g_dynamic_meshes.size())+
+                ",\"observed_textures\":"+std::to_string(g_generated_texture_identity.size())+
+                ",\"geometry_decode_bytes\":"+std::to_string(loader.live_decoded)+
+                ",\"texture_decode_bytes\":"+std::to_string(stream.live)+
+                ",\"texture_decode_reserved_bytes\":"+std::to_string(stream.reserved)+
+                ",\"texture_decode_peak_bytes\":"+std::to_string(stream.peak)+
+                ",\"retired_records\":"+std::to_string(retired)+
+                ",\"restore_pins\":"+std::to_string(g_original_mesh_pins.size())+
+                ",\"sweep_requested\":"+ProbeBool(retirement.due!=0)+
+                ",\"sweep_active\":"+ProbeBool(retirement.operation.handle!=0)+
+                ",\"sweeps_completed\":"+std::to_string(retirement.completed)+
+                ",\"fast_loading\":"+ProbeBool(g_fast_loading)+
+                ",\"pending_uploads\":"+std::to_string(in_flight)+
+                ",\"render_sync_threshold_bytes\":"+std::to_string(ModelRenderSyncThreshold())+
+                ",\"render_syncs\":"+std::to_string(upload.render_syncs)+
+                ",\"render_sync_unconfirmed\":"+std::to_string(upload.missing_syncs)+
+                ",\"sliced_upload_frames\":"+std::to_string(upload.sliced_frames)+
+                ",\"peak_sliced_frame_bytes\":"+std::to_string(upload.peak_frame_bytes)+
+                ",\"peak_sync_transaction_bytes\":"+std::to_string(upload.peak_sync_transaction)+
+                ",\"peak_texture_bytes\":"+std::to_string(upload.peak_texture)+
+                ",\"texture_upload_bytes\":"+std::to_string(upload.texture_bytes)+
+                ",\"mesh_upload_bytes\":"+std::to_string(upload.mesh_bytes)+
+                ",\"unity_current_texture_bytes\":"+engine_bytes("android.texture_current")+
+                ",\"unity_nonstreaming_texture_bytes\":"+engine_bytes("android.texture_nonstreaming")+
+                ",\"unity_desired_texture_bytes\":"+engine_bytes("android.texture_desired")+
+                ",\"unity_target_texture_bytes\":"+engine_bytes("android.texture_target")+"}";
+        }
+        return result+",\"characters\":[";
+    }
+};
+
+std::unique_ptr<SceneCapture> g_scene_capture;
+// Module shutdown joins any in-flight write. At process termination Windows
+// has already stopped worker threads, so never wait under the DLL loader lock.
+struct SceneWriter {
+    std::unique_ptr<std::future<void>> task;
+    ~SceneWriter() { if (g_process_terminating.load()) (void)task.release(); }
+    void Join() {
+        if (task) {
+            auto pending=std::move(task);
+            pending->get();
+        }
+    }
+} g_scene_writer;
+
+std::filesystem::path SceneProbeDirectory() {
+#if defined(__ANDROID__)
+    const char* root=std::getenv("BETTER_ENDFIELD_NEXT_SCENE_PROBE_ROOT");
+    return root && *root?std::filesystem::path(root):std::filesystem::path{};
+#else
+    return g_registry_root/"scene-probes";
+#endif
+}
+void WriteSceneProbe(std::filesystem::path root,std::string header,std::string characters) {
+    if (root.empty()) throw std::runtime_error("Scene probe output unavailable");
+    std::filesystem::create_directories(root);
+    const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto name="scene-"+std::to_string(stamp)+"-"+std::to_string(GetCurrentProcessId());
+    const auto temp=root/(name+".tmp");
+    try {
+        std::ofstream out;
+        out.exceptions(std::ios::badbit|std::ios::failbit);
+        out.open(temp,std::ios::binary|std::ios::trunc);
+        out<<header<<characters<<"]}\n";
+        out.close();
+        std::filesystem::rename(temp,root/(name+".json"));
+    } catch (...) {
+        std::error_code ignored;std::filesystem::remove(temp,ignored);throw;
+    }
+}
+
+void StopSceneProbe() noexcept {
+    g_scene_probe_phase.store(SceneProbePhase::Off);
+    g_scene_capture.reset();
+    try {g_scene_writer.Join();} catch (...) { Log("Model scene probe write failed."); }
+}
+void TickSceneProbe() noexcept {
+    if (!g_registry.probe_level && g_scene_probe_phase.load()==SceneProbePhase::Off) return;
+    try {
+        if (g_scene_writer.task) {
+            if (g_scene_writer.task->wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+            g_scene_writer.Join();
+            Log("Model scene probe saved in scene-probes.");
+            g_scene_probe_phase.store(SceneProbePhase::Off);
+        }
+        if (!g_registry.probe_level) {
+            if (g_scene_probe_phase.load()!=SceneProbePhase::Off) StopSceneProbe();
+            return;
+        }
+        if (g_scene_probe_phase.load()==SceneProbePhase::Off) g_scene_probe_phase.store(SceneProbePhase::Ready);
+#if defined(_WIN32)
+        static std::string previous;
+        static int binding=0;
+        static bool down=false;
+        if (previous!=g_registry.probe_hotkey) {
+            previous=g_registry.probe_hotkey;binding=Input::ParseKey(previous,0);
+        }
+        const bool pressed=Input::IsDown(binding);
+        if (pressed && !down) {
+            DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+            if (pid==GetCurrentProcessId()) RequestSceneProbe();
+        }
+        down=pressed;
+#endif
+        if (g_scene_probe_phase.load()==SceneProbePhase::Requested) {
+            g_scene_probe_phase.store(SceneProbePhase::Busy);
+            g_scene_capture=std::make_unique<SceneCapture>();
+            g_scene_capture->Begin(g_registry.probe_level);
+        }
+        if (!g_scene_capture || !g_scene_capture->Advance()) return;
+        // No GC handles, Unity pointers, or mutable module state cross to the writer.
+        if (g_stopping.load()) {StopSceneProbe();return;}
+        auto header=g_scene_capture->Header();
+        auto characters=std::move(g_scene_capture->characters);
+        g_scene_capture.reset();
+        g_scene_writer.task=std::make_unique<std::future<void>>(std::async(std::launch::async,
+            WriteSceneProbe,SceneProbeDirectory(),std::move(header),std::move(characters)));
+    } catch (...) {
+        StopSceneProbe();
+        Log("Model scene probe unavailable. Replacement remains active.");
+    }
+}

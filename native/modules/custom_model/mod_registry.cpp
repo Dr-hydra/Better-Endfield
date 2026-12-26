@@ -47,7 +47,7 @@ bool CachedPackageInfo(const std::filesystem::path& path,BemPackageInfo& info,st
             info=entry->second.info;return true;
         }
     }
-    if(!ReadBemPackageInfo(key,info,error,unchecked)) return false;
+    if(!ReadBemPackageInfo(key,info,error,unchecked,BemLoadMode::Runtime)) return false;
     const auto after=std::filesystem::last_write_time(key,te);const auto after_size=std::filesystem::file_size(key,se);
     if(te||se||after!=mtime||after_size!=size) {error="Package changed while reading metadata";return false;}
     std::lock_guard lock(mutex);
@@ -77,6 +77,23 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
             }
         }
         ModRegistry parsed;
+        // A typo in the optional probe must not block loading the model library.
+        const auto& common = sections["CustomModel"];
+        if (auto i=common.find("auto_stack"); i!=common.end()) Boolean(i->second,parsed.auto_stack);
+        std::map<std::string,size_t> stackOrder;
+        if (auto i=common.find("stack_order");i!=common.end()) {
+            std::string_view rest=i->second;
+            while (!rest.empty()) {
+                const auto end=rest.find(',');
+                stackOrder.emplace(Trim(rest.substr(0,end)),stackOrder.size());
+                if (end==rest.npos) break;
+                rest.remove_prefix(end+1);
+            }
+        }
+        if (auto i=common.find("probe_level"); i!=common.end() && i->second.size()==1 &&
+            i->second.front()>='1' && i->second.front()<='3') parsed.probe_level=i->second.front()-'0';
+        if (auto i=common.find("probe_hotkey"); i!=common.end() && !i->second.empty())
+            parsed.probe_hotkey=i->second;
         if(auto i=sections["CustomModel"].find("standalone_lod");i!=sections["CustomModel"].end()&&!Boolean(i->second,parsed.standalone_lod)) {
             error="standalone_lod must be boolean";return false;
         }
@@ -100,7 +117,7 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
             error="fast_loading must be boolean";return false;
         }
         if(parsed.skip_validation) parsed.diagnostics.push_back("Developer mode: model validation disabled; crashes and incorrect rendering are possible.");
-        if(parsed.force_apply) parsed.diagnostics.push_back("Developer mode: force runtime apply enabled; validation is bypassed and failures are not rolled back.");
+        if(parsed.force_apply) parsed.diagnostics.push_back("Developer mode: force apply tolerates runtime readback differences independently of package validation.");
         std::map<std::string,std::string> legacyRoles,resourceOwners;
         std::set<std::string> packageIds,conflicts;
 #if defined(__ANDROID__)
@@ -117,13 +134,13 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
             auto file=get("package");
             auto path=std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(file.data()),file.size()));
             auto ext = path.extension();
-            if(file.empty()||(ext!=".bem"&&ext!=".zip"&&ext!=".BEM"&&ext!=".ZIP")) {parsed.diagnostics.push_back("Refused non-BEMv1 package: "+name);continue;}
+            if(file.empty()||(ext!=".bem"&&ext!=".zip"&&ext!=".BEM"&&ext!=".ZIP")) {parsed.rejected_sections.push_back(name);parsed.diagnostics.push_back("Refused non-BEM package: "+name);continue;}
             if(path.is_relative()) path=root/path;
             BemPackageInfo info; std::string why;
-            if(!CachedPackageInfo(path,info,why,parsed.skip_validation)) {parsed.diagnostics.push_back("Package refused: "+name+": "+why);continue;}
-            auto appearance=info.minor?get("options"):get("appearance");
-            if(appearance.empty()) appearance=info.minor?info.default_options:info.default_appearance;
-            if(!info.minor && std::find(info.appearances.begin(),info.appearances.end(),appearance)==info.appearances.end()) {
+            if(!CachedPackageInfo(path,info,why,parsed.skip_validation)) {parsed.rejected_sections.push_back(name);parsed.diagnostics.push_back("Package refused: "+name+": "+why);continue;}
+            auto appearance=info.UsesOptions()?get("options"):get("appearance");
+            if(appearance.empty()) appearance=info.UsesOptions()?info.default_options:info.default_appearance;
+            if(!info.UsesOptions() && !info.appearances.empty() && std::find(info.appearances.begin(),info.appearances.end(),appearance)==info.appearances.end()) {
                 parsed.diagnostics.push_back("Appearance removed; using package default: "+name);appearance=info.default_appearance;
             }
             std::string parameters;
@@ -133,39 +150,45 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
                 parameters=info.default_parameters;
             }
             std::vector<const BemResourceInfo*> selectedResources;
-            std::vector<std::string> keys;
             if(!info.resources.empty()) {
                 for(const auto& resource:info.resources) if(std::find(resource.platforms.begin(),resource.platforms.end(),platform)!=resource.platforms.end()) {
-                    selectedResources.push_back(&resource); keys.push_back(std::string(platform)+":"+resource.name);
+                    selectedResources.push_back(&resource);
                 }
 #if defined(__ANDROID__)
                 if(selectedResources.empty()) {
                     for(const auto& resource:info.resources) if(std::find(resource.platforms.begin(),resource.platforms.end(),"windows-x64")!=resource.platforms.end()) {
-                        selectedResources.push_back(&resource); keys.push_back(std::string(platform)+":"+resource.name);
+                        selectedResources.push_back(&resource);
                     }
                 }
 #endif
-                if(selectedResources.empty()) { parsed.diagnostics.push_back("Package has no resource for "+std::string(platform)+": "+info.package_id); continue; }
+                if(selectedResources.empty()) { parsed.rejected_sections.push_back(name);parsed.diagnostics.push_back("Package has no resource for "+std::string(platform)+": "+info.package_id); continue; }
             } else {
                 selectedResources.push_back(nullptr);
-                keys={std::string(platform)+":"+info.world_resource,std::string(platform)+":"+info.ui_resource};
-                if(auto old=legacyRoles.find(info.character_id);old!=legacyRoles.end()) {
-                    conflicts.insert(old->second); conflicts.insert(info.package_id);
-                } else legacyRoles.emplace(info.character_id,info.package_id);
             }
             if(!packageIds.insert(info.package_id).second) conflicts.insert(info.package_id);
-            for(const auto& resourceKey:keys) {
-                auto [old,inserted]=resourceOwners.emplace(resourceKey,info.package_id);
-                if(!inserted) { conflicts.insert(old->second); conflicts.insert(info.package_id); }
-            }
             std::error_code file_error;
             const auto stamp=std::filesystem::last_write_time(path,file_error);
             const auto bytes=std::filesystem::file_size(path,file_error);
             const auto canonical=path.lexically_normal();
-            const std::string key=canonical.string()+"\n"+appearance+"\n"+parameters+"\n"+
+            std::filesystem::path cache;
+            std::filesystem::file_time_type cacheStamp{};
+            std::string prefabVersion;
+            if (info.major>=2) {
+                const auto configured=get("prefab_cache");
+                cache=configured.empty()?std::filesystem::path(canonical).concat(".prefab")/"current.json":
+                    std::filesystem::path(std::u8string(configured.begin(),configured.end()));
+                if (!configured.empty() && cache.is_relative()) cache=root/cache;
+                std::error_code ec;
+                const auto written=std::filesystem::last_write_time(cache,ec);
+                if (!ec) { cacheStamp=written; prefabVersion="\nprefab:"+FileTimeIdentity(written); }
+            }
+            const auto utf8=canonical.u8string();
+            const std::string key=std::string(utf8.begin(),utf8.end())+"\n"+appearance+"\n"+parameters+"\n"+
                 (parsed.skip_validation?"unchecked":"checked")+"\n"+
+                (parsed.force_apply?"forced":"normal-apply")+"\n"+
                 (parsed.loading_optimization?"optimized":"normal")+"\n"+
-                FileTimeIdentity(stamp)+":"+std::to_string(bytes);
+                "baseline:"+info.baseline_windows+"\n"+info.baseline_android+"\n"+std::to_string(info.baseline_hotfix)+"\n"+
+                FileTimeIdentity(stamp)+":"+std::to_string(bytes)+prefabVersion;
             for(const auto* resource:selectedResources) {
                 auto own=std::make_shared<OwnedCharacterAdapter>(); own->id=info.target_id;
                 std::vector<uint32_t> ids;
@@ -186,8 +209,10 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
                     own->components.push_back({own->names[local].c_str(),info.original_counts.at(id),
                         own->receiver_paths[local].c_str(),resource && info.component_static.at(id)});
                 }
+                own->baseline_windows=info.baseline_windows;own->baseline_android=info.baseline_android;
                 own->adapter={own->id.c_str(),own->world.c_str(),own->ui.c_str(),"",false,own->components,
-                    own->resource_id.c_str(),own->asset_path.c_str(),resource?resource->lod:0,resource!=nullptr};
+                    own->resource_id.c_str(),own->asset_path.c_str(),resource?resource->lod:0,resource!=nullptr,
+                    {own->baseline_windows,own->baseline_android,info.baseline_hotfix},info.major>=2};
                 const auto resourceKey=resource?key+"\nresource:"+resource->id:key;
                 // Name every member: a positional aggregate initializer silently
                 // shifted resource_id into drivers when the struct gained a field.
@@ -195,13 +220,58 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
                 mod.adapter=&own->adapter; mod.package=canonical; mod.appearance=appearance;
                 mod.skip_validation=parsed.skip_validation; mod.loading_optimization=parsed.loading_optimization;
                 mod.selection_key=resourceKey; mod.parameters=parameters; mod.drivers=drivers;
-                mod.resource_id=own->resource_id; mod.package_id=info.package_id;
+                mod.resource_id=own->resource_id; mod.package_id=info.package_id; mod.section=name;
+                mod.attachment=info.IsPrefabOverlay();mod.events_only=info.events_only;
+                mod.can_stack=info.major>=2 && info.target_kind=="character" && !info.HasPrefabBundle() &&
+                    (mod.attachment || !info.component_names.empty());
+                mod.prefab_plan_json=info.prefab_plan_json; mod.prefab_cache=cache; mod.prefab_stamp=cacheStamp;
                 parsed.enabled.push_back(std::move(mod));
                 parsed.owned_adapters.push_back(std::move(own));
             }
         }
+        // Collect layers before testing resource ownership. Only the primary
+        // gets a delivery route. Secondary preferences survive a pause.
+        std::map<std::string,std::vector<EnabledMod*>> stacks;
+        for (auto& mod:parsed.enabled)
+            if (mod.can_stack && !conflicts.contains(mod.package_id))
+                stacks[mod.adapter->id].push_back(&mod);
+        std::set<std::string> attached;
+        for (auto& [owner,mods]:stacks) {
+            const auto rank=[&](const auto* m) {
+                const auto at=stackOrder.find(m->package_id);
+                return at==stackOrder.end()?stackOrder.size():at->second;
+            };
+            std::stable_sort(mods.begin(),mods.end(),[&](const auto* a,const auto* b) {
+                if (a->attachment!=b->attachment) return !a->attachment;
+                return a->events_only!=b->events_only ? !a->events_only : rank(a)<rank(b);
+            });
+            const std::string primary=mods.front()->package_id;
+            for (const auto* layer:mods) {
+                if (!layer->attachment || layer->package_id==primary || !attached.insert(layer->package_id).second) continue;
+                if (!parsed.auto_stack) continue;
+                for (auto* host:mods) if (host->package_id==primary) {
+                    host->overlays.push_back({layer->package_id,layer->package,layer->prefab_plan_json,layer->events_only});
+                    host->selection_key+="\noverlay:"+layer->selection_key;
+                }
+            }
+        }
+        std::erase_if(parsed.enabled,[&](const auto& m) {return attached.contains(m.package_id);});
+        const auto claim=[&](auto& owners,const std::string& key,const std::string& id) {
+            auto [old,inserted]=owners.emplace(key,id);
+            if (!inserted && old->second!=id) {conflicts.insert(old->second);conflicts.insert(id);}
+        };
+        for (const auto& mod:parsed.enabled) {
+            auto& adapter=*mod.adapter;
+            if (!adapter.explicit_resource) claim(legacyRoles,adapter.id,mod.package_id);
+            claim(resourceOwners,adapter.world_resource,mod.package_id);
+            claim(resourceOwners,adapter.ui_resource,mod.package_id);
+        }
         for(const auto& id:conflicts) parsed.diagnostics.push_back("Conflicting enabled package: "+id);
-        std::erase_if(parsed.enabled,[&](const auto& m){return conflicts.contains(m.package_id);});
+        std::erase_if(parsed.enabled,[&](const auto& m){
+            if (!conflicts.contains(m.package_id)) return false;
+            parsed.rejected_sections.push_back(m.section);
+            return true;
+        });
         output=std::move(parsed);return true;
     } catch(const std::exception& e) {error=e.what();return false;}
 }

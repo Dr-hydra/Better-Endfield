@@ -40,6 +40,7 @@ bool InitializeAndroidDriverAudio(void* vm, void* env, void* bridge_class);
 namespace betterendfieldnext {
 bool AndroidGlobalFov(bool enabled, float fov);
 bool AndroidSetCustomModelDriver(const char* id, int state, int speed_millis);
+bool AndroidRequestModelSceneProbe();
 std::string AndroidGetCustomModelDriversJson();
 }
 
@@ -274,6 +275,11 @@ Java_dev_betterendfield_next_NativeCommandBridge_pcMouseDirectTouch(JNIEnv*, jcl
     betterendfieldnext::SetAndroidPcDirectTouch(active == JNI_TRUE);
 }
 extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_betterendfield_next_NativeCommandBridge_requestModelSceneProbe(JNIEnv*, jclass) {
+    return betterendfieldnext::AndroidRequestModelSceneProbe() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_betterendfield_next_NativeCommandBridge_setCustomModelDriver(
         JNIEnv* env, jclass, jstring driverId, jint state, jint speedMillis) {
     if (!driverId) return JNI_FALSE;
@@ -404,6 +410,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         BE_NATIVE(globalFov, "(ZF)Z"),
         BE_NATIVE(mediaScreen, "(ID)Z"), BE_NATIVE(mediaScreenStatus, "()Ljava/lang/String;"),
         BE_NATIVE(updateCustomModelConfig, "(Ljava/lang/String;)Z"),
+        BE_NATIVE(requestModelSceneProbe, "()Z"),
         BE_NATIVE(setCustomModelDriver, "(Ljava/lang/String;II)Z"),
         BE_NATIVE(customModelDriverStatus, "()Ljava/lang/String;"),
         BE_NATIVE(mmd, "(IIDLjava/lang/String;)Z")

@@ -60,8 +60,17 @@ for driver playback, speed and vertex upload mode.
   read under lock, resolve the operation outside the lock, then lock and compare the
   full baseline bytes before replacement; if changed, rebase and retry. Mutex timeout,
   invalid selection and replacement failure leave the previous file intact.
-- Explicit enable forces peer packages for the character (and overlapping resource
-  roots) false. Explicit close-all sets every `Mod.*` section false, including entries
+- Explicit enable disables conflicting Windows resources. A BEM 2.0 character model
+  can share its target with structural and event add-ons. Entries with precompiled
+  bundles keep exclusive ownership. `auto_stack` defaults to true. When disabled,
+  enabled flags and selections survive while the main model remains active. Without
+  a main model, the first structural add-on precedes any event-only add-ons. The
+  companion respects `stack_order` from the desktop library and appends newly
+  discovered packages. Refresh the desktop library to rebuild local structures.
+- The native controls require review for explicit global scope before activation
+  or editing. Approval is tied to the displayed file generation. The host mounts
+  the author page only after review and rejects writes from stale sessions.
+- Explicit close-all sets every `Mod.*` section false, including entries
   whose files are missing. Per-control option/tick deltas merge into the latest complete
   default-filled selection. `parameters` contains effective ticks (neutral for unavailable
   controls); `parameters_saved` contains remembered ticks including dormant controls.
@@ -71,6 +80,8 @@ for driver playback, speed and vertex upload mode.
 overlay_enabled=true
 overlay_visible=false
 overlay_hotkey=PLUS
+auto_stack=true
+stack_order=package-id,accessory-id
 
 [Mod.package-id]
 package=<existing absolute or root-relative BEM path>
@@ -80,7 +91,8 @@ parameters=width:500&height:300
 parameters_saved=width:700&height:300
 ```
 
-BEM 1.0 uses `appearance` instead of `options`. PLUS is bare VK_OEM_PLUS (0xBB),
+Fixed appearances in BEM 1.0 and 2.0 use `appearance`. Composable models use
+`options`, and a standalone attachment needs neither field. PLUS is bare VK_OEM_PLUS (0xBB),
 the main keyboard `=` key; ADD is VK_ADD (0x6B), the numpad key. Read aliases are
 OemPlus, OEM_PLUS, `=`, and literal `+`; modifier chords remain supported. The
 custom-model adapter uses the shared input parser and rejects unknown bindings.

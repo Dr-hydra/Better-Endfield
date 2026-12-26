@@ -1,6 +1,7 @@
 #include "../modules/custom_model/bem.h"
 #include "../modules/custom_model/bem_rewrite.h"
 #include "../modules/custom_model/mod_registry.h"
+#include "../modules/custom_model/prefab/delivery.h"
 #include "../shared/third_party/nlohmann/json.hpp"
 #include <algorithm>
 #include <cstring>
@@ -41,6 +42,7 @@ int main(int argc,char** argv) {
             Require(selected.components.size()==1 && selected.header.component_count==1,"Sibling resource was decoded");
             const auto& c=selected.components[0];
             Require(c.info.component_id==0 && c.draws.size()==1 && c.draws[0].material_component==0,"Material donor was not localized");
+            Require(c.manifest_component_id==resource.component_ids.front(),"Prefab binding lost its global component ID");
             Require(c.indices==all.components[i].indices && c.streams==all.components[i].streams,"Resource selection changed payload");
             Require(X(c)==1.0f+float(i+1)/4.0f,"Morph used sibling resource channel");
             Require(stats.decoded_cache_remaining_bytes==0,"Selected cache was retained");
@@ -90,6 +92,16 @@ int main(int argc,char** argv) {
         // shifts every later member, which previously made resource_id hold the
         // package ID and every explicit-resource package fail to decode.
         Require(body->resource_id=="body" && weapon->resource_id=="weapon","Registry resource identity shifted");
+        // BEM 2.0 extends this target format. An explicit ID that happens to
+        // be named "world" belongs to its own root, never to a sibling.
+        auto routed=*weapon;
+        auto adapter=*weapon->adapter;adapter.bem2=true;
+        routed.adapter=&adapter;routed.resource_id="world";
+        routed.prefab_plan_json=R"({"entries":[{"target":"world","bundle":{"payload":1,"asset_path":"part.prefab"}}]})";
+        Require(Prefab::HasRoute(routed,"weapon(Clone)#2") && !Prefab::HasRoute(routed,"body"),
+            "Explicit prefab ID crossed a resource boundary");
+        routed.prefab_plan_json=R"({"entries":[{"target":"world","bundle":{"platform":"other","payload":1,"asset_path":"part.prefab"}}]})";
+        Require(!Prefab::HasRoute(routed,"weapon"),"Incompatible prefab platform was selected");
         Require(body->package_id=="synthetic.multi-resource" &&
             weapon->package_id=="synthetic.multi-resource","Registry package identity shifted");
         Require(body->drivers.empty() && weapon->drivers.empty(),"Registry driver override shifted");

@@ -31,7 +31,7 @@ PLUGIN = REPO/'tools/CustomModel/dsh-plugin'
 SKILL = REPO/'tools/CustomModel/skills/bem-creator'
 TOOL_SOURCE = REPO/'tools/CustomModel/bem_tool.py'
 ANDROID_ARCHIVE = REPO/'build/tools/bem-android/dist/BEM-Tools-android-arm64.tar.gz'
-IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc')
+IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo', '.bem-cli.local', 'prefab-tools.json')
 STAGED_SKILL = Path('skills')/'bem-creator'
 
 
@@ -111,7 +111,8 @@ def stage_cli(destination):
             rest = parts[1:]
             if not rest:
                 continue
-            if '__pycache__' in rest or member.name.endswith('.pyc'):
+            if ('__pycache__' in rest or rest[-1] in ('.bem-cli.local', 'prefab-tools.json')
+                    or member.name.endswith(('.pyc', '.pyo'))):
                 continue
             member.name = Path(*rest).as_posix()
             members.append(member)
@@ -225,6 +226,8 @@ def verify(archive, version, with_cli=True):
             'package/lib/assets/decode-worker.js',
             f'package/{STAGED_SKILL.as_posix()}/SKILL.md',
             f'package/{STAGED_SKILL.as_posix()}/scripts/bem_repair.py',
+            f'package/{STAGED_SKILL.as_posix()}/scripts/bem_project.py',
+            f'package/{STAGED_SKILL.as_posix()}/references/BEM_V2_AUTHORING.md',
         }
         if with_cli:
             # The whole reason the bundle carries code at all: `convert` must not

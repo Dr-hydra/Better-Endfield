@@ -59,9 +59,9 @@ RepairResult PickRegardless(RepairContext& ctx,const void*) {
 
 namespace BetterEndfieldNext::CustomModel::GenericMatching {
 inline constexpr FunctionRepair kCompatFunctionRepairs[]={
-    {"chr_pin_on",nullptr,-1,&PinAlternate,nullptr,/*also_when_unchecked=*/true},
-    {"chr_pin_off",nullptr,-1,&PinAlternate,nullptr,/*also_when_unchecked=*/false},
-    {"chr_pin_weak",nullptr,-1,&PickRegardless,nullptr,/*also_when_unchecked=*/true},
+    {"chr_pin_on",nullptr,-1,&PinAlternate,nullptr,/*also_when_unchecked=*/true,kSiBeforeSharedSlots},
+    {"chr_pin_off",nullptr,-1,&PinAlternate,nullptr,/*also_when_unchecked=*/false,kSiBeforeSharedSlots},
+    {"chr_pin_weak",nullptr,-1,&PickRegardless,nullptr,/*also_when_unchecked=*/true,kSiBeforeSharedSlots},
 };
 std::span<const FunctionRepair> CompatFunctionRepairs() { return kCompatFunctionRepairs; }
 }
@@ -73,6 +73,7 @@ CharacterAdapter Adapter(const char* id,bool explicit_resource) {
     adapter.world_resource="chr_0036_jsspsi_postmodel";
     adapter.ui_resource="chr_0036_jsspsi_uimodel";
     adapter.explicit_resource=explicit_resource;
+    adapter.baseline=kSiBeforeSharedSlots;
     return adapter;
 }
 Candidate Slot(const char* character,const char* path,Region region,void* renderer,void* mesh,
@@ -123,6 +124,7 @@ std::vector<Candidate> SharedCandidates(Region region,uint64_t indices=4680,bool
 void RecordTableChecks() {
     Check(!CompatDataRepairRecords().empty(),"data repair table is empty");
     for (const auto& record:CompatDataRepairRecords()) {
+        Check(record.source.Known(),"historical repair has no source baseline");
         Check(record.id && record.id[0],"data record has no id");
         Check(record.character && record.character[0],"data record has no character scope");
         Check(record.expected_mesh && record.expected_mesh[0] && record.repaired_mesh &&
@@ -137,6 +139,27 @@ void RecordTableChecks() {
     }
     for (const auto& repair:CompatFunctionRepairs())
         Check(repair.fn,"function repair entry has no function");
+}
+
+void BaselineChecks() {
+    auto adapter=Adapter("chr_0036_jsspsi",false);
+    auto candidates=SharedCandidates(Region::Lod0);
+    for (PackageBaseline baseline: {PackageBaseline{}, PackageBaseline{"1.6.3","1.6.4",1},
+                                   PackageBaseline{"1.7.2","1.7.2",0}, PackageBaseline{"1.6.3","1.5.3",0}}) {
+        adapter.baseline=baseline;
+        auto old=Ask("S_actor_jsspsi_vfxpart_01_lod0",4680,Region::Lod0,"");
+        const auto refused=Repair(adapter,candidates,old);
+        Check(refused.match.status==MatchStatus::Missing && !refused.applied_id && refused.reported.empty() &&
+            old.mesh_name=="S_actor_jsspsi_vfxpart_01_lod0","a non-source release entered a historical repair");
+        auto owner=Ask("S_actor_jsspsi_cloth_06_lod0",4680,Region::Lod0,"");
+        const auto native=Repair(adapter,candidates,owner);
+        Check(native.match.status==MatchStatus::Matched && native.match.index==1 && !native.applied_id &&
+            native.reported.empty() && owner.verified_receiver_path.empty(),"shared native owner required a historical repair");
+        candidates[0].pristine.mesh=&mesh_other;
+        Check(Repair(adapter,candidates,owner).match.status==MatchStatus::Ambiguous,
+            "sibling distinct Meshes matched by renderer name alone");
+        candidates[0].pristine.mesh=&mesh_shared;
+    }
 }
 
 // Resource-scoped (BEM 1.4) packages declare the receiver path, which is the
@@ -241,9 +264,7 @@ void ProofRefusalChecks() {
     }
 }
 
-// BEM 1.3 packages carry no receiver path, so two slots sharing one Mesh stay
-// ambiguous. The rename still repairs, because the proof pins the slot it
-// proved; the untouched owner slot cannot be disambiguated and is left as is.
+// BEM 1.3 packages carry no receiver path. Both old roles have recorded slots.
 void LegacyResourceChecks() {
     const auto adapter=Adapter("chr_0036_jsspsi",false);
     auto candidates=SharedCandidates(Region::Lod0);
@@ -344,6 +365,14 @@ void HandWrittenRepairChecks() {
     const auto on=Adapter("chr_pin_on",false);
 
     {
+        auto current=on;
+        current.baseline={};
+        Request request=Ask("Pinned_lod0_20",100,Region::Lod0,"",false,"chr_pin_on");
+        auto run=Repair(current,candidates,request);
+        Check(run.match.index==0 && !run.applied_id && run.reported.empty(),
+            "unchecked matching inferred a historical function repair without a baseline");
+    }
+    {
         // Checked: the ordinary match is the final answer, the repair is not run.
         Request request=Ask("Pinned_lod0_20",100,Region::Lod0,"",/*check_indices=*/true,"chr_pin_on");
         auto run=Repair(on,candidates,request);
@@ -407,6 +436,7 @@ void HandWrittenRepairChecks() {
 int main() {
     try {
         RecordTableChecks();
+        BaselineChecks();
         DeclaredSlotChecks();
         ProofRefusalChecks();
         LegacyResourceChecks();

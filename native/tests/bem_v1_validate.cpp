@@ -11,7 +11,8 @@
 using namespace BetterEndfieldNext::CustomModel;
 namespace {
 bool SamePayload(const BemPocData& a,const BemPocData& b) {
-    if(std::memcmp(&a.header,&b.header,sizeof(a.header)) || a.components.size()!=b.components.size() ||
+    if(a.major!=b.major || a.minor!=b.minor || a.prefab_plan_json!=b.prefab_plan_json ||
+        std::memcmp(&a.header,&b.header,sizeof(a.header)) || a.components.size()!=b.components.size() ||
         a.textures.size()!=b.textures.size() || a.skip_validation!=b.skip_validation) return false;
     auto sameRaw=[](const auto& left,const auto& right) {
         return left.size()==right.size() && (left.empty() ||
@@ -93,10 +94,18 @@ int main(int argc,char** argv) {
     }
     std::string error; BemPackageInfo info;
     if(!ReadBemPackageInfo(argv[1],info,error,skipValidation)) {std::cerr<<error;return 1;}
-    if(!info.minor && !explicitSelections.empty()) {std::cerr<<"--options needs BEM 1.1";return 2;}
+    if(info.major>=2) {
+        BemPackageInfo management;
+        if(!ReadBemManagementInfo(argv[1],management,error,skipValidation) || management.major!=info.major ||
+           management.minor!=info.minor || management.UsesOptions()!=info.UsesOptions() ||
+           management.prefab_plan_json!=info.prefab_plan_json) {
+            std::cerr<<"Management metadata differs: "<<error;return 1;
+        }
+    }
+    if(!info.UsesOptions() && !explicitSelections.empty()) {std::cerr<<"--options requires option groups";return 2;}
     std::vector<std::string> selections=info.appearances;
     if(!explicitSelections.empty()) selections=explicitSelections;
-    else if(info.minor) {
+    else if(info.UsesOptions()) {
         selections.clear();
         const auto groups=nlohmann::json::parse(info.option_groups_json);
         std::vector<std::string> ids,defaults;
@@ -158,14 +167,17 @@ int main(int argc,char** argv) {
     }
     BemPocData first,second;
     const std::string firstSelection=explicitSelections.empty()?info.default_options:explicitSelections.front();
-    if(info.minor && !LoadBem(argv[1],first,error,firstSelection,nullptr,skipValidation,loadingOptimization,explicitParameters)) {std::cerr<<error;return 1;}
+    if(info.UsesOptions() && !LoadBem(argv[1],first,error,firstSelection,nullptr,skipValidation,loadingOptimization,explicitParameters)) {std::cerr<<error;return 1;}
     size_t accepted=0;
     bool capturedRepeat=false;
     for(const auto& appearance:selections) {
         BemPocData data;BemLoadStats stats;
         if(!LoadBem(argv[1],data,error,appearance,&stats,skipValidation,loadingOptimization,explicitParameters)) {
-            if(info.minor && explicitSelections.empty() && error=="Unreachable option combination") continue;
+            if(info.UsesOptions() && explicitSelections.empty() && error=="Unreachable option combination") continue;
             std::cerr<<appearance<<": "<<error;return 1;
+        }
+        if(data.major!=info.major || data.minor!=info.minor || data.prefab_plan_json!=info.prefab_plan_json) {
+            std::cerr<<"Selected BEM metadata differs";return 1;
         }
         ++accepted;
         std::cout<<appearance<<": components="<<data.components.size()<<" textures="<<data.textures.size()<<" payloads=";
@@ -184,10 +196,10 @@ int main(int argc,char** argv) {
         if(loadingOptimization || compareLoading)
             std::cout<<"memory cache_peak="<<stats.decoded_cache_peak_bytes<<" cache_remaining="<<stats.decoded_cache_remaining_bytes
                 <<" copied="<<stats.payload_copy_bytes<<" moved="<<stats.payload_move_bytes<<'\n';
-        if(info.minor && appearance==firstSelection) {second=std::move(data);capturedRepeat=true;}
+        if(info.UsesOptions() && appearance==firstSelection) {second=std::move(data);capturedRepeat=true;}
     }
     if(!accepted) {std::cerr<<"No reachable selection";return 1;}
-    if(info.minor) {
+    if(info.UsesOptions()) {
         if(!capturedRepeat && !LoadBem(argv[1],second,error,firstSelection,nullptr,skipValidation,loadingOptimization,explicitParameters)) {std::cerr<<error;return 1;}
         if(std::memcmp(&first.header,&second.header,sizeof(first.header))!=0 ||
            first.components.size()!=second.components.size() || first.textures.size()!=second.textures.size()) return 1;
@@ -207,7 +219,7 @@ int main(int argc,char** argv) {
                first.textures[i].original_name!=second.textures[i].original_name ||
                first.textures[i].data!=second.textures[i].data) return 1;
     }
-    if(info.minor>=3 && !hasParameters) {
+    if((info.major==2 || info.minor>=3) && !hasParameters) {
         const auto parameters=nlohmann::json::parse(info.parameter_groups_json);
         size_t samples=0;
         for(size_t index=0;index<parameters.size();++index) {
@@ -229,7 +241,7 @@ int main(int argc,char** argv) {
     auto utf=std::filesystem::path(argv[1]).filename().u8string();
     std::string ini="[CustomModel]\nstandalone_lod=false\nskip_validation="+std::string(skipValidation?"true":"false")+"\n[Mod.test]\nenabled=true\npackage="+
         std::string(reinterpret_cast<const char*>(utf.data()),utf.size())+
-        (info.minor?"\noptions="+info.default_options:"\nappearance="+info.default_appearance)+"\n";
+        (info.UsesOptions()?"\noptions="+info.default_options:"\nappearance="+info.default_appearance)+"\n";
     ModRegistry registry;
     if(!ParseModRegistry(ini,std::filesystem::path(argv[1]).parent_path(),registry,error)) {std::cerr<<"Registry: "<<error;return 1;}
     // Explicit resource targets are selected by structure, not by the header
@@ -256,9 +268,11 @@ int main(int argc,char** argv) {
         if(!RewriteBemTextures(argv[1],argv[rewriteArg],[](const BemJson&,BemJson&,std::vector<uint8_t>&){},
             []{},report,error)) {std::cerr<<"Identity rewrite: "<<error;return 1;}
         BemPackageInfo rewritten;
-        if(!ReadBemPackageInfo(argv[rewriteArg],rewritten,error) || rewritten.minor!=info.minor ||
-           rewritten.package_id!=info.package_id) {std::cerr<<"Rewritten metadata: "<<error;return 1;}
+        if(!ReadBemPackageInfo(argv[rewriteArg],rewritten,error) || rewritten.major!=info.major || rewritten.minor!=info.minor || rewritten.UsesOptions()!=info.UsesOptions() ||
+           rewritten.package_id!=info.package_id || rewritten.prefab_plan_json!=info.prefab_plan_json) {
+            std::cerr<<"Rewritten metadata: "<<error;return 1;
+        }
     }
-    std::cout<<"BEMv1 package and resource routing accepted\n";
+    std::cout<<"BEMv"<<info.major<<" package and resource routing accepted\n";
     return 0;
 }

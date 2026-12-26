@@ -1,315 +1,293 @@
-# BEM Runtime Behavior and Compatibility
+# BEM runtime compatibility and troubleshooting
 
-### BEM 1.4 resources on both platforms
+> **Read through ‘End of document’ before you start.**
+> AI assistants reading in chunks should resume where the previous chunk ended and continue to the standalone closing marker before changing packages, adjusting settings or recommending a fix. A character can look right in details but unchanged in the world because the game selected a different resource or because just one UI/world pair failed. Turning off validation too early can hide the cause.
 
-- Windows and Android expand `target.resources` for the current platform and match exact receiver paths and renderer kinds. Same-name Sprite/Texture2D assets do not enter model APIs.
-- Skinned ultimate resources use their own prefab bones and material donors. Static weapons use a MeshRenderer with the unique MeshFilter on the same GameObject, without dummy bones. Explicit Android resources do not borrow a legacy character UI donor.
-- Android first-enable discovery handles explicit resources declared for `android-arm64`, validating their own LOD and receiver contracts before rebinding. Windows still accepts explicit LOD0 only. Legacy Android packages retain UI LOD0→world LOD1 adaptation.
-- Version 1.4 conflicts use resource roots on the current platform. Packages without current-platform resources cannot be imported; texture conversion does not change platform declarations.
-- Weapon/ultimate loading and PC hot switching have user gameplay acceptance. Android implementation and regression tests are not device rendering acceptance, and adding a platform label to a Windows sample does not establish Android compatibility.
+This guide describes how the `dev/bem-2.0` development branch handles 1.x packages. **Package format, application release and game resource versions are independent.** Check your installed build’s controls and logs. Section 12 lists the checks that still need an in-game run.
 
-The world/UI and skinning details in sections 1–6 below primarily describe legacy character packages; explicit 1.4 contracts are defined in the extension specification.
+**For 2.0**, check resource name, platform, appearance and layer order in the [authoring guide (Chinese)](BEM_V2_AUTHORING.md). For local assembly, compare `index.json` with `report.json`. Windows fills compact meshes and textures before delivery. A failed texture can use its original texture or material. An unresolved placeholder can cause that resource to fall back to another available path.
 
-The sections below describe the legacy 1.0–1.3 character world/UI route. The current release supports [BEM 1.4 resource targets](BEM_V1_4_SPEC.md), with explicit receiver paths and platform declarations. Windows executes LOD0 targets; Android uses the declared resource itself as donor. New game targets still require platform evidence and in-game validation.
+Start with the [Creator guide](BEM_CREATOR_GUIDE.en.md) for a first package. Use the [Format specification](BEM_FORMAT_SPEC.en.md) for fields, versions and capabilities, or the [Source mod conversion guide](BEM_SOURCE_MOD_CONVERSION.en.md) when working from an existing mod.
 
-Android world LOD1 is the existing design: legacy packages use UI LOD0 donors with world LOD1 receivers, while 1.4 packages can explicitly declare their own LOD1 receivers and donors. The Windows LOD0 restriction does not apply to Android. All enabled Android model packages participate in the existing `lod_pipeline` bias maintenance without changing QualitySettings. The function name `EnableForceLOD0` does not require Android to render LOD0.
+## 1. Start with the symptom
 
-This document describes what the game actually does when loading a BEM package: how replacement components are found, what geometry and texture requirements apply, loading cost, when selections take effect, and what rejection messages mean. See the [Format Specification](BEM_FORMAT_SPEC.en.md) for fields and the [Creator Guide](BEM_CREATOR_GUIDE.en.md) for production workflow.
+On Windows, leave “Skip model validation” and “Force model changes” off. On Android, leave both “skip model validation” and “force runtime changes” off. Record the game version, platform, package version, selected options, character and screen. Reproduce the issue in one location, changing one option at a time.
 
-Windows and Android use the same native reader and builder (`native/modules/custom_model`). Differences are limited to scene models, shadows, and texture formats, as marked below.
+| What you see | Check first | See |
+| --- | --- | --- |
+| The package imports but nothing changes | Enabled state, conflicts and whether hot switching was active at launch | Sections 2 and 8 |
+| Details look right but the title screen or world still shows the original | Compare `*_uimodel` with `*_postmodel` and identify the Android world receiver | Section 3 |
+| Only clothing, hair or a weapon is unchanged | Find the component ID and first failure in the log, then check the path, bones and source material | Sections 2, 5, 6 and 11 |
+| The new mesh still casts the old silhouette | Verify unique ownership of the component’s shadow proxy | Section 4 |
+| Textures look blurry, colors are wrong or switching stutters | Compare dimensions, color space, mip levels and upload volume separately from mesh LOD | Sections 6 and 7 |
+| A previous model remains after disabling, or one clone stays unchanged | Compare live instances, published selections, partial results and restoration logs | Sections 8 and 11 |
+| An effect flickers or holds an unexpected pose | Check whether a slider and a driver write to the same vertices, and distinguish pause from stop | Section 8 |
+| Hair blocks the view or faces vanish only in first person | Disable the separate camera module for comparison, then inspect skin weights and camera placement | Section 9 |
 
-## 1. When replacement occurs
+**Import, runtime binding and visual checks answer different questions.** The validator checks package structure and content. The runtime still needs matching game objects. Inspect the actual result in the target scene. A successful preview cannot establish which resource a phone or an ultimate ability uses.
 
-- When the game loads character resources (`*_postmodel` scene models and `*_uimodel` detail models), the module synchronously builds replacement meshes and materials before handing the resource to the game, then submits them as one transaction. Every instance created afterward uses the replacement.
-- If any step fails, the original bindings are restored and the original model is delivered; the game never receives a partial result.
-- Only one package per character may be enabled. If two enabled packages target the same character, or if two packages use the same resource roots, all of them are disabled for that load and the log reports `Conflicting enabled package`.
-- Before resource-name comparison, `(Clone)` and `#number` suffixes are removed, so scene copies of the same character are recognized.
-- The title-screen character uses the scene-model (`*_postmodel`) path and follows scene-model replacement rules.
+When the game delivers a resource, the module registers the renderer that receives the mesh. A worker decodes data. The game thread builds meshes, binds materials and publishes the result. Where an error in geometry, a morph, a texture or a binding can be isolated, that component keeps its original or last valid state. Dependent components may also remain unchanged. A corrupt container, shared decompression failure, invalid cross-resource reference, overall budget overrun or lack of any usable changes can still prevent the load.
 
 ## 2. Component matching
 
-**Every** component in `target.components`, including keep and hide entries, must resolve to exactly one matching Renderer or the whole package is rejected.
+### Inspect the manifest’s `target`
 
-Matching requires:
+| Target structure | What the runtime looks for | What to check when authoring |
+| --- | --- | --- |
+| `world_resource` and `ui_resource` | The character’s world and detail resources, matching the original Mesh name, index count and source in the target LOD | The renderer name may differ from the Mesh name. Take `mesh_name` and `original_index_count` from the original mesh |
+| `target.resources` | Resources for the active platform, checked by root, full relative receiver path, renderer type and mesh identity | Check `platforms`, `lod` and each component declaration against the [BEM 1.4 resource specification](BEM_V1_4_SPEC.md) |
 
-1. The Renderer is under `Mesh_all/lod0/` beneath the resource root.
-2. The complete name of its current Mesh equals `mesh_name`. Suffixes such as `_lod0_20` and `_8` are part of the name; they are not removed, and case is not normalized.
-3. The sum of index counts of all Mesh submeshes equals `original_index_count` (at most 256 submeshes).
-4. There are 1..256 valid materials and at most 256 bones, all under the resource root.
+A 1.5 or 1.6 package can still use the legacy character layout. The target structure determines the route. The current format keeps `target.platform` at `windows-x64`. Explicit resources declare platform support in each resource’s `platforms` array.
 
-Additional rules:
+- **Windows** selects `windows-x64` resources. **Android** prefers `android-arm64`. Only when the entire package has no Android candidates does it try the Windows resources. A partial Android list does not pull in the remaining Windows entries individually. Transcoding textures leaves these declarations unchanged.
+- **Conflicts** depend on the resource roots selected for the platform. Two legacy packages for the same character, two packages using the same resource root on that platform, or duplicate package IDs conflict. An independent weapon and a character can coexist with distinct IDs and non-overlapping roots. If you see `Conflicting enabled package`, review all enabled entries and keep the intended combination.
+- **Resource identity** starts with a delivered `GameObject`. A Sprite or Texture2D with the same name is ignored. A skinned ultimate uses the bones and materials of its own prefab. A static weapon uses a `MeshRenderer` with a unique `MeshFilter` on the same object. It needs no dummy bones.
+- **Duplicate names and game updates.** If several legacy slots share the same native Mesh object and exactly one receiver path ends in the full Mesh name, that slot can be identified. On an explicit target, the native index count can change if the resource, full path, type and Mesh name still match. A changed count must be readable, positive and represent complete triangles. Keep the replacement’s index count out of the original-count field.
 
-- The Renderer name is not part of identity. A Renderer and Mesh with different names can match.
-- Two or more matching Renderers are ambiguous and rejected. Two components cannot point to the same Renderer.
-- If a game update changes a Mesh name or index count, the old package is rejected and must be re-exported against updated character data.
+### Only older packages break after a game update
+
+The runtime ignores `root_offset` and `visual_root_offset` on 1.5 packages and still reads their other features. To preserve placement, adjust the skeleton root in the [1.6 target rest pose](BEM_V1_6_SPEC.md#61-校准角色整体离地高度).
+
+`game_baseline` identifies the game resources used to author the package. Check `windows-x64`, `android-arm64` and `hotfix` together, then verify the live receiver. A missing or unreadable baseline follows the current path. An unrecognized baseline selects no historical repair. Repairs only affect the live binding and leave the package intact.
+
+| Registered case | Windows / Android / hotfix | Additional runtime evidence |
+| --- | --- | --- |
+| Snowshine’s old bone-slot order, Windows only | `1.5.3 / 1.5.3 / 0` | Original slot path, Mesh and 87 bones with their bindposes |
+| Si’s slots before the merge | `1.6.3 / 1.6.4 / 0` | Specific paths, shared original Mesh and geometry |
+
+Backfill a baseline only when you know the original source. Inserting the current client version into an old package can prevent a valid repair from matching. Android’s matching of the same slot across LODs is a platform adaptation that needs no historical label.
 
 ## 3. LOD
 
-**Windows:** both scene and detail models replace LOD0. When any package is enabled, the module forces LOD0 (`EnableForceLOD0`, `QualitySettings.maximumLODLevel=0`) and increases NPC crowd LOD distance. When all packages are disabled, the original settings are restored. If forcing fails, the log reports `LOD prerequisite unavailable` and the original model is delivered. With no package enabled, “Lock high-detail LOD” can be enabled separately in the manager.
+Distinguish character details, world, weapon and ultimate resources. The title screen usually uses `*_postmodel` too. Keep character, appearance and camera distance consistent when comparing results.
 
-**Android:** the phone scene model uses LOD1, while replacement data is built from detail-model LOD0:
+| Where to look | Windows | Android |
+| --- | --- | --- |
+| Legacy character details | UI LOD0 | UI LOD0 supplies the original meshes, materials and bones for legacy packages |
+| Legacy world character | World LOD0 | World has no LOD0. It uses LOD1 receivers and the world skeleton |
+| Explicit target | LOD0 declarations | Sources come from the declared resource itself. Exact paths are tried first, then compatible LODs of that slot when needed |
 
-1. Prepare or reuse the detail-model LOD0 replacement for the same selection.
-2. Detail `Mesh_all/lod0/X_lod0` maps to scene `Mesh_all/lod1/X_lod1`. A detail Renderer whose name does not end in `_lod0` cannot be mapped and reports `unsupported UI receiver path`.
-3. In strict validation mode, the scene LOD1 Mesh name must be exactly `X_lod1`. Characters with other suffixes are rejected with `world mesh identity differs`. When model validation is disabled, the runtime tries a bounded `_8` / `_20` suffix match within the same character, resource root, and LOD region; ambiguous or structurally invalid candidates are still rejected.
-4. Detail and scene Renderers must have the same local-space geometry or the adapter reports `Android world mesh space differs`.
-5. Bones are mapped by complete paths relative to each resource root. If a path is missing, the adapter tries a package-declared bone alias under the same parent node. Names must match the package.
-6. Detail and scene models are committed in one transaction; failure rolls both back.
+**Windows** retains the existing LOD0 lock whenever a package is enabled, including `EnableForceLOD0`, `QualitySettings.maximumLODLevel=0` and crowd LOD distance adjustments. With all packages disabled, the separate high-detail LOD setting applies. For `LOD prerequisite unavailable`, check the application build against the game version first.
 
-Android LOD bias is enabled by the installer and does not modify `QualitySettings`.
+**Android** uses the existing `lod_pipeline` bias by default, including for explicit targets. The `EnableForceLOD0` method requests the highest available detail and leaves the game’s `QualitySettings.maximumLODLevel` unchanged. Explicit resources use their own bone indices. When a slot requires a sibling LOD, the runtime prefers the highest-detail verifiable match. A tie at that level leaves the slot unchanged.
 
-The production callers load a generated Android relation table for the current resource snapshot. A verified row can map a UI LOD0 Renderer to a different world LOD1 Renderer and Mesh identity, including a confirmed `_8` or `_20` Mesh suffix. If no verified row exists, strict validation uses the legacy exact `_lod0` to `_lod1` path; the developer validation-bypass route may additionally use the bounded suffix fallback described above.
+### Details work but the Android world model does not
 
-## 4. Shadows (Android scene model)
+**Check the format first.** A 2.0 character may provide a rig for one root only. Enter the world without opening details first. Check World bone paths, `bind_space`, materials and mobile shadows. Do not carry its bone indices over to UI. The UI donor procedure below applies to 1.x legacy characters.
 
-- Replaced components use their own shadow casting (`ShadowCastingMode.On`) instead of a shadow proxy mesh.
-- Shadow proxies under `Shadow_Proxy/SP_Mobile/*` for replaced or hidden components are disabled. The relation is first determined by whether the proxy's original Mesh is the same object as the component's original LOD1 Mesh, then by `Shadow_Proxy/SP_Mobile/X_shadowProxyMobile` path.
-- If one proxy maps to multiple components and one of them changes, replacement is rejected with `ambiguous mobile proxy owner`.
-- Kept components and `SP_Desktop` are unaffected.
+1. For a legacy package, verify that UI LOD0 builds with the same selection. The runtime first checks verified UI-to-world entries for the current resource snapshot. A confirmed `_8` or `_20` Mesh suffix can work with validation on.
+2. Without a verified entry, a common mapping is `Mesh_all/lod0/X_lod0` to `Mesh_all/lod1/X_lod1`. Check the actual renderer paths and Mesh names. Some LOD1 directories still have an `_lod0` leaf. Replacing digits alone can produce the wrong pair.
+3. Compare mesh space and bone paths relative to each root. If a path is missing, the runtime can check declared aliases under the same parent. Resolve any ambiguity among otherwise valid candidates.
+4. Publication groups each UI/world component pair. A failed pair retains its current state while independent pairs can proceed. With a 1.6 package skeleton, check both palettes and bindposes separately.
 
-## 5. Geometry and skinning
+## 4. Shadows
 
-| Item | Requirement |
+If the new mesh casts the old silhouette, check which visible component owns the shadow proxy. Verified proxies and their visible mesh are committed and restored under the same component ID.
+
+- Legacy Android world models use the original LOD1 Mesh and the local `Shadow_Proxy/SP_Mobile/*` path. Explicit resources require a shared original Mesh or `shadowProxyMesh` reference, the same renderer type and matching mesh space. Skinned meshes also require identical bone objects in the same order. The check includes unselected renderers within that resource.
+- With verified ownership, a replacement can take over casting, and hiding a component disables its corresponding proxy. Returning to `keep` restores only proxies with a saved original and verified ownership. Ambiguity, unreadable state or missing methods leave the affected projection untouched. Other verified mappings and independently valid geometry and materials can still apply.
+- Windows uses `SP_Desktop`. If shadow takeover is skipped, inspect the desktop path and skeleton. Leave desktop proxies alone when diagnosing a mobile shadow issue.
+
+## 5. Geometry, skinning and package skeletons
+
+| Symptom | What to compare |
 | --- | --- |
-| Vertex declaration | The runtime builds the new mesh from package declarations, not the original layout; it reads the built declaration and stride back and requires them to match the package |
-| Normals and tangents | Not recalculated; package data is used |
-| Bindposes | Not included in BEM; original Mesh bindposes are used, with count greater than the largest bone index. Geometry must use the original Mesh space and bindposes |
-| Influences per vertex | Cannot exceed the original Mesh native setting (1, 2, or 4). A rigid original requires rigid replacement skinning |
-| Weights | At least one non-zero influence per vertex; sum 1±0.01 |
-| Cross-component bones | Taken from the donor component's original Renderer bones and Mesh bindposes; donor and target must be in the same Mesh space |
-| Bone names | Runtime names must equal package names or declared aliases; resource-specific alias isolation is not yet complete in the native parser |
-| New Mesh name | Retains the original Mesh name |
+| One mesh stays unchanged | Divide each vertex stream’s byte length by its `stride`. All streams should yield the same whole vertex count. The runtime can accept extra complete vertices. Write the actual count on re-export and check indices, draw ranges and morph records |
+| Dark surfaces or broken normals | Check vertex attributes, streams and strides. The new Mesh uses the package declaration and the author’s normals and tangents. Compare with a package that keeps only the original normal map unchanged |
+| Stretched seams or clothing following the wrong bone | Check palette order, relative paths, aliases and mesh space. When borrowing across components, pair the original renderer’s bones with the original Mesh’s bindposes |
+| Looks right at rest but deforms in motion | Check each vertex’s active influences and the native layout. On Windows, a native field with capacity for 1, 2 or 4 influences must be able to represent the replacement |
+| Only one form or clone breaks | Compare the actual resource ID, bone paths on that instance and the corresponding bindposes. Avoid carrying detail-model bone indices straight into a world or ultimate resource |
+
+**Weights.** Remove invalid influences and normalize before export. Each vertex needs at least one active influence. Weights should be finite and nonnegative with a positive sum. With normal validation, the worker normalizes supported weights and ignores placeholder indices in zero-weight lanes. An active weight referencing a bone outside the palette still fails. Static meshes skip skinning.
+
+**Bindposes.** Without a package skeleton, the original mesh supplies bindposes. For a 1.6 package with its own skeleton, check the native source pose, target pose and each component’s per-resource `bind_space` separately. Each palette entry has a matrix of 16 floating-point values. If the log reports pending PlayerLoop phase confirmation during loading, let the game run a few frames. For a persistent failure, check source nodes, target paths, prop offsets and the callback before skinning. See the [BEM 1.6 skeleton specification](BEM_V1_6_SPEC.md).
+
+**Floating or sinking character.** In a 1.6 project check the target root’s local translation and driver alongside the mesh vertices and bind poses. Compare feet and sockets across A → B → A to detect drift. If only a prop is displaced, check `target.prop_offsets` for that resource.
 
 ## 6. Materials and textures
 
-**Materials**
+### Verify the selected slot first
 
-- Each `replace` draw copies the specified original material, whose name must match, preserving the original shader, keywords, and numeric parameters.
-- `keep` retains the original mesh but copies its material set; `material_overrides` replaces only named texture slots.
-- `hide` disables the Renderer and leaves the original mesh untouched.
-- Android scene models reuse the materials and meshes prepared for the detail model. Keep overrides require matching material names on both sides or the supported `M_actor_X` to `M_actor_lod_X` relationship.
+| Operation | Runtime behavior | Common pitfall |
+| --- | --- | --- |
+| `replace` | Each draw copies its specified source material, inherits the shader, keywords and numeric settings, then applies textures and properties | Two slots with the same material name can still use different texture objects |
+| `keep` | Keeps the original mesh and changes selected slots on material copies | Legacy `material_overrides` can replace textures alone. Keep this separate from 1.5 draw property overrides |
+| `hide` | Disables the renderer while keeping the original mesh | Shadow proxies require their own ownership check, as described in section 4 |
 
-**Texture replacement** looks up the original texture object by exact `original_name` on the copied material.
+Texture lookup uses `original_name` on the chosen material. Multiple properties pointing to one object are replaced together. For distinct objects with the same name, compare the donor material and actual property IDs first. Texture slots in 1.2 and later organize candidates. Each slot still needs one original texture name. Declaring a slot cannot resolve two different objects sharing that name within the same material.
 
-- If multiple properties point to the same original texture object, all are replaced.
-- Different texture objects with the same name are ambiguous and rejected. Use a 1.2 texture slot or another donor.
-- If no matching property exists, the build reports `Texture name pin missing`.
-- The replacement copies wrap mode, filtering, anisotropy, and mip bias; color space comes from `srgb`; mipmaps are not regenerated.
+### Only one color option fails on Android
 
-**Platform formats**
+Legacy UI and world meshes may have different material counts. The world can reuse geometry and material data prepared for the UI, then apply the world receiver’s skeleton and material handling. A `keep` override checks equal material names or a supported `M_actor_X` and `M_actor_lod_X` correspondence.
 
-- Windows supports BC1/BC3/BC4/BC5/BC7, RGBA32, and R8.
-- Android reads the package's texture-format census and probes the device for BC1/BC3/BC4/BC5/BC7 and ASTC support (`TextureSupport`, EGL/GLES, including `GL_MAX_TEXTURE_SIZE`):
-  - When every package format is supported, the package is not rewritten for format reasons (the existing normal-map repair may still re-encode normal textures). A BC7-capable device such as Adreno 840 keeps the BC7 package and avoids a lossy rewrite.
-  - When any format is unsupported, the whole package is rewritten. ASTC devices convert color textures to ASTC 6×6 and linear data to ASTC 4×4; non-ASTC devices convert to RGBA32. R8 and already-ASTC textures are unchanged.
-  - The runtime still calls `SystemInfo.SupportsTextureFormat` per texture. The probe only decides whether an import-time rewrite is needed; the game backend remains the final authority. Packages installed by older builds can still be converted from the management card.
-  - Converted textures are limited to 8192 pixels and 64 MiB. The installer drops the highest mip, or downsizes a single-level texture by powers of two. The report records this as `android_install_mip_skip`.
-  - Normal-map encoding must be known through `semantic:"normal"` and `normal_encoding`, or a built-in normal rule. Built-in rules currently cover only some character `_N` textures. `xy-unorm` reconstructs Z.
+- If a UI slot was trimmed from a nonempty world material table, only that slot is skipped. `Android platform-trimmed keep slot skipped` reports `slot`, `worldSlots` and `uiSlots`.
+- If the UI lacks the slot too, or the world material table is unavailable, inspect the component’s source. Explicit resources use their own material tables.
+- In an earlier device test, `chr_0003_endminf` hair had two material slots in details and one in the Android world. With `hair_color=white`, slot 1 was skipped while slot 0 still changed color. Check other characters against their own game objects.
+
+### Blurry textures or incorrect colors
+
+1. Use Renderer details in the [scene probe](MODEL_SCENE_PROBE.md) to locate the displayed renderer. Compare texture names, dimensions and `graphics_format` by material slot and `property_id`. A preview thumbnail cannot establish in-game resolution.
+2. Compare `filter`, `aniso`, `mip_bias` and `loaded_mip`. The runtime copies the original sampler settings, uses the package’s `srgb` value and uploads the supplied mip levels without regenerating or dropping them. For newly created multi-level BEM textures, it attempts to set and read back `ignoreMipmapLimit`. If the method is unavailable, the full data is still uploaded. Check residency separately.
+3. Distinguish format changes from resizing. Common Windows formats are BC1, BC3, BC4, BC5, BC7, RGBA32 and R8. Android import checks device support and keeps supported formats. Unsupported BC data goes to ASTC 4×4 when available, otherwise RGBA32. If the device reports no ASTC support, existing ASTC textures also expand to full-size RGBA32. A failed capability probe keeps the original format and suggests manual conversion. The game checks the current graphics backend too.
+4. Conversion preserves dimensions and every mip level. Recompression can change pixel detail. Check size warnings on the device. R8 uses linear color space. Declare `semantic` as `normal` and set `normal_encoding` on normal maps. XY conversion reconstructs Z. Confirm the encoding before applying manual normal repair.
+
+### Materials and sliders from 1.5 onward
+
+- Draw `material_overrides` affect material copies. Regular overrides apply floats, colors, vectors, keyword disables and keyword enables in that order. Check capability declarations for `render_queue` or `shader_passes`. If an override has no visible effect, verify the active shader and property name first.
+- `material_parameter_bindings` applies slider values to properties on specific draws. A driver can temporarily take control. After stopping it, check for the current slider value, static override or lower binding endpoint. Declare a static override when a particular keyword state must be preserved.
 
 ## 7. Loading cost and memory
 
-**Upload cost is based on decoded texture size, not BEM file size or compression ratio.** Approximate sizes for a complete mip chain:
+**Estimate upload volume before reading memory graphs.** Package compression ratios cannot predict VRAM use. These per-texture estimates use square textures, complete mip chains and each format’s block size. They exclude driver overhead, materials, geometry and old resources that coexist with replacements during a switch.
 
-| Size | RGBA32 | BC7 / ASTC 4×4 | ASTC 6×6 |
+| Dimensions | RGBA32 | BC7 / ASTC 4×4 | ASTC 6×6 |
 | --- | --- | --- | --- |
-| 2048² | about 21 MiB | about 5.3 MiB | about 2.4 MiB |
-| 4096² | about 85 MiB | about 21 MiB | about 9.5 MiB |
-| 8192² | about 341 MiB | about 85 MiB | about 40 MiB |
+| 2048² | 21.3 MiB | 5.3 MiB | 2.4 MiB |
+| 4096² | 85.3 MiB | 21.3 MiB | 9.5 MiB |
+| 8192² | 341.3 MiB | 85.3 MiB | 38.0 MiB |
 
-For reference, seven 8K BC7 textures upload about 448 MiB per load. Several characters loading together add these costs.
+Seven 8K BC7 textures need 448 MiB for the top level alone or about 597 MiB with full mip chains. At the same dimensions, mobile RGBA32 uploads use about four times the BC7 volume. Remove unused textures and check duplicate references and material slots before deciding whether to author a separate mobile set.
 
-Author guidance:
+With normal validation, selected-content budgets are 512 MiB for 1.0, 768 MiB for 1.1 and 1536 MiB for 1.2–1.6. The runtime texture mask holds up to 64 texture bindings per selection. Component counts are independent. Material slots and draws are checked against actual arrays. More than 256 draws alone does not invalidate a component. Authoring tools apply additional format checks described in the [Format specification](BEM_FORMAT_SPEC.en.md).
 
-- One 8K BC7 texture is about 85 MiB, above the 64 MiB per-texture limit in 1.0/1.1, so use 1.2+; phone installation can still downsize it.
-- Prefer 4K or 2K textures for mobile packages.
-- Do not include textures that do not need replacement; untouched slots continue to use original textures.
+### Upload in batches
 
-**Loading modes**
+This setting defaults to off. Enable it to reduce memory pressure. In older profiles, `fast_loading=true` turns batching off and `fast_loading=false` turns it on.
 
-- The default is low-peak mode: synchronize with the render thread after about every 4 MiB of texture data to reduce transient CPU/GPU peaks.
-- “Prioritize loading speed” synchronizes every 128 MiB instead. It loads faster but has higher peaks and suits devices with more memory.
-- Both modes complete during the same resource delivery. The log reports `Model loading mode=...`. This option requires a game restart.
+| Setting | Shared upload budget across characters | Accumulated texture uploads before a render sync request | When to compare |
+| --- | --- | --- | --- |
+| On | 32 MiB per frame | About 4 MiB | Start here to measure peaks on systems with limited RAM or VRAM |
+| Off, default | 128 MiB per frame | About 128 MiB | Test shorter waits when more RAM and VRAM are available |
 
-**Other behavior**
+Both settings preserve texture dimensions and mip levels. One `Apply` submits the entire texture. An oversized texture can use an exclusive submission, followed by slower admission of new uploads. During early startup, a stalled frame callback or incomplete clone coverage, the runtime may deliver synchronously while still requesting synchronization by accumulated upload size. A sync request cannot confirm that VRAM has been freed.
 
-- Texture data is decompressed one texture at a time and the CPU copy is released after upload.
-- Repeated texture references in one load upload once. If a visible model for the same character still uses the same texture, rebuilding the detail page can reuse it.
-- There is no idle cache: closing a detail page and reopening it loads its resources again.
+The frame budget applies to frame-sliced jobs. Windows fills 2.0 compact templates synchronously at delivery. With batching on, the next texture is decoded only after the previous upload releases its decoded bytes. Roots can reuse a live texture when its payload and sampler match.
+
+### Memory rises after repeated switches
+
+Textures are decompressed on demand. Readable CPU copies are released after upload. Repeated references can share one upload, and compatible textures still in use can be reused by other instances. Expired CPU cache entries are evicted automatically. Original meshes required for restoration and assets still referenced by clones may remain live.
+
+“Release retired model resources” is experimental and defaults to off. Restart the game after changing it. When switching or removing models retires assets, this option requests Unity’s `Resources.UnloadUnusedAssets` during an idle phase. The engine decides what it can free. If original assets cannot be protected or an engine method is unavailable, cleanup may be deferred or left to normal engine behavior.
+
+Keep the scene, camera, team and quality settings fixed. Record memory after first load, A → B → A, disabling the package and an idle period. Repeat after changing only one loading or cleanup setting. Probe readings for CPU caches and global textures help reveal trends. Use platform memory tools to measure process VRAM peaks and recovery.
 
 ## 8. Selection timing and hot switching
 
-- **Default:** enable/disable, appearance, option, and slider changes take effect at the next game start.
-- **Experimental hot switching** (enable it, then restart once): the game-frame scheduler applies selection changes to registered templates and scene instances without waiting for a team switch or detail-page rebuild. PC discovers cached roots on first enable; Android 1.4 also discovers explicit resources. Later normal resource deliveries still use the latest selection.
-  - Disabling a package restores the original model. The original Mesh is retained while a replacement is displayed, so memory use is slightly higher.
-  - If the original resource has already been unloaded, rebuilding is rejected with `Hot switch Original ... unavailable`; re-enter the scene or restart the game.
-  - Hot switching, model-validation bypass, and loading-speed priority each require a restart when their own flag changes.
-  - A model loaded before hot switching was enabled cannot be switched directly; restart once.
-- 1.3/1.4 sliders request selection rebuilds rather than per-frame vertex animation. They follow the scheduler above with hot switching enabled, or apply at the next start otherwise.
+### Run a round trip in the game
+
+1. On Windows, turn on “Hot swapping” under Appearance → Settings → Experimental. On Android, turn on “Experimental: model hot switch” under Third-party models. Restart the game once. You can do this with an empty library. Hot switching defaults to off. You can still install, update and remove packages during play with it off, but selection changes normally apply at the next launch.
+2. Keep the target character on screen. New Windows packages start disabled, so enable the package manually. New Android packages start enabled. Check which conflicting packages were disabled during import. When updating a package, also check whether its previous options still exist.
+3. With normal validation, test A → B → A, disable, re-enable and remove the last package. Apply a new slider value if available. Active hot switching refreshes the affected resources without requiring a team change or reopening details. Preparation and publication span frames. The previous result can remain visible until publication.
+4. Compare details and the world. If you make another selection during a switch, use the latest confirmed configuration for comparison. When an original mesh or material cannot be restored, save the relevant logs before re-entering the scene or restarting the game.
+
+**Did a specific character switch?** Enable the [developer scene probe](MODEL_SCENE_PROBE.md), restart the game and export Full diagnostics before and after the change. The Windows default is `Ctrl+Shift+F9`. Android also offers export in the in-game model panel. Compare `resource` and `instance_id` first, then `selection_current`, `partial` and `building`. A newly published selection can still retain earlier results for individual parts.
+
+### Only a clone or NPC stays unchanged
+
+Keep the original resource name. Both platforms recognize `(Clone)` and a trailing `#number` by default. You do not need a package per clone. Names locate a resource. Binding still requires a verifiable source, mesh and local bones. A complete clone can keep its private materials and reuse uploaded assets. An unknown Mesh, lost original data or a missing or ambiguous bone can leave an instance on its previous state.
+
+An NPC outside the team may reuse the same world model under a unique `*_postmodel` child of the wrapper prefab. Check the child’s `Mesh_all` branch and full receiver paths. Avoid guessing from the NPC name or changing weapon and ultimate roots to fit this wrapper. An earlier Android test verified this layout with an aglina NPC outside the team. Check other characters individually.
+
+### Motion does not play, pause holds a pose or a morph flickers
+
+From 1.5 onward, the runtime reads `drivers` in the manifest. A neighboring `.anim.json` file is ignored. Each platform runs one driver host. An existing valid owner is retained. When a new owner is needed, the first enabled package with loadable drivers wins. If several packages carry drivers, try the target package alone and look for `[AnimDriver] Owner loaded`.
+
+| Action or symptom | Behavior and checks |
+| --- | --- |
+| Start, pause, stop | Both in-game panels provide playback and speed controls. `playing` advances, `paused` holds the current sample, `finished` holds the end of a one-shot and `stopped` releases control. Choose stop to reset |
+| Timing | `loop` repeats and `once` holds the end. For positive frequency and speed, the ideal period is `1 / (base_frequency × speed_multiplier)` seconds. Each frame advances by at most 0.1 seconds of elapsed time, so stalls can affect duration |
+| Configuration and shortcuts | Panel changes last for the session. On Windows, set per-controller shortcuts in the manager. The running model overlay process toggles start and stop while the game has focus, even with the panel hidden. The compatibility setting `drivers=cape_open:play` in `[Mod.*]` is reapplied when the configuration text changes |
+| Material does not change | Check `component`, `material_slot`, property names and keywords. A missing target can cause a binding to be skipped. Without a static override, stopping normally disables the keyword |
+| Residual pose or flicker | A cape slider and a clock driver could both control `cape_open`. Give each vertex set one control method or use disjoint vertex ranges. Stop the driver before testing the slider |
+| Platform differences | Morph positions use the loaded base plus interpolated offsets. Windows supports a full position channel or changed byte ranges. Android uses the position channel. Both leave the normal, UV and bone streams intact |
+| Motion plays without sound | If the package declares `sound`, check the `[driver-audio]` log and referenced payload. Audio preparation runs independently of the driver clock, so motion can advance before sound is ready |
 
 ## 9. First-person compatibility
 
-First-person mode hides head-area geometry so it does not block the camera. The primary test is **bone weights**; names only narrow the scan.
+First person comes from a **separate E Mod Loader module**. Disable first person and compare the same character’s silhouette, motion and materials in the normal view. If faces are missing in third person too, check the visible BEM components and skinning first.
 
-- Head bones include the `Bip001_Head` subtree, tail chains (`tail`, `tail_*`, `bip001_tail*`), and head-accessory bones registered in character data such as `maozi_*`. Neck is not considered head geometry.
-- If every influence of a component is on head bones, the complete component becomes shadow-only: invisible but still casting a shadow.
-- When head and body share a mesh, only triangles whose three vertices have all non-zero weights on head bones are clipped. Any neck, torso, or clothing weight keeps the face.
+For a first-person-only problem, inspect hair, earrings and head vertices for unintended neck or clothing weights, and the body for unintended head weights. On mixed meshes, inspect every nonzero influence along seams. After large proportion changes, check the camera anchor and near clipping distance. Exact hiding rules depend on the installed standalone module version.
 
-Author guidance:
+## 10. Using the two creator switches
 
-- Bind hair, headwear, and ears only to the Head subtree or tail bones.
-- Do not bind body or clothing vertices to Head bones or they may be clipped in first person.
-- Exact clipping is used up to 200,000 vertices, 6,000,000 indices, and 64 draws. Larger replacements use the generic fallback.
+Leave both off for normal switching and release checks. They are independent. Either can hide an error, cause incorrect rendering or crash the game.
 
-## 10. Disabling model validation (experimental)
+| Setting | When to try it briefly | How to read the result |
+| --- | --- | --- |
+| Skip model validation `skip_validation` | Compatibility checks, declarations, original counts, bone names, influence counts or texture matching | Relaxes selected checks. Legacy Android matching can also try bounded suffixes in the same resource and LOD. Missing textures may retain the original and duplicate names can affect multiple objects |
+| Force model changes `force_apply` | Preparation finishes but writes or readback fail | Attempts prepared bindings, tolerates some readback differences and skips normal rollback on publication failure. Package validation remains a separate setting |
 
-When disabled, compatibility checks such as capability declarations, limits, bone names, index counts, Mesh space, weights, influence counts, and Android post-submit readback are skipped. Container bounds, payload integrity, texture format, skinning layout, and receiver/resource boundaries are still checked. Android may use a bounded `_8` / `_20` Mesh-name fallback within the same character, resource root, component path, and LOD region; ambiguous candidates are still rejected. Missing textures retain the original; multiple textures with the same name are all replaced.
+With validation disabled, the native loader temporarily clamps draw material overrides to `−128…128` for floats, `0…8` for color channels and `−65,536…65,536` for vector components. The source values are unchanged. Inspect the project to see the original values.
 
-This is for development only and may render incorrectly or crash the game. The log reports `Developer mode: model validation disabled`.
+An invalid container, missing data or an unidentifiable proxy cannot supply a reliable binding. Change one switch at a time, record the first log difference and retest with the switch off. Both controls and batched uploads can update during play when hot switching is active. Changing hot switching, changing experimental cleanup and enabling the probe for the first time require a game restart.
 
 ## 11. Log rejection reference
 
-Logs are in `%LOCALAPPDATA%\BetterEndfieldNext\logs\BetterEndfieldNext.log` on Windows and in the framework module log on Android.
+The default Windows log is `%LOCALAPPDATA%\BetterEndfieldNext\logs\BetterEndfieldNext.log`. On Android, filter Logcat by the `BetterEndfieldNext` tag for native messages and check framework module logs for import and configuration delivery. Note the time before reproducing. Search for the resource name or package ID, then work back to the first specific cause for that operation.
 
-**Package and configuration**
+The tables use searchable message fragments. The number following `C` is a component ID. `Model Ready committed` records one successful frame-sliced publication. Check nearby lines for retained components, cancellations and restoration failures.
 
-| Message | Cause | Action |
+### File, version and selection
+
+| Message fragment | Meaning | Next step |
 | --- | --- | --- |
-| `Refused non-BEMv1 package` | Configured file is not `.bem` | Import a `.bem` |
-| `Package refused: Mod.x: ...` | Package read failed; the suffix explains why | Fix the reported reason |
-| `Conflicting enabled package` | Multiple packages for one character are enabled | Enable only one |
-| `Appearance removed; using package default` / `Parameters removed or invalid` | Saved choice no longer exists in the new package | Select again |
-| `Only BEM 1.0/1.1/1.2/1.3 packages are supported` | Invalid file header or version | Re-export with current tools |
-| `Invalid BEM file size` / `Trailing or missing BEM bytes` / `Invalid payload ...` | Corrupt file or container limit exceeded | Re-export or download again |
-| `Unsupported required capability` / `... capability mismatch` | Capability missing, unknown, or inconsistent with version | Repack; the tool adds required capabilities |
-| `Unsupported target platform` | `target.platform` is not `windows-x64` | Keep `windows-x64` |
+| `Refused non-BEMv1 package` | Invalid configured filename or extension | Reimport a valid `.bem` or supported ZIP through the manager |
+| `Package refused` / `Hot switch configuration rejected` | Package or configuration read failed | Read the rest of that line, verify the installed file and save the selection again |
+| `Conflicting enabled package` | Duplicate ID, legacy character or resource root | Enable the intended combination and inspect the selected platform resources |
+| `Appearance removed` / `Parameters removed or invalid` | A saved option changed or disappeared | Select the appearance again and apply the parameters |
+| `Only BEM 1.0 through 1.6 packages are supported` | Invalid header or format version | Check the reader and exporter versions and repack |
+| `Invalid BEM file size` / `Trailing or missing BEM bytes` / `Invalid payload extent/codec/budget` | Truncation, invalid ranges or codec | Download or export again and verify complete decompression |
+| `Unsupported required capability` / `capability mismatch` | Missing, unknown or incompatible capability | Check `required_capabilities` against the fields used |
+| `Unsupported target platform` / `Package has no resource for` | Target or resource platform mismatch | Check `target.platform` and each resource’s `platforms` separately |
+| `Target has multiple selected operations` / `Target has no selected operation` / `Unreachable option combination` | The options do not resolve to one operation | Reproduce the selection and check `component_rules` and `selection_constraints` |
 
-**Structure and limits**
+### Geometry, skeletons and resource budgets
 
-| Message | Cause | Action |
+| Message fragment | Meaning | Next step |
 | --- | --- | --- |
-| `Target has multiple/no selected operation` / `Unreachable option combination` | Rules are not unique or complete | Fix `component_rules` or `selection_constraints` |
-| `... exceeds decoded payload budget` / `... runtime memory budget` | Selected content exceeds the version budget | Reduce textures or use 1.2 |
-| `Appearance exceeds N texture bindings` / `Texture exceeds N MiB` | Too many bindings or a texture is too large | Merge or reduce textures |
-| `Unsupported texture format` / `R8 texture must be linear` / `Invalid texture dimensions` | Invalid texture format or dimensions | Use a supported format |
-| `Invalid geometry counts/index type` / `Selected draw limit exceeded` / `Draws must partition IB` | Geometry/draw limits exceeded or draws do not cover the index stream | Split components or fix draws |
-| `Unsupported skin layout/declaration` / `Declaration/stride or skin indices differ` | Skinning stream is not one of the three allowed layouts | Follow section 7 of the format specification |
-| `Skin index outside palette` / `Bone identity differs` / `Invalid skin weight sum` | Bone index, name, or weights are invalid | Fix mapping and normalize weights |
-| `Texture slot candidates must replace one original texture` | One texture slot targets several original textures | Split the slot |
+| `Selected appearance exceeds decoded payload budget` / `Appearance exceeds runtime memory budget` | The selection exceeds its decoded or resident budget | Measure selected textures and geometry, then remove redundant data |
+| `texture bindings` | Too many active texture references | Inspect textures referenced by draws and `keep` slots |
+| `Vertex stream counts disagree` / `Draw exceeds index buffer` / `Index outside vertex buffer` | Stream counts disagree or ranges exceed the buffer | Check byte length, stride and count for each stream, then draw offsets and lengths |
+| `Unsupported skin layout` / `Declaration/stride or skin indices differ` | Skin stream disagrees with its declaration | Check the format’s skin layout, attribute order and index types |
+| `Skin index outside palette` / `Invalid skin weight` / `No active skin weights` | Invalid palette index or weight | Check active bone lanes and each vertex’s weight sum |
+| `Generic model donor is missing/ambiguous` | Missing or ambiguous original component | Compare the unmodified path, Mesh, type and index count |
+| `Merged palette donor missing or mesh spaces differ` / `bindpose palette too small` | Missing bone source or insufficient bindposes | Check source mesh space, bone order and bindpose count |
+| `source native skin field cannot represent replacement influences` | Active influences exceed native capacity | Reduce nonzero influences on affected vertices and normalize |
+| `BEM 1.6 skeleton resource key missing` / `BEM 1.6 cannot bind animated pose` | Skeleton resource key or node mapping did not match | Check the 1.6 skeleton by logged resource ID and node path |
 
-**In-game construction**
+### Materials, textures and shadows
 
-| Message | Cause | Action |
+| Message fragment | Meaning | Next step |
 | --- | --- | --- |
-| `Generic model donor is missing/ambiguous: <mesh_name>` | No unique original component match | Check `mesh_name` and `original_index_count` against the current game catalog |
-| `Merged palette donor missing or mesh spaces differ` | Bone donor is missing or uses another space | Borrow bones only from the same space |
-| `bindpose palette too small` | Original bindpose array is too short | Check the bone table |
-| `source native skin field cannot represent replacement influences` | Replacement uses more influences than the original | Reduce influences per vertex |
-| `invalid skin weights at vertex` | Runtime decoded an invalid weight | Normalize weights |
-| `Texture name pin missing` | Donor material has no matching original texture | Check texture name and donor material |
-| `Ambiguous v25 texture name pin` | Several different original textures share a name | Use a texture slot or another donor |
-| `Duplicate texture slot assignment` | One original texture is assigned twice | Remove the duplicate |
-| `Texture format unsupported by game backend` | Device does not support the texture format, common for BC on phones | Convert textures during installation |
-| `Android world adapter refused: ...` | Scene-model mapping failed | See sections 3 and 4 |
-| `Android world bone path missing` / `bone name differs from package` | Scene skeleton path or name differs | Declare a bone alias |
-| `LOD prerequisite unavailable` | Windows could not force LOD0 | Usually a game update; update the application |
-| `Resource preparation failed; original retained` | Preparation failed; earlier logs contain the cause | Read the preceding entries |
-| `Hot switch configuration rejected` / `Hot switch flags changed; restart the game` | Invalid hot-switch configuration or a restart-required flag changed | Restart the game |
+| `Unsupported texture format` / `R8 texture must be linear` / `Invalid texture dimensions` | Invalid format, color space or dimensions | Check dimensions, mip count, block format and `srgb` |
+| `Texture slot candidates must replace one original texture` | Candidates in one slot target different originals | Split the slot by original texture |
+| `Texture name pin missing` / `Ambiguous v25 texture name pin` / `Duplicate texture slot assignment` | Missing target, distinct objects with the same name or duplicate writes | Check `original_name`, the donor material and property IDs, then remove duplicate assignments |
+| `Texture format unsupported by game backend` / `texture format unsupported t=` | The active backend cannot use this format | Check the import capability report and convert manually on mobile if needed |
+| `Texture2D.ignoreMipmapLimit unavailable` | Per-texture exemption from the global mip limit was unconfirmed | Compare dimensions and resident mips up close before concluding the texture was resized |
+| `Android platform-trimmed keep slot skipped` | A UI slot is absent from the Android world | If other slots work, check whether that world mesh needs the override |
+| `Explicit Android shadow projection retained` / `Android retained native projection` / `Windows shadow takeover skipped` | A shadow handoff was skipped | Check proxy ownership in section 4 and verify geometry independently |
 
-## Experimental cloned model support
+### Game delivery and restoration
 
-The Windows and Android model pages offer an independent **Experimental: cloned model support** switch. It defaults to off and requires a game restart. Windows stores `[CustomModel] clone_support=false`; Android stores `bem_clone_support` and carries the startup value through selection updates. Hot switching, upload pacing and validation remain independent.
-
-Enabled observation records the source and package generation at instantiation. Template delivery remains synchronous. A clone that already inherited the complete result keeps its private materials and parameters without a duplicate upload. Rebuilds use the verified Original and map its bone paths into the clone's own hierarchy.
-
-Private material copies alone do not reject an observed clone. Unknown Meshes, released Originals, changed source declarations, ambiguous receivers and missing/duplicate required bones still reject preparation and retain current bindings. The `(Clone)` suffix routes a resource; it does not prove ownership. Legacy Android characters retain their UI LOD0 to world LOD1 adapter, while explicit resources retain their own paths.
-
-A completed receiver holding its exact recorded Original Mesh can be prepared again. This redelivery correction is always active and does not require the experimental switch.
-
-Offline lifecycle regressions and both Release builds have been verified. Ultimate-state teleportation, pooling, NPC wrappers and game-specific private material changes still require device validation.
-
-## BEM 1.5 material override runtime behavior and error isolation
-
-The `material-overrides-v1` capability has the following lifecycle and error-isolation behavior at runtime.
-
-### 1. Scope isolation and material cloning
-- When the game prepares meshes and materials for a character part, it takes a template from the original renderer's shared material and clones it through `UnityEngine.Object.Instantiate`.
-- Every `material_overrides` entry (floats, colours, vectors, shader keywords) is applied only to that clone. Shared global materials are never modified, so changing the team or disabling the mod cannot leak material state across scenes.
-
-### 2. Injection order and property fallback
-- Overrides run per draw call during mesh assembly, in this order: `Material.SetFloat`, `SetColor`, `SetVector`, `DisableKeyword`, `EnableKeyword`.
-- If the target native shader does not define an overloaded property, the engine ignores the write. It does not interrupt rendering or throw.
-
-### 3. Interaction with experimental model validation off
-With `skip_validation=true`:
-- naming rules are relaxed: property names may omit the `_` prefix and keyword case is not enforced;
-- out-of-range floats and colours are clamped to the legal bounds instead of rejecting the package;
-- per-draw-call quotas expand to four times the strict limits.
-
-### 4. Root offset baseline and restore (root-offset-v1)
-- **Pristine baseline:** on first mount the runtime captures the target bone's native `localPosition` into `visual_pristine`. All outfit and shape recalculation starts from that absolute base, so repeated outfit switches do not accumulate height.
-- **Restore on unload:** disabling the mod or switching to a package without an offset restores the transform's local position exactly to `visual_original`.
-
-## BEM 1.5 dynamic clock driver runtime behavior (dynamic-drivers-v1)
-
-This section records what `drivers` actually does in the current tree. It is an implementation-boundary note, not a full promise; the target semantics live in [format specification section 13](BEM_FORMAT_SPEC.en.md).
-
-### 1. Mount point and clock source
-- Drivers run on **both Windows and Android**. Windows ticks them once per frame inside the render-thread `ResourcePump`; Android ticks from the same pump on the Unity thread through the native bridge.
-- Δt is the `GetTickCount64()` delta between frames, 16 ms on the first frame, clamped to 0.1 s so a hitch or breakpoint cannot jump the phase.
-- Under `loop`, the phase accumulates as `phase = (phase + Δt × base_frequency × speed_multiplier) mod 1`; `waveform` then maps it to a normalised 0..1 value.
-- Under `once`, the phase advances the same way but is **clamped at 1**. The driver then sits in the finished state and keeps delivering phase = 1 every frame, so the last frame holds instead of snapping back. `duration = 1 / (base_frequency × speed_multiplier)`.
-
-### 2. Loading and switching
-- The target structure is decided by `target` itself: `resources` selects the 1.4 explicit resource targets, otherwise `world_resource` / `ui_resource` apply, regardless of the header minor version. A 1.3-style package that declares `dynamic-drivers-v1` is therefore accepted as 1.5 without being rebuilt.
-- When an enabled package carries `drivers`, the runtime parses and installs them on the first frame that needs them. The same package path is never re-read, and a package without drivers also remembers its path so the file is not reopened every frame.
-- A parse failure logs `[AnimDriver]` and leaves the runtime driverless, retrying after 5 s. Model replacement is unaffected.
-- There is one driver host: the first enabled package that actually carries drivers wins, and a paused driver set is not displaced by the next package in the list.
-- The `.anim.json` sidecar fallback is gone; only drivers internalised in the manifest are honoured.
-
-### 3. Target dispatching
-- **Material float / color / keyword:** locates the assembled clone material by `component` + `material_slot` and calls `material.set_float` / `set_color` / `enable_keyword` every frame. Property names follow the section 12 pattern; an out-of-range slot or unknown component writes nothing and logs once.
-- **Morph (Windows):** matches the parameter name against a dynamic mesh channel, interpolates a per-vertex absolute delta between the adjacent `mesh_deformations` frames of that parameter, adds it to the base positions captured at load, and uploads it. Two equivalent paths exist and the overlay can switch at runtime:
-  - `channel` (default): rebuilds the whole Position channel and uploads it through `SetNativeArrayForChannelImpl`. Portable and the only path Android has;
-  - `byte_range`: rewrites only the moved vertex runs through `InternalSetVertexBufferData`.
-- **Morph (Android):** the same base-plus-delta maths, uploaded through `Mesh.SetNativeArrayForChannelImpl` only. `InternalSetVertexBufferData` and `MarkModified` are not exported by the Android Unity build, so the byte-range path does not exist there.
-- Neither path touches Stream 1 (normal/tangent/UV) or Stream 2 (skinning), so shading and skinning stay intact. That is the invariant that matters: **never call `Mesh.AddBlendShapeFrame` on these native multi-stream meshes** — it reorganises the internal streams and corrupts shading.
-- A binding that matches no target is skipped silently. It does not raise an error or stop the remaining bindings.
-
-#### Important limit: do not bind an animation and a slider to the same vertex set
-
-A morph driver and a manual slider must not control the same vertices at the same time. Observed symptoms:
-
-- residue geometry left at the original position after playback, with the residual pose following the slider value;
-- flicker during playback and a surface that looks hazy;
-- inconsistent behavior between props, because whether the rest pose is visible outside the body decides whether the ghost is noticeable.
-
-Root cause: a slider change rebuilds the mesh at the selected tick and uploads the whole stream at load time, while the driver rewrites the position component every frame. On the same vertices the runtime write and the rebuilt base pose overwrite each other.
-
-Recommended practice:
-
-- keep exactly one control method per parameter (driver playback or manual slider) and do not switch the same vertex set back and forth;
-- to get "slider sets the base, animation oscillates around it", split it into two parameters bound to disjoint vertex ranges;
-- different parameters over different vertex ranges (prop A and prop B, for example) remain independent.
-
-### 4. Play state and control
-
-Every controller has four states: `stopped`, `playing`, `paused` and `finished` (the last is `once` only). Pause and finished **keep delivering** the frozen or last frame; only stop releases the parameter.
-
-| Entry point | Operations | Platform |
+| Message fragment | Meaning | Next step |
 | --- | --- | --- |
-| Overlay "Motion" group | Start / Pause / Stop + speed slider | Windows, Android |
-| Manager GUI hotkeys | Start / Stop toggle (no pause) | Windows only |
-| `runtime.ini` `drivers=` | `id:play` / `id:pause` | Both, headless fallback |
+| `Android world adapter refused` / `Android world retains original binding for C` | A UI/world pair could not be prepared | Use the reason and component ID to check resources, bind space and material slots |
+| `Android world bone path missing` / `Android world bone name differs from package` | World bone path or alias mismatch | Check the complete path and aliases under the actual parent |
+| `LOD prerequisite unavailable` | The Windows LOD0 prerequisite was unavailable | Verify application and game compatibility and save startup logs |
+| `Model Job failed` / `Resource preparation failed` | A build stage failed | Read `phase`, `component`, `reason` and adjacent messages, then check fallback results |
+| `Model component retained after unsuccessful publication C` / `Keeping previous renderer` | A specific part kept its previous state | Trace the first error by component and path and check other parts separately |
+| `Model stale Job cancelled` | Target expired or the selection changed | This can be normal during rapid changes. Check publication of the final selection |
+| `Hot switch discovery refused` / `Experimental clone refused` | Unverified live object or clone source | Compare instance, original mesh and current root. Save `reason` |
+| `Hot switch Original Mesh unavailable` / `Hot switch Original materials unavailable` | Restoration data is unavailable | Save logs and captures first, then reload the scene or restart |
+| `[RetiredResourceCleanup] deferred` / `native sweep unavailable` | Active cleanup deferred or unavailable | Check for live instances and measure again after an idle period |
 
-- The `drivers=<id>:play&<id>:pause` key in a `[Mod.*]` section of `runtime.ini` is still read as the headless entry point. It is applied only when the text changes, so it cannot overwrite panel settings every frame.
-- The Windows overlay model detail page has a Motion group: Start, Pause and Stop buttons plus a 0.25x..4.00x speed slider per controller. Edits travel back through shared memory and are **session-scoped**: nothing is written to `runtime.ini` and the package default is untouched.
-- The Android GameOverlay settings page has the same three-button layout plus speed slider, forwarded through `NativeCommandBridge.setCustomModelDriver`. The bridge carries the play state and the per-mille speed; session scope is identical.
-- **Desktop hotkeys** are configured in the manager GUI per controller and stored in `runtime.ini` under `[Mod.<package id>]` as `driver_hotkeys`. They toggle start/stop only, are read-only polled while the game is foreground, and never intercept game input. The overlay process executes them, so they work while the panel is hidden and do not depend on the manager running.
-- Disabling the mod or unloading the model hands material properties back per the section 13 restore rules (static override value, or the binding's lower endpoint) and replays the frame weights sampled at load for morphs. Stop, package switch, model unload and module shutdown all take that same path; pause and finished do not.
+## 12. Before distribution
 
-### 5. Verification boundary
-- Morph channels and deltas were checked against a real package (`vag_morph 1637`, `anal_morph 180`, `dildo_depth 6358`, `anal_plug_depth 1434`, matching the Python unpack item by item), and unit tests cover channel merging, tick-domain mapping and frame interpolation.
-- Android was verified on device: the log line `Android position upload: vertices=119860 touched=6358 maxDelta=0.007353` confirmed the channel upload reaches the GPU, and two drivers ran independently with alternating phases.
-- Concurrent drivers, phase continuity across a hot switch, and frame cost with large vertex channels have not been measured systematically.
-- Keyword restore has a known limitation: without a static override the keyword is always disabled (see format specification section 13).
-- A morph driver sharing a vertex set with a manual slider produces residue at the previous position, flicker and a hazy surface (see the limit above); that combination is not supported.
+Earlier builds have in-game observations for weapons, ultimates, Windows hot switching and selected Android characters and drivers. Offline regressions in this branch can check matching, partial publication, cancellation, restoration and probe output. Verify visuals, responsiveness and VRAM recovery on the intended device with the actual package and current game version.
+
+- [ ] Reimport the final distribution file with normal validation and check defaults, boundary values and conflicts.
+- [ ] On each target platform, inspect details, team, world and the actual weapon, ultimate or other declared resources. Check near and far views, shadows and motion.
+- [ ] Test first enable, update, A → B → A, disable and removal. Check for unexpected remnants.
+- [ ] Compare captures before and after switching and after an idle period. Record app, game and package versions and label unverified platforms.
+
+**End of document**

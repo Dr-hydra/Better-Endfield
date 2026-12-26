@@ -782,7 +782,22 @@ def check_geometry(m, payloads, minor=None):
     The summary's `required_minor` is the header minor a writer must use.
     """
     limit = limits(minor)
-    for mesh in m['meshes']:
+    # With a 1.6 skeleton the receiver's package palette replaces the native
+    # donor list. A mesh may serve several receivers and both World and UI.
+    # Its indices must resolve in every applicable palette, including added bones.
+    palette_sizes = {}
+    target = m['target']
+    if target.get('skeletons'):
+        for rule in m['component_rules']:
+            paths = target['components'][rule['target']].get('bone_paths')
+            if not paths:
+                continue
+            size = min(map(len, paths.values()))
+            for candidate in rule['candidates']:
+                if candidate['operation'] == 'replace':
+                    index = candidate['mesh']
+                    palette_sizes[index] = min(size, palette_sizes.get(index, size))
+    for mesh_index, mesh in enumerate(m['meshes']):
         for stream in mesh['streams']:
             v1.require(len(payloads[stream['payload']]) == mesh['vertex_count'] * stream['stride'],
                        'Vertex stream length mismatch')
@@ -794,16 +809,17 @@ def check_geometry(m, payloads, minor=None):
                            struct.iter_unpack('<H' if index_size == 2 else '<I', raw)),
                        'Index outside vertices')
         if mesh.get('renderer_kind') == 'static': continue
+        palette_size = palette_sizes.get(mesh_index, len(mesh['bones']))
         skin = mesh['streams'][2]
         stride = skin['stride']
         buf = payloads[skin['payload']]
         if stride == 32:
-            v1.require(all(b < len(mesh['bones']) for offset in range(16, len(buf), stride)
+            v1.require(all(b < palette_size for offset in range(16, len(buf), stride)
                            for b in struct.unpack_from('<4I', buf, offset)), 'Bone index outside palette')
             v1.require(all(abs(sum(struct.unpack_from('<4f', buf, offset)) - 1) <= 0.01
                            for offset in range(0, len(buf), stride)), 'Skin weights must sum to 1')
         else:
-            v1.require(all(b < len(mesh['bones']) for offset in range(stride-4, len(buf), stride)
+            v1.require(all(b < palette_size for offset in range(stride-4, len(buf), stride)
                            for b in buf[offset:offset+4]), 'Bone index outside palette')
         if stride == 12:
             v1.require(all(abs(sum(struct.unpack_from('<4H', buf, offset))-65535) <= 655

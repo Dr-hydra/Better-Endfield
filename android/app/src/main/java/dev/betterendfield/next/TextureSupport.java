@@ -41,6 +41,12 @@ final class TextureSupport {
             }
         }
 
+        long supportedMask() {
+            long mask=0;
+            for (int code=0;code<64;++code) if (supports(code)) mask|=1L<<code;
+            return mask;
+        }
+
         String describe() {
             return "astc=" + (astc ? 1 : 0)
                     + " bc1=" + (bc1 ? 1 : 0) + " bc3=" + (bc3 ? 1 : 0)

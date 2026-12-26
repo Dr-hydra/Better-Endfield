@@ -192,12 +192,15 @@ final class BemImportArchive {
             JSONObject group = groups.optJSONObject(i);
             if (group != null) rejectNestedPreview(group.optJSONArray("choices"));
         }
-        int count = payloadCount(manifest);
+        // The native reader owns payload references (including optional BEM 2
+        // plans). Account for every numbered member regardless of which
+        // component references it or whether another component was omitted.
         long consumed = 0;
-        for (int id = 0; id < count; id++) {
+        for (Map.Entry<String,ZipEntry> member:members.entrySet()) {
+            String path=member.getKey();
+            if(!path.startsWith(prefix) || !path.substring(prefix.length()).matches("(?:payloads/)?[0-9]+[.]bin")) continue;
             checkpoint.check();
-            ZipEntry entry = payload(members, prefix, id);
-            if (entry == null) throw new IOException(Text.of("ZIP 单模型包缺少 payload ") + id + Text.of("。"));
+            ZipEntry entry=member.getValue();
             if (entry.getMethod() != ZipEntry.STORED && entry.getMethod() != ZipEntry.DEFLATED)
                 throw new IOException(Text.of("不支持此 ZIP 条目的压缩方式，请使用存储或 Deflate。"));
             if (entry.getSize() < 0 || entry.getSize() > BemImportStream.MAX_BYTES)
@@ -234,13 +237,6 @@ final class BemImportArchive {
         return total;
     }
 
-    private static ZipEntry payload(Map<String, ZipEntry> members, String prefix, int id) {
-        ZipEntry entry = members.get(prefix + "payloads/" + String.format(Locale.ROOT, "%04d", id) + ".bin");
-        if (entry == null) entry = members.get(prefix + "payloads/" + id + ".bin");
-        if (entry == null) entry = members.get(prefix + id + ".bin");
-        return entry;
-    }
-
     private static JSONObject readManifest(ZipFile zip, ZipEntry entry,
             BemImportStream.Checkpoint checkpoint) throws IOException {
         final long limit = 4L * 1024 * 1024;
@@ -267,45 +263,6 @@ final class BemImportArchive {
             if (item != null && item.has("preview"))
                 throw new IOException("Use a package cover instead of an appearance or choice preview");
         }
-    }
-
-    /** Payload slots referenced by the manifest, matching how the native reader sizes its directory. */
-    private static int payloadCount(JSONObject manifest) {
-        int highest = -1;
-        JSONArray meshes = manifest.optJSONArray("meshes");
-        if (meshes != null) for (int i = 0; i < meshes.length(); i++) {
-            JSONObject mesh = meshes.optJSONObject(i);
-            if (mesh == null) continue;
-            JSONArray streams = mesh.optJSONArray("streams");
-            if (streams != null) for (int s = 0; s < streams.length(); s++)
-                highest = Math.max(highest, index(streams.optJSONObject(s), "payload"));
-            highest = Math.max(highest, index(mesh, "indices"));
-            JSONArray draws = mesh.optJSONArray("draws");
-            if (draws != null) for (int d = 0; d < draws.length(); d++)
-                highest = Math.max(highest, index(draws.optJSONObject(d), "indices"));
-        }
-        highest = Math.max(highest, highestOf(manifest.optJSONArray("textures"), "payload"));
-        JSONArray channels = manifest.optJSONArray("mesh_deformations");
-        if (channels != null) for (int c = 0; c < channels.length(); c++) {
-            JSONObject channel = channels.optJSONObject(c);
-            if (channel == null) continue;
-            JSONArray frames = channel.optJSONArray("frames");
-            if (frames != null) for (int f = 0; f < frames.length(); f++)
-                highest = Math.max(highest, index(frames.optJSONObject(f), "payload"));
-        }
-        return highest + 1;
-    }
-
-    private static int highestOf(JSONArray array, String key) {
-        int highest = -1;
-        if (array != null) for (int i = 0; i < array.length(); i++)
-            highest = Math.max(highest, index(array.optJSONObject(i), key));
-        return highest;
-    }
-
-    private static int index(JSONObject object, String key) {
-        if (object == null || !object.has(key) || object.isNull(key)) return -1;
-        return object.optInt(key, -1);
     }
 
     private static InputStream budget(InputStream input, long[] consumed, long limit) {

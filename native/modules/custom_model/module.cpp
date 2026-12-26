@@ -9,6 +9,8 @@
 #include "model_content_identity.h"
 #include "native_mesh_layout.h"
 #include "mod_registry.h"
+#include "prefab/delivery.h"
+#include "prefab/scene.h"
 #include "resource_policy.h"
 #include "generic_model_matcher.h"
 #include "compat_registry.h"
@@ -18,11 +20,13 @@
 #if defined(__ANDROID__)
 #include "modules/custom_model/android_mesh_builder.h"
 #include "android_lod_relations.generated.h"
+#include "android_bem2_mapping.h"
 #include "android_texture_budget_policy.h"
 #endif
 #if defined(_WIN32)
 #include <Windows.h>
 #include "model_overlay_host.h"
+#include "model_overlay_hotkey.h"
 #include "runtime_ini_win32.h"
 #else
 #include "platform_compat.h"
@@ -40,6 +44,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -66,6 +71,10 @@ std::atomic_bool g_release_retired_resources_runtime{false};
 void WatchModelCloneSource(void* asset);
 std::atomic<DWORD> g_pump_thread{0};
 uint64_t g_registry_generation = 0;
+std::atomic_bool g_model_delivery_interest{true};
+std::string g_registry_retry_text;
+uint64_t g_registry_retry_due=0;
+unsigned g_registry_retries=0;
 #if defined(_WIN32)
 ModelOverlayHost g_model_overlay;
 #endif
@@ -81,13 +90,6 @@ void PollAnimationDriverControls();
 void PublishDriverStateIfChanged();
 #endif
 
-struct DynamicMeshRecord {
-    int32_t component_id = -1;
-    // Immutable morph samples owned by the loaded component. Shared because one
-    // component can be built into more than one live mesh (world and UI).
-    std::shared_ptr<const BemMorphSet> morph;
-};
-std::unordered_map<int32_t, DynamicMeshRecord> g_dynamic_meshes;
 // Set while the previous frame pushed driver weights into the meshes, so the
 // first frame carrying none restores the authored pose exactly once.
 bool g_driver_morph_active = false;
@@ -238,6 +240,42 @@ MethodContract g_methods[]{
     {"material_cache.helper", {"UnityEngine.CoreModule.dll","UnityEngine","Component","GetComponentInParent","System.Type|System.Boolean","UnityEngine.Component",2},false},
     {"material_cache.apply", {"Rendering.Beyond.dll","Beyond.Rendering","EntityRenderHelperMaterialController/AddedMaterialController","ApplySharedMaterialArray","Beyond.Rendering.EntityRenderHelperMaterialController/RendererInfo","System.Void",1},false},
     {"game_object.get_transform", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_transform",nullptr,"UnityEngine.Transform",0},true},
+    {"entity.is_valid", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","IsValid",nullptr,"System.Boolean",0},false},
+    {"entity.uid", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_instanceUid",nullptr,"System.UInt32",0},false},
+    {"model.active_visual_path", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","get_activeVisualModelPath",nullptr,"System.String",0},false},
+    {"prefab_proxy.uid", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","get_instanceUid",nullptr,"System.UInt32",0},false},
+    {"prefab_proxy.disposed", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","get_isDisposed",nullptr,"System.Boolean",0},false},
+    {"asset_proxy.path_hash", {"Common.Beyond.dll","Beyond.Resource.Runtime","BundleLoader.AssetProxy","get_pathOrNameHash",nullptr,"System.Int64",0},false},
+    {"path_hash.value", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","op_Implicit","Beyond.Resource.StringPathHash","System.Int64",1},false},
+    {"prefab.light_enabled", {"UnityEngine.CoreModule.dll","UnityEngine","Behaviour","get_enabled",nullptr,"System.Boolean",0},false},
+    {"prefab.light_set_enabled", {"UnityEngine.CoreModule.dll","UnityEngine","Behaviour","set_enabled","System.Boolean","System.Void",1},false},
+    {"prefab.intensity", {"UnityEngine.CoreModule.dll","UnityEngine","Light","get_intensity",nullptr,"System.Single",0},false},
+    {"prefab.set_intensity", {"UnityEngine.CoreModule.dll","UnityEngine","Light","set_intensity","System.Single","System.Void",1},false},
+    {"prefab.range", {"UnityEngine.CoreModule.dll","UnityEngine","Light","get_range",nullptr,"System.Single",0},false},
+    {"prefab.set_range", {"UnityEngine.CoreModule.dll","UnityEngine","Light","set_range","System.Single","System.Void",1},false},
+    {"prefab.color", {"UnityEngine.CoreModule.dll","UnityEngine","Light","get_color",nullptr,"UnityEngine.Color",0},false},
+    {"prefab.set_color", {"UnityEngine.CoreModule.dll","UnityEngine","Light","set_color","UnityEngine.Color","System.Void",1},false},
+    {"scene.cloth_process", {"BeyondDynamicBone.dll","BeyondDynamicBone","BeyondBoneCloth","get_Process",nullptr,"BeyondDynamicBone.ClothProcess",0},false},
+    {"scene.cloth_team", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","get_TeamId",nullptr,"System.Int32",0},false},
+    {"scene.cloth_running", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","IsRunning",nullptr,"System.Boolean",0},false},
+    {"scene.cloth_skip", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","IsSkipWriting",nullptr,"System.Boolean",0},false},
+    {"scene.cloth_lod", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","IsLodCulled",nullptr,"System.Boolean",0},false},
+    {"scene.cloth_distance", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","IsDistanceCullingInvisible",nullptr,"System.Boolean",0},false},
+    {"scene.cloth_camera", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","IsCameraCullingInvisible",nullptr,"System.Boolean",0},false},
+    {"scene.world_position", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","get_position",nullptr,"UnityEngine.Vector3",0},false},
+    {"scene.inverse_point", {"UnityEngine.CoreModule.dll","UnityEngine","Transform","InverseTransformPoint","UnityEngine.Vector3","UnityEngine.Vector3",1},false},
+    {"prefab.owner_animator", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ComplexAnimatorComponent","get_animator",nullptr,"UnityEngine.Animator",0},false},
+    {"prefab.particle_playing", {"UnityEngine.ParticleSystemModule.dll","UnityEngine","ParticleSystem","get_isPlaying",nullptr,"System.Boolean",0},false},
+    {"prefab.particle_play", {"UnityEngine.ParticleSystemModule.dll","UnityEngine","ParticleSystem","Play","System.Boolean","System.Void",1},false},
+    {"prefab.particle_stop", {"UnityEngine.ParticleSystemModule.dll","UnityEngine","ParticleSystem","Stop","System.Boolean","System.Void",1},false},
+    {"prefab.particle_stop_mode", {"UnityEngine.ParticleSystemModule.dll","UnityEngine","ParticleSystem","Stop","System.Boolean|UnityEngine.ParticleSystemStopBehavior","System.Void",2},false},
+    {"prefab.animator_layers", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","get_layerCount",nullptr,"System.Int32",0},false},
+    {"prefab.animator_state", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","GetCurrentAnimatorStateInfo","System.Int32","UnityEngine.AnimatorStateInfo",1},false},
+    {"prefab.state_id", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_shortNameHash",nullptr,"System.Int32",0},false},
+    {"prefab.state_time", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_normalizedTime",nullptr,"System.Single",0},false},
+    {"prefab.state_loop", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_loop",nullptr,"System.Boolean",0},false},
+    {"prefab.main_thread", {"UnityEngine.CoreModule.dll","UnityEngine","Object","CurrentThreadIsMainThread",nullptr,"System.Boolean",0},false},
+    {"prefab.set_active", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","SetActive","System.Boolean","System.Void",1},false},
     {"audit.active_self", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_activeSelf",nullptr,"System.Boolean",0},false},
     {"audit.active_hierarchy", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_activeInHierarchy",nullptr,"System.Boolean",0},false},
     {"time.frame_count", {"UnityEngine.CoreModule.dll","UnityEngine","Time","get_frameCount",nullptr,"System.Int32",0},true},
@@ -335,6 +373,8 @@ MethodContract g_methods[]{
             "get_enabled", nullptr, "System.Boolean", 0}, true},
     {"renderer.is_visible", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","get_isVisible",nullptr,"System.Boolean",0},false},
     // Optional: one-shot discovery of scene instances after a hot switch.
+    {"resources.unload_unused", {"UnityEngine.CoreModule.dll","UnityEngine","Resources","UnloadUnusedAssets",nullptr,"UnityEngine.AsyncOperation",0},false},
+    {"async_operation.is_done", {"UnityEngine.CoreModule.dll","UnityEngine","AsyncOperation","get_isDone",nullptr,"System.Boolean",0},false},
     {"resources.find_all", {"UnityEngine.CoreModule.dll","UnityEngine","Resources","FindObjectsOfTypeAll","System.Type","UnityEngine.Object[]",1},false},
     {"component.get_game_object", {"UnityEngine.CoreModule.dll","UnityEngine","Component","get_gameObject",nullptr,"UnityEngine.GameObject",0},false},
     {"renderer.set_enabled",
@@ -356,6 +396,8 @@ MethodContract g_methods[]{
     {"android.lod_streaming_active", {"UnityEngine.HGGraphicsModule.dll","UnityEngine.HyperGryph","HGLODStreamingSystem","get_enableLODStreaming",nullptr,"System.Boolean",0},false},
     {"android.lod_streaming_status", {"UnityEngine.HGGraphicsModule.dll","UnityEngine.HyperGryph","HGLODStreamingSystem","QueryLODStreamingStatus",nullptr,"UnityEngine.HyperGryph.LODStreamingStatus",0},false},
     {"android.lod_streaming_offset", {"UnityEngine.HGGraphicsModule.dll","UnityEngine.HyperGryph","HGLODStreamingSystem","SetArtTagLODStreamingOffset","System.UInt32|System.Int32","System.Void",2},false},
+#endif
+    // Also sampled by the full desktop probe on demand.
     {"android.texture_current", {"UnityEngine.CoreModule.dll","UnityEngine","Texture","get_currentTextureMemory",nullptr,"System.UInt64",0},false},
     {"android.texture_nonstreaming", {"UnityEngine.CoreModule.dll","UnityEngine","Texture","get_nonStreamingTextureMemory",nullptr,"System.UInt64",0},false},
     {"android.texture_desired", {"UnityEngine.CoreModule.dll","UnityEngine","Texture","get_desiredTextureMemory",nullptr,"System.UInt64",0},false},
@@ -364,10 +406,12 @@ MethodContract g_methods[]{
     {"android.texture_loading", {"UnityEngine.CoreModule.dll","UnityEngine","Texture","get_streamingTextureLoadingCount",nullptr,"System.UInt64",0},false},
     {"android.texture_streaming_count", {"UnityEngine.CoreModule.dll","UnityEngine","Texture","get_streamingTextureCount",nullptr,"System.UInt64",0},false},
     {"android.texture_nonstreaming_count", {"UnityEngine.CoreModule.dll","UnityEngine","Texture","get_nonStreamingTextureCount",nullptr,"System.UInt64",0},false},
+    // Optional per-texture observations are shared by both scene probes.
     {"android.texture_is_streaming", {"UnityEngine.CoreModule.dll","UnityEngine","Texture2D","get_streamingMipmaps",nullptr,"System.Boolean",0},false},
     {"android.texture_loaded_mip", {"UnityEngine.CoreModule.dll","UnityEngine","Texture2D","get_loadedMipmapLevel",nullptr,"System.Int32",0},false},
     {"android.texture_desired_mip", {"UnityEngine.CoreModule.dll","UnityEngine","Texture2D","get_desiredMipmapLevel",nullptr,"System.Int32",0},false},
     {"android.texture_requested_mip", {"UnityEngine.CoreModule.dll","UnityEngine","Texture2D","get_requestedMipmapLevel",nullptr,"System.Int32",0},false},
+#if defined(__ANDROID__)
     {"android.all_renderers", {"UnityEngine.CoreModule.dll","UnityEngine","Resources","FindObjectsOfTypeAll","System.Type","UnityEngine.Object[]",1},true},
     {"android.renderer_visible", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","get_isVisible",nullptr,"System.Boolean",0},true},
 #endif
@@ -475,6 +519,8 @@ MethodContract g_methods[]{
     {"texture.get_graphics_format",
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Texture",
             "get_graphicsFormat", nullptr, nullptr, 0}, true},
+    {"texture2d.get_ignore_mip_limit", {"UnityEngine.CoreModule.dll","UnityEngine","Texture2D","get_ignoreMipmapLimit",nullptr,"System.Boolean",0},false},
+    {"texture2d.set_ignore_mip_limit", {"UnityEngine.CoreModule.dll","UnityEngine","Texture2D","set_ignoreMipmapLimit","System.Boolean","System.Void",1},false},
     {"texture2d.ctor",
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Texture2D", ".ctor",
             "System.Int32|System.Int32|UnityEngine.TextureFormat|"
@@ -602,10 +648,17 @@ MethodContract g_methods[]{
     {"quality.get_max_lod", {"UnityEngine.CoreModule.dll","UnityEngine","QualitySettings","get_maximumLODLevel",nullptr,"System.Int32",0},true},
 };
 MethodContract* Contract(std::string_view key) {
-    for (auto& method : g_methods) {
-        if (method.key == key) return &method;
-    }
-    return nullptr;
+    // Keys and array addresses are static. Method pointers may be refreshed
+    // by a later initialization, so cache descriptors rather than addresses
+    // of executable code. This is on every bone and material lookup.
+    static const auto index=[] {
+        std::unordered_map<std::string_view,MethodContract*> result;
+        result.reserve(std::size(g_methods));
+        for (auto& method:g_methods) result.try_emplace(method.key,&method);
+        return result;
+    }();
+    const auto it=index.find(key);
+    return it==index.end()?nullptr:it->second;
 }
 std::atomic_bool g_model_runtime_diagnostics{false};
 bool ModelRuntimeDiagnosticsEnabled() {
@@ -619,6 +672,15 @@ void Log(const std::string& message) {
 
 void DestroyUnityObject(void* object);
 struct AnimatedSkeleton;
+// Input bytes submitted by this module, never estimates of GPU residency.
+// Reset when a selection or the upload policy changes, so a before/after
+// probe can compare both modes without restarting the game.
+struct ModelUploadStats {
+    uint64_t frame=UINT64_MAX,frame_bytes=0,peak_frame_bytes=0,sliced_frames=0;
+    uint64_t peak_sync_transaction=0,texture_bytes=0,mesh_bytes=0,peak_texture=0;
+    uint64_t render_syncs=0,missing_syncs=0;
+};
+ModelUploadStats g_upload_stats;
 struct ConstructionScope;
 thread_local ConstructionScope* g_construction = nullptr;
 struct ConstructionScope {
@@ -630,6 +692,8 @@ struct ConstructionScope {
         std::shared_ptr<AnimatedSkeleton> animated;
     };
     std::unordered_map<void*,PreparedSkeleton> skeletons;
+    using OriginalPaths=std::unordered_map<std::string,void*>;
+    std::unordered_map<void*,OriginalPaths> original_paths;
     // Count API submissions, including assets later rolled back. These bytes
     // are payload sizes, not driver residency or a GPU peak measurement.
     std::string resource_name;
@@ -659,19 +723,25 @@ struct ConstructionScope {
     // All frame-sliced Jobs together (shared budget): bytes submitted in one
     // observed frame; the pump status line reports and resets the maximum.
     static inline uint64_t global_frame = UINT64_MAX, global_frame_bytes = 0, global_max_frame_bytes = 0;
-    void RecordUpload(uint64_t bytes) {
+    void RecordUpload(uint64_t bytes,bool texture=false) {
+        auto& s=g_upload_stats;
+        if (texture) {s.texture_bytes+=bytes;s.peak_texture=std::max(s.peak_texture,bytes);}
+        else s.mesh_bytes+=bytes;
         if (upload_frame != current_frame) { upload_frame = current_frame; frame_upload_bytes = 0; ++upload_frames; }
         frame_upload_bytes += bytes; max_frame_upload_bytes = std::max(max_frame_upload_bytes, frame_upload_bytes);
         if (std::string_view(delivery_mode) == "frame-sliced") {
             if (global_frame != current_frame) { global_frame = current_frame; global_frame_bytes = 0; }
             global_frame_bytes += bytes; global_max_frame_bytes = std::max(global_max_frame_bytes, global_frame_bytes);
-        }
+            if (s.frame!=current_frame) {s.frame=current_frame;s.frame_bytes=0;++s.sliced_frames;}
+            s.frame_bytes+=bytes;s.peak_frame_bytes=std::max(s.peak_frame_bytes,s.frame_bytes);
+        } else s.peak_sync_transaction=std::max(s.peak_sync_transaction,frame_upload_bytes);
     }
     void HoldDecoded(uint64_t bytes) { decoded_live_bytes += bytes; decoded_peak_bytes = std::max(decoded_peak_bytes, decoded_live_bytes); }
     void ReleaseDecoded(uint64_t bytes) { decoded_live_bytes -= std::min(decoded_live_bytes, bytes); }
     ConstructionScope* previous = g_construction;
     bool failed = false;
     bool published = false;
+    bool prefab_structure = false; // Skeleton nodes already owned by a native archive.
     bool attached=false;
     explicit ConstructionScope(bool attach=true) : attached(attach) { if (attach) g_construction = this; }
     ConstructionScope(const ConstructionScope&) = delete;
@@ -839,6 +909,61 @@ bool IsNativeObjectAlive(void* object) {
         parameters, alive) && alive != 0;
 }
 
+using WeakNewFn=uint32_t(*)(void*,bool);
+using WeakTargetFn=void*(*)(uint32_t);
+WeakNewFn g_weak_new=nullptr;
+WeakTargetFn g_weak_target=nullptr;
+struct WeakObject {
+    uint32_t handle=0;
+    int32_t instance_id=0;
+    WeakObject()=default;
+    WeakObject(const WeakObject&)=delete;
+    WeakObject& operator=(const WeakObject&)=delete;
+    WeakObject(WeakObject&& other) noexcept { std::swap(handle,other.handle); std::swap(instance_id,other.instance_id); }
+    WeakObject& operator=(WeakObject&& other) noexcept {
+        if (this!=&other) { Reset(); std::swap(handle,other.handle); std::swap(instance_id,other.instance_id); }
+        return *this;
+    }
+    ~WeakObject() { Reset(); }
+    void Reset() {
+        if (handle && g_host && !g_process_terminating.load()) g_host->gchandle_free(g_host->context,handle);
+        handle=0; instance_id=0;
+    }
+    bool Set(void* object) {
+        Reset();
+        if (!object || !g_weak_new || !InvokeValue(Contract("object.instance_id"),object,nullptr,instance_id)) return false;
+        handle=g_weak_new(object,false); return handle!=0;
+    }
+    void* Get() const {
+        void* object=handle && g_weak_target?RootTemporary(g_weak_target(handle)):nullptr;
+        int32_t id=0;
+        return object && IsNativeObjectAlive(object) &&
+            InvokeValue(Contract("object.instance_id"),object,nullptr,id) && id==instance_id?object:nullptr;
+    }
+    // Native identity of a live object read back from the engine. A recycled
+    // managed wrapper of the same Unity object (dead weak handle) still
+    // matches its unique instance ID; a reused address of another object
+    // does not. Lineage/completion comparisons use this, never Get()==object.
+    bool Is(void* object) const {
+        int32_t id=0;
+        return object && instance_id!=0 && IsNativeObjectAlive(object) &&
+            InvokeValue(Contract("object.instance_id"),object,nullptr,id) && id==instance_id;
+    }
+    bool MatchesSlot(void* object) const { return object?Is(object):instance_id==0; }
+    // Same identity, own handle (the target may already be gone).
+    void Clone(const WeakObject& other) {
+        Reset(); instance_id=other.instance_id;
+        if (void* object=other.Get(); object && g_weak_new) handle=g_weak_new(object,false);
+    }
+};
+struct DynamicMeshRecord {
+    WeakObject mesh;
+    int32_t component_id = -1;
+    // Immutable morph samples owned by the loaded component. Shared because one
+    // component can be built into more than one live mesh (world and UI).
+    std::shared_ptr<const BemMorphSet> morph;
+};
+std::unordered_map<int32_t, DynamicMeshRecord> g_dynamic_meshes;
 // AssetProxy delivers arbitrary UnityEngine.Objects. Weapons in particular
 // share their prefab name with UI Sprites; invoking a GameObject instance
 // method on that Sprite can fault inside Unity before a managed exception is
@@ -1501,97 +1626,55 @@ bool MatchesDeclaration(
 }
 
 
-struct BoneWeight1Raw {
-    float weight;
-    int32_t bone_index;
-};
-static_assert(sizeof(BoneWeight1Raw) == 8);
-
-bool DecodeComponentSkin(const BemComponent& component,
-    std::vector<uint8_t>& counts, std::vector<BoneWeight1Raw>& weights) {
-    const auto& info = component.info;
-    if ((info.stride2 != 4 && info.stride2 != 12 && info.stride2 != 32) ||
-        component.streams[2].size() != static_cast<size_t>(info.vertex_count) * info.stride2)
+// LoadBem validates and normalizes the selected skin on the worker. Avoid a
+// second per-vertex allocation, sort and decode on Unity's render thread.
+// In-memory diagnostic fixtures do not always have the worker's summary.
+bool CheckSkinStream(const BemComponent& component) {
+    const auto& info=component.info;
+    if ((info.stride2!=4 && info.stride2!=12 && info.stride2!=32) ||
+        !info.vertex_count || component.streams[2].size()!=uint64_t(info.vertex_count)*info.stride2)
         return false;
-    counts.reserve(info.vertex_count);
-    weights.reserve(static_cast<size_t>(info.vertex_count) * 4);
-    for (uint32_t v = 0; v < info.vertex_count; ++v) {
-        const uint8_t* data = component.streams[2].data() + static_cast<size_t>(v) * info.stride2;
-        const uint8_t* indices = data + info.stride2 - 4;
-        std::array<BoneWeight1Raw, 4> influences{};
-        uint8_t count = 0;
-        float sum = 0;
-        for (int k = 0; k < (info.stride2 == 4 ? 1 : 4); ++k) {
-            float weight = 1.0f; int32_t bone = 0;
-            if (info.stride2 == 32) {
-                // BEM 1.2 uncompressed layout: float32 weights, UInt32 indices.
-                uint32_t index = 0;
-                std::memcpy(&weight, data + k * 4, sizeof(weight));
-                std::memcpy(&index, data + 16 + k * 4, sizeof(index));
-                if (component.skip_validation ? weight==0.0f : !(weight > 0.0f)) continue;
-                if (index>INT32_MAX || (!component.skip_validation && (!std::isfinite(weight) || index > 255))) return false;
-                bone = static_cast<int32_t>(index);
+    size_t palette=component.bone_names.size();
+    for (const auto& resource:component.skeleton_palettes)
+        palette=std::max(palette,resource.bone_paths.size());
+    if (component.validated_influences)
+        return component.validated_influences<=4 && info.max_bone<palette;
+    for (size_t offset=0;offset<component.streams[2].size();offset+=info.stride2) {
+        const auto* data=component.streams[2].data()+offset;
+        if (info.stride2==4) {
+            if (data[0]>=palette) return false;
+            continue;
+        }
+        bool active=false;
+        for (int lane=0;lane<4;++lane) {
+            uint32_t index=0;
+            if (info.stride2==12) {
+                uint16_t weight;
+                std::memcpy(&weight,data+lane*2,sizeof(weight));
+                if (!weight) continue;
+                index=data[8+lane];
             } else {
-                uint16_t packed = 65535;
-                if (info.stride2 == 12) std::memcpy(&packed, data + k * 2, sizeof(packed));
-                if (!packed) continue;
-                weight = static_cast<float>(packed) / 65535.0f;
-                bone = indices[k];
+                float weight;
+                std::memcpy(&weight,data+lane*4,sizeof(weight));
+                if (!component.skip_validation && (!std::isfinite(weight) || weight<0)) return false;
+                if (!weight) continue;
+                std::memcpy(&index,data+16+lane*4,sizeof(index));
             }
-            influences[count++] = {weight, bone};
-            sum += weight;
+            if (index>=palette) return false;
+            active=true;
         }
-        if (!component.skip_validation && (!count || std::abs(sum - 1.0f) > 0.01f)) {
-            Log("C" + std::to_string(info.component_id) + " invalid skin weights at vertex " +
-                std::to_string(v) + " sum=" + std::to_string(sum));
-            return false;
-        }
-        if(!component.skip_validation) std::sort(influences.begin(), influences.begin() + count,
-            [](const auto& a, const auto& b) { return a.weight > b.weight; });
-        for (int k = 0; k < count; ++k) {
-            if(!component.skip_validation) influences[k].weight /= sum;
-            weights.push_back(influences[k]);
-        }
-        counts.push_back(count);
+        if (!active && !component.skip_validation) return false;
     }
     return true;
 }
 
-
-bool ValidateRendererSkin(const BemComponent& component, void* renderer, void* source_mesh) {
-    if(component.skip_validation) return true;
-    std::vector<uint8_t> counts;
-    std::vector<BoneWeight1Raw> weights;
-    if (!DecodeComponentSkin(component, counts, weights)) return false;
-    void* bones = Invoke(Contract("skinned.get_bones"), renderer, nullptr, false);
-    void* poses = Invoke(Contract("mesh.get_bindposes"), source_mesh, nullptr, false);
-    const int bone_count = ArrayLength(bones), pose_count = ArrayLength(poses);
-
-    std::array<bool, 256> checked{};
-    for (const auto& weight : weights) {
-        const int index = weight.bone_index;
-        if (checked[index]) continue;
-        checked[index] = true;
-        Matrix4x4Raw matrix{};
-        bool valid = index < bone_count && index < pose_count &&
-            Unbox(ArrayValue(poses,index),matrix) &&
-            IsNativeObjectAlive(ArrayValue(bones, index));
-        if (valid) {
-            const float* values = matrix.m;
-            float magnitude = 0;
-            for (int n = 0; n < 16; ++n) {
-                valid = valid && std::isfinite(values[n]);
-                magnitude += std::abs(values[n]);
-            }
-            valid = valid && magnitude > 0;
-        }
-        if (!valid) {
-            Log("Skin palette incomplete: C" + std::to_string(component.info.component_id) +
-                " bone=" + std::to_string(index) + " renderer=" + ObjectName(renderer));
-            return false;
-        }
-    }
-    return true;
+// A mobile LOD1 donor can use a one- or two-influence shader variant. The
+// replacement owns its skin stream, so widen only the new Mesh when needed.
+uint32_t ReplacementSkinCapacity(const BemComponent& component,uint32_t donor) {
+    if (component.info.stride2==4) return 1;
+    const uint32_t required=component.validated_influences?component.validated_influences:4;
+    if (donor>=required && (donor==1 || donor==2 || donor==4)) return donor;
+    return required<=1?1u:required==2?2u:4u;
 }
 
 uint32_t Crc32(std::string_view text);
@@ -1639,7 +1722,8 @@ bool BuildMeshFromComponent(
     void* bindposes = component.static_mesh?nullptr:(prepared_bindposes ? prepared_bindposes : Invoke(
         Contract("mesh.get_bindposes"), source_mesh, nullptr));
     const int bindpose_count = ArrayLength(bindposes);
-    if (!component.static_mesh && (!bindposes || (!component.skip_validation && bindpose_count <= static_cast<int>(info.max_bone)))) {
+    if (!component.static_mesh && (!bindposes || bindpose_count<=0 ||
+        static_cast<uint32_t>(bindpose_count)<=info.max_bone)) {
         Log(label + " bindpose palette too small: bindposes=" +
             std::to_string(bindpose_count) + " maxBone=" +
             std::to_string(info.max_bone));
@@ -1661,11 +1745,11 @@ bool BuildMeshFromComponent(
         InvokeVoid(set_name, mesh, parameters);
     }
 
-    // Initialize native Mesh m_BonesPerVertex directly from the source mesh native value
-    // as early as possible before any buffer, geometry or bindpose assignment.
+    // Check the donor metadata layout before initializing our own Mesh.
     const uintptr_t source_native = GetNativeObjectPointer(source_mesh);
     const uintptr_t new_native = GetNativeObjectPointer(mesh);
     uint32_t source_native_influences = 0;
+    uint32_t replacement_influences = 0;
     if (component.static_mesh) {
         // A MeshRenderer has no skin palette. Do not read or manufacture HG's
         // private skin metadata from its donor.
@@ -1673,7 +1757,12 @@ bool BuildMeshFromComponent(
         const bool read_source_ok = TryReadNativeUInt32(source_native + g_native_layout.bones_per_vertex_offset, source_native_influences);
         if (read_source_ok &&
             (component.skip_validation || source_native_influences == 1 || source_native_influences == 2 || source_native_influences == 4)) {
-            const bool write_ok = TryWriteNativeUInt32(new_native + g_native_layout.bones_per_vertex_offset, source_native_influences);
+            if (!CheckSkinStream(component)) {
+                Log(label+" skin stream cannot be submitted.");
+                DestroyUnityObject(mesh);return false;
+            }
+            replacement_influences=ReplacementSkinCapacity(component,source_native_influences);
+            const bool write_ok = TryWriteNativeUInt32(new_native + g_native_layout.bones_per_vertex_offset, replacement_influences);
             if (!write_ok) {
                 Log(label + " failed to write native Mesh m_BonesPerVertex; refusing.");
                 DestroyUnityObject(mesh);
@@ -1691,14 +1780,6 @@ bool BuildMeshFromComponent(
         return false;
     }
 
-    if (!component.skip_validation && !component.bones.empty()) {
-        std::vector<uint8_t> counts; std::vector<BoneWeight1Raw> weights;
-        if (!DecodeComponentSkin(component,counts,weights) ||
-            std::any_of(counts.begin(),counts.end(),[&](uint8_t count){ return count>source_native_influences; })) {
-            Log(label+" source native skin field cannot represent replacement influences.");
-            DestroyUnityObject(mesh); return false;
-        }
-    }
     const int32_t vertex_count = static_cast<int32_t>(info.vertex_count);
     const int32_t index_count = static_cast<int32_t>(info.index_count);
     int sub_mesh_count = component.draws.empty() ? 1 : static_cast<int>(component.draws.size());
@@ -1780,9 +1861,9 @@ bool BuildMeshFromComponent(
     // driver address this mesh later; without a record the tick has nothing to
     // write into.
     if (component.morph && !component.morph->channels.empty()) {
-        int32_t mesh_id = 0;
-        if (InvokeValue(Contract("object.instance_id"), mesh, nullptr, mesh_id) && mesh_id != 0) {
-            DynamicMeshRecord rec{};
+        DynamicMeshRecord rec{};
+        if (rec.mesh.Set(mesh) && rec.mesh.instance_id) {
+            const auto mesh_id=rec.mesh.instance_id;
             rec.component_id = info.component_id;
             rec.morph = component.morph;
             auto channels = component.morph->channels.size();
@@ -1790,7 +1871,7 @@ bool BuildMeshFromComponent(
             g_dynamic_meshes[mesh_id] = std::move(rec);
             Log(label + " registered morph source: " + std::to_string(channels) + " channels, " +
                 std::to_string(vertices) + " sampled vertices");
-        }
+        } else Log(label+" morph tracking unavailable, retaining static pose");
     }
     void* p_bindposes[1]{bindposes};
     if (!component.static_mesh && !InvokeVoid(Contract("mesh.set_bindposes"), mesh, p_bindposes)) {
@@ -1875,7 +1956,7 @@ bool BuildMeshFromComponent(
 
     uint32_t final_influences = 0;
     if (!component.static_mesh && (!TryReadNativeUInt32(new_native + g_native_layout.bones_per_vertex_offset,final_influences) ||
-        final_influences != source_native_influences)) {
+        final_influences != replacement_influences)) {
         Log(label + " native skin field changed after upload; refusing.");
         DestroyUnityObject(mesh); return false;
     }
@@ -1945,6 +2026,23 @@ bool SlotGraphicsFormat(int32_t texture_format, int32_t srgb, int32_t& output) {
         parameters, output);
 }
 
+// Apply(false,true) makes these textures unreadable. Opt out of the global
+// mip limit while each new BEM texture is still writable. Never modify a
+// borrowed game texture or the game's quality profile.
+void PreserveBemTextureResolution(void* texture,int32_t mip_count) {
+    if (!texture || mip_count<=1) return;
+    const auto* get=Contract("texture2d.get_ignore_mip_limit");
+    const auto* set=Contract("texture2d.set_ignore_mip_limit");
+    uint8_t current=0,enabled=1;
+    void* args[]{&enabled};
+    if (get && get->resolved && InvokeValue(get,texture,nullptr,current) && current) return;
+    if (set && set->resolved && InvokeVoid(set,texture,args) &&
+        (!get || !get->resolved || (InvokeValue(get,texture,nullptr,current) && current))) return;
+    static std::atomic_bool warned{false};
+    if (!warned.exchange(true))
+        Log("Texture2D.ignoreMipmapLimit unavailable; uploading full BEM mip chain, GPU residency unconfirmed.");
+}
+
 bool CopySamplerState(void* source, void* destination) {
     const auto copy_enum = [&](const char* getter, const char* setter) {
         int32_t value=0,read=0;
@@ -1987,7 +2085,9 @@ bool TextureSamplerIdentity(void* texture,std::string& key) {
 std::string BemTextureContentIdentity(const BemPocData& bem,size_t index) {
     if (index>=bem.textures.size() || !bem.payload_source || bem.textures[index].payload_id==UINT32_MAX) return {};
     const auto& t=bem.textures[index];const auto& source=*bem.payload_source;
-    std::string key="bem-texture-v2\n"+source.path.lexically_normal().generic_string()+"\n";
+    const auto path=source.path.lexically_normal().generic_u8string();
+    std::string key="bem-texture-v2\n";
+    key.append(reinterpret_cast<const char*>(path.data()),path.size()).push_back('\n');
     const auto add=[&](const auto& value) { key.append(reinterpret_cast<const char*>(&value),sizeof(value)); };
     add(source.file_size);add(source.write_time);add(t.payload_id);add(t.payload_codec);add(t.payload_offset);add(t.payload_stored);
     add(t.info);key+=t.original_name;return key;
@@ -1995,12 +2095,18 @@ std::string BemTextureContentIdentity(const BemPocData& bem,size_t index) {
 // Generated texture instance ID -> content identity (metadata only, bounded).
 // A texture is only ever looked up through a live published material, so a
 // stale entry never keeps or resurrects anything.
-std::unordered_map<int32_t,std::string> g_generated_texture_identity;
+struct GeneratedTexture {
+    WeakObject object;
+    std::string identity;
+};
+std::unordered_map<int32_t,GeneratedTexture> g_generated_texture_identity;
 std::vector<int32_t> g_generated_texture_order;
 void RememberGeneratedTexture(void* texture,const std::string& identity) {
-    int32_t id=0;
-    if (identity.empty() || !InvokeValue(Contract("object.instance_id"),texture,nullptr,id)) return;
-    if (g_generated_texture_identity.insert_or_assign(id,identity).second) g_generated_texture_order.push_back(id);
+    GeneratedTexture entry;
+    if (identity.empty() || !entry.object.Set(texture)) return;
+    const int32_t id=entry.object.instance_id;
+    entry.identity=identity;
+    if (g_generated_texture_identity.insert_or_assign(id,std::move(entry)).second) g_generated_texture_order.push_back(id);
     while (g_generated_texture_order.size()>4096) {
         g_generated_texture_identity.erase(g_generated_texture_order.front());
         g_generated_texture_order.erase(g_generated_texture_order.begin());
@@ -2012,8 +2118,38 @@ void RememberGeneratedTexture(void* texture,const std::string& identity) {
 #endif
 constexpr uint64_t kRenderSyncBytes=4ull*1024*1024;
 constexpr uint64_t kFastLoadingSyncBytes=128ull*1024*1024;
-bool g_fast_loading=false; // [CustomModel] fast_loading, fixed for the session
+bool g_fast_loading=true; // Pump-owned upload pacing for the active registry.
 uint64_t g_unsynced_upload_bytes=0;
+uint64_t ModelRenderSyncThreshold() {return g_fast_loading?kFastLoadingSyncBytes:kRenderSyncBytes;}
+// Both delivery paths use the same render-thread pacing. The native pointer
+// is never retained or dereferenced. Synchronization is not a GPU fence.
+void PaceModelTextureUpload(void* texture,uint64_t bytes) {
+    g_unsynced_upload_bytes+=bytes;
+    if (g_unsynced_upload_bytes<ModelRenderSyncThreshold()) return;
+    g_unsynced_upload_bytes=0;
+    const auto* sync=Contract("texture.get_native_texture_ptr");
+    void* native_texture=nullptr;
+    if (sync && sync->resolved && InvokeValue(sync,texture,nullptr,native_texture) && native_texture) {
+        if (g_construction) ++g_construction->render_syncs;
+        ++g_upload_stats.render_syncs;
+    } else if (++g_upload_stats.missing_syncs==1) {
+        Log("Native texture synchronization unavailable; retaining upload pacing and full mip chain");
+    }
+}
+void ReportPrefabUpload(void* texture,uint64_t bytes) {
+    if (texture) PaceModelTextureUpload(texture,bytes);
+    if (!g_construction) return;
+    if (texture) {
+        ++g_construction->texture_constructed;
+        ++g_construction->texture_submitted;
+        g_construction->texture_payload_bytes+=bytes;
+        g_construction->largest_texture_payload_bytes=std::max(g_construction->largest_texture_payload_bytes,bytes);
+    } else {
+        ++g_construction->mesh_submitted;
+        g_construction->mesh_payload_bytes+=bytes;
+    }
+    g_construction->RecordUpload(bytes,texture!=nullptr);
+}
 void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     const BemTexture& texture=bem.textures.at(index);
     const BemTextureEntryRaw& info = texture.info;
@@ -2043,6 +2179,7 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
         Log("  Texture2D construction failed for t=" + texture.name);
         return nullptr;
     }
+    PreserveBemTextureResolution(object,mip_count);
     if (g_construction) ++g_construction->texture_constructed;
 
     // Deferred entries are decoded here, one texture at a time, and released
@@ -2089,27 +2226,13 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
         DestroyUnityObject(object);
         return nullptr;
     }
-    // Synchronous delivery uploads a whole character in one frame. Without a
-    // render-thread sync every Unity CPU copy stays alive until the frame ends,
-    // so the transient peak grows with the package instead of one texture.
-    // Default syncs about every 4MiB (lowest peak, for small-memory devices);
-    // the optional fast mode syncs every 128MiB (shorter stall, higher peak).
-    g_unsynced_upload_bytes+=payload_bytes;
-    if (g_unsynced_upload_bytes>=(g_fast_loading?kFastLoadingSyncBytes:kRenderSyncBytes)) {
-        const auto* sync=Contract("texture.get_native_texture_ptr");
-        void* native_texture=nullptr;
-        if (sync && sync->resolved) {
-            InvokeValue(sync,object,nullptr,native_texture);
-            if (g_construction) ++g_construction->render_syncs;
-        }
-        g_unsynced_upload_bytes=0;
-    }
+    PaceModelTextureUpload(object,payload_bytes);
     if (g_construction) {
         ++g_construction->texture_submitted;
         g_construction->texture_payload_bytes+=payload_bytes;
         g_construction->largest_texture_payload_bytes=std::max(
             g_construction->largest_texture_payload_bytes,payload_bytes);
-        g_construction->RecordUpload(payload_bytes);
+        g_construction->RecordUpload(payload_bytes,true);
     }
 
     int32_t built_width = -1;
@@ -2196,10 +2319,6 @@ bool GetRendererEnabled(void* renderer, bool& enabled) {
 
 void DestroyUnityObject(void* object) {
     if (!object) return;
-    int32_t destroy_id = 0;
-    if (InvokeValue(Contract("object.instance_id"), object, nullptr, destroy_id) && destroy_id != 0) {
-        g_dynamic_meshes.erase(destroy_id);
-    }
     if (g_construction) {
         auto& assets = g_construction->assets;
         auto it = std::find(assets.begin(),assets.end(),object);
@@ -2207,6 +2326,12 @@ void DestroyUnityObject(void* object) {
         *it = nullptr;
     }
     if (IsNativeObjectAlive(object)) {
+        int32_t id=0;
+        if (InvokeValue(Contract("object.instance_id"),object,nullptr,id) && id) {
+            g_dynamic_meshes.erase(id);
+            g_driver_dirty_meshes.erase(object);
+            if (g_generated_texture_identity.erase(id)) std::erase(g_generated_texture_order,id);
+        }
         void* args[]{object};
         InvokeVoid(Contract("object.destroy"),nullptr,args);
     }
@@ -2264,6 +2389,12 @@ ConstructionScope::~ConstructionScope() {
 struct SavedOriginalBinding;
 struct RendererMaterialCacheSnapshot;
 struct PreparedBinding {
+    // Retain component ordinals while other components may still reference
+    // this one's pristine material or bone table. Compact only at publication.
+    bool omitted=false;
+#if defined(__ANDROID__)
+    bool bem2_world=false;
+#endif
     mutable std::shared_ptr<RendererMaterialCacheSnapshot> material_cache;
     GenericMatching::ReceiverKey receiver_key;
     uint32_t component_id=0;
@@ -2475,7 +2606,7 @@ bool CopyMaterials(PreparedBinding& binding,bool skip_validation=false) {
     void* donor=nullptr;
     if (!ResolveMaterialCopyDonor(binding,donor)) return false;
     const int count=ArrayLength(donor);
-    if (count<=0 || (!skip_validation && count>256)) return false;
+    if (count<=0) return false;
     binding.custom_materials=Invoke(Contract("array.clone"),donor,nullptr);
     if (!binding.custom_materials || ArrayLength(binding.custom_materials)!=count) return false;
     for (int i=0;i<count;++i) {
@@ -2498,8 +2629,8 @@ bool CopyMaterials(PreparedBinding& binding,bool skip_validation=false) {
     binding.copied_donor_materials=true;
     return true;
 }
-void* NewArrayLike(void* original, int count,bool skip_validation=false) {
-    if (!original || count<=0 || (!skip_validation && count>256) || !g_object_class || !g_array_new_specific) return nullptr;
+void* NewArrayLike(void* original, int count,bool /*skip_validation*/=false) {
+    if (!original || count<=0 || !g_object_class || !g_array_new_specific) return nullptr;
     void* type=g_object_class(original);
     void* result=type?RootTemporary(g_array_new_specific(type,static_cast<uintptr_t>(count))):nullptr;
     return ArrayLength(result)==count?result:nullptr;
@@ -2522,7 +2653,7 @@ bool SetArrayValue(void* array, int index, void* object) {
     return array && object && InvokeVoid(Contract("array.set_value"),array,args);
 }
 const PreparedBinding* FindPrepared(const std::vector<PreparedBinding>& bindings,uint32_t id) {
-    for (const auto& binding:bindings) if (binding.component_id==id) return &binding;
+    for (const auto& binding:bindings) if (binding.component_id==id && (!binding.omitted || binding.renderer)) return &binding;
     return nullptr;
 }
 thread_local std::array<void*,2> g_verified_mesh_space_roots{};
@@ -2597,8 +2728,7 @@ bool ReadResourceTransforms(void* asset,std::unordered_map<std::string,void*>& p
         auto [found,inserted]=paths.emplace(path,transform);
         if(!inserted) found->second=nullptr;
         int32_t count=0;
-        if(!InvokeValue(Contract("transform.child_count"),transform,nullptr,count) || count<0 || count>8192 ||
-            visited.size()+pending.size()+static_cast<size_t>(count)>65536) return false;
+        if(!InvokeValue(Contract("transform.child_count"),transform,nullptr,count) || count<0) return false;
         for(int32_t i=0;i<count;++i) {
             void* args[]{&i};void* child=Invoke(Contract("transform.get_child"),transform,args);
             if(!child) return false;
@@ -2751,6 +2881,16 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
     const bool animated=skeleton && HasAnimatedSkeleton(*skeleton);
     if ((animated || hasOffsets) && (!g_construction || !AnimatedSkeletonAvailable())) return false;
     if(skeleton) for(const auto& node:skeleton->nodes) {
+        if (g_construction && g_construction->prefab_structure) {
+            // The original paths carry game animation. Newly serialized bones
+            // already have cloth references. Never create a second bone with
+            // the same name and put the mesh and solver on different copies.
+            auto found=sourceTransforms.find(node.path);
+            if (found!=sourceTransforms.end() && found->second) {
+                targetTransforms.emplace(node.path,found->second);
+                continue;
+            }
+        }
         if(!node.source_path.empty()) {
             auto found=sourceTransforms.find(node.source_path);
             if(found==sourceTransforms.end()) {
@@ -2823,6 +2963,9 @@ ModelMeshBuildFn g_model_build_mesh=&BuildModelMesh;
 bool PreparePalette(const BemComponent& component,PreparedBinding& target,
     const std::vector<PreparedBinding>& bindings,void*& poses,bool skip_validation=false,bool validate_skin=true);
 
+#if defined(__ANDROID__)
+#include "android_bem2_world.inc"
+#endif
 bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* asset,
     const BemComponent& component,PreparedBinding& target,
     const std::vector<PreparedBinding>& bindings,void*& poses,bool skip_validation=false,bool validate_skin=true) {
@@ -2866,11 +3009,12 @@ bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* 
             " component="+std::to_string(component.info.component_id)+
             " bones="+std::to_string(palette->bone_paths.size())+
             " addedBones="+std::to_string(addedBones));
-        if(!validate_skin) return true;
-        std::vector<uint8_t> counts;std::vector<BoneWeight1Raw> weights;
-        if(!DecodeComponentSkin(component,counts,weights)) return false;
-        return true;
+        return !validate_skin || CheckSkinStream(component);
     }
+#if defined(__ANDROID__)
+    if (!component.static_mesh && AndroidBem2::IsWorld(adapter,target.receiver_key.resource))
+        return PrepareAndroidWorldPalette(asset,component,target,bindings,poses,skip_validation,validate_skin);
+#endif
     return PreparePalette(component,target,bindings,poses,skip_validation,validate_skin);
 }
 
@@ -2912,9 +3056,7 @@ bool PreparePalette(const BemComponent& component,PreparedBinding& target,
             !SetArrayValue(poses,static_cast<int>(i),pose)) return false;
         target.bone_names.push_back(ObjectName(bone));
     }
-    if (!validate_skin) return true;
-    std::vector<uint8_t> counts; std::vector<BoneWeight1Raw> weights;
-    return DecodeComponentSkin(component,counts,weights);
+    return !validate_skin || CheckSkinStream(component);
 }
 void LogTexturePinFailure(const char* reason,void* material,
     const std::vector<MaterialTextureSlot>& slots,const std::string& expected) {
@@ -2979,7 +3121,16 @@ bool ApplyTextureMask(void* copy,uint64_t mask,const BemPocData& bem,
         std::vector<int32_t> assigned;
         for (size_t t=0;t<bem.textures.size();++t) if (mask&(uint64_t{1}<<t)) {
             const auto& tex=bem.textures[t];
-            const auto pins=MatchTexturePins(slots,tex.original_name,bem.skip_validation,ObjectName);
+            auto pins=MatchTexturePins(slots,tex.original_name,bem.skip_validation,ObjectName);
+#if defined(__ANDROID__)
+            if (bem.major>=2 && pins.status==TexturePinStatus::Missing)
+                pins=MatchTexturePins(slots,AndroidBem2::MobileName(tex.original_name),bem.skip_validation,
+                    [](void* texture){return AndroidBem2::MobileName(ObjectName(texture));});
+            if (bem.major>=2 && pins.status!=TexturePinStatus::Matched) {
+                LogTexturePinFailure("BEM 2 Android native texture retained.",copy,slots,tex.original_name);
+                continue;
+            }
+#endif
             if (pins.status==TexturePinStatus::Ambiguous) {
                 LogTexturePinFailure("Ambiguous v25 texture name pin.",copy,slots,tex.original_name); return false;
             }
@@ -3057,11 +3208,19 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
             if (!ResolveMaterialCopyDonor(*donor,donor_base)) return fail("donor-base",i,donor);
             donor_bases.emplace(donor,donor_base);
         }
-        if (draw.material_slot>=static_cast<uint32_t>(ArrayLength(donor_base)))
+        auto slot=draw.material_slot;
+        bool check_name=!bem.skip_validation;
+#if defined(__ANDROID__)
+        if (target.bem2_world && i<component.material_names.size()) {
+            slot=AndroidWorldMaterialSlot(donor_base,component.material_names[i],slot);
+            check_name=false;
+        }
+#endif
+        if (slot>=static_cast<uint32_t>(ArrayLength(donor_base)))
             return fail("donor-slot",i,donor);
-        void* material=ArrayValue(donor_base,draw.material_slot);
+        void* material=ArrayValue(donor_base,slot);
         if (!material) return fail("null-material",i,donor);
-        if (!bem.skip_validation) {
+        if (check_name) {
             const auto materialName=ObjectName(material);
             if (materialName!=component.material_names[i]) {
                 Log("Material donor mismatch slot="+std::to_string(draw.material_slot)+
@@ -3110,11 +3269,21 @@ bool PrepareKeepMaterials(const BemComponent& component,PreparedBinding& target,
     auto& texture_cache=transaction_textures?*transaction_textures:local_textures;
     for (size_t i=0;i<component.keep_material_overrides.size();++i) {
         const auto& override=component.keep_material_overrides[i];
-        if (override.material_slot>=static_cast<uint32_t>(ArrayLength(donor_base)) ||
-            override.material_slot>=static_cast<uint32_t>(ArrayLength(target.custom_materials))) return false;
-        void* source=ArrayValue(donor_base,override.material_slot);
-        void* copy=ArrayValue(target.custom_materials,override.material_slot);
-        if (!source || !copy || (!bem.skip_validation && ObjectName(source)!=component.keep_material_names[i])) return false;
+        auto slot=override.material_slot;
+        bool check_name=!bem.skip_validation;
+#if defined(__ANDROID__)
+        if (target.bem2_world && i<component.keep_material_names.size()) {
+            const int mapped=AndroidWorldMaterialSlot(donor_base,component.keep_material_names[i],slot);
+            if (mapped<0) continue;
+            slot=static_cast<uint32_t>(mapped);
+            check_name=false;
+        }
+#endif
+        if (slot>=static_cast<uint32_t>(ArrayLength(donor_base)) ||
+            slot>=static_cast<uint32_t>(ArrayLength(target.custom_materials))) return false;
+        void* source=ArrayValue(donor_base,slot);
+        void* copy=ArrayValue(target.custom_materials,slot);
+        if (!source || !copy || (check_name && ObjectName(source)!=component.keep_material_names[i])) return false;
         if (!ApplyTextureMask(copy,override.textures,bem,texture_cache)) {
             if (!bem.skip_validation) return false;
             Log("Developer mode: keep material texture mask failed component="+std::to_string(component.info.component_id)+" slot="+std::to_string(override.material_slot));
@@ -3255,10 +3424,9 @@ bool PrepareExplicitAndroidShadows(const CharacterAdapter&,const BemPocData&,voi
 bool PrepareResource(const CharacterAdapter& adapter,const BemPocData& bem,void* asset,
     std::vector<PreparedBinding>& bindings,bool capture_only=false) {
     if (!capture_only && asset==g_ready_resource && g_ready_bindings) { bindings=*g_ready_bindings; return true; }
-    if (capture_only) return CaptureGenericResourceBindings(adapter,bem,asset,bindings) &&
-        PreparePackageSkeletons(adapter,bem,asset);
     if (!CaptureGenericResourceBindings(adapter,bem,asset,bindings)) return false;
     if (!PreparePackageSkeletons(adapter,bem,asset)) return false;
+    if (capture_only) return true;
     // One upload per selected texture entry and donor sampler state for the
     // whole transaction (independent of loading_optimization). ConstructionScope
     // owns each created asset once, including on rollback; live published
@@ -3266,27 +3434,24 @@ bool PrepareResource(const CharacterAdapter& adapter,const BemPocData& bem,void*
     TextureTransactionCache transaction_textures; transaction_textures.adapter=&adapter;
     for (size_t i=0;i<bem.components.size();++i) {
         const auto& component=bem.components[i]; auto& binding=bindings[i];
-        if (!(component.info.flags&kComponentFlagNoGeometry)) {
-            void* poses=nullptr;
-            if (!PreparePalette(adapter,bem,asset,component,binding,bindings,poses,bem.skip_validation)) {
-                Log("PrepareResource: PreparePalette failed for C" + std::to_string(i));
-                return false;
-            }
-            if (!g_model_build_mesh(component,DonorMesh(binding),binding.custom_mesh,poses)) {
-                Log("PrepareResource: g_model_build_mesh failed for C" + std::to_string(i));
-                return false;
-            }
-            if (!PrepareDrawMaterials(component,binding,bindings,bem,&transaction_textures)) {
-                Log("PrepareResource: PrepareDrawMaterials failed for C" + std::to_string(i));
-                return false;
-            }
+        if (binding.omitted) continue;
+        bool prepared=false;
+        if (component.info.flags&kComponentFlagNoGeometry) {
+            prepared=PrepareKeepMaterials(component,binding,bem,&transaction_textures);
         } else {
-            if (!PrepareKeepMaterials(component,binding,bem,&transaction_textures)) {
-                Log("PrepareResource: PrepareKeepMaterials failed for C" + std::to_string(i));
-                return false;
-            }
+            void* poses=nullptr;
+            prepared=PreparePalette(adapter,bem,asset,component,binding,bindings,poses,bem.skip_validation) &&
+                g_model_build_mesh(component,DonorMesh(binding),binding.custom_mesh,poses) &&
+                PrepareDrawMaterials(component,binding,bindings,bem,&transaction_textures);
+        }
+        if (g_construction->failed) return false;
+        if (!prepared) {
+            binding.omitted=true;
+            Log("Keeping previous renderer after preparation failure: "+binding.receiver_key.path);
         }
     }
+    std::erase_if(bindings,[](const auto& b){return b.omitted;});
+    if (bindings.empty()) return false;
     #if defined(_WIN32)
     // Desktop shadow handoff is an optional add-on: it only clears the
     // visible renderer's shadowProxyMesh and disables the game's independent
@@ -3306,54 +3471,9 @@ bool PrepareResource(const CharacterAdapter& adapter,const BemPocData& bem,void*
 }
 #if defined(__ANDROID__)
 bool ReadCompletedAndroidDonor(const CharacterAdapter&,const BemPocData&,void*,std::vector<PreparedBinding>&);
+bool AndroidShadowContractsAvailable();
 #include "modules/custom_model/world_resource_adapter.inc"
 #endif
-using WeakNewFn=uint32_t(*)(void*,bool);
-using WeakTargetFn=void*(*)(uint32_t);
-WeakNewFn g_weak_new=nullptr;
-WeakTargetFn g_weak_target=nullptr;
-struct WeakObject {
-    uint32_t handle=0;
-    int32_t instance_id=0;
-    WeakObject()=default;
-    WeakObject(const WeakObject&)=delete;
-    WeakObject& operator=(const WeakObject&)=delete;
-    WeakObject(WeakObject&& other) noexcept { std::swap(handle,other.handle); std::swap(instance_id,other.instance_id); }
-    WeakObject& operator=(WeakObject&& other) noexcept {
-        if (this!=&other) { Reset(); std::swap(handle,other.handle); std::swap(instance_id,other.instance_id); }
-        return *this;
-    }
-    ~WeakObject() { Reset(); }
-    void Reset() {
-        if (handle && g_host && !g_process_terminating.load()) g_host->gchandle_free(g_host->context,handle);
-        handle=0; instance_id=0;
-    }
-    bool Set(void* object) {
-        Reset();
-        if (!object || !g_weak_new || !InvokeValue(Contract("object.instance_id"),object,nullptr,instance_id)) return false;
-        handle=g_weak_new(object,false); return handle!=0;
-    }
-    void* Get() const {
-        void* object=handle && g_weak_target?RootTemporary(g_weak_target(handle)):nullptr;
-        int32_t id=0;
-        return object && IsNativeObjectAlive(object) &&
-            InvokeValue(Contract("object.instance_id"),object,nullptr,id) && id==instance_id?object:nullptr;
-    }
-    // Native identity of a live object read back from the engine. A recycled
-    // managed wrapper of the same Unity object (dead weak handle) still
-    // matches its unique instance ID; a reused address of another object
-    // does not. Lineage/completion comparisons use this, never Get()==object.
-    bool Is(void* object) const {
-        int32_t id=0;
-        return object && instance_id!=0 && IsNativeObjectAlive(object) &&
-            InvokeValue(Contract("object.instance_id"),object,nullptr,id) && id==instance_id;
-    }
-    // Same identity, own handle (the target may already be gone).
-    void Clone(const WeakObject& other) {
-        Reset(); instance_id=other.instance_id;
-        if (void* object=other.Get(); object && g_weak_new) handle=g_weak_new(object,false);
-    }
-};
 struct CpuGeometry {
     WeakObject mesh;
     std::vector<float> positions;
@@ -3457,43 +3577,45 @@ struct WeakBoneArray {
     }
     void* Get() const { return handle && g_weak_target?RootTemporary(g_weak_target(handle)):nullptr; }
 };
-// Hot switch keeps exactly one asset alive beyond the game's own references:
-// the Original Mesh of a receiver that currently shows generated geometry.
-// Unity's unused-asset sweep destroyed such a Mesh on device even while a
-// managed GC handle held its wrapper (diag6: "saved Original Mesh is no longer
-// alive"), so the pin also sets DontUnloadUnusedAsset and clears it again when
-// the last pin of that Mesh is released (Original restored, record replaced or
-// pruned). Original materials are never pinned: that would keep the game's
-// original textures resident.
+// The displaced Original Mesh is needed for later hot switches. A managed
+// handle alone cannot preserve its native data through Unity's unused-asset
+// sweep. Share a flag lease by instance ID. Materials borrow the same
+// protection only while a requested unused-asset sweep is in flight.
 constexpr int32_t kHideFlagDontUnloadUnusedAsset=32;
-struct OriginalMeshPin {
+struct RestorationPin {
     StrongReference handle;
     int32_t instance_id=0;
     bool flag_added=false;
-    OriginalMeshPin()=default;
-    OriginalMeshPin(const OriginalMeshPin&)=delete;
-    ~OriginalMeshPin();
+    bool EnsureProtected();
+    void ReleaseAddedFlag() noexcept;
+    RestorationPin()=default;
+    RestorationPin(const RestorationPin&)=delete;
+    ~RestorationPin();
 };
-std::unordered_map<int32_t,std::weak_ptr<OriginalMeshPin>> g_original_mesh_pins;
-std::shared_ptr<OriginalMeshPin> AcquireOriginalMeshPin(void* mesh) {
+std::unordered_map<int32_t,std::weak_ptr<RestorationPin>> g_original_mesh_pins;
+bool RestorationPin::EnsureProtected() {
+    void* object=handle.Get();int32_t flags=0,id=0;
+    if (!object || !IsNativeObjectAlive(object) ||
+        !InvokeValue(Contract("object.instance_id"),object,nullptr,id) || id!=instance_id ||
+        !InvokeValue(Contract("object.get_hide_flags"),object,nullptr,flags)) return false;
+    if (flags&kHideFlagDontUnloadUnusedAsset) return true;
+    flags|=kHideFlagDontUnloadUnusedAsset;
+    void* args[]{&flags};
+    if (!InvokeVoid(Contract("object.set_hide_flags"),object,args)) return false;
+    flag_added=true;
+    return InvokeValue(Contract("object.get_hide_flags"),object,nullptr,flags) && (flags&kHideFlagDontUnloadUnusedAsset);
+}
+std::shared_ptr<RestorationPin> AcquireRestorationPin(void* mesh) {
     int32_t id=0;
     if (!mesh || !IsNativeObjectAlive(mesh) || !InvokeValue(Contract("object.instance_id"),mesh,nullptr,id) || !id) return {};
     if (const auto found=g_original_mesh_pins.find(id);found!=g_original_mesh_pins.end())
-        if (auto pin=found->second.lock()) return pin;
-    auto pin=std::make_shared<OriginalMeshPin>();
+        if (auto pin=found->second.lock();pin && pin->handle.Get()==mesh) return pin;
+    auto pin=std::make_shared<RestorationPin>();
     if (!pin->handle.Set(mesh)) return {};
     pin->instance_id=id;
-    const auto* get=Contract("object.get_hide_flags");const auto* set=Contract("object.set_hide_flags");
-    int32_t flags=0;
-    if (get && set && get->resolved && set->resolved && InvokeValue(get,mesh,nullptr,flags)) {
-        if (!(flags&kHideFlagDontUnloadUnusedAsset)) {
-            int32_t next=flags|kHideFlagDontUnloadUnusedAsset,read=0;void* args[]{&next};
-            pin->flag_added=InvokeVoid(set,mesh,args) && InvokeValue(get,mesh,nullptr,read) &&
-                (read&kHideFlagDontUnloadUnusedAsset);
-        }
-    } else {
+    if (!pin->EnsureProtected()) {
         static bool logged=false;
-        if (!logged) { logged=true; Log("Original Mesh pin: hideFlags unavailable; GC handle only (may not survive unloading)"); }
+        if (!logged) { logged=true; Log("Original asset pin: hideFlags unavailable; retaining managed reference only"); }
     }
     g_original_mesh_pins[id]=pin;
     return pin;
@@ -3503,7 +3625,7 @@ struct SavedOriginalBinding {
     // pristine materials. Retain those references for this Original's lifetime.
     StrongReference material_cache_materials;
     WeakObject mesh;                              // identity
-    std::shared_ptr<OriginalMeshPin> mesh_pin;    // only while generated geometry is shown
+    std::shared_ptr<RestorationPin> mesh_pin;    // only while generated geometry is shown
     std::vector<WeakObject> materials;            // weak; never pins original textures
     std::vector<bool> material_present;           // false: the original slot was null
     std::vector<std::string> material_names;      // diagnostics only
@@ -3515,8 +3637,15 @@ struct SavedOriginalBinding {
 #if defined(__ANDROID__) || defined(_WIN32)
     bool change_shadow=false;
     int32_t shadow=0;
-    StrongReference shadow_mesh;
-    std::shared_ptr<OriginalMeshPin> shadow_mesh_pin;
+    // Null is a valid Original shadow. A displaced shadow is also held by
+    // shadow_mesh_pin for as long as an active receiver needs restoration.
+    struct OptionalMesh : WeakObject {
+        bool Set(void* value) {
+            if (value) return WeakObject::Set(value);
+            Reset();return true;
+        }
+    } shadow_mesh;
+    std::shared_ptr<RestorationPin> shadow_mesh_pin;
 #endif
     // The live Original Mesh. `current` (a receiver's Mesh) resolves it when
     // only its identity survives (unpinned and the managed wrapper recycled).
@@ -3525,11 +3654,11 @@ struct SavedOriginalBinding {
         if (void* object=mesh.Get()) return object;
         return current && mesh.Is(current)?current:nullptr;
     }
-    void EnsurePinned(void* current=nullptr) { if (!mesh_pin) mesh_pin=AcquireOriginalMeshPin(ResolveMesh(current)); }
+    void EnsurePinned(void* current=nullptr) { if (!mesh_pin) mesh_pin=AcquireRestorationPin(ResolveMesh(current)); }
     bool SetMaterials(void* array) {
         materials.clear(); material_present.clear(); material_names.clear();
         const int count=ArrayLength(array);
-        if (count<0 || count>256) return false;
+        if (count<0) return false;
         for (int i=0;i<count;++i) {
             void* material=ArrayValue(array,i); WeakObject weak;
             if (material && !weak.Set(material)) return false;
@@ -3569,7 +3698,7 @@ bool PrepareVisualRoot(void* asset,const BemPocData& bem,std::vector<PreparedBin
     void* node=Invoke(Contract("game_object.get_transform"),asset,nullptr);size_t begin=0;
     while(begin<path.size()) {
         auto end=path.find('/',begin);if(end==path.npos)end=path.size();auto part=path.substr(begin,end-begin);
-        int32_t count=0;if(!node || !InvokeValue(Contract("transform.child_count"),node,nullptr,count) || count<0 || count>8192)return false;
+        int32_t count=0;if(!node || !InvokeValue(Contract("transform.child_count"),node,nullptr,count) || count<0)return false;
         void* next=nullptr;for(int32_t i=0;i<count;++i) {void* args[]{&i};void* child=Invoke(Contract("transform.get_child"),node,args);
             if(child && ObjectName(child)==part) {if(next)return false;next=child;}}
         node=next;begin=end+1;
@@ -3588,6 +3717,11 @@ struct WeakManagedReference {
     uint32_t handle=0;
     WeakManagedReference()=default;
     WeakManagedReference(const WeakManagedReference&)=delete;
+    WeakManagedReference(WeakManagedReference&& other) noexcept { std::swap(handle,other.handle); }
+    WeakManagedReference& operator=(WeakManagedReference&& other) noexcept {
+        if (this!=&other) { Reset();std::swap(handle,other.handle); }
+        return *this;
+    }
     ~WeakManagedReference() { Reset(); }
     void Reset() {
         if (handle && g_host && !g_process_terminating.load()) g_host->gchandle_free(g_host->context,handle);
@@ -3712,9 +3846,17 @@ struct CompletedResource {
     std::string selection_key;
     WeakObject root;
     std::vector<CompletedBinding> bindings;
+    std::vector<uint32_t> rejected;
+    bool partial=false;
+    bool retirement_noted=false;
+    bool lineage_only=false;
     std::shared_ptr<AnimatedSkeleton> animated_skeleton;
-    std::vector<WeakObject> experimental_assets; // Only objects created by this module.
     uint64_t last_seen_ms=GetTickCount64();
+    // Native prefab hierarchies and their bones belong to the proxy, never
+    // to the in-place renderer restoration path.
+    bool private_prefab=false;
+    std::shared_ptr<const std::vector<Prefab::DriverTarget>> prefab_targets;
+    std::vector<CompletedBinding> prefab_drivers;
     bool retired_drop=false; // pruning mark (hot switch retired-generation bound)
 };
 std::vector<CompletedResource> g_completed;
@@ -3789,13 +3931,13 @@ void ForEachMorphedMesh(Fn&& visit) {
         if (!IsDriverResource(completed)) continue;
         void* root=completed.root.Get();
         if (!root || !IsNativeObjectAlive(root)) continue;
-        for (const auto& binding:completed.bindings) {
+        for (const auto& binding:completed.prefab_targets?completed.prefab_drivers:completed.bindings) {
             const int32_t mesh_id=binding.mesh.instance_id;
             if (mesh_id==0) continue;
             const auto found=g_dynamic_meshes.find(mesh_id);
             if (found==g_dynamic_meshes.end() || !found->second.morph) continue;
             void* mesh=binding.mesh.Get();
-            if (!mesh || !IsNativeObjectAlive(mesh)) continue;
+            if (!mesh || (found->second.mesh.handle && found->second.mesh.Get()!=mesh)) continue;
             void* renderer=binding.renderer.Get();
             if (!renderer || !IsNativeObjectAlive(renderer) || GetRendererMesh(renderer)!=mesh) continue;
             visit(mesh,*found->second.morph,renderer);
@@ -3997,7 +4139,7 @@ void ForEachDriverMaterial(uint32_t component,uint32_t slot,Fn&& visit) {
         if (!IsDriverResource(completed)) continue;
         void* root=completed.root.Get();
         if (!root || !IsNativeObjectAlive(root)) continue;
-        for (const auto& binding:completed.bindings) {
+        for (const auto& binding:completed.prefab_targets?completed.prefab_drivers:completed.bindings) {
             if (binding.component_id!=component || size_t(slot)>=binding.materials.size()) continue;
             ForEachOwnedMaterial(binding,slot,visit);
         }
@@ -4137,11 +4279,11 @@ bool CollectLiveMaterials(void* root,const std::vector<const WeakObject*>& wante
     bool inactive=true; void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),root,args);
     const int count=ArrayLength(renderers);
-    if (count<=0 || count>4096) return false;
+    if (count<=0) return false;
     for (int r=0;r<count;++r) {
         void* materials=Invoke(Contract("renderer.get_shared_materials"),ArrayValue(renderers,r),nullptr);
         const int material_count=ArrayLength(materials);
-        for (int m=0;m<material_count && m<256;++m) {
+        for (int m=0;m<material_count;++m) {
             void* material=ArrayValue(materials,m);
             for (size_t i=0;i<wanted.size();++i) if (!found[i] && wanted[i]->Is(material)) found[i]=material;
         }
@@ -4166,7 +4308,7 @@ void* ResolveOriginalMaterials(const SavedOriginalBinding& original,void* type_t
         for (const auto& record:g_completed) if (!complete && SameAdapter(*record.adapter,adapter))
             if (void* root=record.root.Get(); root && root!=asset) complete=CollectLiveMaterials(root,wanted,live);
 #if defined(__ANDROID__)
-        if (!complete && !adapter.explicit_resource) {
+        if (!complete && !adapter.explicit_resource && !adapter.bem2) {
             void* handle=nullptr; uint32_t handle_root=0;
             struct Release { void*& handle; uint32_t& root; ~Release(){ betterendfieldnext::AndroidReleaseUiDonor(handle,root); } } release{handle,handle_root};
             if (void* donor=RootTemporary(betterendfieldnext::AndroidLoadUiDonor(adapter.ui_resource,handle,handle_root)); donor && donor!=asset)
@@ -4219,7 +4361,7 @@ bool UseSavedOriginal(void* asset,PreparedBinding& binding,bool require_material
                 if (ArrayLength(identity_materials)!=static_cast<int>(old.materials.size())) continue;
                 bool matches=true;
                 for (size_t i=0;i<old.materials.size();++i)
-                    if (!old.materials[i].Is(ArrayValue(identity_materials,static_cast<int>(i)))) { matches=false; break; }
+                    if (!old.materials[i].MatchesSlot(ArrayValue(identity_materials,static_cast<int>(i)))) { matches=false; break; }
                 if (!matches) continue;
             }
             binding.saved_original=old.original;
@@ -4237,31 +4379,34 @@ bool UseSavedOriginal(void* asset,PreparedBinding& binding,bool require_material
                 if (require_materials) return false;
             }
             if (!old.original->bone_paths.empty()) {
-                BE_ResolvedClassV1 transform{};
-                if (!g_host->resolve_class || g_host->resolve_class(g_host->context,"UnityEngine.CoreModule.dll",
-                    "UnityEngine","Transform",&transform)!=BE_Result_Ok || !transform.type_object) return refuse("Transform-type-unavailable");
-                bool inactive=true; void* args[]{transform.type_object,&inactive};
-                void* transforms=Invoke(Contract("game_object.renderers"),asset,args);
-                const int count=ArrayLength(transforms);
-                if (count<0 || count>8192) return refuse("Transform-count-invalid");
-                // A pooled UI prefab may contain unrelated helper/decorative
-                // transforms with duplicate or transient paths. Restoration
-                // only needs the paths captured in this Original palette.
-                const std::unordered_set<std::string> wanted(old.original->bone_paths.begin(),old.original->bone_paths.end());
-                std::unordered_map<std::string,void*> paths;
-                for (int i=0;i<count;++i) {
-                    void* bone=ArrayValue(transforms,i);
-                    std::string path;
-                    if (!bone || !IsNativeObjectAlive(bone) || !ResourceRelativePath(asset,bone,path) || !wanted.contains(path)) continue;
-                    if (!paths.emplace(path,bone).second)
-                        return refuse("Original-bone-path-ambiguous path="+path);
+                // Build the existing hierarchy once per receiver and
+                // transaction. Never reuse Transform references across roots
+                // or carry them across a later hot switch.
+                ConstructionScope::OriginalPaths local;
+                auto& paths=g_construction?g_construction->original_paths[asset]:local;
+                if (paths.empty()) {
+                    BE_ResolvedClassV1 transform{};
+                    if (!g_host->resolve_class || g_host->resolve_class(g_host->context,"UnityEngine.CoreModule.dll",
+                        "UnityEngine","Transform",&transform)!=BE_Result_Ok || !transform.type_object)
+                        return refuse("Transform-type-unavailable");
+                    bool inactive=true; void* args[]{transform.type_object,&inactive};
+                    void* transforms=Invoke(Contract("game_object.renderers"),asset,args);
+                    const int count=ArrayLength(transforms);
+                    if (!transforms || count<0) return refuse("Transform-count-invalid");
+                    for (int i=0;i<count;++i) {
+                        void* bone=ArrayValue(transforms,i);std::string path;
+                        if (!bone || !IsNativeObjectAlive(bone) || !ResourceRelativePath(asset,bone,path)) continue;
+                        auto [it,unique]=paths.try_emplace(std::move(path),bone);
+                        if (!unique && it->second!=bone) it->second=nullptr;
+                    }
                 }
                 void* mapped=NewArrayLike(binding.original_bones,static_cast<int>(old.original->bone_paths.size()));
                 if (!mapped) return refuse("bone-array-allocation-failed");
                 for (size_t i=0;i<old.original->bone_paths.size();++i) {
                     const auto& path=old.original->bone_paths[i];
                     const auto found=paths.find(path);
-                    if (found==paths.end() || !SetArrayValue(mapped,static_cast<int>(i),found->second)) return refuse("Original-bone-path-unavailable path="+path);
+                    if (found!=paths.end() && !found->second) return refuse("Original-bone-path-ambiguous path="+path);
+                    if (found==paths.end() || !IsNativeObjectAlive(found->second) || !SetArrayValue(mapped,static_cast<int>(i),found->second)) return refuse("Original-bone-path-unavailable path="+path);
                 }
                 binding.donor_bones=mapped;
                 auto local_original=std::make_shared<SavedOriginalBinding>();
@@ -4291,7 +4436,8 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
         const auto prepared=g_construction->skeletons.find(asset);
         if (prepared!=g_construction->skeletons.end()) record.animated_skeleton=prepared->second.animated;
     }
-    for (const auto& binding:bindings) {
+    record.bindings.reserve(bindings.size());
+    const auto remember=[&](const PreparedBinding& binding) {
         if (!PrepareRendererMaterialCache(binding)) return false;
         // First capture must retain the game's base cache, not a renderer
         // array with transient additive VFX appended. Rollback still uses
@@ -4302,7 +4448,7 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
         CompletedBinding completed;
         if (!MakeReceiverKey(adapter,asset,binding.renderer,completed.receiver_key)) return false;
         completed.renderer_name=ObjectName(binding.renderer);
-        completed.renderer.Set(binding.renderer);
+        if (!completed.renderer.Set(binding.renderer)) return false;
         completed.component_id=binding.component_id; completed.enabled=binding.custom_enabled;
         completed.material_overrides=binding.material_overrides;
         completed.generated_mesh=binding.custom_mesh!=DonorMesh(binding);
@@ -4326,12 +4472,27 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
             original->change_shadow=binding.change_shadow; original->shadow=binding.original_shadow;
             if (!original->shadow_mesh.Set(binding.original_shadow_mesh)) return false;
             if (binding.change_shadow && binding.original_shadow_mesh && binding.original_shadow_mesh!=binding.custom_shadow_mesh) {
-                original->shadow_mesh_pin=AcquireOriginalMeshPin(binding.original_shadow_mesh);
+                original->shadow_mesh_pin=AcquireRestorationPin(binding.original_shadow_mesh);
                 if (!original->shadow_mesh_pin) return false;
             }
 #endif
             completed.original=std::move(original);
         }
+#if defined(__ANDROID__) || defined(_WIN32)
+        if (binding.change_shadow && completed.original && !completed.original->change_shadow) {
+            // This may be the first provable shadow takeover after a prior
+            // appearance kept native projection. Never mutate a previous
+            // generation's restore point before this group commits.
+            auto extended=std::make_shared<SavedOriginalBinding>();
+            extended->CopyIdentity(*completed.original);
+            if (!extended->bones.Set(completed.original->bones.Get()) ||
+                !extended->material_cache_materials.Set(completed.original->material_cache_materials.Get()) ||
+                !extended->shadow_mesh.Set(binding.original_shadow_mesh)) return false;
+            extended->change_shadow=true;
+            extended->shadow=binding.original_shadow;
+            completed.original=std::move(extended);
+        }
+#endif
         if (binding.material_cache && completed.original &&
             !completed.original->material_cache_materials.handle &&
             !completed.original->material_cache_materials.Set(original_base_materials)) return false;
@@ -4340,7 +4501,7 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
 #if defined(__ANDROID__) || defined(_WIN32)
         if (completed.original && binding.change_shadow && !completed.original->shadow_mesh_pin) {
             if (void* original=completed.original->shadow_mesh.Get();original && original!=binding.custom_shadow_mesh) {
-                completed.original->shadow_mesh_pin=AcquireOriginalMeshPin(original);
+                completed.original->shadow_mesh_pin=AcquireRestorationPin(original);
                 if (!completed.original->shadow_mesh_pin) return false;
             }
         }
@@ -4355,12 +4516,15 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
             completed.bone_paths.push_back(std::move(path));completed.bones.push_back(std::move(weak));
         }
         if (!completed.mesh.Set(binding.custom_mesh)) return false;
-        for (int i=0;i<ArrayLength(binding.custom_materials);++i) {
-            void* custom=ArrayValue(binding.custom_materials,i);bool original=false;
-            for (int j=0;j<ArrayLength(DonorMaterials(binding));++j) if (custom==ArrayValue(DonorMaterials(binding),j)) original=true;
-            if (!original) completed.generated_materials=true;
+        const int slots=ArrayLength(binding.custom_materials);
+        void* donors=DonorMaterials(binding);
+        const int original_slots=ArrayLength(donors);
+        completed.generated_materials=slots!=original_slots;
+        for (int i=0;i<slots;++i) {
+            void* custom=ArrayValue(binding.custom_materials,i);
+            if (!completed.generated_materials && custom!=ArrayValue(donors,i)) completed.generated_materials=true;
             WeakObject material;
-            if (!material.Set(ArrayValue(binding.custom_materials,i))) return false;
+            if (custom && !material.Set(custom)) return false;
             completed.materials.push_back(std::move(material));
         }
         if (completed.generated_mesh) {
@@ -4381,30 +4545,51 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
             }
         }
         record.bindings.push_back(std::move(completed));
+        return true;
+    };
+    for (const auto& binding:bindings) {
+        if (!remember(binding)) {
+            if (g_construction && g_construction->failed) return false;
+            record.rejected.push_back(binding.component_id);
+        }
     }
-    return true;
+    return !record.bindings.empty();
 }
+#include "model_publication.inc"
+
 bool IsCompletedResource(const CharacterAdapter& adapter,void* asset,std::string_view selection_key={}) {
     if (!IsGameObjectResource(asset)) return false;
+    if (std::none_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {
+            return record.selection_key==selection_key && !record.bindings.empty() && SameAdapter(*record.adapter,adapter);
+        })) return false;
+    if (selection_key.empty() && std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record){
+            return record.partial && record.selection_key.empty() && record.root.Is(asset);
+        })) return false;
     // Natural clones may share the completed template's meshes/materials. The
     // full per-component identity must agree; names alone never prove completion.
     bool inactive=true; void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
     const int count=ArrayLength(renderers);
-    if (!renderers || count<=0 || count>4096) return false;
+    if (!renderers || count<=0) return false;
+    // Construct each receiver path once per verification. Multiple cached
+    // generations can refer to this hierarchy; duplicates stay ambiguous.
+    std::unordered_map<std::string,std::pair<GenericMatching::ReceiverKey,void*>> receivers;
+    for (int i=0;i<count;++i) {
+        void* candidate=ArrayValue(renderers,i);
+        GenericMatching::ReceiverKey key;
+        if (!MakeReceiverKey(adapter,asset,candidate,key)) continue;
+        auto [entry,unique]=receivers.try_emplace(key.path,key,candidate);
+        if (!unique) entry->second.second=nullptr;
+    }
     for (const auto& record:g_completed) {
-        if (!SameAdapter(*record.adapter,adapter) || record.selection_key!=selection_key) continue;
+        if (!SameAdapter(*record.adapter,adapter) || record.selection_key!=selection_key || record.bindings.empty()) continue;
+        const bool own=record.root.Is(asset);
+        if (record.partial && !own) continue;
         bool matches=true;
         for (const auto& binding:record.bindings) {
-            void* renderer=nullptr;
-            for (int i=0;i<count;++i) {
-                void* candidate=ArrayValue(renderers,i);
-                GenericMatching::ReceiverKey key;
-                if (MakeReceiverKey(adapter,asset,candidate,key) && key==binding.receiver_key) {
-                    if (renderer) { matches=false; break; }
-                    renderer=candidate;
-                }
-            }
+            const auto match=receivers.find(binding.receiver_key.path);
+            void* renderer=match!=receivers.end() && match->second.first==binding.receiver_key
+                ? match->second.second : nullptr;
             bool enabled=false;
             if (!renderer || !binding.mesh.Is(GetRendererMesh(renderer)) ||
                 !GetRendererEnabled(renderer,enabled) || enabled!=binding.enabled) { matches=false; break; }
@@ -4422,7 +4607,7 @@ bool IsCompletedResource(const CharacterAdapter& adapter,void* asset,std::string
                 for (size_t b=0;b<binding.bone_paths.size();++b) {
                     void* bone=ArrayValue(bones,static_cast<int>(b));std::string path;
                     if (!ResourceRelativePath(asset,bone,path) || path!=binding.bone_paths[b] ||
-                        (record.root.Is(asset) && !binding.bones[b].Is(bone))) {matches=false;break;}
+                        (own && (b>=binding.bones.size() || !binding.bones[b].Is(bone)))) {matches=false;break;}
                 }
                 if (!matches) break;
             }
@@ -4430,7 +4615,7 @@ bool IsCompletedResource(const CharacterAdapter& adapter,void* asset,std::string
             materials=RendererMaterialIdentityBase(renderer,materials);
             if (ArrayLength(materials)!=static_cast<int>(binding.materials.size())) { matches=false; break; }
             for (size_t i=0;i<binding.materials.size();++i)
-                if (!binding.materials[i].Is(ArrayValue(materials,static_cast<int>(i)))) { matches=false; break; }
+                if (!binding.materials[i].MatchesSlot(ArrayValue(materials,static_cast<int>(i)))) { matches=false; break; }
             if (!matches) break;
         }
         if (matches) return true;
@@ -4443,27 +4628,26 @@ void IndexLivePublishedTextures(const CharacterAdapter& adapter,std::unordered_m
     std::unordered_set<void*> materials_seen;
     for (const auto& record:g_completed) {
         if (!SameAdapter(*record.adapter,adapter)) continue;
-        void* root=record.root.Get(); if (!root) continue;
-        bool inactive=true; void* args[]{ModelRendererType(),&inactive};
-        void* renderers=Invoke(Contract("game_object.renderers"),root,args);
-        const int count=ArrayLength(renderers);
-        if (count<=0 || count>4096) continue;
-        for (int i=0;i<count;++i) {
-            void* materials=Invoke(Contract("renderer.get_shared_materials"),ArrayValue(renderers,i),nullptr);
+        if (!record.root.Get()) continue;
+        for (const auto& binding:record.bindings) {
+            void* renderer=binding.renderer.Get();
+            if (!renderer) continue;
+            void* materials=Invoke(Contract("renderer.get_shared_materials"),renderer,nullptr);
             const int material_count=ArrayLength(materials);
-            for (int m=0;m<material_count && m<256;++m) {
+            for (int m=0;m<material_count;++m) {
                 void* material=ArrayValue(materials,m);
                 if (!material || !materials_seen.insert(material).second) continue;
                 void* ids=Invoke(Contract("material.get_texture_property_ids"),material,nullptr);
                 const int id_count=ArrayLength(ids);
-                for (int k=0;k<id_count && k<256;++k) {
+                for (int k=0;k<id_count;++k) {
                     int32_t slot=0; if (!Unbox(ArrayValue(ids,k),slot)) break;
                     void* parameters[1]{&slot};
                     void* texture=Invoke(Contract("material.get_texture_by_id"),material,parameters,false);
                     int32_t instance=0;
                     if (!texture || !InvokeValue(Contract("object.instance_id"),texture,nullptr,instance)) continue;
                     const auto identity=g_generated_texture_identity.find(instance);
-                    if (identity!=g_generated_texture_identity.end()) live.emplace(identity->second,texture);
+                    if (identity!=g_generated_texture_identity.end() && identity->second.object.Get()==texture)
+                        live.emplace(identity->second.identity,texture);
                 }
             }
         }
@@ -4536,6 +4720,8 @@ void PruneCompletedResources() {
     std::unordered_map<const CharacterAdapter*,size_t> retired;
     for (auto record=g_completed.rbegin();record!=g_completed.rend();++record) {
         if (record->root.Get()) {record->last_seen_ms=now;continue;}
+        NoteRetiredResource(*record,now);
+        if (now>=record->last_seen_ms+kRetiredResourceDelayMs) RetireOriginalLineage(*record);
         // Replaced materials, geometry and hidden parts can all survive in
         // pooled instances; a restored-Original record needs no retention.
         if (std::none_of(record->bindings.begin(),record->bindings.end(),
@@ -4784,7 +4970,7 @@ bool ValidateAuroraLegacyCandidate(const CharacterAdapter& adapter,void* asset,u
     bool inactive=true;void* args[]{transform.type_object,&inactive};
     void* transforms=Invoke(Contract("game_object.renderers"),asset,args);
     const int count=ArrayLength(transforms);
-    if (count<0 || count>8192) return false;
+    if (count<0) return false;
     std::unordered_map<std::string_view,size_t> wanted;
     for (size_t i=0;i<bones.size();++i) wanted.emplace(AuroraLegacy::kCurrentBones[i].path,i);
     for (int i=0;i<count;++i) {
@@ -4809,9 +4995,17 @@ GenericMatching::Match SelectCompatibleModelDonor(const CharacterAdapter& adapte
     uint32_t component_id,bool static_mesh,GenericMatching::Request& request,bool& legacy_aurora) {
     legacy_aurora=false;
     const auto candidate_valid=[&](const auto& candidate) {
-        const auto found=std::find_if(index.begin(),index.end(),[&](const auto& entry){return entry.renderer==candidate.renderer;});
-        return found!=index.end() && candidate.pristine.mesh && !GenericCandidateContractError(asset,*found,static_mesh);
+        const auto i=candidate.source_index;
+        return i<index.size() && index[i].renderer==candidate.renderer && candidate.pristine.mesh &&
+            !GenericCandidateContractError(asset,index[i],static_mesh);
     };
+#if defined(__ANDROID__)
+    if (AndroidBem2::IsWorld(adapter,request.resource) &&
+        (!adapter.explicit_resource || request.verified_receiver_path.starts_with("Mesh_all/lod0/") ||
+            request.verified_receiver_path.starts_with("Mesh_all/lod1/"))) {
+        return AndroidBem2::SelectWorld(candidates,request,adapter.ui_resource,candidate_valid);
+    }
+#endif
     auto match=GenericMatching::SelectUnique(candidates,request,candidate_valid);
     // Registered compatibility repairs get the first word once the ordinary
     // match found nothing, and also after an unchecked match succeeded - the
@@ -4842,10 +5036,11 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
     }
     std::vector<GenericMatching::Candidate> candidates;
     for (const auto& candidate:index) {
-        GenericMatching::Candidate c;c.key=candidate.key;c.renderer=candidate.renderer;
+        GenericMatching::Candidate c;c.source_index=candidates.size();c.key=candidate.key;c.renderer=candidate.renderer;
         ReadGenericPristineMesh(adapter,asset,candidate,c.pristine);candidates.push_back(std::move(c));
     }
-    std::vector<size_t> chosen;std::vector<void*> unique;
+    std::vector<size_t> chosen;
+    std::unordered_map<void*,size_t> counts;
 #if defined(_WIN32)
     std::vector<bool> legacy_aurora;
 #endif
@@ -4859,23 +5054,36 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
             component.static_mesh,request,compatible_aurora);
         if (match.status!=GenericMatching::MatchStatus::Matched) {
             Log("Generic model donor is missing/ambiguous: "+std::string(identity.name)+
-                DescribeGenericDonorFailure(asset,index,candidates,request,match.status,component.static_mesh));return false;
+                DescribeGenericDonorFailure(asset,index,candidates,request,match.status,component.static_mesh));
+            chosen.push_back(index.size());
+        } else {
+            chosen.push_back(match.index);
+            ++counts[index[match.index].renderer];
         }
-        chosen.push_back(match.index);unique.push_back(index[match.index].renderer);
 #if defined(_WIN32)
         legacy_aurora.push_back(compatible_aurora);
 #endif
     }
-    if (!GenericMatching::DistinctReceivers(unique)) return false;
+    size_t accepted=0;
     for (size_t i=0;i<chosen.size();++i) {
-        const auto& c=index[chosen[i]];const auto& component=bem.components[i];PreparedBinding b;
+        const auto& component=bem.components[i];
+        auto& slot=bindings.emplace_back();
+        slot.component_id=component.info.component_id;
+        slot.omitted=true;
+        if (chosen[i]>=index.size()) continue;
+        const auto& c=index[chosen[i]];
+        if (counts[c.renderer]!=1) {Log("Shared receiver ambiguous: "+c.key.path);continue;}
+        PreparedBinding b;
         b.receiver_key=c.key;b.component_id=component.info.component_id;b.renderer=c.renderer;b.original_mesh=c.mesh;
+#if defined(__ANDROID__)
+        b.bem2_world=AndroidBem2::IsWorld(adapter,c.key.resource);
+#endif
         b.original_materials=c.materials;b.original_bones=c.bones;b.original_enabled=c.enabled;
-        if (!UseSavedOriginal(asset,b)) return false;
+        if (!UseSavedOriginal(asset,b)) continue;
 #if defined(_WIN32)
         if (legacy_aurora[i]) {
             if (!ValidateAuroraLegacyDonor(asset,b)) {
-                Log("Aurora legacy donor palette/path/material/bindpose contract refused; original retained.");return false;
+                Log("Aurora legacy donor palette/path/material/bindpose contract refused; original retained.");continue;
             }
             Log("Aurora legacy donor accepted resource="+b.receiver_key.resource+
                 " oldIndices=87120 currentIndices=87288 vertices=23141 palette=87 remappedSlots=10");
@@ -4887,6 +5095,10 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
         b.custom_enabled=(component.info.flags&kComponentFlagHidden)?false:
             (b.saved_original?b.donor_enabled:b.original_enabled);
         if (b.saved_original) b.custom_bones=DonorBones(b);
+        if (component.runtime_omitted) {
+            Log("Model component C"+std::to_string(component.info.component_id)+" retained: "+component.omission_reason);
+            b.omitted=true;slot=std::move(b);continue;
+        }
 #if defined(__ANDROID__)
         if (adapter.explicit_resource && c.renderer) {
             void* trans = Invoke(Contract("component.get_transform"), c.renderer, nullptr);
@@ -4897,7 +5109,8 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
                 if (InvokeValue(Contract("transform.child_count"), mesh_all, nullptr, count) && count > 1 && count <= 16) {
                     bool inactive = true;
                     void* rend_args[]{ModelRendererType(), &inactive};
-                    const auto stem_trans = GenericMatching::StripKnownMeshSuffix(ObjectName(trans));
+                    const auto receiver_name=ObjectName(trans);
+                    const auto stem_trans=GenericMatching::StripKnownMeshSuffix(receiver_name);
                     for (int32_t i = 0; i < count; ++i) {
                         void* i_arg[]{&i};
                         void* child = Invoke(Contract("transform.get_child"), mesh_all, i_arg);
@@ -4909,7 +5122,8 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
                                 void* sib_renderer = ArrayValue(child_renderers, r);
                                 if (sib_renderer && sib_renderer != c.renderer) {
                                     void* sib_trans = Invoke(Contract("component.get_transform"), sib_renderer, nullptr);
-                                    const auto stem_sib = sib_trans ? GenericMatching::StripKnownMeshSuffix(ObjectName(sib_trans)) : std::string_view{};
+                                    const auto sibling_name=sib_trans?ObjectName(sib_trans):std::string{};
+                                    const auto stem_sib=GenericMatching::StripKnownMeshSuffix(sibling_name);
                                     if (rcount == 1 || stem_trans == stem_sib || (stem_trans.size() > 5 && stem_sib.size() > 5 && stem_trans.substr(0, stem_trans.size() - 5) == stem_sib.substr(0, stem_sib.size() - 5))) {
                                         PreparedBinding::SiblingRenderer sib;
                                         sib.renderer = sib_renderer;
@@ -4926,9 +5140,10 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
             }
         }
 #endif
-        if (!b.custom_mesh) return false;bindings.push_back(std::move(b));
+        if (!b.custom_mesh) continue;
+        slot=std::move(b);++accepted;
     }
-    return !g_construction->failed;
+    return accepted && !g_construction->failed;
 }
 #if defined(__ANDROID__) || defined(_WIN32)
 bool AndroidShadowContractsAvailable() {
@@ -4987,7 +5202,7 @@ std::shared_ptr<const BemPocData> AcquirePayload(const EnabledMod& mod) {
         entry.expires=now+kPayloadCacheTtlMs; return entry.payload;
     }
     auto payload=std::make_shared<BemPocData>(); std::string error;
-    if (!LoadBem(mod.package,*payload,error,mod.appearance,nullptr,mod.skip_validation,mod.loading_optimization,mod.parameters,UINT64_MAX,true,mod.resource_id) ||
+    if (!LoadBem(mod.package,*payload,error,mod.appearance,nullptr,mod.skip_validation,mod.loading_optimization,mod.parameters,UINT64_MAX,true,mod.resource_id,BemLoadMode::Runtime) ||
         !ValidatePayloadAdapter(*mod.adapter,*payload)) {
         Log("Package refused for "+std::string(mod.adapter->id)+": "+error); return {};
     }
@@ -5006,7 +5221,26 @@ std::shared_ptr<const BemPocData> AcquirePayload(const EnabledMod& mod) {
     }
     return payload;
 }
+#include "model_prefab_scene.inc"
 ModRegistry g_registry;
+std::atomic_bool g_has_prefab_routes{false};
+void RefreshPrefabRoutes() {
+    for (auto& mod:g_registry.enabled) if (mod.adapter && mod.adapter->bem2) {
+        mod.prepared_world=Prefab::HasRoute(mod,mod.adapter->world_resource);
+        mod.prepared_ui=mod.adapter->explicit_resource?mod.prepared_world:Prefab::HasRoute(mod,mod.adapter->ui_resource);
+    }
+    LivePrefab::Compile(g_registry);
+    g_has_prefab_routes.store(std::any_of(g_registry.enabled.begin(),g_registry.enabled.end(),
+        [](const EnabledMod& mod){return mod.adapter && mod.adapter->bem2;}),std::memory_order_release);
+}
+bool PrefabPointerChanged() {
+    for (const auto& mod:g_registry.enabled) if (!mod.prefab_cache.empty()) {
+        std::error_code ec;
+        const auto current=std::filesystem::last_write_time(mod.prefab_cache,ec);
+        if ((ec?std::filesystem::file_time_type{}:current)!=mod.prefab_stamp) return true;
+    }
+    return false;
+}
 uint64_t g_model_revision=1;
 // Names, rather than adapter pointers, survive several accepted updates before
 // the next frame. Discovery resolves them against the current registry.
@@ -5025,16 +5259,34 @@ std::string ActiveSelectionKey(const CharacterAdapter& adapter) {
     for (const auto& mod:g_registry.enabled) if (SameAdapter(*mod.adapter,adapter)) return mod.selection_key;
     return {};
 }
-bool InstallRegistryUpdate(std::string_view text) {
+void OnModelRegistryChanged(bool selections_changed,bool pacing_changed);
+void RefreshModelDeliveryInterest();
+bool InstallRegistryUpdate(std::string_view text,bool* retry=nullptr) {
+    if (retry) *retry=false;
     ModRegistry candidate; std::string error;
     if (!ParseModRegistry(text,g_registry_root,candidate,error)) { Log("Hot switch configuration rejected; previous selection retained: "+error); return false; }
-    if (candidate.hot_switch!=g_registry.hot_switch || candidate.skip_validation!=g_registry.skip_validation ||
-        candidate.fast_loading!=g_registry.fast_loading || candidate.clone_support!=g_registry.clone_support ||
-        candidate.release_retired_resources!=g_registry.release_retired_resources || candidate.force_apply!=g_registry.force_apply) {
-        Log("Hot switch flags changed; restart the game to apply experimental/validation settings."); return false;
-    }
-    for (const auto& diagnostic:candidate.diagnostics) if (!diagnostic.starts_with("Developer mode:")) {
-        Log("Hot switch configuration rejected; previous selection retained: "+diagnostic); return false;
+    // Hook installation belongs to module startup. A pending preference
+    // change must not block independent model edits in this running session.
+    candidate.hot_switch=g_registry.hot_switch;
+    candidate.release_retired_resources=g_registry.release_retired_resources;
+    if (!g_registry.probe_level && candidate.probe_level) candidate.probe_level=0;
+    const bool pacing_changed=candidate.fast_loading!=g_fast_loading;
+    for (const auto& diagnostic:candidate.diagnostics) Log("Hot switch: "+diagnostic);
+    if (!candidate.rejected_sections.empty()) {
+        if (retry) *retry=true;
+        for (const auto& old:g_registry.enabled) {
+            if (std::find(candidate.rejected_sections.begin(),candidate.rejected_sections.end(),old.section)==
+                    candidate.rejected_sections.end()) continue;
+            if (candidate.Match(old.adapter->world_resource) || candidate.Match(old.adapter->ui_resource)) continue;
+            if (auto owner=OwnAdapter(*old.adapter)) {
+                candidate.owned_adapters.push_back(std::move(owner));
+                candidate.enabled.push_back(old);
+            }
+        }
+        // Preserve exactly the failed, known sections even if every new
+        // candidate failed. A sole broken replacement without any identity
+        // match cannot establish that the user requested disabling all.
+        if (candidate.enabled.empty()) return false;
     }
     // Registry parsing validates metadata/selections. Payload work is admitted
     // by the global CPU queue; a failed Job preserves the currently bound model.
@@ -5065,6 +5317,11 @@ bool InstallRegistryUpdate(std::string_view text) {
     if (!g_driver_resources.empty() && !DriverOwnerMatchesRegistry(candidate))
         UnloadAnimationDriver("registry-selection-retired");
     g_registry=std::move(candidate);
+    RefreshModelDeliveryInterest();
+    RefreshPrefabRoutes();
+    g_fast_loading=g_registry.fast_loading;
+    g_force_apply_runtime.store(g_registry.force_apply);
+    OnModelRegistryChanged(selections_changed,pacing_changed);
     // Overlay visibility, unknown fields and dormant selections do not invalidate
     // jobs/assets. Actual model edits keep the established generation path.
     if(selections_changed) {
@@ -5076,11 +5333,15 @@ bool InstallRegistryUpdate(std::string_view text) {
 void ReloadRegistryAtDelivery() {
     if (!g_hot_switch_runtime.load()) return;
     std::string text;
+    const uint64_t now=GetTickCount64();
 #if defined(__ANDROID__)
     { std::lock_guard lock(g_registry_request_mutex); text.swap(g_pending_registry_text); }
-    if (text.empty()) return;
+    if (text.empty()) {
+        if (g_registry_retry_text.empty() || now<g_registry_retry_due) return;
+        text=g_registry_retry_text;
+    }
 #else
-    const uint64_t now=GetTickCount64(); if (now<g_next_registry_scan) return;
+    if (now<g_next_registry_scan) return;
     g_next_registry_scan=now+500;
     // Atomic writers may rename the file during this short read. Share DELETE
     // and close before registry/manifest processing; never hold the settings
@@ -5088,35 +5349,60 @@ void ReloadRegistryAtDelivery() {
     try { text=Settings::ReadFile(g_registry_root/"runtime.ini"); }
     catch(const std::exception&) {return;}
 #endif
-    if (text==g_last_registry_text) return;
-    g_last_registry_text=text;
-    ++g_registry_generation;
-    const bool accepted=InstallRegistryUpdate(text);
+    if (text.empty()) return;
+    if (g_registry_retry_text.empty() && text==g_last_registry_text && !PrefabPointerChanged()) return;
+    if (text==g_registry_retry_text && now<g_registry_retry_due) return;
+    if (text!=g_registry_retry_text) g_registry_retries=0;
+    bool retry=false;
+    const bool accepted=InstallRegistryUpdate(text,&retry);
+    if (accepted) ++g_registry_generation;
+    if (retry) {
+        // A package may not be visible to a reader until after publication.
+        // A newer selection always bypasses the previous generation's delay.
+        g_registry_retry_text=text;
+        g_registry_retry_due=now+(250u<<std::min(7u,g_registry_retries));
+        if (g_registry_retries<7) ++g_registry_retries;
+    } else {
+        g_registry_retry_text.clear();g_registry_retries=0;
+        g_last_registry_text=text;
+    }
 #if defined(_WIN32)
     g_model_overlay.Result(text,accepted);
 #endif
 }
 #include "../../../tools/CustomModel/developer-tools/native_probe.inl"
+void RefreshModelDeliveryInterest() {
+    g_model_delivery_interest.store(!g_registry.enabled.empty() || g_probe.active ||
+        std::any_of(g_completed.begin(),g_completed.end(),[](const auto& record) {
+            return !record.retirement_noted && (!record.selection_key.empty() || record.partial);
+        }),std::memory_order_release);
+}
 LodState g_lod;
 #if defined(__ANDROID__)
 #include "android_texture_budget_runtime.inc"
 #endif
 std::atomic_bool g_enabled{false},g_stopping{false},g_standalone_lod{false},g_shutdown_ack{false};
-OriginalMeshPin::~OriginalMeshPin() {
+RestorationPin::~RestorationPin() {
     if (const auto found=g_original_mesh_pins.find(instance_id);found!=g_original_mesh_pins.end() && found->second.expired())
         g_original_mesh_pins.erase(found);
+    ReleaseAddedFlag();
+}
+void RestorationPin::ReleaseAddedFlag() noexcept {
     // Clear only the flag this pin added, while the runtime is serving calls.
     if (!flag_added || !g_host || g_process_terminating.load() || !g_enabled.load()) return;
     try {
         void* mesh=handle.Get(); int32_t flags=0;
         if (!mesh || !IsNativeObjectAlive(mesh) || !InvokeValue(Contract("object.get_hide_flags"),mesh,nullptr,flags)) return;
         flags&=~kHideFlagDontUnloadUnusedAsset; void* args[]{&flags};
-        InvokeVoid(Contract("object.set_hide_flags"),mesh,args);
+        if (InvokeVoid(Contract("object.set_hide_flags"),mesh,args)) flag_added=false;
     } catch (...) { /* Release must not throw. */ }
 }
 std::mutex g_state_mutex,g_shutdown_mutex;
 std::condition_variable g_shutdown_cv;
 thread_local bool g_in_delivery=false;
+// Only the explicit native owner reload may deliver its selected prefab from
+// within the update pump. Arbitrary recursively loaded donors stay untouched.
+thread_local std::string_view g_owner_prefab_request;
 uint64_t g_next_prune=0;
 using DeliveryFn=void(__fastcall*)(void*,void*,void*);
 using PumpFn=void(__fastcall*)(void*);
@@ -5136,52 +5422,88 @@ void RestoreCompletedAnimatedSkeletons() {
         RestoreAnimatedPose(*record.animated_skeleton);
 }
 void PublishCompleted(CompletedResource&& record,void* asset) {
-    CaptureExperimentalGeneratedAssets(record);
+    if (record.private_prefab && record.animated_skeleton) record.animated_skeleton->added_roots.clear();
+    record.partial=record.partial || !record.rejected.empty() || (!record.private_prefab && !record.selection_key.empty() &&
+        record.bindings.size()<record.adapter->components.size());
     for (auto& old:g_completed) if (old.root.Is(asset)) {
+        // A retained receiver keeps its previous restoration data. Never
+        // publish failed output as the new donor or discard its mesh pin.
+        for (auto& prior:old.bindings) {
+            void* renderer=prior.renderer.Get();
+            if (!prior.original || !renderer ||
+                !SameResourceLineage(*record.adapter,*old.adapter,prior.receiver_key.resource)) continue;
+            if (std::any_of(record.bindings.begin(),record.bindings.end(),[&](const auto& current){
+                    return SameReceiverLineage(current.receiver_key,prior.receiver_key);
+                })) continue;
+            if (!prior.mesh.Is(GetRendererMesh(renderer))) continue;
+            GenericMatching::ReceiverKey current_key;
+            if (!MakeReceiverKey(*record.adapter,asset,renderer,current_key) ||
+                !SameReceiverLineage(prior.receiver_key,current_key)) continue;
+            prior.receiver_key=std::move(current_key);
+            record.partial=true;
+            record.bindings.push_back(std::move(prior));
+        }
+        std::erase_if(old.bindings,[](const auto& b){return !b.original && !b.renderer.handle;});
         RetireAnimatedSkeleton(old.animated_skeleton,record.animated_skeleton);
-        QueueExperimentalRetiredAssets(old,GetTickCount64());
+        NoteRetiredResource(old,GetTickCount64());
     }
     // Natural clones may still reference the preceding template generation.
     // Keep only its weak generated-asset lineage; never root old custom assets.
     for (auto& old:g_completed) if (!old.selection_key.empty() && old.root.Is(asset)) old.root.Reset();
     std::erase_if(g_completed,[&](const auto& old){ return old.root.Is(asset); });
-    // A receiver that shows its Original Mesh again keeps it alive itself.
-    for (auto& binding:record.bindings) if (binding.original && !binding.generated_mesh) binding.original->mesh_pin.reset();
+    // A receiver displaying the Original now owns it. On plain restoration
+    // its game-side cache also owns the material array again.
+    for (auto& binding:record.bindings) if (binding.original) {
+        if (!binding.generated_mesh) binding.original->mesh_pin.reset();
+        if (!binding.generated_materials && !binding.generated_mesh && record.selection_key.empty() &&
+            binding.original.use_count()==1) binding.original->material_cache_materials.Set(nullptr);
+    }
 #if defined(__ANDROID__) || defined(_WIN32)
     for (auto& binding:record.bindings) if (binding.original && binding.check_shadow &&
         binding.shadow_mesh.Is(binding.original->shadow_mesh.Get())) binding.original->shadow_mesh_pin.reset();
 #endif
     const bool animated=bool(record.animated_skeleton);
+    if (record.partial && g_construction && !g_construction->assets.empty()) RequestModelRetirement(GetTickCount64());
     g_completed.push_back(std::move(record));
-    if (g_clone_support_runtime.load() || animated) {
+    if (g_clone_support_runtime.load() || animated || g_completed.back().private_prefab) {
         try {WatchModelCloneSource(asset);}
         catch (...) {Log("Experimental clone source observation failed; committed resource retained");}
     }
 }
-bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::vector<PreparedBinding>& bindings) {
+bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::vector<PreparedBinding>& bindings,
+                             std::vector<uint32_t>& rejected) {
     bool inactive=true; void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
+    const auto own=std::find_if(g_completed.rbegin(),g_completed.rend(),[&](const auto& record) {
+        return SameAdapter(*record.adapter,*adapter) && record.root.Is(asset);
+    });
     for (int i=0;i<ArrayLength(renderers);++i) {
         PreparedBinding binding; binding.renderer=ArrayValue(renderers,i);
         GenericMatching::ReceiverKey key;
         if (!MakeReceiverKey(*adapter,asset,binding.renderer,key)) continue;
         bool known=false;
         for (const auto& record:g_completed) if (SameAdapter(*record.adapter,*adapter)) {
+            if (own!=g_completed.rend() && &record!=&*own) continue;
             for (const auto& old:record.bindings) if (old.receiver_key==key && old.original) {
                 binding.component_id=old.component_id; known=true; break;
             }
             if (known) break;
         }
         if (!known) continue;
+        const auto reject=[&](const char* reason) {
+            rejected.push_back(binding.component_id);
+            if (g_instance_rebind_active) Log("Holding previous component during restore resource="+ObjectName(asset)+
+                " receiver="+key.path+" reason="+reason);
+        };
         binding.receiver_key=key;
         binding.original_mesh=GetRendererMesh(binding.renderer);
         binding.original_materials=Invoke(Contract("renderer.get_shared_materials"),binding.renderer,nullptr);
         binding.original_bones=GetRendererBones(binding.renderer);
         if (!GetRendererEnabled(binding.renderer,binding.original_enabled)) {
-            if (g_instance_rebind_active) Log("Hot switch Original restore refused resource="+ObjectName(asset)+" receiver="+key.path+" reason=renderer-state-unavailable");return false;
+            reject("renderer-state-unavailable");continue;
         }
         if (!UseSavedOriginal(asset,binding,true,true) || !binding.saved_original) {
-            if (g_instance_rebind_active) Log("Hot switch Original restore refused resource="+ObjectName(asset)+" receiver="+key.path+" reason=saved-binding-unavailable");return false;
+            reject("saved-binding-unavailable");continue;
         }
         binding.custom_mesh=DonorMesh(binding); binding.custom_materials=DonorMaterials(binding);
         binding.custom_bones=DonorBones(binding); binding.custom_enabled=binding.donor_enabled;
@@ -5191,8 +5513,11 @@ bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::ve
         if (binding.saved_original->change_shadow) {
             binding.change_shadow=true; binding.custom_shadow=binding.saved_original->shadow;
             binding.custom_shadow_mesh=binding.saved_original->shadow_mesh.Get();
-            if (!InvokeValue(Contract("android.shadow_get"),binding.renderer,nullptr,binding.original_shadow)) return false;
-            if (!ReadNullableObject(Contract("android.shadow_mesh_get"),binding.renderer,binding.original_shadow_mesh)) return false;
+            if ((binding.saved_original->shadow_mesh.instance_id && !binding.custom_shadow_mesh) ||
+                !InvokeValue(Contract("android.shadow_get"),binding.renderer,nullptr,binding.original_shadow) ||
+                !ReadNullableObject(Contract("android.shadow_mesh_get"),binding.renderer,binding.original_shadow_mesh)) {
+                reject("shadow-state-unavailable");continue;
+            }
         }
 #endif
         bindings.push_back(std::move(binding));
@@ -5201,6 +5526,49 @@ bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::ve
     return !bindings.empty() && PrepareVisualRoot(asset,disabled,bindings);
 }
 #include "model_receiver_root.inc"
+// Rebind private materials and morphs per live instance. Renderer paths are
+// hints; instance IDs prove that a slot still owns the uploaded object.
+using PrefabTargets=std::vector<Prefab::DriverTarget>;
+void BindPrefabDriverTargets(CompletedResource& record,void* asset,
+    std::shared_ptr<const PrefabTargets> plan,bool clone) {
+    if (!plan || plan->empty()) return;
+    record.prefab_targets=std::move(plan);
+    std::unordered_map<std::string,void*> transforms;
+    if (!ReadResourceTransforms(asset,transforms)) return;
+    for (const auto& target:*record.prefab_targets) {
+        const auto it=transforms.find(target.path);
+        if (it==transforms.end() || !it->second) continue;
+        void* args[]{ModelRendererType()};
+        void* renderer=Invoke(Contract("component.get_component"),it->second,args,false);
+        if (!renderer || !IsModelRenderer(renderer)) continue;
+        void* mesh=GetRendererMesh(renderer);
+        CompletedBinding binding;binding.component_id=target.component;
+        if (!binding.renderer.Set(renderer) || !binding.mesh.Set(mesh)) continue;
+        if (target.morph && target.mesh_id && target.mesh_id==binding.mesh.instance_id) {
+            DynamicMeshRecord source;
+            if (source.mesh.Set(mesh)) {
+                source.component_id=static_cast<int32_t>(target.component);
+                source.morph=target.morph;
+                g_dynamic_meshes[target.mesh_id]=std::move(source);
+            }
+        }
+        if (!target.materials.empty()) {
+            void* array=Invoke(Contract("renderer.get_shared_materials"),renderer,nullptr,false);
+            const int slots=ArrayLength(array);
+            if (slots>0) binding.materials.resize(static_cast<size_t>(slots));
+            binding.material_overrides=target.overrides;
+            for (const auto& [slot,id]:target.materials) {
+                if (slot>=binding.materials.size() || !id) continue;
+                void* object=ArrayValue(array,static_cast<int>(slot));
+                auto& owned=binding.materials[slot];
+                if (!owned.Set(object) || owned.instance_id!=id) {owned.Reset();continue;}
+                if (!clone && slot<target.overrides.size() && !target.overrides[slot].empty())
+                    ApplyMaterialOverrides(object,target.overrides[slot],g_registry.skip_validation);
+            }
+        }
+        record.prefab_drivers.push_back(std::move(binding));
+    }
+}
 #include "model_clone_lineage.inc"
 bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope& construction) {
     if (!IsGameObjectResource(asset)) return false;
@@ -5233,15 +5601,15 @@ bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope
     }
     if (!adapter) return refuse("completed-owner-unavailable");
     std::vector<PreparedBinding> bindings;
-    if (!PrepareDisabledResource(asset,adapter,bindings)) return refuse("original-bindings-unavailable");
-    CompletedResource completed;
+    CompletedResource completed,paired_completed;
+    if (!PrepareDisabledResource(asset,adapter,bindings,completed.rejected)) return refuse("original-bindings-unavailable");
     if (!RememberResource(*adapter,asset,bindings,completed) || construction.failed) return refuse("original-record-capture-failed");
     auto* transaction=&bindings;
 #if defined(__ANDROID__)
     void* paired_ui_asset=nullptr; void* handle=nullptr; uint32_t handle_root=0;
     struct ReleaseUi { void*& handle; uint32_t& root; ~ReleaseUi(){ betterendfieldnext::AndroidReleaseUiDonor(handle,root); } } release{handle,handle_root};
-    CompletedResource paired_completed; std::vector<PreparedBinding> ui_bindings,paired_transaction;
-    if (!adapter->explicit_resource && name==adapter->world_resource) {
+    std::vector<PreparedBinding> ui_bindings,paired_transaction;
+    if (!adapter->explicit_resource && !adapter->bem2 && name==adapter->world_resource) {
         paired_ui_asset=RootTemporary(betterendfieldnext::AndroidLoadUiDonor(adapter->ui_resource,handle,handle_root));
         if (!paired_ui_asset) return refuse("paired-UI-donor-unavailable");
         bool paired_modified=false;
@@ -5249,7 +5617,7 @@ bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope
             if (SameAdapter(*old.adapter,*adapter) && !old.selection_key.empty() &&
                 (old.root.Is(paired_ui_asset) || IsCompletedResource(*adapter,paired_ui_asset,old.selection_key))) { paired_modified=true; break; }
         if (paired_modified) {
-            if (!PrepareDisabledResource(paired_ui_asset,adapter,ui_bindings) ||
+            if (!PrepareDisabledResource(paired_ui_asset,adapter,ui_bindings,paired_completed.rejected) ||
                 !RememberResource(*adapter,paired_ui_asset,ui_bindings,paired_completed) || construction.failed) return refuse("paired-UI-original-restore-unavailable");
             paired_transaction=bindings; paired_transaction.insert(paired_transaction.end(),ui_bindings.begin(),ui_bindings.end());
             transaction=&paired_transaction;
@@ -5257,15 +5625,20 @@ bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope
     }
 #endif
     g_completed.reserve(g_completed.size()+2);
-    const auto result=CommitResource<PreparedBinding>(*transaction,ApplyPreparedBinding,RestorePreparedBinding,g_force_apply_runtime.load());
+    const auto result=PublishModelBindings(*transaction,completed,paired_completed.adapter?&paired_completed:nullptr);
     if (result!=CommitResult::Committed) {
         if (result==CommitResult::RestoreFailed) construction.published=true;
         Log("Hot switch disable failed; previous bindings retained: "+std::string(name)); return false;
     }
     construction.published=true; PublishCompleted(std::move(completed),asset);
+    bool incomplete=g_completed.back().partial;
 #if defined(__ANDROID__)
-    if (!ui_bindings.empty()) PublishCompleted(std::move(paired_completed),paired_ui_asset);
+    if (!ui_bindings.empty()) {
+        PublishCompleted(std::move(paired_completed),paired_ui_asset);
+        incomplete|=g_completed.back().partial;
+    }
 #endif
+    if (incomplete) return refuse("unresolved-components-retained");
     Log("Hot switch restored original resource: "+std::string(name));
     return true;
 }
@@ -5278,13 +5651,28 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     construction.resource_name=name;
     const EnabledMod* mod=g_registry.Match(name);
     if (!mod) return RestoreDisabledResource(asset,name,construction);
+    // A remaining event-only layer owns no geometry. A receiver from
+    // the retired primary must get its Original before we start the layer.
+    const bool sceneOnly=mod->attachment || (mod->adapter->bem2 && mod->adapter->components.empty());
+    if (sceneOnly && g_hot_switch_runtime.load() && !construction.prefab_structure) {
+        const auto prior=std::find_if(g_completed.begin(),g_completed.end(),
+            [&](const auto& record){return record.root.Is(asset);});
+        if (prior!=g_completed.end() && prior->private_prefab) return prior->selection_key==mod->selection_key;
+        if ((prior!=g_completed.end() && !prior->selection_key.empty()) ||
+            (prior==g_completed.end() && g_instance_rebind_active)) {
+            if (!RestoreDisabledResource(asset,name,construction)) return false;
+        }
+    }
+    if (mod->adapter->bem2 && IsClonedModelInstanceRoot(asset))
+        LivePrefab::Observe(asset,ResourceBaseName(name));
+    if (sceneOnly) return true;
     // Registered clones keep their Unity "(Clone)" suffix; route them like the
     // template they were instantiated from (the matcher strips it as well).
     const std::string_view base_name=ResourceBaseName(name);
     (void)base_name;
 #if defined(__ANDROID__)
     auto ensure_ui=[&]() {
-        if (mod->adapter->explicit_resource || base_name!=mod->adapter->world_resource) return true;
+        if (mod->adapter->explicit_resource || mod->adapter->bem2 || base_name!=mod->adapter->world_resource) return true;
         void* handle=nullptr; uint32_t root=0;
         struct ReleaseDonor {
             void*& handle; uint32_t& root;
@@ -5323,7 +5711,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
 #if defined(__ANDROID__)
     std::vector<PreparedBinding> paired_ui_bindings;
     void* paired_ui_asset=nullptr;
-    if (!mod->adapter->explicit_resource && base_name==mod->adapter->world_resource)
+    if (!mod->adapter->explicit_resource && !mod->adapter->bem2 && base_name==mod->adapter->world_resource)
         prepared=PrepareAndroidWorldResource(*mod->adapter,*payload,asset,bindings,&paired_ui_bindings,&paired_ui_asset,
             AndroidLodRelations(),AndroidLodAssetScope());
     else
@@ -5332,11 +5720,11 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     if (!prepared) {
         Log("Resource preparation failed; original retained: "+name); return false;
     }
-    CompletedResource completed;
+    CompletedResource completed,paired_completed;
+    completed.private_prefab=construction.prefab_structure;
     if (!RememberResource(*mod->adapter,asset,bindings,completed,mod->selection_key) || construction.failed) return false;
     auto* transaction=&bindings;
 #if defined(__ANDROID__)
-    CompletedResource paired_completed;
     std::vector<PreparedBinding> paired_transaction;
     if (!paired_ui_bindings.empty()) {
         if (!RememberResource(*mod->adapter,paired_ui_asset,paired_ui_bindings,paired_completed,mod->selection_key) || construction.failed) return false;
@@ -5347,7 +5735,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
 #endif
     // Allocate bookkeeping before publication. The final move cannot allocate.
     g_completed.reserve(g_completed.size()+2);
-    const auto result=CommitResource<PreparedBinding>(*transaction,ApplyPreparedBinding,RestorePreparedBinding,g_force_apply_runtime.load());
+    const auto result=PublishModelBindings(*transaction,completed,paired_completed.adapter?&paired_completed:nullptr);
     if (result==CommitResult::Committed) {
 #if defined(__ANDROID__)
         if (betterendfieldnext::AndroidMeshRollbackTest()) {
@@ -5358,7 +5746,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
             // Exercise the opposite load order while the UI is still bound:
             // a subsequent world delivery must reuse the verified UI result,
             // not compare its replacement counts to the original BEM counts.
-            if (!mod->adapter->explicit_resource && base_name==mod->adapter->ui_resource && g_android_test_world.Get()) {
+            if (!mod->adapter->explicit_resource && !mod->adapter->bem2 && base_name==mod->adapter->ui_resource && g_android_test_world.Get()) {
                 g_completed.push_back(std::move(completed));
                 cache_ready=false;
                 try {
@@ -5375,7 +5763,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
             for (auto it=transaction->rbegin();it!=transaction->rend();++it)
                 if (!RestorePreparedBinding(*it)) restored=false;
             construction.published=!restored;
-            if (restored && !mod->adapter->explicit_resource && base_name==mod->adapter->world_resource) g_android_test_world.Set(asset);
+            if (restored && !mod->adapter->explicit_resource && !mod->adapter->bem2 && base_name==mod->adapter->world_resource) g_android_test_world.Set(asset);
             Log(std::string("Android renderer commit/restore ")+(restored?"PASS: ":"FAIL: ")+name+
                 " components="+std::to_string(bindings.size()));
             return restored && cache_ready && ensure_ui();
@@ -5405,6 +5793,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     return false;
 }
 #include "model_job_runtime.inc"
+#include "model_scene_probe.inc"
 #include "model_owner_reload.inc"
 // The pre-async delivery transaction: build and commit the template before
 // the game receives it, so every later Instantiate copies the replacement.
@@ -5437,12 +5826,27 @@ void SynchronousModelDelivery(void* asset,const char* reason) {
     // is not handed to an identical asynchronous retry.
     if (mod && !g_probe.sweep) RegisterModelDelivery(receiver,nullptr,true,ok?std::string{}:selection);
 }
+#include "model_prefab_runtime.inc"
 void __fastcall ResourceFinish(void* proxy,void* asset,void* method) {
-    if (g_enabled.load(std::memory_order_acquire) && !g_stopping.load() && !g_in_delivery &&
+    Prefab::Transfer transfer;
+    void* candidate=nullptr;
+    if (g_in_delivery && !g_owner_prefab_request.empty() && g_enabled.load() && !g_stopping.load() &&
         IsGameObjectResource(asset)) {
+        auto wanted=g_owner_prefab_request;
+        g_owner_prefab_request={};
+        try {candidate=PreparePrefabDelivery(transfer,asset,wanted);}
+        catch (...) {Log("Nested owner prefab unavailable");}
+        g_owner_prefab_request=wanted;
+    }
+    if (g_enabled.load(std::memory_order_acquire) && !g_stopping.load() && !g_in_delivery &&
+        g_model_delivery_interest.load(std::memory_order_acquire) && IsGameObjectResource(asset)) {
         g_in_delivery=true;
         try {
-            if (const char* blocker=ModelAsyncDeliveryBlocker(GetTickCount64())) {
+            if (g_has_prefab_routes.load(std::memory_order_acquire))
+                candidate=PreparePrefabDelivery(transfer,asset);
+            if (candidate) {
+                // Private templates are already bound. Never resubmit their meshes.
+            } else if (const char* blocker=ModelAsyncDeliveryBlocker(GetTickCount64())) {
                 SynchronousModelDelivery(asset,blocker);
             } else if (!RegisterModelDelivery(asset)) {
                 // Queue saturated/rooting failed: never lose the delivery.
@@ -5457,9 +5861,9 @@ void __fastcall ResourceFinish(void* proxy,void* asset,void* method) {
         catch (...) { Log("Resource delivery failed with a native C++ exception."); }
         g_in_delivery=false;
     }
-    // Unmatched, duplicate, failed and reentrant deliveries all continue the
-    // original game chain exactly once. Construction roots end before delivery.
-    g_original_finish(proxy,asset,method);
+    // Keep the candidate rooted until the sole native completion returns.
+    g_original_finish(proxy,candidate?candidate:asset,method);
+    if (candidate) transfer.Commit();
 }
 void __fastcall ResourcePump(void* method) {
     g_original_pump(method);
@@ -5484,7 +5888,10 @@ void __fastcall ResourcePump(void* method) {
             if (!logged) { logged=true; Log("Model pump: UnityEngine.Time.get_frameCount unavailable; async Jobs paused, deliveries stay synchronous"); }
         }
         if (!stop) { ReloadRegistryAtDelivery(); if (frame_known) PumpModelJobs(static_cast<uint64_t>(frame)); }
-        else CancelModelJobs();
+        else {CancelModelJobs();ReleaseModelRetirementPins();}
+
+        if (!stop) TickSceneProbe();
+        LivePrefab::Tick(stop,!g_skeleton_valid_order);
 
         // Continuous Animation Driver Tick
         static uint64_t s_anim_last_tick = 0;
@@ -5575,13 +5982,15 @@ void __fastcall ResourcePump(void* method) {
             g_shutdown_cv.notify_all();
         }
         const uint64_t now=GetTickCount64();
-        if (!stop) TickExperimentalRetiredResources(now,!g_model_jobs.empty());
         if (now>=g_next_prune) {
             TickNativeProbe();
             PrunePayloadCache(now);
             PruneModelAssets(now);
             PruneModelCloneWatch();
             PruneCompletedResources();
+            PruneOwnerPrefabProxies();
+            RefreshModelDeliveryInterest();
+            PruneGeneratedMetadata();
 #if defined(__ANDROID__)
             InspectAndroidRenderers();
             if (!stop && (!g_registry.enabled.empty() || g_hot_switch_runtime.load()))
@@ -5840,35 +6249,44 @@ bool ReadRuntimeRegistry() {
     std::string error;
     if (!ParseModRegistry(text,root,g_registry,error)) { Log(error); return false; }
     g_fast_loading=g_registry.fast_loading;
+    g_upload_stats={};g_unsynced_upload_bytes=0;
     Log(std::string("Model loading mode=")+(g_fast_loading?"fast (render sync every 128MiB)":"low-peak (render sync every 4MiB)"));
     g_last_registry_text=text;
+    g_registry_retries=0;
+    g_registry_retry_text=g_registry.rejected_sections.empty()?std::string{}:text;
+    g_registry_retry_due=GetTickCount64()+250;
     g_hot_switch_runtime.store(g_registry.hot_switch);
     g_force_apply_runtime.store(g_registry.force_apply);
     // Hot switch owns the whole live-instance refresh; owner reload is no
     // longer a separate experimental selection.
     g_owner_reload_runtime.store(g_registry.hot_switch);
+    // Private templates need clone notification for per-instance retargeting.
+    // A legacy selection still respects the explicit clone hook preference.
+    g_model_clone_hooks_requested=g_registry.clone_support || g_registry.hot_switch ||
+        std::any_of(g_registry.enabled.begin(),g_registry.enabled.end(),[](const auto& m){return m.adapter->bem2;});
     g_clone_support_runtime.store(g_registry.clone_support);
     if (g_registry.force_apply)
-        Log("Force apply runtime enabled: validation bypassed; failures are not rolled back.");
+        Log("Force apply enabled: tolerate runtime readback differences; package checks are independent.");
     if (g_registry.hot_switch)
         Log("Owner reload follows hot switch: template refresh recreates live owners.");
     g_release_retired_resources_runtime.store(g_registry.release_retired_resources);
-    Log(std::string("[RetiredResourceCleanup] enabled=")+(g_registry.release_retired_resources?"1 delayMs=1000":"0"));
-    g_model_clone_hooks_requested=g_registry.clone_support;
-    Log(std::string("Experimental clone support=")+(g_registry.clone_support?"on; template delivery remains synchronous":"off"));
+    Log(std::string("[RetiredResourceCleanup] nativeIdleSweep=")+(g_registry.release_retired_resources?"1":"0"));
     if(g_probe.sweep) {
         g_registry.enabled.clear();
         Log("Native sweep session: model replacement paused in memory; saved configuration unchanged.");
     }
+    RefreshModelDeliveryInterest();
+    RefreshPrefabRoutes();
     g_standalone_lod.store(g_registry.standalone_lod);
     for (const auto& message:g_registry.diagnostics) Log(message);
     return true;
 }
 bool ResolveRuntimeContracts() {
-    const bool models=!g_registry.enabled.empty() || g_probe.active || g_registry.hot_switch;
+    const bool models=!g_registry.enabled.empty() || g_probe.active || g_registry.hot_switch || g_registry.probe_level!=0;
     for (auto& method:g_methods) {
         const std::string_view key(method.key);
-        if (key.starts_with("probe.") && !g_probe.active) continue;
+        if (key.starts_with("probe.") && !g_probe.active && !g_registry.probe_level) continue;
+        if (key.starts_with("scene.") && !g_registry.probe_level) continue;
 #if defined(__ANDROID__)
         if (key.starts_with("quality.") ||
             (!betterendfieldnext::AndroidPipelineLodEnabled() && (key.starts_with("pipeline.") || key.starts_with("culling.")))) continue;
@@ -5880,7 +6298,7 @@ bool ResolveRuntimeContracts() {
         BE_ResolvedMethodV1 resolved{};
         method.resolved=g_host->resolve_method(g_host->context,&method.descriptor,&resolved)==BE_Result_Ok && resolved.method_info;
         method.method_info=resolved.method_info; method.pointer=resolved.method_pointer;
-        if (key.starts_with("probe.") && !method.resolved) {
+        if (g_probe.active && key.starts_with("probe.") && !method.resolved) {
             WriteProbeStatus("contract_unavailable",key);
             Log("Native probe contract unavailable: "+std::string(key));
             g_probe.active=false;
@@ -5992,7 +6410,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         }
         g_pump_thread.store(0);g_model_frame=UINT64_MAX;g_model_foreground_streak=0;g_model_pump_ms.store(0);
         g_sync_deliveries.store(0);g_model_deliveries_registered.store(0);g_model_deliveries_dropped.store(0);
-        g_model_frame_budget=FrameBudget{FrameBudget::Config{32*kLoadingMiB,256*kLoadingMiB,8,2,std::chrono::milliseconds(2)}};
+        g_model_frame_budget=ModelFrameBudget(g_fast_loading);
         ResetInstanceRebinds();
         ResetModelOwnerReload();
 #if defined(__ANDROID__)
@@ -6011,6 +6429,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
                 "Android LOD streaming offset observer unavailable; model/LOD policy unchanged");
         }
 #endif
+        Prefab::Initialize(host,{PreserveBemTextureResolution,ReportPrefabUpload,RememberCpuGeometry});
         g_stopping.store(false); g_shutdown_ack.store(false); g_enabled.store(true,std::memory_order_release);
         InitializeModelJobs();
         InstallModelCloneHooks();
@@ -6084,11 +6503,11 @@ void BE_CALL ShutdownResourceModule() {
     g_stopping.store(true);
     bool need_restore=false;
     {
-        std::lock_guard lock(g_state_mutex); need_restore=g_lod.active || !g_model_jobs.empty();
+        std::lock_guard lock(g_state_mutex); need_restore=g_lod.active || !g_model_jobs.empty() || !g_original_mesh_pins.empty() || g_retirement.operation.handle;
 #if defined(__ANDROID__)
         need_restore=need_restore || g_android_budget_policy.HasOwnedOverride() || AndroidBudgetHasLease();
 #endif
-        need_restore=need_restore || g_animation_driver.DriverCount()!=0;
+        need_restore=need_restore || g_animation_driver.DriverCount()!=0 || !LivePrefab::instances.empty();
         const bool has_animated_skeleton=std::any_of(g_completed.begin(),g_completed.end(),
             [](const auto& record) { return bool(record.animated_skeleton); });
         need_restore=need_restore || has_animated_skeleton;
@@ -6097,8 +6516,10 @@ void BE_CALL ShutdownResourceModule() {
         g_shutdown_ack.store(false);
         if (need_restore && g_pump_thread.load()==GetCurrentThreadId()) {
             ConstructionScope construction;
+            LivePrefab::Tick(true);
             UnloadAnimationDriver("module-shutdown");
             CancelModelJobs();
+            ReleaseModelRetirementPins();
             bool restored=g_lod.Restore();
             RestoreCompletedAnimatedSkeletons();
             g_shutdown_skeleton_pending.store(false);
@@ -6127,6 +6548,12 @@ void BE_CALL ShutdownResourceModule() {
     if (hooks_retired) g_android_budget_hooks_ready.store(false,std::memory_order_release);
 #endif
     std::lock_guard lock(g_state_mutex);
+    StopSceneProbe();
+    LivePrefab::instances.clear();LivePrefab::plans.clear();LivePrefab::templates.clear();LivePrefab::light_class={};LivePrefab::animator_class={};LivePrefab::particle_class={};
+    LivePrefab::particle_stop_mode.reset();LivePrefab::resolved_particle_mode=false;
+    Prefab::Shutdown();
+    g_registry_retry_text.clear();g_last_registry_text.clear();
+    g_has_prefab_routes.store(false);
     if (g_model_jobs.empty()) { g_model_loader.reset(); g_texture_streamer.reset(); }
     // Pending scene work owns strong roots. It belongs to this module lifetime,
     // never to a later start, even though published bindings stay in the game.
@@ -6138,7 +6565,7 @@ void BE_CALL ShutdownResourceModule() {
 #if defined(__ANDROID__)
     ClearAndroidDriverOverrides();
 #endif
-    g_retired_generated_assets.clear();g_release_retired_resources_runtime.store(false);
+    g_retirement={};g_release_retired_resources_runtime.store(false);
     g_payload_cache.clear(); g_completed.clear(); g_lod.pipeline.Reset();
     g_generated_texture_identity.clear(); g_generated_texture_order.clear();
     g_model_assets.clear();g_model_plans.clear();g_model_targets.clear();g_model_file_leases.clear();
@@ -6177,6 +6604,9 @@ BE_EXPORT BE_Result BE_CALL BetterEndfieldNext_QueryCustomModelGeometryV1(void* 
 }
 #if defined(__ANDROID__)
 namespace betterendfieldnext {
+bool AndroidRequestModelSceneProbe() {
+    return BetterEndfieldNext::CustomModel::RequestSceneProbe();
+}
 bool AndroidSetCustomModelDriver(const char* id, int state, int speed_millis) {
     return BetterEndfieldNext::CustomModel::SetAndroidDriver(id, state, speed_millis);
 }

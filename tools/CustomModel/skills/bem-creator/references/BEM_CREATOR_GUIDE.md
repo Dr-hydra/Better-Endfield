@@ -1,33 +1,45 @@
 # BEM 创作者指南
 
-BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应一个角色；1.4 包对应一个角色或武器 ID，可分别替换普通形态、大招 prefab 或武器资源，并保留外观选项和位置滑条。Windows 和 Android 可使用同一个包，但包必须为各平台声明对应资源与 donor 合同。
+> **动手前请完整读到文末「阅读完毕」。** 前半篇教你生成模型包，后半篇说明如何保留玩家设置、验证两端效果和选择发布文件。只看到打包成功，还不能判断作品可以发布。
+>
+> **使用 AI 辅助制作时**，请让 AI 按顺序读完本篇和本次用到的专项文档，再修改工程或执行命令。若读取被截断，从上次读到的位置继续，直至读完最后的核对清单。只读目录、搜索结果或跳到末尾都会漏掉步骤。
 
-| 文档 | 内容 |
-| --- | --- |
-| 本文 | 工具、制作流程、导入测试、分发、常见问题 |
-| [格式规范](BEM_FORMAT_SPEC.md) | 1.0–1.3 的文件结构、字段、上限 |
-| [BEM 1.4 扩展](BEM_V1_4_SPEC.md) | 多资源目标、武器、静态网格和平台声明 |
-| [BEM 1.6 格式规范](../../../../../docs/custom_model/BEM_V1_6_SPEC.md) | 完整骨架、动画映射、bindpose 和原生道具偏移 |
-| [运行时行为与兼容性](BEM_RUNTIME_COMPATIBILITY.md) | 游戏内如何匹配部件、几何和贴图要求、显存开销、热切换、第一人称、日志对照 |
-| [其他来源 Mod 转换](BEM_SOURCE_MOD_CONVERSION.md) | EFMI / 3DMigoto Mod 的自动转换范围、配方、身份规则、转换报错 |
+BEM 是 Better Endfield Next 的模型替换格式。你可以从源 Mod、自己的建模工程或现有模型包开始。通常交给玩家的是一个 `.bem` 文件，自己保留可编辑工程和导出任务，方便以后更新。
 
-## 工具
+**制作顺序**　[选路线](#1-选择制作方式) → [准备输入](#2-准备输入) → [保存导出任务](#3-保存导出任务) → [配置外观](#4-配置外观) → [校验和实测](#5-校验和实测) → [发布和更新](#6-发布和更新) → [交付前核对](#7-交付前核对)
 
-| 工具 | 位置 | 用途 |
+## 1. 选择制作方式
+
+| 你手里有 | 第一步 | 你会得到 |
 | --- | --- | --- |
-| 创作者终端 `BetterEndfieldNext.BemTools.exe` | 完整解压 Windows 独立工具包，双击启动 | 拖入工程导出，拖入模型包检查。无需另装运行环境。 |
-| BEM Tools 命令行 `BetterEndfieldNext.BemConverter.exe` | 程序目录 `tools/BemConverter/`，或独立工具包根目录 | 转换、打包、校验、解包、合集，所有功能的核心 |
-| 主程序入口 | 角色外观 → 设置 → 打开创作者工具终端 | 在 `tools/BemConverter/` 打开命令提示符 |
-| Blender 导出插件 | 独立工具包 `blender_addon/bem_exporter/` | 从带有 `BEM_C<number>` 对象的 Blender 工程导出可编辑 BEM 工程 |
-| 桌面模型管理页 | 角色外观页 | 导入、启用、选择外观和选项、调滑条 |
-| Android 模型页 | Better Endfield Next App | 导入、启用、选择，以及手机纹理转换 |
-| AI Skill `bem-creator` | 独立工具包 `skills/bem-creator` | 复制到 AI 工具的技能目录（Codex 为 `~/.codex/skills`），用 `$bem-creator` 调用。只辅助准备配方和解释报告，不能代替校验 |
+| EFMI 或 3DMigoto 源 Mod | 用 `inspect` 查入口和转换条件 | 可直接转换的来源，或需要补齐的映射清单 |
+| 一个需要修改的 `.bem` | 用 `unpack` 解到新目录 | `project.json` 和可编辑的资源文件 |
+| Blender 模型或自己的导出器 | 导出网格、权重、贴图绑定和目标资料 | 可交给 `pack` 的工程 |
+| 几个包，想把它们的部件拼成新外观 | 在管理器选择「组合已安装包」 | 一个或多个新模型包 |
+| 几个完整作品，只想让玩家一起下载 | 分别校验，再用 `bundle` | 保留每个独立作品的 ZIP 合集 |
 
-运行 `BetterEndfieldNext.BemConverter.exe --version` 查看工具版本和支持的 BEM 格式。从源码运行时用 `python tools/CustomModel/bem_tool.py` 代替可执行文件。 [BEM 1.6 格式规范](../../../../../docs/custom_model/BEM_V1_6_SPEC.md)
+### 工具和示例
 
-运行 `BetterEndfieldNext.BemTools.exe --help` 查看命令。传入 `.bemproj.json` 工程会执行 `build`，传入 `.bem` 文件会执行 `inspect`。
+- **Windows 独立工具包**　从 [Better Endfield 发布页](https://github.com/Dr-hydra/Better-Endfield/releases) 下载并完整解压 `BEM-Tools-<版本>-win-x64.zip`。双击 `BetterEndfieldNext.BemTools.exe`，把 `.bem` 拖进终端可查看包信息，拖入 `.bemproj.json` 可执行导出。无需另装 Python。
+- **Windows 主程序**　在「角色外观 → 设置 → 模型工具」打开创作者工具终端。命令行程序位于 `tools/BemConverter/`。
+- **其他环境**　在仓库根目录用 `python tools/CustomModel/bem_tool.py`。Android 创作工具使用 `bem-tools`，先运行 `bem-tools doctor`。手机上可转换目录和 ZIP 来源。玩家只需在应用里导入作品。
+- **AI 助手**　工具包的 `skills/bem-creator/` 提供工作流程和参考文档。使用 Codex 时可将该目录放到 `~/.codex/skills/`，用 `$bem-creator` 调用。请一并提供输入、目标平台、预期效果和需要保留的选项。
 
-本树附带的目标数据更新昼雪的 Windows 1.6.3 原生合同与来源身份，并保留 1.5.3 新增的祀、明河资料，随工具附带在 catalog/ 和 profiles/。请以各资料的准备状态及缺项为准；运行时采集不等于源 Mod 可自动转换或替换模型已实测。本次不声明 Android 新版游戏兼容。
+本文介绍 BEM 1.0–1.6 的制作流程。以下命令从 Windows 工具目录运行。示例路径可自行替换，含空格时用双引号括起。
+
+**要加物理骨链、灯光或事件？** 请读 [BEM 2.0 创作与装配](BEM_V2_AUTHORING.md)。这是开发分支的实验功能。已有模型可从副本升级，只改节点或事件也能做独立附加包。4.4.4 随附工具与开发版都可能显示 `1.7.5`，请检查下方第一条命令列出的格式是否含 `2.0`。
+
+```powershell
+.\BetterEndfieldNext.BemConverter.exe --version
+.\BetterEndfieldNext.BemConverter.exe --help
+```
+
+**第一次使用可以先试随包工程。** 在可写的 Windows 工具目录运行以下两条命令。第一条生成 `dist/synthetic.bem`，第二条检查整个包，并在 `selection_plan` 里列出 Android 武器资源。示例只有三角形，目标和版本号都是虚构的，不能拿来替换游戏角色。
+
+```powershell
+.\BetterEndfieldNext.BemConverter.exe build examples/multi-resource/project/export.bemproj.json
+.\BetterEndfieldNext.BemConverter.exe validate examples/multi-resource/project/dist/synthetic.bem --resource weapon --platform android-arm64 --report example-check.json
+```
 
 ### BEM Studio
 
@@ -41,533 +53,295 @@ BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应
 
 输入框下方默认使用按需审批。自动审批可能产生额外模型费用。完全访问允许跨目录读写和联网，只对当前对话生效。详见 [Studio 使用指南](https://github.com/Dr-hydra/BEM-Studio/blob/main/docs/quickstart.md)。
 
-## 三种制作方式
+## 2. 准备输入
 
-1. **转换现有 Mod**：标准 EFMI ComponentN Mod 通常可以直接转换；其他格式需要配方。见 [其他来源 Mod 转换](BEM_SOURCE_MOD_CONVERSION.md)。
-2. **编辑现有 BEM**：`unpack` 成可编辑项目，修改后 `pack`。
-3. **直接制作**：按[格式规范](BEM_FORMAT_SPEC.md)准备 `project.json` 和二进制 payload，再 `pack`。
+### 从源 Mod 转换
 
-无论哪种方式，都建议用**导出工程**（`.bemproj.json`）保存参数，之后可以一键重复导出。
-
-## 直接制作 BEM 工程
-
-如果作者使用 Blender、Maya、3ds Max 或其他建模工具，可以跳过 EFMI 转换，直接准备 BEM 可编辑工程。作者自己的源文件通常包括：
-
-```text
-outfit.blend                 # 或其他建模工程
-textures/                    # PNG、TGA、DDS 等作者贴图
-project.json                 # BEM 工程清单
-payloads/*.bin               # 网格、索引和贴图的原始字节
-export.bemproj.json          # 可重复导出的任务工程
+```powershell
+.\BetterEndfieldNext.BemConverter.exe inspect source.zip --report inspect.json
 ```
 
-`project.json` 是低层 BEM 工程，适合由导出插件或高级工具生成，不建议手工从零编写。建模软件负责网格、权重、UV、法线和贴图；BEM Tools 负责版本选择、payload 去重、压缩、校验和最终打包。
+先读报告的 `entries`、`automation`、`conversion_ready` 和 `issues`。检查命令成功，表示工具完成了检查。对标准角色来源，看到 `conversion_ready: true` 后，可以试转默认外观。
 
-当前随工具提供的 Blender 导出器先支持经过核实的 16/12/12 蒙皮布局、固定外观和显式贴图身份，输出旧角色目标工程。对象名使用 `BEM_C0`、`BEM_C1` 等，或者设置对象自定义属性 `bem_component_id`。插件尚不直接导出 1.4 多资源或静态武器；这些项目使用下述可编辑工程流程。特殊顶点布局、选项组和形态滑条仍应使用可编辑工程或配方流程。
-
-直接制作仍需要针对目标角色确认组件、骨骼名称、材质槽、贴图身份和世界/UI 资源关系。`catalog/` 提供这些身份与布局资料，但不包含随工具分发的完整角色模型。作者应自行准备建模参考或本地模板。
-
-BEM 不包含 Shader。每个绘制段仍需选择游戏中的原生材质作为 donor；作者自己的贴图替换原生材质上的明确纹理槽。Blender 中看起来正确，不代表没有完成材质身份映射。
-
-推荐的工程目录是：
-
-```text
-my-outfit/
-├─ source/                   # 作者自己的 blend、FBX 或其他源文件
-├─ textures/                # 作者贴图
-├─ project/                 # 导出插件生成的 project.json 和 payloads
-├─ recipe/                  # 可选的人工映射资料
-├─ dist/                    # 最终 .bem
-├─ reports/                 # inspect / validate 报告
-└─ character.bemproj.json   # 稳定的导出任务
+```powershell
+.\BetterEndfieldNext.BemConverter.exe convert source.zip -o model.bem --report convert.json
 ```
 
-最终给玩家分发 `.bem`；源工程、配方和 `project.json` 只在作者需要发布可编辑工程时一并提供。
+有多个入口时，用 `--ini "目录/mod.ini"` 指明压缩包内的准确路径。`--ini` 适用于 `inspect` 和无配方的直接 `convert`。多入口任务要反复构建时，请在配方的 `appearances[].ini` 固定入口，任务不会保存命令行的 `--ini`。需要映射骨骼、材质、贴图或按键状态时，先按[源 Mod 转换说明](BEM_SOURCE_MOD_CONVERSION.md)核对资料，再使用经过审阅的 `--recipe conversion.recipe.json`。源包中的脚本、任意 Shader 和原作者菜单不会自动变成 BEM 功能。保留原始输入，不运行来源不明的程序。
 
-## 导出工程
+### 修改已有模型包
 
-使用 `new-project` 创建 `*.bemproj.json` 工程。修改文件中的包名、作者、版本和输出路径后，用 `build` 重新导出。
+```powershell
+.\BetterEndfieldNext.BemConverter.exe unpack original.bem -o editable
+.\BetterEndfieldNext.BemConverter.exe pack editable/project.json -o model.bem --report pack.json
+```
+
+两条命令之间编辑 `editable/`。`unpack` 需要尚不存在的目录。`pack` 也接受直接传入该目录。旧包缺少版本基线时按第 3 节补齐。
+
+| 工程内容 | 修改时注意 |
+| --- | --- |
+| `project.json` 的 `manifest` | 包名、目标、外观、材质等声明都在这里 |
+| `project.json` 的 `payload_files` | 数组下标从 0 开始，对应清单引用的资源编号。调换顺序时必须同步修改引用 |
+| `payloads/0000.bin` 等文件 | 保存顶点、索引、纹理等原始字节。解包不能还原 Blender 场景、源 INI 或 Shader |
+| 可选的 `preview.png`、`ui/` | 供封面和自定义详情页使用，路径写在 `project.json` 顶层 |
+
+资源文件使用工程内相对路径，避免绝对路径和 `..`。可编辑工程最多列出 16,384 个载荷，每个非空且不超过 512 MiB，解码后合计不超过 2 GiB。具体格式还受[格式规范第 11 节](BEM_FORMAT_SPEC.md)约束。
+
+### 从 Blender 或其他建模软件导出
+
+1. 安装工具包中的 `blender_addon/bem_exporter/`。在 BEM 面板选定带 `game` 版本信息的角色资料、角色 ID 和输出目录。提前填写固定的 Package ID，留空会让每次导出生成新 ID。`catalog/` 提供原模型的部件名称、骨骼和数据布局，建模参考由作者准备。
+2. 给替换对象命名为 `BEM_C0`、`BEM_C1` 等，或设置 `bem_component_id`。按资料中的骨骼名绑定权重，确认有可用的 UV 层。默认替换用一个对象对应一个组件 ID，重复使用 ID 时，后导出的对象会覆盖前一个。
+3. 在需要替换的 Blender 图像上用 `bem_original_name` 填写游戏原贴图名。每个对象最多一个材质槽，导出一个绘制段（draw）。原生部件（donor）提供骨骼和材质，插件只收录原生材质槽 0 中能匹配的贴图。BEM 沿用游戏的着色器。
+4. 选择导出 BEM 工程，保留源建模文件和贴图，用第 3 节的 `build` 构建生成的任务。其他建模软件也可通过自己的导出器生成同样的 `project.json` 和 `payloads/`。
+
+随包插件面向传统角色和已核实的 16/12/12 字节顶点流布局。特殊布局、静态武器和独立大招需要专门的工程。高级选项 JSON 只提供规则。导出后还要检查 `composable-options` 能力和每个绘制段的 `indices`，详见[格式规范第 6、7 节](BEM_FORMAT_SPEC.md)。
+
+### 武器与大招工程（1.4）
+
+需要独立替换大招形态、武器或静态配件时，先准备对应平台的原生资源图谱和目标说明。旧草稿可能缺少版本，请在自己的 `target-spec.json` 顶层补齐 `game`（值为第 3 节的三项基线）。生成器按它记录版本，输出一份目标资料和一份默认保留原样的起始工程。
+
+```powershell
+.\BetterEndfieldNext.BemConverter.exe target-profile graph.json --spec target-spec.json -o profile.json --project project.json
+```
+
+在 `target` 里填写角色或武器的 `kind` 和 `id`。用 `resources` 分开列出每个资源的路径、平台和细节层级（LOD）。组件按 `resource`、`renderer_path` 和 `renderer_kind` 绑定到本资源，骨骼和材质也从本资源取。静态模型使用 `static`，无需补假骨骼。多个资源可以共享几何字节，各自保留绑定。
+
+**只有 `keep` 的工程在游戏里仍是原版。** 添加替换网格、绘制段和贴图映射，再打包验证。通用角色配方不能自动生成这些绑定。Windows 显式目标使用 LOD0，Android 按对应资源的实际 LOD 声明。两端不同就分配不同的资源 ID。真正决定平台的是 `resources[].platforms`，顶层 `target.platform` 保留 `windows-x64`。当前 Android 运行时仅在整个包都没有 Android 候选资源时才尝试 Windows 声明。已有部分 Android 资源时，其余资源不会逐项补齐。请为每个目标单独验证。详见 [1.4 多资源规范](BEM_V1_4_SPEC.md)。
+
+### 组合现有作品
+
+要混搭同一角色的多个外观，在「组合已安装包」里选择来源和部件，预览后正式生成。整件武器和大招资源按整体选取。看报告的 `outputs`，有多个输出时要逐个确认。`draft` 只用于预览。组合器能保留的功能范围小于单包编辑，遇到不支持的形变、材质覆盖或 1.6 骨架时，请回到原工程处理。详见[外观组合](BEM_COMPOSER_PC.md)。
+
+## 3. 保存导出任务
+
+`project.json` 描述**模型里有什么**，`export.bemproj.json` 记录**从哪里读取、用什么配置、导出到哪里**。如果已经有导出任务，直接修改并重新 `build` 即可。
+
+```powershell
+.\BetterEndfieldNext.BemConverter.exe new-project editable/project.json --mode pack --export-output model.bem -o export.bemproj.json
+.\BetterEndfieldNext.BemConverter.exe build export.bemproj.json --report build.json
+```
+
+源 Mod 可用 `new-project source.zip --mode convert -o export.bemproj.json`，需要配方时加 `--recipe`。想把输入和引用的文件复制到可移动工程，可在空目录或新目录使用 `workspace init MyOutfit --source source.zip --mode convert`。两种方式都能生成导出任务。
+
+下面是一个完整的任务文件示例。路径以任务文件为基准。更新已有作品时，换成原来的包 ID 和真实信息。
 
 ```json
 {
-  "schema": 1, "kind": "bem-export-task", "mode": "pack",
+  "schema": 1,
+  "kind": "bem-export-task",
+  "mode": "pack",
   "source": "editable/project.json",
-  "recipe": "",
-  "deformations": "body-morphs.json",
-  "output": "dist/character.bem",
+  "output": "model.bem",
   "report": "reports/build.json",
-  "package": {"id": "creator.my-character", "name": "我的角色", "author": "作者", "version": "1.0.0"}
+  "package": {
+    "id": "creator.my-outfit",
+    "name": "我的外观",
+    "author": "作者",
+    "version": "1.0.0"
+  }
 }
 ```
 
-- `mode`：`pack` 打包可编辑项目；`convert` 转换源 Mod，可配 `recipe`。
-- 路径相对工程文件所在目录。另存工程时会自动调整相对路径。
-- `package.id` 首次创建时确定，之后每次导出都保持不变，玩家导入新版本即为更新。ID 规则为 `[A-Za-z0-9][A-Za-z0-9_.-]{0,95}`。
-- 导出失败时保留原有成品，不会留下损坏的文件。
+- `package.id` 写入成品的 `package_id`，格式为 `[A-Za-z0-9][A-Za-z0-9_.-]{0,95}`。无配方直接 `convert` 每次会产生新 ID。要让玩家更新同一作品，请固定任务中的 ID。
+- 在任务中通过 `recipe` 指定转换配方，通过 `deformations` 指定形变文件。`build` 从任务读取输出路径、配方和形变设置。`--report` 可单独指定报告路径。
+- 创建任务还可用 `--name`、`--author`、`--package-id`、`--package-version` 和 `--deformations`。报告、输入、成品要使用不同的文件名。
 
-命令行：
+### 游戏版本基线
 
-```text
-BetterEndfieldNext.BemConverter.exe new-project editable/project.json --mode pack -o character.bemproj.json
-BetterEndfieldNext.BemConverter.exe new-project source-mod.zip --recipe conversion.recipe.json -o character.bemproj.json
-BetterEndfieldNext.BemConverter.exe build character.bemproj.json
-```
-
-`new-project` 可选参数：`--deformations`、`--export-output`、`--package-id`、`--name`、`--author`、`--package-version`。`build` 只读取工程文件，输出路径、配方、形态配置都在工程里修改。
-
-如果希望把输入文件和输出目录整理成可移动的完整工程，可以使用工作区初始化：
-
-```text
-BetterEndfieldNext.BemConverter.exe workspace init 我的角色工程 --source 原始Mod.zip --mode convert
-BetterEndfieldNext.BemConverter.exe build 我的角色工程/export.bemproj.json
-```
-
-工作区会复制源文件或 `project.json` 及其 payload，创建 `source`、`project`、`textures`、`dist`、`reports` 等目录，并继续使用同一个 `.bemproj.json` 格式。目标目录必须为空或不存在。
-
-## 可编辑项目
-
-`unpack` 把 BEM 解成 `project.json` 和 `payloads/NNNN.bin`：
-
-```json
-{"manifest": {正式 BEM Manifest}, "payload_files": ["payloads/0000.bin", "payloads/0001.bin"]}
-```
-
-- `payload_files` 的顺序就是 Payload ID。路径必须在项目目录内，不能是绝对路径或含 `..`。最多 16384 个文件，单个不超过 512 MiB，合计不超过 2 GiB。
-- payload 是原生顶点、索引、压缩贴图的原始字节，不是 Blender/FBX，也不会还原源 INI 或 Shader。
-- `unpack` 要求输出目录不存在。重新 `pack` 保持数据语义，但压缩后的字节不保证相同。
-- `pack` 会自动补齐用到的能力声明、选择最低可用的格式版本、共享相同字节。
-
-### 包级封面与自定义详情页
-
-可在 `project.json` 顶层与 `manifest`、`payload_files` 同级填写 `preview` 和 `ui` 路径字符串。路径相对于工程文件解析。封面为不超过 8 MiB 的 PNG，网页目录的根级须包含非空的 `index.html`。两项均可省略。打包器自动生成二进制载荷 ID，无需新增必需能力或提高格式次版本。
-
-```bash
-python tools/CustomModel/bem_tool.py pack project/project.json -o model.bem --preview cover.png --ui panel/
-python tools/CustomModel/bem_tool.py validate model.bem
-python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
-```
-
-命令行路径优先于工程路径。发布时只需交付生成的 `.bem` 文件，Windows 按实际安装文件名提取资源，Android 按安装记录提取资源。两端管理器和 Windows 游戏悬浮窗均可打开作者页面。`extract-assets` 仅用于将展示资源提取到新目录进行检查。详见 [格式规范第 3.1 节](BEM_FORMAT_SPEC.md) 与 [自定义详情页规范及 SDK 参考](BEM_WEB_UI.md)。
-
-
-## 选择格式版本
-
-一般不需要手动指定版本，`pack` 会按内容选择。制作时只需决定用哪种外观结构：
-
-| 需求 | 用法 |
-| --- | --- |
-| 少量固定的完整外观 | 1.0 `appearances`，最多 64 套 |
-| 服装、部件、贴图可以独立组合 | 1.1+ `option_groups` + `component_rules` |
-| 换色而不复制 draw | 1.2 贴图槽 `texture_slots` |
-| 场景与详情模型骨骼名不同 | 1.2 骨骼别名 `bone_name_aliases` |
-| 8K 等大贴图（单张超过 64 MiB） | 1.2 及以上 |
-| 连续体型调节 | 1.3 `parameters` + `mesh_deformations` |
-| 普通形态与独立大招资源分别替换 | 1.4 `target.resources` + 组件 `resource`/`renderer_path` |
-| 静态武器 MeshRenderer + MeshFilter | 1.4 `renderer_kind: static`，不添加伪骨骼 |
-| 同包包含 Windows 与 Android 的不同 LOD/donor | 1.4 按资源声明 `platforms` 和 `lod` |
-
-## 游戏版本基线
-
-每个包记录它创建时所依据的游戏版本：Windows 与 Android 各一个版本号，外加一个两端共用的热更序号 `hotfix`（从 0 开始，0 表示该版本首发、没打过热更）。它不是 BEM 格式版本（那个由 `pack` 按内容自动决定），也不影响加载和渲染。
-
-一般不用管：`pack` 默认从角色资料（`catalog/` 里对应条目的 `game`）取这三个值写进包里。
-
-唯一会遇到的情况是打包报错：
-
-```text
-game_baseline is required for new packages;
-pass --game-baseline windows-x64=1.6.3,android-arm64=1.6.4,hotfix=0
-```
-
-这说明你用的角色资料没有登记版本。按提示自己指定：
-
-```text
---game-baseline windows-x64=1.6.3,android-arm64=1.6.4,hotfix=0
-```
-
-三条规则：
-
-- **三个值都要写**，少任何一个都会被拒绝。它与你实际面向哪个平台无关，锚定的是游戏版本本身。
-- **`hotfix` 从 0 开始**：资料取自该版本首发态就写 `0`；取自第一次热更之后写 `1`，依此类推。它不是可选的补充信息——不写区分不出"首发"和"打过补丁"。
-- **版本号写你实际导出资料时用的那个**。写错不会在打包时报错，但后续针对旧版本的适配会按这个值匹配，标错等于放弃适配。
-
-不要手工编辑已打包的 `.bem` 去补这个字段，应改工程后重新 `pack`。
-
-两个版本号不限定格式，推荐 `主.次.修订`（例如 `1.6.3`），只作为查表标签，不会被比较大小。`hotfix` 是数字序号，必须能递增，不接受 `hf2` 这类文字。
-
-## 武器与大招工程（1.4）
-
-| 入口 | 1.4 支持范围 |
-| --- | --- |
-| `pack` / `unpack` / `build` / `validate` | 显式多资源、静态/蒙皮网格、原有选项与位置滑条 |
-| `inspect` / `validate --resource ID --platform PLATFORM` | 查看指定资源的选中计划；`validate` 仍校验整个包 |
-| `bundle` | 将旧角色包与 1.4 包放入同一个标准 ZIP |
-| `target-profile` | 从精确原生图谱生成未验证的 profile 和全 `keep` 项目起点 |
-| 源 Mod `convert` | 仍是已有角色资料和审阅配方入口，不是任意武器/大招的自动转换器 |
-| Blender 插件 | 仍输出旧角色工程，尚不直接导出 1.4 资源表或静态网格 |
-
-一个角色包的 `target.kind` 为 `character`，`target.id` 为角色 ID；武器包使用 `weapon` 和武器 ID。`target.resources` 中每个资源有独立 ID、根名、prefab 路径、平台和 LOD。组件必须声明所属 `resource`、精确 `renderer_path`、`renderer_kind`、原 Mesh/索引、材质及骨骼身份。每个 mesh 的全部 donor 必须来自自己的资源；跨资源共享几何时复制 descriptor 并共享 payload，不能借另一个 prefab 的 donor。
-
-独立工具包包含可直接构建的合成工程：
-
-```powershell
-BetterEndfieldNext.BemConverter.exe build examples/multi-resource/project/export.bemproj.json
-BetterEndfieldNext.BemConverter.exe inspect examples/multi-resource/project/dist/synthetic.bem --resource ultimate --platform windows-x64 --report ultimate-plan.json
-BetterEndfieldNext.BemConverter.exe validate examples/multi-resource/project/dist/synthetic.bem --resource weapon --platform android-arm64 --report android-plan.json
-```
-
-示例使用虚构资源，只验证制作和格式流程，不能安装为游戏 Mod。制作真实资源时，先准备相应平台的原生图谱与目标 spec：
-
-```powershell
-BetterEndfieldNext.BemConverter.exe target-profile NATIVE_GRAPH.json --spec SPEC.json -o TARGET_PROFILE.json --project project.json
-BetterEndfieldNext.BemConverter.exe pack project.json -o target.bem --report build.json
-```
-
-生成器不会自动放行来源 Mod 映射或实机渲染：profile 的 `conversion_ready`、`runtime_verified` 保持 false。作者再加入替换几何、draw 与贴图映射，执行完整 `validate` 并实机检查。BEM 沿用游戏的大招触发和武器装备逻辑，不实现源 Mod 的脚本或技能状态机。
-
-Windows 当前只执行显式 LOD0。Android 可声明自身 LOD1 接收器和 donor，保留手机原有 LOD 设计；不同平台合同应使用不同 resource ID。`target.platform` 仍保留历史常量 `windows-x64`，实际平台由 `resources[].platforms` 决定，不要把顶层常量改为 Android。不能只给 Windows 资源补上 `android-arm64` 标签来宣称兼容。没有 Android 资源声明的包不能在 Android 导入；转换贴图也不会补齐资源、骨骼或 LOD 合同。
-
-## 组合外观（1.1+）
-
-- 每个部件在任意合法组合下都必须恰好有一条 `keep`、`hide` 或 `replace` 规则成立，工具会精确证明这一点，并在 `validate` 报告的 `selection_space` 中给出可达组合数和最坏情况的资源量。
-- 源 Mod 一个按键联动多个变量时，合并为一个组，或用 `selection_constraints` 限定，避免生成源 Mod 实际到不了的组合。
-- `available_when` 只控制某个组是否显示；组被隐藏时保存值保留，切回后恢复。
-- 只换贴图、保留原网格时，用 keep 的 `material_overrides`，并确认原贴图名在该材质中唯一。
-- 每条 draw 使用自己的索引 payload，可以带 `when` 条件。相同几何可以共享 payload，但不要把只在某个选项出现的索引和其他 draw 合并。
-- 源 INI 中的广告、注释不要做成选项组。
-
-组合包保留全部候选资源，玩家切换选项不需要重新导入。游戏只读取当前选择用到的数据。
-
-## 形态滑条（1.3）
-
-在建模软件中做出形态，**保持导出网格的顶点数量和顺序不变**（包括 UV 和法线接缝处的重复顶点），然后提供目标位置或稀疏增量。滑条只改变位置，原骨骼蒙皮、材质、法线和切线保留；形变较大时光照、穿插和轮廓可能不自然。身体变形通常需要衣服和配件做相同形变。
-
-形态配置文件（在导出工程的 `deformations` 中引用）：
+区分三种版本。`package.version` 是作者的作品版本，BEM 1.x 描述文件所用功能，`game_baseline` 记录**制作时实际使用的游戏资料版本**。例如，以下写法表示对应的两端版本都还没打过热更。请按实际资料填写。
 
 ```json
 {
-  "schema": 1, "kind": "bem-position-morphs",
-  "parameters": [{"id": "body", "name": "体型", "min": 0, "max": 1000, "neutral": 0, "default": 0, "step": 1}],
-  "mesh_deformations": [{"mesh": 0, "parameter": "body", "frames": [
-    {"value": 0, "neutral": true},
-    {"value": 1000, "target_positions": "body-target.json"}
-  ]}]
+  "game_baseline": {
+    "windows-x64": "1.6.3",
+    "android-arm64": "1.6.4",
+    "hotfix": 0
+  }
 }
 ```
 
-- `mesh` 是导出 BEM 中的网格下标。
-- 每个非中性帧恰好一种输入：
-  - `target_positions`：每个顶点一组 XYZ，JSON 数组或 Float32 二进制文件。工具减去原始位置，只保存非零增量。
-  - `deltas`：`[顶点索引, dx, dy, dz]` 列表，可以为空，表示零效果端点。
-  - `efmi`：绑定源 Mod 的 ShapeKey，见 [转换文档](BEM_SOURCE_MOD_CONVERSION.md#8-shapekey-绑定到-13-滑条)。
-- 坐标轴和单位必须与导出网格一致。顶点数相同并不代表拓扑相同，顺序需要作者保证。
-- 中性值在中间时（例如体型可增可减），写三帧：`0`、`500 neutral`、`1000`。多帧之间分段线性插值，每帧都是相对原始位置的绝对偏移。
-- 身体、衣服、配件使用同一个参数 ID，就会一起变化。参数可以带 `available_when`，例如只在某套服装下显示。
+| 场景 | 在哪里填写 |
+| --- | --- |
+| 从工程 `pack` | 放在 `project.json` 的 `manifest` 内。命令行可用 `--game-baseline "windows-x64=1.6.3,android-arm64=1.6.4,hotfix=0"` 覆盖 |
+| 从源 Mod `convert` | 默认使用匹配资料里的 `game`，缺失时用同一命令行参数指定 |
+| 从任务 `build` | 可在 `.bemproj.json` 顶层写 `game_baseline`。省略时沿用工程或转换资料提供的值 |
+| 直接使用无基线的旧包 | 运行时按当前版本处理，跳过历史修复。重新打包时需要提供基线 |
 
-可运行示例：
+**组合器的例外。** 当前原生 `compose build` 生成的包可能没有 `game_baseline`。请用 `inspect` 回读成品。只有能确认组合后目标使用的资料时，才补写基线。不同来源的基线不能随意取其中一个。
 
-```text
-python examples/body-slider/create_project.py --output demo-body-slider
-BetterEndfieldNext.BemConverter.exe build demo-body-slider/export.bemproj.json
-BetterEndfieldNext.BemConverter.exe validate demo-body-slider/dist/synthetic.bem
-```
+即使只面向一个平台，也要写齐两端版本和共用的热更序号。`hotfix` 从 `0` 起，每次热更加 1。版本号按标签精确匹配，随意填一个能通过校验的值会影响历史修复。缺资料时先核实来源。
 
-这是一个三角形的格式测试，不是可用的角色包。
+## 4. 配置外观
 
-## 校验与报告
+先决定玩家能改什么，再按所需功能准备字段。工具会根据内容选用能够表达它的格式，合并重复字节并重排引用。手写新功能时，核对 `manifest.required_capabilities` 和实际结构是否相符。下文 JSON 片段仅展示相关字段。
 
-```text
-BetterEndfieldNext.BemConverter.exe validate character.bem --report validation.json
-BetterEndfieldNext.BemConverter.exe inspect source-mod.zip --report inspection.json
-```
-
-- 退出码 0 表示操作完成，失败时为 2，原因在报告的 `issues` 中。`inspect` 完成只代表检查结束，不代表可以转换。
-- 报告包含 `tool_version`、`format_version`、`conversion_ready`、`render_verified`、`issues`。新导出的包 `render_verified` 始终为 `false`。
-- `--report` 不能覆盖任何输入或输出文件。
-
-## 导入与测试
-
-| | Windows | Android |
+| 你想实现的效果 | 使用的结构 | 起始版本 |
 | --- | --- | --- |
-| 导入 | 模型管理页“导入 BEM / ZIP”，或把文件拖进页面；ZIP 合集可勾选要导入的包。**需要关闭游戏** | App 模型页导入单个 `.bem`，也可以从文件管理器“打开方式”或“分享”导入 |
-| 新包状态 | 默认停用 | 默认启用，并停用与其资源冲突的其他包 |
-| 存放位置 | 程序目录 `models/`，文件名为 `<包名> v<版本> [<package_id 末 8 位>].bem`，可直接拿来分享；不可写时为 `%LOCALAPPDATA%\BetterEndfieldNext\catalog\custom-model\packages` | App 私有目录，并发布给游戏 |
-| 更新 | 相同 `package_id` 即覆盖更新，保留启用状态和仍有效的选择 | 每次导入生成新版本，保留选择 |
-| 生效 | 下次启动游戏；已开启热切换时，选择变化由游戏帧调度处理已加载实例 | 同左；1.4 按 Android 显式资源发现，仍需手机实机验收 |
+| 从几套完整造型中选择一套 | `appearances`，最多 64 套 | 1.0 |
+| 单独切换衣服和配件，或保留原网格只换贴图 | `option_groups`、`component_rules` | 1.1 |
+| 换色共用几何、场景与详情页骨骼异名、单张贴图超过 64 MiB | `texture_slots`、`bone_name_aliases` 或扩展资源预算 | 1.2 |
+| 连续调节体型 | `parameters`、`mesh_deformations` | 1.3 |
+| 让角色、大招和武器各自绑定原生资源 | `target.resources`、`renderer_kind` | 1.4 |
+| 调整光泽、颜色，或让效果随时间变化 | 材质覆盖、材质滑条、`drivers` | 1.5 |
+| 校准角色整体高度、增改骨骼、映射原版动作、调整原生道具挂点 | `target.skeletons`、`target.prop_offsets` | 1.6 |
 
-- 旧角色包同一角色同时只能启用一个；1.4 按当前平台的资源根检查冲突，普通形态与大招包只有在资源不重叠时才能共同启用。同一 package ID 更新不能改变 target kind/id。
-- 校验未通过的包不能导入。有“关闭模型校验”实验选项可以跳过兼容性检查，仅用于开发测试，可能渲染错误或崩溃。
-- 实机测试至少检查场景、角色详情页和配队界面；1.4 还应检查实际武器、大招主体和声明的其他 prefab，以及启用、停用、再次启用。Android 旧包的场景模型由详情模型构建，1.4 显式资源使用自身 donor，规则见[运行时文档](BEM_RUNTIME_COMPATIBILITY.md#3-lod)。
-- 游戏里没有生效时，先确认包已启用、外观选择正确，再查看日志中的拒绝原因，对照[运行时日志表](BEM_RUNTIME_COMPATIBILITY.md#11-日志拒绝信息对照)。
+**从 1.0 升级时先检查结构。** 下文 1.5 和 1.6 的设置按可组合工程编写。旧包的固定外观要映射到 `option_groups` 和 `component_rules`，用 `composable-options` 替换 `fixed-appearances`，并为每个绘制段提供 `indices`。工具能自动转换部分情形，但仅添加材质覆盖或道具偏移可能不会触发转换。详见[格式规范第 5–7 节](BEM_FORMAT_SPEC.md)。
 
-## 面向手机的注意事项
+### 组合选项
 
-- 大多数手机不支持 BC 格式贴图。玩家需要在 App 中对该包点“转换纹理”，转为 ASTC 或 RGBA32。
-- 转换后单张贴图不超过 8192 像素和 64 MiB，超出时自动降一级分辨率。面向手机的包建议使用 4K 或 2K 贴图。
-- **法线贴图需要声明编码**，否则无法转换：在 `project.json` 的贴图项中加入 `"semantic": "normal"` 和 `"normal_encoding": "xy-unorm"`（BC5 等只存 XY 的法线）或 `"xyz-unorm"`。工具不会根据文件名自动推断。
-- 贴图越大，加载时的瞬时内存和显存越高，与包文件大小无关，见[运行时文档第 7 节](BEM_RUNTIME_COMPATIBILITY.md#7-加载开销与显存)。
+以「外套」和「外套颜色」为例。先定义外套组，再给颜色组设置 `available_when`。脱下外套时颜色组选项暂时不参与求值，穿回时恢复之前保存的颜色。
 
-## 第一人称
+- 在每个允许的组合下，每个部件都要恰好命中一条规则，分别是保留原样 `keep`、隐藏 `hide` 或替换 `replace`。用 `selection_constraints` 排除不应出现的组合。
+- `keep` 规则中的 `material_overrides` 用于原网格的贴图替换。确认原材质中的贴图名称唯一。只需换色时，可让同一绘制段引用不同的贴图槽候选。
+- 每个绘制段有自己的索引引用和可选条件 `when`。几个部件由同一按键切换时，可让它们引用同一个选项组。把互斥的段合并到一起，会让本应隐藏的几何也显示出来。
 
-头发、头饰、耳朵的权重只绑到 Head 子树或尾巴骨骼，第一人称时才会被正确隐藏；身体和衣服不要绑到 Head 上。详见[运行时文档第 9 节](BEM_RUNTIME_COMPATIBILITY.md#9-第一人称兼容)。
+### 形态滑条（1.3）
 
-## 分发
+在建模软件中保留最终导出网格的顶点数量和顺序，包括 UV、法线接缝产生的重复顶点。Blender 插件会为每个三角形的三个角分别写入顶点，不能直接拿建模时的顶点序号套用。插件只复制形变 JSON，请把它引用的文件也按相对路径放到导出目录。
 
-- 分发 `.bem` 文件和许可说明即可。原始 dump、游戏贴图、日志不需要附带。
-- 多个包可以做成 ZIP 合集：
-
-```text
-BetterEndfieldNext.BemConverter.exe bundle first.bem second.bem -o collection.zip --report bundle.json
-```
-
-  `bundle` 会逐包校验后以“仅存储”方式打包。不要把 `.bem` 直接改名为 `.zip`。
-- 合集限制：最多 256 个包，每个不超过 2 GiB，合计解包不超过 4 GiB；不支持加密 ZIP。说明文件、脚本和嵌套 ZIP 会被忽略。ID 重复（包括仅大小写不同）的包全部跳过，其余照常导入。
-- Android 目前只能导入单个 `.bem`，ZIP 合集需要先解出。
-- 发布更新时保持 `package_id`、选项组 ID、选项 ID 和参数 ID 不变，玩家的设置才能保留。只改显示名不影响。
-
-## 命令速查
-
-```text
-BetterEndfieldNext.BemConverter.exe inspect  <源目录|zip|rar|7z|bem> [--ini 路径] [--report r.json]
-BetterEndfieldNext.BemConverter.exe convert  <源> -o out.bem [--recipe recipe.json] [--ini 路径] [--deformations m.json] [--game-baseline win=ver,android=ver,hotfix=n] [--report r.json]
-BetterEndfieldNext.BemConverter.exe pack     project.json -o out.bem [--deformations m.json] [--game-baseline win=ver,android=ver,hotfix=n] [--report r.json]
-BetterEndfieldNext.BemConverter.exe validate pkg.bem [--report r.json]
-BetterEndfieldNext.BemConverter.exe unpack   pkg.bem|collection.zip -o 新目录 [--report r.json]
-BetterEndfieldNext.BemConverter.exe bundle   a.bem b.bem ... -o collection.zip [--report r.json]
-BetterEndfieldNext.BemConverter.exe new-project <源|project.json> -o task.bemproj.json [--mode convert|pack] [--recipe r.json] [...]
-BetterEndfieldNext.BemConverter.exe workspace init <目录> --source <源|project.json> [--mode convert|pack] [--recipe r.json]
-BetterEndfieldNext.BemConverter.exe build    task.bemproj.json [--report r.json]
-BetterEndfieldNext.BemConverter.exe --version
-```
-
-`--game-baseline` 写完整的平台名，并带上热更序号：`windows-x64=1.6.3,android-arm64=1.6.4,hotfix=0`。缺省从角色资料的 `game` 读取，见前文「游戏版本基线」。
-
-不带 `--recipe` 直接 `convert` 时，每次生成新的随机包 ID；需要稳定 ID 请使用导出工程。
-
-## 常见问题
-
-- **转换成功但游戏里没变化**：确认包已启用、外观选择正确、游戏已重启（或热切换已生效）；查看日志里的 `Package refused`、`Generic model donor is missing` 等信息。
-- **游戏更新后包失效**：原 Mesh 名或索引数变化后，旧包会被拒绝（`Generic model donor is missing/ambiguous`），需要用更新后的角色资料重新导出。
-- **手机上贴图不显示或报格式不支持**：在 App 中对该包执行“转换纹理”。提示缺少法线编码时，按上一节声明 `normal_encoding`。
-- **第一人称时身体被裁掉，或头发没隐藏**：检查相关顶点的骨骼权重，见第一人称一节。
-- **配队界面偶尔缺少部位**（例如管理员的眼睛）：已知问题，原因尚未确认，退出并重新进入配队界面即可恢复。
-
-
-## 材质属性与关键字覆盖（BEM 1.5）
-
-> **致谢**：特别感谢 **@Saberverse** 在 BEM 1.5 格式规范设计、材质属性与关键字动态覆盖方案以及 NPC 路径适配中提供的关键技术支持与审阅材料。
-
-
-从 BEM 1.5（`material-overrides-v1`）起，您无需制作或替换自定义 Shader，即可通过在网格绘制项（draw）中指定 `material_overrides`，直接调校角色材质在游戏原生 NPR/PBR 着色器下的透明度、水墨色调与光泽表现。
-
-### 常用视觉配方
-
-#### 1. 半透水墨薄纱 / 蕾丝透光与深度写入
-解决半透物体在场景中穿插穿透或发黑的问题：
-```json
-{
-  "material_overrides": {
-    "floats": {
-      "_TransparentDepthWrite": 1.0,
-      "_ZWrite": 1.0,
-      "_Cutoff": 0.5,
-      "_Smoothness": 0.15
-    },
-    "colors": {
-      "_BaseColor": [0.08, 0.08, 0.08, 0.75]
-    }
-  }
-}
-```
-
-#### 2. 消光与抑制各向异性高光
-去除某些原版衣服、发丝上自带的各向异性光圈或清漆高光，呈现哑光/水墨质感：
-```json
-{
-  "material_overrides": {
-    "disable_keywords": [
-      "_ANISOTROPY_SPECULAR_ON",
-      "_CLEARCOAT",
-      "_EMISSION"
-    ]
-  }
-}
-```
-
-#### 3. 启用特定透明变体
-```json
-{
-  "material_overrides": {
-    "enable_keywords": [
-      "_ALPHAPREMULTIPLY_ON"
-    ]
-  }
-}
-```
-
-> **注意**：
-> - 属性名必须以 `_` 开头且为合法标识符（如 `_BaseColor`、`_Metallic`）；关键字须为大写标识符（如 `_CLEARCOAT`）。
-> - 若使用「实验：关闭模型校验」，工具链和游戏端将放宽命名限制并自动截断超界数值。
-
-### 骨骼根节点抬升配置（解决高跟鞋插地）
-
-当 Mod 包含高跟鞋或悬浮姿势导致脚底陷入地面时，可在工程的清单中添加 `root_offset`，无需修改骨骼绑定或刷平顶点：
+下面是一份可由任务的 `deformations` 字段引用的形变文件。`mesh: 0` 指成品里的第一个网格。
 
 ```json
 {
-  "root_offset": {
-    "path": "Bip001",
-    "translation": [0.0, 0.04, 0.0]
-  }
-}
-```
-- `translation` 中的第二个分量为 Y 轴垂直方向（单位为米，如 `0.04` 代表抬高 4cm）。
-- 系统内置了防累积漂移保护与卸载回滚机制，无论切换多少次配队或外观形态，均会自动锁定原始坐标基准，不会随换装飞天。
-
-## 连续动效与时钟驱动器（BEM 1.5）
-
-`dynamic-drivers-v1` 让模型包在清单里声明随时间变化的动效，不需要外置任何侧车文件。动效可以是**无限循环**，也可以是**播放一次后停在末帧**。
-
-### 能力声明与配置位置
-
-清单 `required_capabilities` 中加 `dynamic-drivers-v1`，然后在根级写 `drivers` 数组：
-
-```json
-{
-  "required_capabilities": ["native-materials", "material-overrides-v1", "dynamic-drivers-v1"],
-  "drivers": [
-    {
-      "id": "glow_pulse",
-      "name": "发光纹路呼吸",
-      "waveform": "sine",
-      "playback": "loop",
-      "default_playing": false,
-      "base_frequency": 0.8,
-      "speed_multiplier": 1.0,
-      "bindings": [
-        {"type": "material_float", "component": 2, "material_slot": 0,
-         "property": "_EmissionWeight", "range": [0.0, 1.5]}
-      ]
-    },
-    {
-      "id": "insert_once",
-      "name": "单程推入",
-      "waveform": "sawtooth",
-      "playback": "once",
-      "default_playing": false,
-      "base_frequency": 0.5,
-      "bindings": [
-        {"type": "morph_parameter", "target": "anal_plug_depth", "range": [0.0, 1.0]}
-      ]
-    }
+  "schema": 1,
+  "kind": "bem-position-morphs",
+  "parameters": [
+    {"id": "body", "name": "体型", "min": 0, "max": 1000, "neutral": 0, "default": 0, "step": 1}
+  ],
+  "mesh_deformations": [
+    {"mesh": 0, "parameter": "body", "frames": [
+      {"value": 0, "neutral": true},
+      {"value": 1000, "target_positions": "body-target.json"}
+    ]}
   ]
 }
 ```
 
-### 循环还是单次：`playback`
+每个非中性帧选一种输入。`target_positions` 提供全部顶点的 XYZ 坐标，可用 JSON 或 Float32 二进制。`deltas` 提供 `[顶点序号, dx, dy, dz]` 列表。`efmi` 用于绑定[源 Mod 的 ShapeKey](BEM_SOURCE_MOD_CONVERSION.md)。各帧都相对原始网格，保持单位和坐标轴一致。
 
-| 值 | 效果 |
-| --- | --- |
-| `loop`（缺省） | 无限往复，适合呼吸灯、抽插、流水。 |
-| `once` | 从 0 播到 1 后停住并保持末帧，适合「推到底就停住」这类一次性动作。 |
+双向调节可写 `0`、`500`（中性）、`1000` 三帧。让身体、衣服和配饰共用同一个参数 ID 并分别写出形变。滑条只修改位置，请在两个端点和中间位置检查穿插与光照。如已安装 Python，在 Windows 工具目录运行 `python examples/body-slider/create_project.py --output slider-demo`，再用 `build slider-demo/export.bemproj.json` 生成三角形示例。
 
-`once` 的两个要点：
+### 材质和光泽滑条（1.5）
 
-- **时长由 `base_frequency` 决定**：`时长 = 1 / (base_frequency × speed_multiplier)` 秒。想要 2 秒播完就写 `0.5`；
-- **末帧在哪由波形决定**：`sawtooth` / `step` 停在终点（权重 1），`pingpong` / `sine` 会回到起点（权重 0）。所以「推出去停住」要用 `sawtooth`，不是 `pingpong`。
-
-### 波形怎么选
-
-| waveform | 形态 | 适合 | `once` 末帧 |
-| --- | --- | --- | --- |
-| `sine` | 余弦平滑往复 | 呼吸灯、心跳、脉冲 | 回到起点 |
-| `pingpong` | 三角线性往复 | 机械活塞、道具往复平移 | 回到起点 |
-| `sawtooth` | 单向锯齿 | 流水、单向位移、单程推到底 | 停在终点 |
-| `jitter` | 高频微噪波 | 小幅震颤、故障抖动 | 哈希值，不适合要精确终点 |
-| `step` | 阶跃开关 | 开关灯、档位切换 | 停在终点 |
-
-`base_frequency` 是基频（Hz），`speed_multiplier` 是初始倍速。归一化值落在 0..1，再线性映射到 `range`。
-
-### 绑定类型
-
-- `material_float`：每帧写材质浮点属性，开销接近零，最稳。
-- `material_color`：写颜色属性（如 `_EmissionColor`）。
-- `material_keyword`：开关着色器关键字。
-- `morph_parameter`：驱动包内已有的形态参数，走 `mesh_deformations` 的逐帧形变：按参数刻度域插值出每顶点位置偏移，逐帧写回位置分量。只改位置，不碰法线/切线/UV 与骨骼，因此不影响着色与蒙皮。
-  **重要限制**：不要把同一个参数的动画驱动和手动滑条同时用于同一组顶点。滑条会在加载期重建网格并整条上传，驱动在运行期每帧改写同一批位置，两者会互相覆盖，表现为原位置残影、播放时闪烁与表面发虚。需要「滑条定基准 + 动画往复」时，请拆成两个参数并绑定互不重叠的顶点区间；不同顶点区间上的不同参数可以各自独立控制。
-
-### 音效（可选）
-
-控制器可以带一段内嵌音效，随播放状态启停，且**不会覆盖或暂停游戏原有音频**：
+下例放在 `manifest.meshes[].draws[]` 的目标绘制段上。先确认原材质有对应属性。为固定属性声明 `material-overrides-v1`，为滑条声明 `body-parameters` 和 `material-parameter-bindings-v1`，并先在 `parameters` 定义 `gloss`。
 
 ```json
-"sound": { "payload": 12, "format": "ogg", "gain": 0.8, "loop": true, "offset_seconds": 0.0 }
+{
+  "material_overrides": {
+    "colors": {"_BaseColor": [0.08, 0.08, 0.08, 0.75]},
+    "disable_keywords": ["_CLEARCOAT"]
+  },
+  "material_parameter_bindings": {
+    "floats": {"_Smoothness": {"parameter": "gloss", "range": [0.15, 0.8]}}
+  }
+}
 ```
 
-音频以普通 Payload 存进包内。`once` 播完后音效停止；`loop` 下由 `loop` 字段决定。音效与波形是独立时钟，长循环会缓慢漂移，需要严格对齐时让音效长度等于一个波形周期。
+在多个绘制段引用 `gloss`，就能让同一滑条联动多个部位。属性名以 `_` 开头，关键字使用大写标识符。调试薄纱时，分别检查透明变体、`_Cutoff` 和深度写入。修改 Alpha 本身不保证透明。渲染队列和通道开关另需 `material-render-state-v1`，详见[格式规范第 12 节](BEM_FORMAT_SPEC.md)。
 
-### 现在能用到什么程度
+感谢 **@Saberverse** 为 BEM 1.5 格式、材质与关键字覆盖设计和 NPC 路径适配提供技术支持与审阅材料。
 
-- `default_playing` 必须写 `false`。规范要求进游戏先保持静止，避免加载瞬间就开始动。
-- **Windows 与 Android 都会跑驱动器**，行为一致；形变在两端都只写位置分量。桌面可在悬浮窗里切换两条等价的顶点上传路径做 A/B 排查，Android 只有一条。
-- **悬浮窗已有完整控件**：每个控制器一行「开始 / 暂停 / 停止」三个按钮加一条 0.25x~4.00x 速度滑条，PC 与 Android 都有。改动只在当次会话有效，不写回包。
-- **桌面快捷键在管理器 GUI 里配置**：每个控制器一条「开始／结束」切换键，**默认不绑定**，语法与 GUI 其它快捷键相同。快捷键只做二元切换，没有暂停；暂停只在悬浮窗里。
-- 老的侧车 `.anim.json` 是开发期验证形态，运行时只认清单内化的 `drivers`。正式发布不要带侧车。
+### 连续动效（1.5）
 
-## 用 ZIP 容器发布模型（无需专用封包工具）
+在 `manifest` 的 `drivers` 数组中添加控制器，声明 `dynamic-drivers-v1`。下例假设已有控制披风的形态参数 `cape_open` 和对应形变，开始播放后用两秒展开并保持末帧。
 
-BEM 支持标准 ZIP 容器，双端按文件头魔数识别，不看扩展名。所以创作者可以直接用系统压缩软件打包，不经过任何工具也能被运行时加载。
-
-### 最快的手工做法
-
-1. 先得到一份普通的 `.bem` 二进制包；
-2. 用本工具链把它展开成可编辑的载荷目录：
-
-```bash
-python tools/CustomModel/bem_tool.py unpack model.bem -o project/
+```json
+{
+  "drivers": [{
+    "id": "unfold",
+    "name": "展开披风",
+    "waveform": "sawtooth",
+    "playback": "once",
+    "default_playing": false,
+    "base_frequency": 0.5,
+    "speed_multiplier": 1.0,
+    "bindings": [
+      {"type": "morph_parameter", "target": "cape_open", "range": [0.0, 1.0]}
+    ]
+  }]
+}
 ```
 
-这会生成 `project/project.json` 和 `project/payloads/0000.bin`、`0001.bin`……
+- `loop` 循环播放，`once` 播放一次。在频率和倍速都为正时，一个周期为 `1 / (base_frequency × speed_multiplier)` 秒。`sawtooth` 和 `step` 的末帧在终点，`sine` 和 `pingpong` 回到起点，`jitter` 适合轻微抖动。
+- `morph_parameter` 的范围用 0 到 1 的比例。手动滑条和动画同时改写同一批顶点可能导致闪烁，应分开它们影响的顶点。材质动效可用 `material_float`、`material_color` 或 `material_keyword`。
+- 建议保留 `default_playing: false`，让玩家从悬浮窗控制播放、暂停、停止和倍速。动效和可选的 `sound` 都放进包里，音效与波形各自计时。无需分发 `.anim.json`。字段和播放规则见[第 13 节](BEM_FORMAT_SPEC.md)。
+- 在 Android 上转码后，再检查控制器的播放与停止，确认音效仍对应原来的动效。
 
-3. 将 `project.json` 中的 `manifest` 对象单独保存为 `manifest.json`，与 `payloads/` 放在同一目录。
+### 骨架、动作和道具（1.6）
 
-```text
-model.zip
-├── manifest.json
-├── preview.png
-├── ui/
-│   └── index.html
-└── payloads/
-    ├── 0000.bin
-    └── 0001.bin
+角色整体离地或陷地时，先确认鞋底几何和站姿，再按 [1.6 规范第 6.1 节](BEM_V1_6_SPEC.md)校准目标骨架根节点的局部位置。保留原生源姿态，分别检查 World、UI 的蒙皮和挂点。
+
+**从旧包迁移。** 本分支不再应用 1.5 旧包中的 `root_offset` 和 `visual_root_offset`，原有材质、滑条和动效仍按各自声明处理。需要保留整体位置时，先确认原节点和父坐标系，再把目标位置写入 1.6 的目标静止姿态。只改版本号不能完成迁移。
+
+只需要移动道具时，用 `target.prop_offsets` 和 `prop-offsets-v1`，按场景、详情页各自的挂点测试。更改骨架时，为每个涉及蒙皮的资源提供完整层级、源和目标静止姿态，并核对每个网格的骨骼表和绑定姿态。新增骨骼要明确跟随哪个原生节点。动作中出现扭曲时，先核对路径、骨骼顺序和坐标系。详见 [1.6 骨架与道具规范](BEM_V1_6_SPEC.md)。
+
+### 封面和自定义详情页（所有 1.x 版本）
+
+两项均可省略。封面用不超过 8 MiB 的 PNG，网页目录根部放非空的 `index.html`。在 `project.json` 顶层与 `manifest` 同级填写 `preview`、`ui` 路径，或在打包时指定。命令行路径以当前工作目录为准，优先于工程路径。
+
+```powershell
+.\BetterEndfieldNext.BemConverter.exe pack editable/project.json -o model.bem --preview cover.png --ui panel/
+.\BetterEndfieldNext.BemConverter.exe extract-assets model.bem -o review
 ```
 
-4. 按需添加 `preview.png` 和 `ui/`，将目录内容压缩为 ZIP。此容器的清单不填写两个资源 ID。
+`review` 应是新目录。封面属于整个包。Windows 按实际安装文件名提取展示资源，Android 按安装记录提取。WPF 管理器、Android 管理器和 Windows 游戏悬浮窗都能打开[自定义详情页](BEM_WEB_UI.md)。只有 Windows 游戏悬浮窗中的网页可以控制运行中的动效，Android 游戏悬浮窗仍用原生界面。请保留标准详情页中的全部设置。
 
-### 用工具一条命令完成
+## 5. 校验和实测
 
-```bash
-python tools/CustomModel/bem_tool.py pack-zip model.bem -o model.zip
+```powershell
+.\BetterEndfieldNext.BemConverter.exe validate model.bem --report validate.json
 ```
 
-`pack-zip` 会先完整校验源包，再按上面的布局写出 ZIP，最后把写出的文件重新读一遍确认可读。它使用固定时间戳，同样的输入产生逐字节相同的输出，便于比对和入库。
+| 要确认什么 | 看哪里 |
+| --- | --- |
+| 文件可读、资源引用和选择规则通过检查 | `validate` 的 `success` 和 `issues`。常规命令成功返回 0，失败返回 2 |
+| 可组合外观有没有漏掉的状态 | 对照 `selection_space`、默认值和实际支持的组合。按资源查看 `selection_plan` 也会校验整包 |
+| 游戏里确实显示正确 | `render_verified: false` 表示工具没有验证实机画面。导入和预览成功后仍要进游戏检查 |
 
-反向操作同样支持：
+**验收时保留正常校验。** 「关闭模型校验」和「强制应用模型修改」用于创作排查。前者可能在加载时临时限制部分越界的材质数值，后者改变提交失败时的处理。两者都不会修好源包。运行时可以保留原版部件、跳过部分有问题的替换，导入成功时也要看警告。
 
-```bash
-python tools/CustomModel/bem_tool.py unpack model.zip -o project/   # ZIP → 可编辑工程
-python tools/CustomModel/bem_tool.py pack project/ -o model.bem                # 工程目录 → 二进制包
-python tools/CustomModel/bem_tool.py pack project/project.json -o model.bem    # 等价写法
+1. **导入。** Windows 在「角色外观」导入 BEM 或 ZIP，新包需手动启用。Android 可从第三方模型页导入，也可通过文件管理器打开或分享。新包默认启用，检查是否停用了冲突的包。
+2. **对照。** 查看场景、角色详情和配队界面，切换外观和滑条，检查动作、阴影、材质与穿插。含独立武器或大招时，分别装备和触发。[模型预览](BEM_PREVIEW.md)只反映它能加载的几何与贴图。
+3. **测更新。** 默认下次启动游戏生效。本开发分支支持游戏运行时增删和更新包。要实时观察，先打开「模型热切换」并重启游戏一次。在同一场景依次启用、更新、切换、移除，确认设置保留且原模型能恢复。
+4. **分平台复查。** Android 的 1.x 传统角色场景通常没有原生 LOD0，需检查详情 LOD0 与场景 LOD1 的衔接。显式资源使用各自的绑定。2.0 另测不打开详情页直接进场。「分片上传」默认关闭。内存紧张时可开启以减小上传峰值，两种模式都保留原始贴图尺寸和 mip。
+
+### 出现问题先查哪里
+
+| 现象 | 先检查 |
+| --- | --- |
+| 校验通过，游戏里仍是原版 | 启用状态、选中外观、生效时间，组件是否全部为 `keep`，目标资源是否真的出场 |
+| 更新游戏后某个部件消失 | 查看日志中的 donor、资源路径、骨骼和材质信息。可用[在场角色探针](MODEL_SCENE_PROBE.md)核对，再决定是否重新导出 |
+| 手机上贴图异常 | 对法线图声明 `semantic: normal` 和真实的 `normal_encoding`，只存 XY 使用 `xy-unorm`，存 XYZ 使用 `xyz-unorm`。重新导入原包，检查转换提示 |
+| 手机上预览与实机清晰度不同 | 查看原图、实际加载尺寸和 mip 层。此分支保留设备支持的原格式，不支持的 BC 优先转为 ASTC 4×4，必要时回退 RGBA32。保留原尺寸和全部 mip，重新压缩可能有细微差异 |
+| 第一人称下头发没隐藏或衣服被裁掉 | 检查第一人称模块及相关顶点的骨骼权重，尤其是头部和身体共用的部分 |
+
+更详细的日志、贴图、内存和局部回退说明见[运行时行为与兼容性](BEM_RUNTIME_COMPATIBILITY.md)。
+
+## 6. 发布和更新
+
+| 交付物 | 用途 | 如何检查 |
+| --- | --- | --- |
+| `model.bem` | 一个作品，包含全部外观和可选展示资源 | `validate model.bem` |
+| `model.zip` | 一个作品，内部是 `manifest.json` 和 `payloads/` | `validate model.zip` |
+| `collection.zip` | 多个各自独立的 `.bem` | `inspect collection.zip`，对照 `packages`、`partial` 和 `issues` |
+
+```powershell
+.\BetterEndfieldNext.BemConverter.exe pack-zip model.bem -o model.zip
+.\BetterEndfieldNext.BemConverter.exe validate model.zip --report zip-check.json
+.\BetterEndfieldNext.BemConverter.exe bundle first.bem second.bem -o collection.zip --report bundle.json
+.\BetterEndfieldNext.BemConverter.exe inspect collection.zip --report collection-check.json
 ```
 
-`pack` 的第一个参数给工程目录或目录里的 `project.json` 都可以，两者产出完全相同。
+- **单模型 ZIP**　`pack-zip` 会把二进制包转换为标准布局并回读。手工整理时，根目录放 `manifest.json` 和从 `payloads/0000.bin` 连续编号的资源。封面和网页使用 `preview.png`、`ui/index.html`，清单内不填这两个编号。不要混放其他 `.bem`。详见[格式规范第 14 节](BEM_FORMAT_SPEC.md)。
+- **多包合集**　`bundle` 逐包校验并按存储方式写入 ZIP。工具最多接受 256 个包，每个不超过 2 GiB，合计及 ZIP 均不超过 4 GiB。包 ID 忽略大小写后也要唯一。检查外部合集时，重复 ID 的成员会一起被跳过。两端均支持直接导入合集。另见 [Android 导入说明](ANDROID_BEM_ZIP_IMPORT.md)。
+- **解包复查**　对单模型 ZIP 使用 `unpack` 得到可编辑工程，对合集使用同一命令得到有效的 `.bem` 文件。重新打包后应核对外观、绑定和资源内容，压缩字节可能变化。
+- **更新作品**　保留 `package_id`、目标类型和 ID、外观、选项组、选项、参数与驱动器的稳定 ID。显示名称可以改。要单独保留为另一件作品时，使用新包 ID。
 
-这条往返路径是**字节级等价**的：`.bem → ZIP → 工程 → .bem` 得到与原文件完全相同的二进制包。
+## 7. 交付前核对
 
-### 约定与限制
+- [ ] 已校验实际准备发布的文件。合集中的成员数量和清单相符。
+- [ ] 已检查原版、默认外观、关键组合、滑条端点和更新后的选择。未实测的平台已明确标注。
+- [ ] 已说明缺失功能、借用资源、影响外观的转换和已知问题。AI 辅助制作时，交付说明区分工具检查与实机结果。
+- [ ] 已附作者与许可说明。分发包内没有不需要的源工程、游戏原始资源、调试日志或开发凭据。
 
-- `payloads/` 下的编号就是清单里的 `payload` 整数，必须从 0 开始连续。缺号会报 `ZIP package is missing payload N`。
-- 条目可以是存储或 Deflate，读取端自动解压；加密条目会被拒绝。
-- 包里可以带一层顶层目录（例如整个 `MyModel/` 文件夹压进去），运行时会自动展开；但**只能有一层**，多一层就会判定失败。
-- 同一目录下同时存在 `manifest.json` 和 `.bem` 时，以 `manifest.json` 为准，按单模型包处理。
-- 想在清单里明确版本，可以写 `"format_version": "1.5"`。ZIP 没有二进制头，不写就只能靠字段推断版本；写回二进制包时这个键会被丢弃。
+**阅读完毕**

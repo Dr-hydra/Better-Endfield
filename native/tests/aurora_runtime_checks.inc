@@ -25,6 +25,7 @@ void AuroraRuntimeTests() {
         owner->names={"ordinary_mesh",std::string(A::kMeshName)};
         owner->components={{owner->names[0].c_str(),6},{owner->names[1].c_str(),87120}};
         owner->adapter={owner->id.c_str(),owner->world.c_str(),owner->ui.c_str(),"",false,owner->components};
+        owner->adapter.baseline={"1.5.3","1.5.3",0};
         auto* asset=GameObject(resource);
         std::map<std::string,Fake*> nodes{{"",asset}};
         const auto node=[&](std::string_view path) {
@@ -153,8 +154,10 @@ void AuroraRuntimeTests() {
             if(failure==4)clothMesh->vertex_count=23142;
             {
                 ConstructionScope scope;std::vector<PreparedBinding> bindings;std::string reason;
-                verify(!CaptureGenericResourceBindings(owner->adapter,payload,asset,bindings),"Aurora capture accepted unproved donor");
-                verify(!HasCompatibleModelTarget(mod,asset,reason),"Aurora discovery accepted unproved donor");
+                verify(CaptureGenericResourceBindings(owner->adapter,payload,asset,bindings) && bindings.size()==2 &&
+                    bindings[0].renderer==body && !bindings[0].omitted && bindings[1].omitted && !bindings[1].renderer,
+                    "Aurora invalid cloth acquired a donor or blocked the unrelated body");
+                verify(HasCompatibleModelTarget(mod,asset,reason),"Aurora discovery blocked the valid body");
                 unchanged();
             }
             clothMesh->index_count=87288;clothMesh->vertex_count=23141;material->name=materialName;bone->name=boneName;pose->matrix=matrix;
@@ -195,7 +198,11 @@ void AuroraRuntimeTests() {
             auto found=std::find_if(originals.begin(),originals.end(),[](const auto& binding){return binding.component_id==1;});
             verify(found!=originals.end() && found->original,"Aurora saved-original record missing");
             const auto originalPath=found->original->bone_paths[37];found->original->bone_paths[37]="foreign/root/bone";
-            verify(!HasCompatibleModelTarget(mod,asset,reason),"Aurora discovery ignored changed saved-original path proof");
+            std::vector<PreparedBinding> partial;
+            verify(HasCompatibleModelTarget(mod,asset,reason) &&
+                CaptureGenericResourceBindings(owner->adapter,payload,asset,partial) && partial.size()==2 &&
+                partial[0].renderer==body && !partial[0].omitted && partial[1].omitted && !partial[1].renderer,
+                "changed saved-original path was accepted or rejected an unrelated body");
             verify(fake_binding_write_calls==committedWrites,"Aurora refused discovery mutated the committed renderer");
             found->original->bone_paths[37]=originalPath;
             for(auto& binding:bindings)verify(RestorePreparedBinding(binding),"Aurora fixture original restore failed");

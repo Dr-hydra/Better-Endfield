@@ -82,7 +82,7 @@ int wmain(int argc,wchar_t** argv) {
                     for(const auto& resource:info.resources) if(std::find(resource.platforms.begin(),resource.platforms.end(),"windows-x64")!=resource.platforms.end()) {windows=true;load(resource.id);}
                     if(!windows) throw std::runtime_error("COMPOSE_UNSUPPORTED_PLATFORM");
                 }
-                result={{"package_id",info.package_id},{"bem_minor",info.minor}};
+                result={{"package_id",info.package_id},{"bem_major",info.major},{"bem_minor",info.minor}};
             }
         } else throw std::runtime_error("Unknown command: "+command);
         if(!ok) throw std::runtime_error(failure);

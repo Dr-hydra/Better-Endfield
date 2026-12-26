@@ -90,7 +90,9 @@ std::wstring CharacterName(const std::string& id) {
 }
 std::wstring TargetName(const std::string& key) {
     const auto split=key.find(':');const auto id=split==key.npos?key:key.substr(split+1);
-    return key.starts_with("weapon:")?std::wstring(T(L"武器 · ",L"Weapon · "))+UI::Wide(id):CharacterName(id);
+    if(key.starts_with("weapon:"))return std::wstring(T(L"武器 · ",L"Weapon · "))+UI::Wide(id);
+    if(key.starts_with("character:"))return CharacterName(id);
+    return UI::Wide(key);
 }
 std::wstring StatusText() {
     if(IsEnglish()) {
@@ -360,10 +362,27 @@ void DrawSlider(Graphics& g,const Management::Package& package,const Management:
 void DrawDetails(Graphics& g,const Management::Package& package,float& y) {
     const auto metadata=package.metadata;const auto section=package.section;
     if(!package.error.empty()) {UI::Label(g,UI::Wide(package.error),{32,y,window.width-64,32},Color(255,255,130,130));y+=36;}
-    Button(g,T(L"作者默认",L"Defaults"),{32,y,110,28},[section]{Save({ActionKind::Defaults,section,{},{}});},false,!save_failed,true);y+=36;
     if(!metadata->error.empty()) return;
     const auto& info=metadata->info;
-    if(!info.minor) {
+    if(package.NeedsApproval()) {
+        UI::Label(g,T(L"全局修改可能影响其他角色或共用资源。",L"Global changes can affect other models and shared assets."),
+            {32,y,window.width-64,26},accent,14);y+=30;
+        const auto revision=std::to_string(metadata->revision);
+        Button(g,T(L"允许编辑",L"Allow edits"),{32,y,144,30},
+            [section,revision]{library.Approve(section,revision);},false,!save_failed,true);
+        if(!package.enabled) Button(g,T(L"确认并启用",L"Confirm and enable"),{184,y,200,30},[section,revision]{
+            if(library.Approve(section,revision))Save({ActionKind::Enable,section,{},{}});
+        },false,!save_failed,true);
+        y+=36;return;
+    }
+    if(Management::NeedsLocalPreparation(info)) {
+        UI::Label(g,T(L"结构有变化时，请在桌面端刷新模型列表。",L"Refresh the desktop library after structural changes."),
+            {32,y,window.width-64,26},text,14);y+=30;
+    }
+    if(!metadata->groups.empty() || !metadata->parameters.empty() || metadata->manifest.contains("appearances")) {
+        Button(g,T(L"作者默认",L"Defaults"),{32,y,110,28},[section]{Save({ActionKind::Defaults,section,{},{}});},false,!save_failed,true);y+=36;
+    }
+    if(!info.UsesOptions() && metadata->manifest.contains("appearances")) {
         for(const auto& appearance:metadata->manifest.at("appearances")) {
             const auto id=appearance.at("id").get<std::string>();
             Button(g,UI::Wide(appearance.at("name").get<std::string>()),{32,y,window.width-64,30},
@@ -395,7 +414,9 @@ void Paint(Graphics& g) {
     UI::Label(g,T(L"模型管理",L"Models"),{30,10,160,30},text,18,true);
     UI::Label(g,shared->runtime_hot_switch?T(L"热切换",L"Hot switch"):T(L"重启后生效",L"Restart required"),{190,10,window.width-268,30},accent,14);
     Button(g,L"×",{window.width-48,10,30,30},[]{SetVisible(false);});
-    Button(g,filter.empty()?std::wstring(T(L"全部模型 ▾",L"All models ▾")):TargetName(filter)+L" ▾",{18,56,window.width-158,30},[]{filter_open=!filter_open;scroll=0;});
+    Button(g,filter.empty()?std::wstring(T(L"全部模型 ▾",L"All models ▾")):TargetName(filter)+L" ▾",{18,56,window.width-286,30},[]{filter_open=!filter_open;scroll=0;});
+    Button(g,library.auto_stack?T(L"自动叠加 开",L"Stacking on"):T(L"自动叠加 关",L"Stacking off"),
+        {window.width-258,56,118,30},[]{Save({ActionKind::AutoStack,{},{},library.auto_stack?"false":"true"});},library.auto_stack,!save_failed);
     Button(g,T(L"关闭全部",L"Disable all"),{window.width-130,56,112,30},[]{Save({ActionKind::DisableAll,{},{},{}});},false,!save_failed);
     const auto state=g.Save();g.SetClip(RectF(16,kContentTop,window.width-32,window.height-kContentTop-48));
     float y=kContentTop-scroll;
@@ -411,10 +432,17 @@ void Paint(Graphics& g) {
             const auto role=Management::TargetKey(package.metadata->info);
             Button(g,(expanded.contains(section)?L"− ":L"+ ")+UI::Wide(title),{24,y,window.width-142,34},
                 [section]{if(!expanded.erase(section)) expanded.insert(section);},false,true,true);
-            Button(g,package.enabled?T(L"已启用",L"Enabled"):T(L"启用",L"Enable"),{window.width-108,y,84,34},[section,enabled=package.enabled]{
+            const bool review=!package.enabled && package.NeedsApproval();
+            Button(g,package.enabled?T(L"已启用",L"Enabled"):review?T(L"查看",L"Review"):T(L"启用",L"Enable"),{window.width-108,y,84,34},[section,enabled=package.enabled,review]{
+                if(review){expanded.insert(section);return;}
                 Save({enabled?ActionKind::Disable:ActionKind::Enable,section,{},{}});
             },package.enabled,!save_failed&&(package.enabled||package.metadata->error.empty()),true);y+=38;
-            UI::Label(g,TargetName(role),{32,y,window.width-64,26},Color(255,170,180,196),14);y+=30;
+            std::wstring caption;
+            if(package.metadata->info.HasGlobalScope())caption+=T(L"全局修改 · ",L"Global · ");
+            if(package.stack_paused)caption+=T(L"叠加已暂停 · ",L"Stacking paused · ");
+            else if(Management::CanStack(package.metadata->info) && package.metadata->info.IsPrefabOverlay())
+                caption+=T(L"附加包 · ",L"Add-on · ");
+            UI::Label(g,caption+TargetName(role),{32,y,window.width-64,26},Color(255,170,180,196),14);y+=30;
             if(expanded.contains(section)) DrawDetails(g,package,y);
             y+=8;
         }

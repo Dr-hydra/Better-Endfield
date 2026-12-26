@@ -26,6 +26,11 @@ void AndroidDiscoveryTests(const std::filesystem::path& legacy_input,const std::
     const std::string enabled=disabled+"[Mod.android]\nenabled=true\npackage="+package.filename().string()+"\n";
     ModRegistry preview;std::string error;
     Check(ParseModRegistry(enabled,g_registry_root,preview,error) && preview.enabled.size()==3,error.c_str());
+    ModRegistry mixed;
+    Check(ParseModRegistry(disabled+"[Mod.android0]\nenabled=true\npackage=missing.bem\n"
+            "[Mod.android1]\nenabled=true\npackage="+package.filename().string()+"\n",g_registry_root,mixed,error) &&
+        mixed.enabled.size()==preview.enabled.size() && mixed.rejected_sections==std::vector<std::string>{"Mod.android0"},
+        "an unreadable first package blocked later Android resources");
     BemPackageInfo metadata;Check(ReadBemPackageInfo(package,metadata,error),error.c_str());
     for (const auto& resource:metadata.resources)
         Check(resource.lod==1 && std::find(resource.platforms.begin(),resource.platforms.end(),"android-arm64")!=resource.platforms.end(),
@@ -52,11 +57,16 @@ void AndroidDiscoveryTests(const std::filesystem::path& legacy_input,const std::
     for (const auto& mod:preview.enabled) {
         valid.push_back(receiver(mod,mod.adapter->world_resource));
         valid.push_back(receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#37"));
-        for (const auto* defect:{"mesh","count","path","kind","material","shader","type","dead","bone"}) {
+        auto changed=receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#41");
+        changed.original->index_count+=3;
+        valid.push_back(std::move(changed));
+        for (const auto* defect:{"mesh","count","empty","unknown","path","kind","material","shader","type","dead","bone"}) {
             auto root=receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#"+std::to_string(serial++));
             const std::string_view kind=defect;
             if (kind=="mesh") root.original->name="unknown-original";
             if (kind=="count") ++root.original->index_count;
+            if (kind=="empty") root.original->index_count=0;
+            if (kind=="unknown") root.original->submesh_count=0;
             if (kind=="path") static_cast<Fake*>(root.renderer->parent)->name="lod0";
             if (kind=="kind") root.renderer->runtime_class=Make("wrong-renderer-class");
             if (kind=="material") root.renderer->materials=Array({});
@@ -74,13 +84,31 @@ void AndroidDiscoveryTests(const std::filesystem::path& legacy_input,const std::
     std::vector<std::string> failures;
     const auto verify=[&](bool ok,const char* why){if (!ok) failures.emplace_back(why);};
     const auto queued=[&](Fake* root){return std::any_of(g_instance_rebind_queue.begin(),g_instance_rebind_queue.end(),[&](const auto& ref){return ref->Get()==root;});};
-    const auto scan=[&](ModelDiscoveryPlatform platform){ConstructionScope scope;return ScanSceneInstancesForRebind(platform);};
+    const auto slice=[&](ModelDiscoveryPlatform platform){ConstructionScope scope;return ScanSceneInstancesForRebind(platform);};
+    const auto scan=[&](ModelDiscoveryPlatform platform) {
+        bool done=false;
+        do {done=slice(platform);} while (ModelDiscoveryInProgress());
+        return done;
+    };
     Check(g_completed.empty() && g_model_targets.empty(),"Android first-enable fixture already owns targets");
     Check(InstallRegistryUpdate(enabled),"Android first-enable registry update rejected");
     // The exact same LOD1 package must remain forbidden to the Windows scan.
     verify(scan(ModelDiscoveryPlatform::Windows) && g_instance_rebind_queue.empty(),"Windows discovery admitted Android LOD1 receivers");
     Check(InstallRegistryUpdate(disabled) && InstallRegistryUpdate(enabled),"Android first-enable retry registry rejected");
+    // The first model sits beyond the former whole-scene count limit. A
+    // revision in flight must retire the first array without publishing it.
+    auto original_scene=scene->array;
+    scene->array.insert(scene->array.begin(),65536,nullptr);
+    scene->array.insert(scene->array.end(),257,nullptr);
+    scene->array.push_back(original_scene.front());
+    verify(!slice(ModelDiscoveryPlatform::Android) && ModelDiscoveryInProgress() &&
+        !g_pending_model_resources.empty() && g_instance_rebind_queue.empty(),"large scan was dropped or run in one frame");
+    Check(InstallRegistryUpdate(disabled),"mid-scan disable rejected");
+    verify(scan(ModelDiscoveryPlatform::Android) && !ModelDiscoveryInProgress() && g_instance_rebind_queue.empty(),
+        "disabled revision retained a stale scene array");
+    Check(InstallRegistryUpdate(enabled),"mid-scan re-enable rejected");
     verify(scan(ModelDiscoveryPlatform::Android),"Android first-enable scan failed");
+    scene->array=std::move(original_scene);
     verify(g_instance_rebind_queue.size()==valid.size(),"Android first-enable did not discover exactly the valid cached roots");
     for (const auto& root:valid) verify(queued(root.root),"Android first-enable omitted a static/skinned prefab or natural clone");
     for (const auto& root:invalid) verify(!queued(root.root),"Android discovery admitted a mismatched/dead/foreign receiver");

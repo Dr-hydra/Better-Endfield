@@ -37,13 +37,14 @@ import tempfile
 import time
 from pathlib import Path
 
-IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo')
+IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo', '.bem-cli.local', 'prefab-tools.json')
 DATA_DIRS = ('catalog', 'profiles', 'skills', 'examples')
 ENTRY_FILES = ('bem-tools', 'install.sh', 'README.md')
 ENTRY_MODULES = ('bem_tool', 'bem_android')
 # convert_efmi_poc imports this inside a try block on purpose: the slim build must
 # reach the ARCHIVE_BACKEND refusal rather than ship a Windows-only 7-Zip backend.
-EXCLUDE_MODULES = {'source_archive'}
+# Prefab assembly is an optional local workflow with separate native inputs.
+EXCLUDE_MODULES = {'source_archive', 'prepare_prefab_tools', 'prepare_prefab_cache'}
 DIST_TEMPLATE = 'BEM-Tools-{version}-android-arm64'
 PYTHON_MIN = (3, 10)
 
@@ -105,6 +106,17 @@ def stage(repo, staging, version, wheels=None):
 
     for name in ENTRY_FILES:
         shutil.copy2(android / name, root / name)
+
+    # The repository keeps skills beside android/. In the archive they are
+    # under app/, which is also the layout produced by install.sh.
+    readme = root / 'README.md'
+    readme.write_text(readme.read_text(encoding='utf-8').replace(
+        '](../skills/bem-creator/', '](app/skills/bem-creator/'), encoding='utf-8')
+    draft = app / 'profiles/bem14-drafts/README.md'
+    if draft.is_file():
+        draft.write_text(draft.read_text(encoding='utf-8').replace(
+            '../../../../docs/custom_model/BEM_V1_4_SPEC.md',
+            '../../skills/bem-creator/references/BEM_V1_4_SPEC.md'), encoding='utf-8')
 
     if wheels:
         wheel_files = sorted(Path(wheels).glob('*.whl'))

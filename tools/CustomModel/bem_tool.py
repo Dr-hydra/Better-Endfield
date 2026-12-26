@@ -1,4 +1,4 @@
-"""Creator CLI: inspect, convert, pack, validate BEM 1.0..1.6. Never executes source INI/shaders."""
+"""Creator CLI for BEM 1.0–1.6 and 2.0. Never executes source INI/shaders."""
 from __future__ import annotations
 import argparse
 import contextlib
@@ -10,6 +10,7 @@ from pathlib import Path
 
 import bem_v1 as bem
 import bem_projects
+import bem_v2
 
 TOOL_VERSION = "1.7.5"
 FORMAT_VERSIONS = {0: '1.0', 1: '1.1', 2: '1.2', 3: '1.3', 4: '1.4', 5: '1.5', 6: '1.6'}
@@ -33,7 +34,7 @@ def inspect_source(path, explicit=None, *, prepared=None):
     zipped = path.is_file() and path.suffix.lower() in ('.bem', '.zip') and bem_projects.is_zip(path)
     if path.suffix.lower() == '.bem' and not zipped:
         m, _ = bem.read_package(path, decode=False)
-        version = FORMAT_VERSIONS[bem.package_minor(path)]
+        version = bem.format_version(path)
         return dict(format='BEMv' + version, format_version=version,
                     package=m, entries=[], issues=[], conversion_ready=False)
     if not zipped and path.is_file() and path.suffix.lower() not in ('.zip','.rar','.7z'):
@@ -109,6 +110,10 @@ def check_geometry(m, payloads, minor=None):
 
     `minor` is the package header minor when validating a written package.
     """
+    if m.get('schema') == 2:
+        if not bem_v2.model_present(m):
+            return None
+        minor = bem.geometry_minor(m)
     if 'option_groups' in m:
         import bem_v11
         import bem_v13
@@ -347,19 +352,24 @@ def main(argv=None):
         raw_argv = ['init-workspace', *raw_argv[2:]]
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command',choices=['inspect','convert','validate','pack','pack-zip','unpack','bundle','new-project','build',
-                                           'init-workspace','workspace-init','target-profile','set-baseline','extract-assets','import-zip'])
-    parser.add_argument('--version', action='version', version='BEM Tools '+TOOL_VERSION+' / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6')
+                                           'init-workspace','workspace-init','target-profile','set-baseline','extract-assets','import-zip','upgrade','motion-delta'])
+    parser.add_argument('--version', action='version', version='BEM Tools '+TOOL_VERSION+' / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6+2.0')
     parser.add_argument('source',type=Path)
-    parser.add_argument('additional',type=Path,nargs='*',help='Additional BEM files for bundle only')
+    parser.add_argument('additional',type=Path,nargs='*',help='Edited JSON for motion-delta, additional files for bundle, or destination for upgrade')
+    parser.add_argument('--prefab-plan', '--plan', type=Path, help='Prefab plan JSON to apply when upgrading one BEM or ZIP to 2.0')
+    parser.add_argument('--state-id', type=int, help='motion-delta: signed Animator shortNameHash from the full scene probe')
+    parser.add_argument('--target', default='world', help='motion-delta: world, ui, resource ID or prefab root')
+    parser.add_argument('--animator', default='', help='motion-delta: relative Animator path, empty for auto')
+    parser.add_argument('--layer', type=int, default=0, help='motion-delta: Animator layer (default 0)')
     parser.add_argument('--recipe',type=Path)
     parser.add_argument('--spec', type=Path, help='Exact resource target specification for target-profile')
     parser.add_argument('--project', type=Path, help='Optional keep-only project output for target-profile')
     parser.add_argument('--source',dest='workspace_source',type=Path,
                         help='Input source for init-workspace; positional source is the workspace directory')
     parser.add_argument('--deformations',type=Path,help='Author position-morph inputs saved in the export project')
-    parser.add_argument('--resource', help='BEM 1.4 resource ID for inspect/validate selected-plan output')
+    parser.add_argument('--resource', help='Resource ID for inspect/validate. BEM 2.0 also accepts a root name or legacy world/ui')
     parser.add_argument('--platform', choices=['windows-x64', 'android-arm64'],
-                        help='BEM 1.4 platform for inspect/validate selected-plan output')
+                        help='Filter the selected plan by target platform for inspect/validate')
     parser.add_argument('--ini')
     parser.add_argument('-o','--output',type=Path)
     parser.add_argument('--report',type=Path)
@@ -380,13 +390,14 @@ def main(argv=None):
     parser.add_argument('--dry-run', action='store_true',
                         help='set-baseline reports what it would write without touching any file')
     args=parser.parse_args(raw_argv)
-    result=dict(tool_version=TOOL_VERSION,format_version='1.0/1.1/1.2/1.3/1.4/1.5/1.6',command=args.command,source=str(args.source),success=False,conversion_ready=False,render_verified=False,issues=[])
+    result=dict(tool_version=TOOL_VERSION,format_version='1.0/1.1/1.2/1.3/1.4/1.5/1.6/2.0',command=args.command,source=str(args.source),success=False,conversion_ready=False,render_verified=False,issues=[])
     report_path = args.report
     protected_paths = [args.source, *args.additional] + ([args.output] if args.output else []) + ([args.recipe] if args.recipe else [])
     if args.deformations: protected_paths.append(args.deformations)
     if args.preview: protected_paths.append(args.preview)
     if args.spec: protected_paths.append(args.spec)
     if args.project: protected_paths.append(args.project)
+    if args.prefab_plan: protected_paths.append(args.prefab_plan)
     try:
         bem.require(not (args.ui or args.preview) or args.command in ('pack','pack-zip'),
                     '--preview and --ui apply to pack and pack-zip')
@@ -403,7 +414,10 @@ def main(argv=None):
         if shape_input:
             from bem_v13 import author_input_paths
             protected_paths.extend(author_input_paths(shape_input))
-        bem.require(not args.additional or args.command=='bundle', 'Additional inputs are only valid for bundle')
+        if args.command=='upgrade' and len(args.additional)==1 and args.output is None:
+            args.output=args.additional.pop()
+        bem.require(not args.additional or args.command in ('bundle','motion-delta'), 'Unexpected additional input or output')
+        bem.require(not args.prefab_plan or args.command=='upgrade', '--prefab-plan applies only to upgrade')
         bem.require(not (args.spec or args.project) or args.command == 'target-profile',
                     'Spec/project arguments apply only to target-profile')
         bem.require(not (args.resource or args.platform) or args.command in ('inspect', 'validate'),
@@ -437,7 +451,15 @@ def main(argv=None):
             from build_bem14_target import create_profile
             bem.require(args.spec and args.output, 'Target profile requires --spec and --output')
             result.update(create_profile(args.source, args.spec, args.output, args.project))
+        elif args.command=='motion-delta':
+            import bem_motion
+            bem.require(len(args.additional)==1, 'motion-delta requires reference.json and edited.json')
+            result.update(bem_motion.export(args.source, args.additional[0], args.state_id, args.target,
+                                            args.animator, args.layer, args.output))
         elif args.command=='inspect': result.update(inspect_source(args.source,args.ini))
+        elif args.command=='upgrade':
+            bem.require(args.output, 'OUTPUT: 请选择新的 .bem 或 .zip 输出文件')
+            result.update(bem_projects.upgrade(args.source,args.output,args.prefab_plan,args.game_baseline))
         elif args.command in ('extract-assets','import-zip'):
             bem.require(args.output, 'Missing output path')
             action = bem_projects.extract_assets if args.command=='extract-assets' else bem_projects.import_zip
@@ -446,13 +468,15 @@ def main(argv=None):
             if bem_projects.is_zip(args.source):
                 package = bem_projects.read_zip_package(args.source)
                 m, payloads = package['manifest'], package['payloads']
-                minor = int(m.get('format_version', '1.1' if 'option_groups' in m else '1.0').split('.')[1])
+                version = m.get('format_version', '1.1' if 'option_groups' in m else '1.0')
+                minor = int(version.split('.')[1])
             else:
-                minor=bem.package_minor(args.source)
+                major,minor=bem.package_version(args.source)
+                version=f'{major}.{minor}'
                 m,payloads=bem.read_package(args.source)
             selection_space=check_geometry(m,payloads,minor or None)
-            result.update(package=m,size=args.source.stat().st_size,format_version=FORMAT_VERSIONS[minor])
-            if 'option_groups' in m:
+            result.update(package=m,size=args.source.stat().st_size,format_version=version)
+            if selection_space is not None:
                 result['selection_space']=selection_space
         elif args.command == 'set-baseline':
             result['backfill'] = backfill_baselines(
@@ -471,15 +495,35 @@ def main(argv=None):
             bem.require(args.source.resolve()!=args.output.resolve(),'OUTPUT: 不能覆盖源文件')
             result.update(convert(args.source,args.recipe,args.output,deformations=args.deformations,game_baseline=args.game_baseline) if args.recipe else
                           convert_automatic(args.source,args.output,args.ini,deformations=args.deformations,game_baseline=args.game_baseline))
+        manifest = result.get('package')
+        if isinstance(manifest, dict) and manifest.get('schema') == 2:
+            entries = bem_v2.select_entries(manifest,args.resource,args.platform)
+            plan = manifest.get('prefab_plan', {})
+            model = bem_v2.model_present(manifest)
+            result['prefab_summary'] = dict(entries=[entry['id'] for entry in entries],
+                                            global_scope=(plan.get('scope') == 'global' or
+                                                          any(e.get('scope') == 'global' for e in plan.get('entries', []))),
+                                            events=any(e.get('events') for e in entries),
+                                            local_assembly=model or any(e.get(k) for e in entries for k in ('nodes', 'cloth', 'operations')),
+                                            model=model)
         if args.resource or args.platform:
             import bem_v14
-            manifest = result.get('package')
-            bem.require(manifest is not None and bem_v14.used(manifest), 'Resource filtering requires BEM 1.4')
-            result['selection_plan'] = bem_v14.selection_plan(manifest, resource=args.resource, platform=args.platform)
+            if 'prefab_summary' in result:
+                selection = {}
+                if bem_v2.model_present(manifest) and bem_v14.used(manifest):
+                    selection = bem_v14.selection_plan(manifest, resource=args.resource, platform=args.platform)
+                result['selection_plan'] = dict(selection, prefab_entries=entries)
+            else:
+                bem.require(manifest is not None and bem_v14.used(manifest), 'Resource filtering requires BEM 1.4')
+                result['selection_plan'] = bem_v14.selection_plan(manifest, resource=args.resource, platform=args.platform)
         result['success']=True
     except Exception as exc:
-        result['issues'].append(dict(code='CONVERSION_FAILED',message=str(exc),
-            hint='核对入口、已验证角色 profile、骨骼/材质映射和源文件版本；特殊 Shader 需要审阅配方。'))
+        if args.command == 'motion-delta':
+            result['issues'].append(dict(code='MOTION_DELTA_FAILED', message=str(exc),
+                hint='请核对两份 bones 采样、--state-id、Animator 相对路径与输出路径。'))
+        else:
+            result['issues'].append(dict(code='CONVERSION_FAILED',message=str(exc),
+                hint='核对入口、已验证角色 profile、骨骼/材质映射和源文件版本；特殊 Shader 需要审阅配方。'))
     encoded=json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)
     if report_path and all(report_path.resolve()!=p.resolve() for p in protected_paths):
         bem.atomic_write(report_path,encoded.encode('utf-8'))

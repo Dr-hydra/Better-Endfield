@@ -31,10 +31,10 @@ with a different name is not a candidate at all.
 Read-only. Nothing is copied, nothing is promoted automatically.
 
 Usage:
-    python bem_peer.py --need "Textures/Components-3 t=be225048.dds" \\
-        --root "F:\\zmd\\伊冯"
-    python bem_peer.py --target "F:\\zmd\\伊冯\\某包" --root "F:\\zmd" --hash
-    python bem_peer.py --need a.dds --need b.buf --root "F:\\zmd" --json
+    python bem_peer.py --need "Textures/Cloth.dds" \\
+        --root "path/to/peers"
+    python bem_peer.py --target "path/to/source" --root "path/to/peers" --json
+    python bem_peer.py --need a.dds --need b.buf --root "path/to/peers" --json
 
 Exit codes: 0 candidates found, 1 none found, 2 bad input.
 """

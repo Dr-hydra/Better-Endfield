@@ -38,6 +38,15 @@ public final class BemPackageStateTest {
     }
 
     private static void resourceTargets() throws Exception {
+        for (String kind:new String[]{"npc","enemy","effect","scene","object"}) {
+            JSONObject explicit=resourceEntry(kind,"fixture","android-arm64","fixture_root",true)
+                    .put("bem_major",2).put("bem_minor",0);
+            check(BemOptions.targetKey(explicit).equals(kind+":fixture") && BemOptions.supportsAndroid(explicit)
+                    && !BemOptions.canStack(explicit),"Explicit 2.0 target failed: "+kind);
+            explicit.put("bem_major",1).put("bem_minor",4);
+            try {BemOptions.targetKind(explicit);throw new AssertionError("Legacy target extended to "+kind);}
+            catch(IOException expected) { /* Explicit non-character targets start at 2.0. */ }
+        }
         JSONObject normal=entry("zhuangfy",true).put("resource_keys",new JSONArray()
                 .put("windows-x64:normal").put("android-arm64:normal").put("windows-x64:ui").put("android-arm64:ui"));
         JSONObject ultimate=resourceEntry("character","zhuangfy","android-arm64","ultimate",true);
@@ -51,6 +60,11 @@ public final class BemPackageStateTest {
         for(int i=0;i<normalized.length();++i) check(normalized.getJSONObject(i).getBoolean("enabled"),"Distinct resource scopes must coexist");
         check(original.equals(all.toString()),"Target normalization mutated source");
         JSONObject overlap=resourceEntry("character","other","android-arm64","ultimate",true);
+        JSONObject global=new JSONObject(overlap.toString()).put("bem_major",2).put("bem_minor",0).put("global_scope",true);
+        JSONArray reviewed=BemInstaller.installedIndex(all,global,null);
+        check(!find(reviewed,global.getString("generation")).getBoolean("enabled") &&
+                find(reviewed,ultimate.getString("generation")).getBoolean("enabled"),
+                "A global plan was activated before confirmation or disabled another model");
         JSONArray installed=BemInstaller.installedIndex(all,overlap,null);
         check(!find(installed,ultimate.getString("generation")).getBoolean("enabled"),"Overlap with another owner was not disabled");
         check(find(installed,normal.getString("generation")).getBoolean("enabled"),"Normal model disabled by ultimate");

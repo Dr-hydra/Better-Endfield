@@ -12,7 +12,7 @@ final class BemParameters {
     private BemParameters() {}
 
     static JSONArray groups(JSONObject entry) throws Exception {
-        if(entry.optInt("bem_minor",0)<3) return new JSONArray();
+        if(!BemOptions.supportsParameters(entry)) return new JSONArray();
         JSONArray groups=entry.getJSONArray("parameters");
         HashSet<String> seen=new HashSet<>();
         for(int i=0;i<groups.length();++i) {

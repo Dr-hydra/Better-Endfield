@@ -1,44 +1,36 @@
 # BEM 源转换执行手册
 
-这份文档是**执行者的作业指导**：拿到一个 EFMI / 3DMigoto 源 Mod，怎么一步步读到事实、
-怎么判断、判断不了的时候停在哪里。`bem_tool` 负责"格式是否合法"，这份负责"源数据能不能用、
-身份能不能定、哪些损失可以接受"。两者不重叠，也不互相替代。
+> **动手前请完整读到文末「阅读完毕」。**
+> AI 助手如遇分段显示，请从末行接着读，见到结束标记再执行。前文讲如何判断源数据，后文的修复条件、反例和验收步骤会改变结论。例如同名 DDS 只能提供线索，贸然替换会让已通过校验的模型使用错误的法线贴图。
 
-转换不是一条能自动跑完的流水线。`convert` 会把能机械前推的部分推完，剩下每一关都需要
-读证据、下判断、留记录。**本文的每个"出口条件"都是硬门槛：不满足就不许进入下一关。**
+这份手册帮助你把 EFMI 或 3DMigoto 源包转换成可复查的 BEM。准备一份源目录副本，保留活动 INI、缓冲区、DDS、HLSL 和配置的相对路径。单独建立工作目录存放修改、工程、候选包与报告。最终交付 `.bem` 和一份说明资源对应关系、处理范围及损失的记录。
 
-**输入**：源 Mod 目录（含活动 INI、DDS、可能还有作者自带的 HLSL 与配置）。
-**输出**：一个 `.bem` 包，加上一份说明每处证据级别与损失的转换记录。
+**任务地图**
 
-产物的生成走工具自己的路：先写出可编辑工程（`project.json` + `payloads/`），再由
-`pack` / `build` 出包，最后 `validate`。**本文不重复这些命令**，只覆盖"内容从哪来、凭什么认为它对"
-这一段——也就是命令之前的所有判断。命令用法见[创作者指南](BEM_CREATOR_GUIDE.md)。
+| 需要解决的问题 | 阅读位置 | 这一步应留下的结果 |
+| --- | --- | --- |
+| 从何开始，证据是否充分 | [§0 判断依据](#0-判断依据) · [§1 转换阶段](#1-转换的四个阶段) | 输入清单、入口、缺失项和证据级别 |
+| 该替换哪个部件，源是否完整 | [§2 资源身份](#2-资源身份锚定) · [§3 完整性](#3-源数据完整性) | 来源、目标、索引区间和缺口 |
+| 网格、骨骼和贴图怎样接入 | [§4 顶点流](#4-顶点流与网格结构对齐) · [§5 蒙皮](#5-骨骼与蒙皮) · [§6 材质](#6-材质路由) | 顶点、权重及绘制段到材质槽的映射 |
+| 如何保留切换与动画 | [§7 状态](#7-状态空间) · [§8 剔除边界](#8-剔除边界) | 可达状态、近似方案、舍弃项与理由 |
+| 如何复查和报告 | [§9 验收](#9-验收与披露) · [§10 故障分类](#10-故障分类) · [§11 字段](#11-记录与清单字段) | 回读结果、已验证范围、待补证据 |
+| 自动转换遇到问题 | [§12 决策边界](#12-何时需要补充证据) · [§13 装配与修复](#13-装配脚本与修复方法) | 独立复现步骤、候选修复与复测记录 |
+| 核对框架语义或命令 | [附 A 框架](#附-a源侧框架参考) · [附 B 流程卡](#附-b一页流程卡) · [附 C 工具链](#附-c工具链) | 确认当前使用的脚本与适用范围 |
 
-**不覆盖**：格式字段定义（见 [格式规范](BEM_FORMAT_SPEC.md)）、CLI 用法、自动化分级与配方
-（见[源 Mod 转换](BEM_SOURCE_MOD_CONVERSION.md)）。
+先按[源 Mod 转换指南](BEM_SOURCE_MOD_CONVERSION.md)执行 `inspect`。能自动处理的静态默认造型可直接 `convert`。需要精确控制各状态时，生成 `project.json` 与 `payloads/`，用 `pack` 打包，或对导出任务用 `build`。最后对落盘的文件执行 `validate`。命令与字段见[创作者指南](BEM_CREATOR_GUIDE.md)和[格式规范](BEM_FORMAT_SPEC.md)。
 
 ### 0.0.1 作业循环
 
-每一关都按同一个循环走，不要跳步：
-
-| 步 | 动作 | 产出 |
-| --- | --- | --- |
-| 取证 | 跑对应脚本 / 读 INI / 查原生快照 | 事实，不是结论 |
-| 判定 | 拿事实对判据表 | 一条可复核的结论（含证据级别 L1–L4） |
-| 落位 | 结论写进 manifest 的具体字段，或写进转换记录 | 字段值 / 排除声明 / 失败记录 |
-| 过关 | 出口条件全部满足 | 进入下一关；否则停在原地补证据 |
-
-**任何时候都不许用"看起来对"替代取证**。取证不到的东西，按 L4 处理：不入账、不猜、
-保留失败记录。这不算失败，这是正确结果。
-
+1. **取证。** 从入口声明追踪到实际文件、绘制段、原生快照与资源使用者。
+2. **判定。** 为每项映射标上 §0.2 的 L1–L4 证据级别，记录理由与不确定点。
+3. **记录。** 按 §11 写入清单，或在转换记录中说明缺口和处理方案。
+4. **核对。** 检查对应阶段的结果。证据不足时暂缓受影响的绑定，继续处理独立部件。需要用户决定的取舍见 §12。
 
 ---
 
-## 0. 三条元规则
+## 0. 判断依据
 
-后面所有章节都是这三条的展开。如果只记三句话，记这三句。
-
-### 0.1 能读 ≠ 正确
+### 0.1 区分结构校验与视觉验收
 
 包能被解析、能通过双端离线校验，只证明**结构合法**，不证明**视觉正确**。
 
@@ -52,14 +44,14 @@
 
 ### 0.2 推断必须分级，且必须可追溯
 
-没有任何身份能 100% 精确时，转换靠推断。推断本身不是罪，**不标注、不区分强度**才是。
+先标明能直接验证的事实，再单列需要推断的部分。每条推断保留原入口、候选目标、判断依据和未决问题。
 
 | 级别 | 依据 | 处置 |
 | --- | --- | --- |
-| **L1 精确** | 源与目标逐字节相等：IB 字节、索引数、顶点位置三角、DDS surface | 可直接入账，无需声明 |
-| **L2 计算锚定** | 由原生快照重算得到唯一命中：VB0 默认描述符、mip CRC32C + DX11 描述符、原 IB 完整 CRC | 可入账，标注"计算锚定" |
-| **L3 语义推断** | 同角色剩余排除、同索引数、材质语义、源命名、原作者注释 | 可入账，**必须逐条写明推断依据与不确定点** |
-| **L4 假设** | 只有"应该就是它" | 不得入账。保留失败记录，等证据 |
+| **L1 精确** | 对应的 IB、顶点记录或 DDS surface 逐字节一致，且已核对用途 | 记录比较范围与结果 |
+| **L2 计算锚定** | 从原生快照重算 VB0 描述符、完整 IB CRC，或 mip CRC32C 与 DX11 描述符，结果唯一且相互一致 | 记录算法、输入与命中项 |
+| **L3 语义推断** | 索引数量、材质用途、源命名和作者注释等证据共同指向一个目标 | 逐条写明依据与不确定点，适用范围见 §2.2 |
+| **L4 假设** | 只有名称、单个数值或直觉，仍有多种可能 | 暂缓该绑定，记录缺少的证据 |
 
 L3 是可接受的终点，但有个前提：**推断链上每一环都要能被第三方复核**。写"依据源角色、色彩空间与原生唯一材质槽推断"是可复核的；写"应该是身体法线"不是。
 
@@ -76,11 +68,11 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 ## 1. 转换的四个阶段
 
-一次转换必须按顺序过四关，**不能跳关**。跳过任何一关，后面做的都是白工。
+按下列顺序记录结果。某个角色缺少资料时，可先处理其他独立资源。重新取得证据后，回到对应步骤补齐映射。
 
-### 阶段零：机械体检 —— "这个包有没有硬伤"
+### 阶段零　检查源包
 
-出口条件：机械阻断点全部有结论。这一步花五分钟，能省掉几小时的无效人工适配。
+先列出机械检查能发现的问题，逐项区分缺失、无引用、疑似越界和需要审阅的调用。
 
 按参考语料的实测分布，失败最大的一类（占 48 个失败包的 46%）是**源 DDS 物理缺失**——活动 INI 声明了 `this = Resource_X`，对应文件在源包和同角色全部同类包中都不存在。这个条件完全机械可判，却曾被逐个手工发现 22 次。
 
@@ -111,12 +103,12 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 同理两条容易误判的：
 
-- **`TextureOverride_TextureN` 不是网格入口**。全库 3388 个，比 Component 族（2310 + 1747）还多。它是贴图槽覆盖，当成入口会把整个包的结构判错。
+- **`TextureOverride_TextureN` 用于贴图槽覆盖。** 历史样本中有 3388 个这类段，另两类 Component 入口分别有 2310 和 1747 个。统计入口时应分开计数。
 - **`Resource_..._IB` 不一定叫 `_index`**。索引缓冲的判据是"被 `ib = ref` 绑定"，不是命名。
 
 **CrossIB 会让 IB 检查失效**：section 里出现 `CustomShader_ExtractCB1` / `RecordBones` / `RedirectCB1` 时，后续 draw 读的是从别处重定向来的索引，`ib = ref X` 不再约束它们。不排除就会把一个 2178 索引的缓冲判成"需要 240756 索引"。
 
-工具：`bem_triage.py <包目录>`（见工具链附录）。
+工具：`python scripts/bem_triage.py source`（见工具链附录）。
 
 ### 阶段一：定身份 —— "这个源数据对应游戏里哪个东西"
 
@@ -192,34 +184,28 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 ### 3.1 越界四判据
 
-拿到"绘制请求数 > 实际 IB 长度"时，逐条核这四个问题：
+先确认绘制实际使用的索引缓冲区（IB）与顶点缓冲区（VB）。普通绘制的可用索引数为 `文件字节数 / 索引宽度 - first_index`。索引宽度按声明取 2 或 4 字节。若字节数无法整除索引宽度、起点超出容量或存在跨缓冲重定向，请先确认来源与布局。
 
-| # | 判据 | 含义 |
+| # | 检查 | 如何判断 |
 | --- | --- | --- |
-| 1 | **缺口是否恰在缓冲末尾** | 缺口在中间 = 数据错位，不能修；在末尾 = 可能只是绘制数写多了 |
-| 2 | **剩余数据是否为完整三角形** | 实际 IB 长度必须能被 3 整除，且末三角索引都在顶点范围内 |
-| 3 | **末尾是否闭合** | 统计边界边（只被一个三角使用的边）。闭合网格的边界边应很少；出现上百条 = 确实被截断过 |
-| 4 | **是否存在成对缺口** | 一个组件的 IB 多出 N 个索引、另一个恰好少 N 个 = 分段数写串了，可以互相修正 |
+| 1 | 缺口的位置 | 区分尾部多请求与中间缺失。后者通常需要原始数据 |
+| 2 | 剩余三角形 | 绘制长度按 3 个索引一组计算。检查每个实际索引和 base vertex 相加后能否落在顶点流内 |
+| 3 | 拓扑与边界 | 检查只被一个三角形使用的边，并与原网格比较。衣摆、接缝与开放曲面本来就可能有很多边界边 |
+| 4 | 相邻绘制是否有反向差额 | 数量相抵只提示可能写错了分段。再查原段落、材质、起始位置、三角形归属和共享关系 |
 
 ### 3.2 处置树
 
-```
-绘制请求 > 实际 IB
-├─ 判据 1 不成立（缺口在中间）
-│   └─ 无法修。数据本身错位或缺失，记失败
-├─ 判据 2 不成立（长度非 3 的倍数 / 索引越界）
-│   └─ 无法修。IB 已损坏
-├─ 判据 3 不成立（末尾开放，边界边上百）
-│   └─ 无法修。真实文件被截断，缺的三角形不可恢复
-├─ 判据 4 成立（另有一处反向多出等量）
-│   └─ 可修：把两条 draw 各自改成完整现存 IB。必须确认两处缺口数量精确相等
-└─ 四条都通过（末尾、完整、闭合、无对偶）
-    └─ 可修：只把绘制数限制为实际 IB 长度，保留全部现存几何
-        · 缺失的三角形仍不可恢复，报告必须写明"原越界指令不等价"
-        · 此判据**只适用于本包数据**，不能因为"缓冲长度够不够"就批量改数
+```text
+请求范围超出 IB
+├─ 来源或索引宽度未确认 → 先核对声明和重定向链
+├─ 中间缺失、索引无效或顶点流错位 → 保留原件，记录所需的源数据
+├─ 边界可疑 → 与同部件和相邻状态的几何比对，再决定
+├─ 两段数量相抵且已确认写串 → 在工作副本修正这两段声明
+└─ 只多请求尾部且现存三角形完整 → 按 §13.2 计算可用 count
+    记录原始 first、请求量、可用量、保留范围和视觉影响
 ```
 
-**为什么要把"可修"和"不可修"分这么细**：可修的那类，修正后能得到一个视觉上完整的模型（丢几个三角看不见）；不可修的那类，硬修会得到破洞、拉丝、锥刺，比失败更难排查。
+只调整已经确认的绘制声明。缺失的三角形无法由计数修正恢复，实际外观仍需验证。
 
 ### 3.3 源自身的错误
 
@@ -280,8 +266,8 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 ### 4.4 流布局
 
-- 流数、每流属性、stride 必须与目标原生布局逐项一致；不一致要转换而不是硬塞
-- 蒙皮权重格式要转换：原生的 `Float32x4`/`UInt32x4` → BEM 的 `UNORM16x4`/`UInt8x4`，转换后核最大误差
+- 对照目标原生布局检查流数、属性、偏移、stride 与每路顶点数。各路实际顶点数要一致，索引和形变引用都要有效。导出时将实际数写回清单。
+- 目标使用 32 字节蒙皮流时，BEM 1.2 起可以保留 `Float32×4 + UInt32×4`。需要 12 字节布局时才转换成 `UNORM16×4 + UInt8×4`，检查权重误差和索引范围。刚性布局见 §5.1。
 - `vb3 = vb0` 这类别名写法，只有 vb0 已绑定时才成立，且三路流仍要单独校验
 - 缺 UV1 之类的属性时，**不要编造**。写清缺失与视觉影响未验证
 
@@ -291,7 +277,7 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 ### 5.1 调色板容量
 
-每个网格的骨骼调色板是 `UInt8` 索引，实际可用上限约 256，工程上按 **≤120 槽**留余量更安全。合并骨架压缩时先算每个组件需要的槽数，超了要拆组件，不能截断索引。
+先数每个网格实际引用的骨骼，再核对布局。刚性 4 字节与带权 12 字节流都用 UInt8 索引，能表示 0–255。32 字节流使用 UInt32 索引。当前作者工具对单网格调色板仍按 256 项校验，运行时会根据布局和实际引用兼容可表示的大表。没有额外的 120 槽要求。优先移除未使用的条目并重映射，必要时按真实接收器拆分，禁止直接截断。
 
 ### 5.2 合并骨架的组偏移
 
@@ -388,11 +374,11 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 ### 7.1 可达状态要算准
 
-三个坑，一个比一个隐蔽：
+读 `bem_state_probe.py` 的 `state_method`。`integer-cycles` 从声明的初值展开联动按键和条件。`candidate-product` 只列候选组合，先查 `STATE_REACHABILITY_UNKNOWN`。`requested` 表示用 `--state` 指定的单次检查。核对外部假设、被排除的 UI 控制和 `state_space_truncated`，再报告已覆盖范围。
 
 1. **持久键的初值可能不在循环枚举里。** 源 `ini` 保存的是上次的值，初值可能是循环里没有的那一档。漏算会少一整片状态。
-2. **多个持久键共用一个物理按键时，要按保存值全覆盖，不能按"按一次切一次"推。** 保守做法是把所有组合都打进包。
-3. **条件绘制用符号节点压缩时，组合数是乘积。** 五组 3/5/6/9/5 就是 4050 种，不是 28 种。
+2. **同一按键可能改变多个保存值。** 检查每个值的初始状态、切换条件、联动关系和有效范围，排除互斥组合。
+3. **先计算上界，再检查可达性。** 五组独立选项 3、5、6、9、5 的组合上界是 4050。`available_when` 和 `selection_constraints` 会改变实际可达数量。详见 §13.15。
 
 ### 7.2 可以折叠的情况
 
@@ -404,15 +390,11 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 **折叠必须有比对证据**，不能因为"看起来没区别"就折叠。
 
-### 7.3 条件绘制而不是展开
+### 7.3 用条件组织绘制
 
-上限抬升后，绝大多数组合数都不需要展开成独立外观：
-
-- 每组选项 64 项、组数 64、候选 4096
-- 用 `when` 控制 draw，用空绘制表达隐藏（隐藏优先用组件级 `hide`）
-- 一个包里表达几万到几千万种组合是正常的，不是异常
-
-**判断该不该展开**：如果两种状态只差"某组件显不显示"，用条件；如果差的是完全不同的几何，才考虑独立外观。
+- 只需要显示或隐藏整个部件时，在 `component_rules` 中选 `keep`、`hide` 或 `replace`。部分绘制随状态变化时，为相关 draw 设置 `when`，不要写零长度的绘制。
+- 1.1 的作者工具预算为最多 64 组、每组 16 项、512 个候选。1.2 起仍为 64 组，每组 64 项、4096 个候选。候选预算与单个网格在一个有效状态下的 256 条绘制分别计算。
+- 只有确实依赖不同几何时，才需要额外的网格。用 §13.15 检查合法组合是否都有唯一候选。
 
 ---
 
@@ -433,8 +415,8 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 │   │   （CrossIB 骨骼、CB1 重定向、骨骼调色板、语义是 Diffuse 的 RabbitFX 输入）
 │   └─ 否 → 继续
 ├─ 它是否属于已明确授权的可剔除类别？
-│   ├─ 低模 LOD（当前运行链路锁 LOD0）→ 可删，报告写范围
-│   ├─ 全局雨雪覆盖（跨包共享）→ 可删，但必须双字段声明
+│   ├─ 未用 LOD → Windows 强锁 LOD0，Android 场景常用 LOD1，核实各端接收器后再取舍
+│   ├─ 未承载的全局雨雪覆盖 → 在 excluded_features 和全局效果记录中说明
 │   ├─ 纯实时 Shader 执行（不影响静态外观）→ 可删
 │   ├─ 作者 UI/通知/广告 → 可删
 │   └─ 都不是 → 保留，或记失败
@@ -450,19 +432,17 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 | RabbitFX 的 `Diffuse` | 这是**基础色**。把它当发光特效删掉，模型会变成白模 |
 | 局部 mip 覆盖 | 只替换某几级 mip 的写法，说明作者在意采样结果，不是可忽略细节 |
 
-### 8.3 动画：没有原生通道，但可以近似
+### 8.3 动画、骨架重定向与位置近似
 
-这一条在前几版工具里被记成"新增动画系统，可剔除"，那已经过时了。现在的情况是**能做，但会掉质量**，判断的不是"能不能"而是"值不值"。
+先查动作来源。若要让新骨架跟随游戏已有动作，优先查阅 [BEM 1.6 规范](BEM_V1_6_SPEC.md)，核对骨架路径、源和目标静止姿势、绑定矩阵与动画映射。独立来源的外部程序、任意骨骼动画片段和物理运算仍需单独评估。
 
-**近似的原理**：把动画逐帧解算成每个顶点的位置偏移，烘焙成形变帧，再用时钟波形扫过这些帧。
-
-**三个决定质量的硬数字**：
+对于小幅周期动作，可逐帧求出顶点位置偏移，烘焙为 1.3 形变帧，再用 1.5 时钟驱动。下表列的是这条近似路线的作者工具约束。
 
 | 规格 | 数值 | 后果 |
 | --- | --- | --- |
 | 每形变通道帧数 | 2..64 | 原始动画超 64 帧必须降采样 |
 | 帧间求值 | 线性插值 | 帧越稀，两条相邻帧之间的"直线"离真实弧线越远 |
-| 波形 | 5 种闭集 | 时间曲线（缓入缓出、停顿、变速）只能挑最接近的 |
+| 波形 | `pingpong`、`sine`、`jitter`、`sawtooth`、`step` | 选择后检查缓动、停顿和速度变化 |
 
 **六项损失，按严重程度**：
 
@@ -477,22 +457,24 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 
 | 源动画特征 | 结论 |
 | --- | --- |
-| 幅度小、≤64 帧、以材质/形态变化为主、不依赖骨骼挂点 | 近似后基本看不出，值得做 |
-| 材质参数随时间变（发光呼吸、颜色渐变、贴图偏移） | 原生支持，直接做，不算近似 |
-| 幅度大、依赖关节旋转、时长长、靠骨骼带动物理或挂点 | 近似后一眼假，如实剔除并声明，不要交付"能动但难看"的包 |
-| 只有动画、没有任何静态内容 | 记失败。不要造一个全 `keep` 的空包冒充成功 |
+| 幅度小、以形态变化为主、不依赖骨骼挂点 | 可用位置形变试做，检查端点和中间姿态 |
+| 材质参数随时间变化 | 核对 `material_float`、`material_color` 和 `material_keyword` 能否映射到真实属性。贴图平移需另查 Shader 提供的参数 |
+| 大幅旋转、长动作、物理或挂点 | 优先验证原生骨骼重定向。位置近似不满足要求时，记录范围并说明无法等价表达的部分 |
+| 只有外部动画 | 确认有能交付的有效动作，避免生成无实际效果的全 `keep` 空包 |
 
-**一个连带约束**：动画用的形态参数，不能再被手动滑条控制同一批顶点。运行期每帧改写与加载期整条上传会互相覆盖，表现为原位残影、闪烁、表面发虚。需要"滑条定基准 + 动画往复"时，拆成两个参数、绑互不重叠的顶点区间。
+**检查参数所有权。** 同一参数由驱动接管时，要分别验证播放、暂停、播完和停止后的手动值。若希望「滑条定基准，动画做往复」，可拆成两个参数，检查重叠顶点的增量是否叠加正确，必要时分离影响区域。
 
 **另一个容易忽略的状态语义**：驱动器有四态（停止 / 播放 / 暂停 / 播完），**只有"停止"会释放参数**。暂停和"播完"都继续每帧投递冻结相位或末帧采样，属性和顶点保持不变。所以一次性的单程动画播完后，模型会**停在末帧姿势**而不是回到原状——如果设计意图是"推出去再弹回来"，那是往复波形的事，不是单程波形。
 
-还有一条只影响关键字的坑：关键字没有静态覆盖时，运行时一律按关闭处理。若目标 Shader 原本开着同一关键字，驱动停止后会和作者预期不一致。需要语义保证时，同时在材质覆盖里显式声明该关键字。
+最后检查材质关键字。在目标 Shader 默认启用某关键字时，驱动停止后的结果需要验证。应明确目标开关状态并对照静态覆盖。
 
 ---
 
 ## 9. 验收与披露
 
-### 9.1 双端离线校验证明什么
+### 9.1 离线校验与实机验证
+
+`bem_tool.py validate` 重新读取作者包并执行结构与几何检查。1.4 显式资源可用 `--platform windows-x64` 或 `--platform android-arm64` 检查对应选择计划。分平台记录执行过的命令和结果。Windows 管理器在安装时还会按运行时选择检查资源，能保留有效部件并报告局部异常。正式交付仍要单独核对作者工具报告。
 
 | 能证明 | 不能证明 |
 | --- | --- |
@@ -514,68 +496,57 @@ L3 是可接受的终点，但有个前提：**推断链上每一环都要能被
 - 全局雨雪/跨角色效果未承载时的独立标记字段
 - 范围外内容（备用 LOD、其他角色的影响、未验证的 pass 次数）
 
-**一个制度性的教训**：字段覆盖率不取决于"要求写"，取决于"不写会怎样"。参考语料里，被登记闸门检查的字段覆盖率是 100%，闸门不管的 `excluded_features` / `limitations` 只有 84–89%，一次性审计就查出 135 处缺失。**凡是"应该写"的东西，都要变成"不写就登记不进去"。**
+历史样本里，登记时核对的字段覆盖率为 100%，而 `excluded_features` 与 `limitations` 只有 84–89%，一次审计发现 135 处缺失。建议对照源包清单复查转换记录，特别是未承载的部分。没有剔除项时可在清单中明确写「无」。
 
-### 9.3 写包：原子替换 + 逐字节回读
+### 9.3 写包、回读与原子发布
 
-写产物这一步有三个动作，缺一个就会在中断时留下半成品或在落盘时悄悄改内容：
+写入中断和内容校验失败是两种不同的风险。先在输出目录所在卷写候选文件，校验成功后再替换正式文件。保持源文件、上一个已验收版本和报告可追溯。
 
-```
-写临时文件 → os.replace 原子替换 → 读回 → 校验读回的结构与几何
-```
-
-**先说清楚哪些是现成的、哪些要自己做**，别重复实现，也别以为已经有了：
-
-| 环节 | 现状 | 证据 |
+| 环节 | 工具提供什么 | 仍需核对 |
 | --- | --- | --- |
-| 原子写入 | **已内建**，不用自己写 | `bem_v1.atomic_write()`（`bem_v1.py:42-54`）用 `mkstemp` + `os.replace`，`write_package()` 在 `bem_v1.py:236` 调它 |
-| 载荷去重 + 索引重映射 | **已内建，且会改清单** | `write_package()` 在 `bem_v1.py:187-217` 把相同字节的 payload 合并，并把 `draw['indices']`、`stream['payload']`、`texture['payload']`、形变帧的 `payload` 全部按 `mapping` 重写 |
-| 写盘后回读校验 | **没有内建**，`pack` / `convert` 都不做 | 需要自己调 `bem_projects.validated()` 或 `bem_v1.read_package()` |
+| 原子写入 | `bem_v1.atomic_write()` 使用 `mkstemp` 和 `os.replace` | 写入目标先选工作目录里的候选文件 |
+| 载荷去重 | `write_package()` 合并相同字节，重映射索引、顶点流、贴图、形变帧和包级资源引用 | 重读后清单里的载荷编号可能改变 |
+| 结构与几何回读 | `bem_projects.validated()` 调用 `read_package` 和 `check_geometry` | 另查组件数量、实际引用、受影响的外观和材质 |
+| 同版本重写对照 | 使用同一版本写入器在工作目录再写一次 | 去重后的结果应稳定，跨工具版本的压缩差异需单独分析 |
 
-**这里有个陷阱**：因为写盘时会去重并重映射，`read_package(输出)` 得到的清单**不等于**你内存里的 `builder.m`。直接用 `assert m == builder.m` 会在一堆包里假失败（只要有两个 payload 字节相同）。同理 `builder.payloads` 是去重前的列表，读回的是去重后的。
-
-正确的回读校验写成"重新校验"而不是"字节相等"：
+需要自定义装配逻辑时可参考以下函数。§13.1 的通用工具已包含正式回读。对新包先填写 `game_baseline`，再用 `Builder.m` 和 `Builder.payloads` 写包。读回时不直接将清单与去重前的内存对象比较。
 
 ```python
+import filecmp
+import os
+import tempfile
 from pathlib import Path
-from bem_projects import validated      # 内部走 read_package + check_geometry
+from bem_projects import validated
+from bem_v1 import write_package
 
 def write_and_verify(builder, output: Path):
-    """builder 是 bem_v1.Builder：清单在 builder.m，载荷在 builder.payloads。
-
-    属性名别记错：清单是 .m，不是 .manifest；bem_merge.MergeResult 没有
-    write()，它只算"哪些段生效"，不是产物对象。
-    """
-    builder.write(output)              # 内部已原子替换
-    m, p = validated(output)           # 真的把文件读回来，重跑结构与几何校验
-
-    # 语义层面的对照：数量必须对得上（去重只会减少，不会增加）
-    assert len(m['meshes']) == len(builder.m['meshes']), 'READBACK: 网格数变化'
-    assert len(m['textures']) == len(builder.m['textures']), 'READBACK: 贴图数变化'
-    assert len(p) <= len(builder.payloads), 'READBACK: 载荷数变多，去重逻辑异常'
-
-    # 幂等性检查：对读回的模型再写一次，字节必须完全相同。
-    # 这是比"与内存模型相等"更强的检查——它同时验证了去重与重映射是稳定的。
-    import hashlib, tempfile, os
-    fd, again = tempfile.mkstemp(suffix='.bem'); os.close(fd)
-    try:
-        from bem_v1 import write_package
-        write_package(again, m, p)
-        assert Path(again).read_bytes() == output.read_bytes(), 'READBACK: 重写字节不一致'
-    finally:
-        os.unlink(again)
-    return m, p
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as work:
+        candidate = Path(work) / "candidate.bem"
+        again = Path(work) / "rewrite.bem"
+        builder.write(candidate)
+        manifest, payloads = validated(candidate)
+        for key in ("meshes", "textures"):
+            if len(manifest[key]) != len(builder.m[key]):
+                raise ValueError(f"READBACK: {key} count changed")
+        if len(payloads) > len(builder.payloads):
+            raise ValueError("READBACK: unexpected extra payloads")
+        write_package(again, manifest, payloads)
+        if not filecmp.cmp(candidate, again, shallow=False):
+            raise ValueError("READBACK: inconsistent rewrite")
+        os.replace(candidate, output)
+    return manifest, payloads
 ```
 
-为什么不能"写到位再检查"：写到一半断电，磁盘上就有一个头部声明完整但 payload 缺失的文件，而所有"文件存在"的判断都会通过。`os.replace` 在同一分区上是原子的，读者要么看到旧文件，要么看到新文件。这一层 `atomic_write` 已经做了，你不用管；你要管的是**回读**。
+如果在旧包上重新导出，先核实原始制作版本。没有基线的旧包可正常读取，运行时将其视为最新并跳过历史修复。不要用本机当前游戏版本替代未知来源版本。
 
-### 9.4 账本即真相，报告不能自证
+### 9.4 用实际文件复核登记记录
 
 如果一批转换要持续几个月、几百个包，必须有一个**唯一权威状态**，而且**它不能相信任何自报数字**。
 
 参考语料的两条设计值得照搬：
 
-1. **登记完成时重新读包，不信报告**。报告说外观数 16777216，就重新按 `option_groups[*].choices` 连乘算一遍，不等就拒绝登记。
+1. **重新读取实际包。** 例如报告称有 16777216 种外观，先确认这是选项笛卡尔积、合法状态数还是去重后的绘制结果。按 §7 和 §13.15 使用相同口径复算。
 2. **撤回只能移动，不能删除**。撤回时把正式产物移到归档区、保留旧报告路径，不允许 `rm`。
 
 同时要承认它的局限：**账本管得住"登记那一刻"，管不住"之后"**。参考语料里有一个"成品"在登记后被换成了 50 MB 的 Windows PE 可执行文件，账本仍记着成功——登记时是对的，之后再没人回来看。
@@ -594,7 +565,7 @@ def write_and_verify(builder, output: Path):
 
 ---
 
-## 10. 失败也要分类
+## 10. 故障分类
 
 失败不是一种状态。四类失败，恢复条件完全不同，写错类别会导致后来的人做无效工作。
 
@@ -605,9 +576,9 @@ def write_and_verify(builder, output: Path):
 | **能力缺失** | 源行为清楚，但 BEM 表达不了（清空纹理槽、骨骼通道、自定义算法） | 等格式升级；或改用有损降级并声明 |
 | **质量不可交付** | 技术上能做，但降级后效果明显劣化 | 不是等技术，是取舍。要么接受降级并声明，要么不做 |
 
-### 10.1 真实分布：48 个失败包的实际构成
+### 10.1 历史样本中的常见原因
 
-对参考语料 551 个包的失败记录逐条归类（按根因，不按错误码字面）：
+原记录涉及 551 个包，其中 48 个失败。下表列出有分项数字的 43 个案例，占比按全部 48 个失败案例计算。其余 5 个没有逐项分类数据。
 
 | 根因 | 包数 | 占比 | 关键判据 |
 | --- | --- | --- | --- |
@@ -619,20 +590,20 @@ def write_and_verify(builder, output: Path):
 | 运行时生成材质 | 2 | 4% | 皮肤/妆容由 Shader 逐像素生成 |
 | 多角色同包 | 1 | 2% | 单 target 表达不了 |
 
-**这张表最该记住的一点**：最大的一类（46%）判据最简，却最难自动化之外的"最难"在身份未证（17%）。所以投入产出比最高的是把"查文件缺失"做成开工第一步，而不是先攻身份。
+先查文件是否缺失，再投入时间做复杂的身份匹配。旧样本中未能通过角色资料匹配的武器和道具，可改查 [BEM 1.4 的显式资源](BEM_V1_4_SPEC.md)或 [1.6 的道具偏移](BEM_V1_6_SPEC.md)。
 
-### 10.2 一个反直觉的数字
+### 10.2 版本更新后如何复查
 
-同一批失败记录里，有 6 个包记的是"超出旧格式上限"。格式上限提高之后，它们的**阻点已经不存在，但没有人回头重做**：
+另有 6 条记录提到旧版格式上限。这种标签可能与上表重叠。请在升级工具后按实际数据复查，不可直接当作已经修复。
 
-| 包 | 原阻点 | 现上限 |
+| 记录中的问题 | 1.1 作者工具 | 1.2 及以上作者工具如何复查 |
 | --- | --- | --- |
-| 单贴图 12800² 单级 DDS | 144 MiB > 64 | 256 MiB |
-| 每选择 38 张贴图 | > 32 | 64 |
-| 1551 条 draw | > 512 | 4096 |
-| 40 / 48 个选项 | 每组 > 16 | 每组 64 |
+| 单张大纹理 | 64 MiB | 单张 256 MiB。按实际像素格式和整条 mip 链计算。以 12800² 单层 BC7 为例，约 156.25 MiB |
+| 同时选择 38 张贴图 | 32 张 | 最多 64 张，同时检查总预算 |
+| 1551 个候选 draw | 512 个候选 | 候选预算 4096。每个网格任一有效状态下仍最多 256 条 draw |
+| 每组 40 或 48 项 | 16 项 | 64 项 |
 
-**失败记录必须写"缺什么"，而"缺什么"会过期。** 一份没人回收的失败清单，会把"现在能做"的包永久锁死。所以失败记录要能按"阻断类型"检索——类型稳定的（缺源文件），一升级就该批量重跑；类型依赖版本的（超上限），要挂版本号。
+记录触发限制的工具、版本、字段和实际测量值。缺源文件的案例在补齐数据后复查。
 
 ### 10.3 报告要求
 
@@ -642,14 +613,14 @@ def write_and_verify(builder, output: Path):
 
 ---
 
-## 11. 落位：判断结果写进哪里
+## 11. 记录与清单字段
 
 判断必须落到具体字段，否则等于没判。这张表把每一关的结论对应到 manifest 的位置，
 字段定义本身见[格式规范](BEM_FORMAT_SPEC.md)，这里只讲"哪条结论该写在哪"。
 
 | 结论 | 落位 | 说明 |
 | --- | --- | --- |
-| 这个源入口对应目标的哪个部件 | `meshes[].component` | 由身份锚定决定，不由源的 `ComponentN` 数字决定 |
+| 源入口对应的目标部件 | 1.0 的 `appearances[].components[].target` 或 1.1 起的 `component_rules[].target` | 以目标组件 ID 决定。`replace` 的 `mesh` 指向网格表 |
 | 这段源几何对应目标哪套骨骼 | `meshes[].bones[]` | `component` + `index` + `name` 三项必须同时对上 |
 | 每个绘制段的索引范围 | `meshes[].draws[]` 的 `indices` payload + `count` | 1.1+ 每条 draw 自带 payload，`count` 为 3 的倍数 |
 | 这段绘制用哪个材质 | `draws[].material_component` + `material_slot` + `material_name` | 三者必须同时指向 donor 的同一个原生材质槽 |
@@ -658,20 +629,19 @@ def write_and_verify(builder, output: Path):
 | 状态 → 可选项 | `option_groups[]` + `draws[].when` | 条件绘制优于展开成 N 份外观 |
 | 形态键 → 连续参数 | `parameters[]` + `mesh_deformations` | 位置增量是绝对偏移，按 `tick` 线性插值 |
 | 材质覆写 | `draws[].material_overrides` + `required_capabilities` | 声明 `material-overrides-v1`，属性名以 `_` 开头 |
-| 需要的能力版本 | `required_capabilities[]` | 漏声明 = 老解析器直接拒收，不是降级 |
+| 版本与能力 | `required_capabilities[]`、`game_baseline` | 核对能力声明。新包基线填写 `windows-x64`、`android-arm64` 与 `hotfix` |
+| 多资源与骨架 | `target.resources`、`target.skeletons`、`target.components[].bind_space`、`target.prop_offsets` | 1.4 起使用显式资源。1.6 按资源核对骨架、绑定姿势与道具偏移 |
 | 某一项为什么没做 | 转换记录（不进 manifest） | 必须写"缺什么才能解开"，写到可以照着去找 |
 | 剔除 / 隐藏的声明 | 转换记录（不进 manifest） | 只覆盖明确列出的事项，不覆盖"没搞明白" |
 
 **最后一条最容易做错**：manifest 表达不了"我为什么没做某件事"。这类结论必须进转换记录，
 随包一起交付。包里没有这个字段，不代表这件事不需要交代。
 
-## 12. 必须停下报告的情形
+## 12. 何时需要补充证据
 
-下列情形通常意味着源数据存在严重缺陷。
-- 在**协作模式**下：遇到下列情形必须停下，将证据整理清楚后交给用户决策。
-- 在**全托管模式（面向小白）**下：Agent 授权作为逆向工程师自主介入。对于存在明确修复可能的问题（如符合四判据的 IB 越界、可在同级包中找到同名同哈希 donor 的缺失贴图、超大贴图降级等），由 Agent 编写并执行专有装配脚本进行自愈（详见第 13 节），无需中途向小白打扰提问；**仅当核心主体资产（主 Diffuse、基础网格、目标角色 catalog）彻底缺失且完全不可恢复时，才终止并向用户报告**。
+遇到下列情况，先暂停受影响的绑定，把缺口写进记录，继续处理其余独立内容。协作模式下说明候选和影响。委托自动处理时，证据明确的修复可在工作副本完成并复测。若要替换无法确认身份的基础资产、舍弃可见几何或降低画质，应保留原件，并按用户明确的范围决定。不要把委托转换视为允许任意降质。
 
-| 情形 | 为什么必须停 | 报告要带什么 |
+| 情形 | 风险 | 报告要带什么 |
 | --- | --- | --- |
 | 身份只到 L4（"应该就是它"） | 绑错的贴图能建包、能加载、渲染的是错的，比缺贴图更糟 | 候选清单 + 每个候选的排除理由 |
 | 缺失 DDS 在同角色全部同类包里都找不到 | 无中生有不可能；换 donor 需要授权 | 缺失清单 + 已检索范围（哪些包、哪些目录） |
@@ -688,7 +658,7 @@ def write_and_verify(builder, output: Path):
 
 判断方法是看**被调用的那段在哪里定义**：
 
-- 定义在源包内部 → 当普通命令列表读，能读到底（`bem_merge.py` 会算出来）
+- 定义在源包内部 → 当普通命令列表读，能读到底（`bem_merge.py` 可定位生效的段，另查其调用和运行条件）
 - 定义在 loader 自带库里 → 按库的语义读，语义是确定的（`references/efmi/` 里有原件）
 - 定义在第三方框架里，且框架本体可公开取得 → 按接口事实读（附 A.3）：槽位与委托 draw 都能展开，
   但"框架的槽位名"不等于"原生材质属性名"
@@ -699,21 +669,23 @@ def write_and_verify(builder, output: Path):
 
 ---
 
+## 13. 装配脚本与修复方法
 
+优先使用现有工具。确实需要定制时，在工作目录写可复查的 Python 脚本，输入只读，输出保存在单独的候选路径。本节命令默认从 `skills/bem-creator/` 运行，`scripts/` 与 `references/` 同级。仓库中的完整工具根为 `tools/CustomModel/`。包含空格的路径要加引号。
 
----
+| 症状或目标 | 对应小节 |
+| --- | --- |
+| 入口冲突、模板差异、命名空间 | §13.1、§13.7、§13.9 |
+| 越界、蒙皮、共用缓冲 | §13.2、§13.10、§13.11、§13.16 |
+| 缺图、尺寸和材质 | §13.3、§13.4、§13.6、§13.8、§13.12 |
+| 缺资料、状态或形态键 | §13.5、§13.13–§13.15、§13.17 |
+| 复测与交付 | §13.18、§13.19 |
 
-## 13. Agent 专有装配脚本编写指南与自愈模式库
+### 13.1 装配脚本示例
 
-当源 Mod 为非规范包（多状态组合键、包含伴随 INI、DDS 缺失、IB 末尾越界、包含自定义 Shader）导致 CLI 的 `bem_tool convert` 抛错中断时，**在全托管模式下，Agent 严禁停下向小白用户求助，必须作为逆向工程师在工作区编写专有 Python 脚本（如 `workspace/build_mod.py`）完成自主修复与装配**。
+以下示例适用于能用 `component_auto.prepare()` 处理的本地骨架源包。它先合并入口，再通过内存中的 `Overlay` 交给原读取器。若重复段未先处理，`efmi_source.sections()` 可能抛出 `duplicate INI section`。请按 §13.7 对照实际生效语义。
 
-### 13.1 专有脚本的标准骨架（Standard Assembly Skeleton）
-
-专有脚本在工作区运行，复用底层 `bem_v1`、`component_auto`、`bem_merge`，通过内存中的 `Overlay` 动态净化与修复。
-
-**先弄清为什么需要 Overlay。** `component_auto.prepare()` 第一行是 `sections(src.read_exact(ini).decode('utf-8-sig'))`（`component_auto.py:170`），而 `efmi_source.sections()` 遇到重复段直接 `raise ValueError(f"duplicate INI section: {name}")`（`efmi_source.py:20-21`）。也就是说：**只要入口 INI 里有重复段，`prepare` 连解析都过不去**，与内容是否正确无关。`bem_merge` 会按加载器语义（首次出现生效、include 展开、命名空间重写、水印剥离）算出真正生效的段，压成一个无重复的字典再喂给 `prepare`，就绕过了这个纯语法门槛。这是 Overlay 存在的唯一理由，不是"绕过校验"。
-
-**这不是理论问题，四个真实包的对照**（`prepare` 用的是"入口文件单文件视图"，Overlay 给的是"加载器合并视图"）：
+`bem_merge` 能展开 include、解析命名空间、记录被忽略的段。将多文件视图压成一个字典前，先核对重名冲突和资源相对路径。旧样本里两种视图的差异如下。
 
 | 包 | 文件数 | 存活段 | 唯一名 | 跨命名空间冲突 | 单文件视图 | 合并视图 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -722,158 +694,29 @@ def write_and_verify(builder, output: Path):
 | 弧光-02 | 1 | 99 | 99 | 0 | 解析通过 | 解析通过，两者都报 `CHARACTER_CATALOG`（资料不覆盖） |
 | 梨诺-颜色切换 | 1 | 274 | 274 | 0 | 解析通过 | 解析通过，两者都报 `CHARACTER_CATALOG` |
 
-读法：**"伊冯-围裙"这一类包，不做 Overlay 就完全无法自动转换**——它在单文件视图下连段都解析不出来，而在合并视图下能正常命中角色资料并产出 11 个部件入口。反过来，弧光-02 和梨诺-颜色切换是 `manual_only`，Overlay 帮不上忙，报的是资料缺失而不是语法问题——**这两种失败必须分开报**，否则会把"资料不覆盖"误诊成"格式不规范"。伊冯-26W 则是第三类：语法过了、身份不成立，需要按 §12 的停止条件处理。
+第一个案例因入口合并而恢复可读。第二个在语法问题消除后仍缺基础入口，后两个仍缺角色资料。分别记录语法、身份和资料问题，以便独立复查。
 
-**两条硬约束，写脚本时必须遵守**：
+**选择可用的装配路线。** 先运行 `python scripts/bem_project.py doctor`。下方三条装配命令分别对应不同的来源，按实际条件选择一条。发布更新时沿用已有包 ID。新包可由转换器分配 ID，记下结果供下次使用。
 
-1. **路径要相对定位，不能抄本机绝对路径。** 脚本要能在任何人的机器上跑，`F:/…` 这类路径只能出现在你自己的临时调试里。用 `Path(__file__)` 往上找到 `tools/CustomModel`，找不到就报错退出，不要静默降级。
-2. **`standard_worker.normalize_entries` 不存在。** 早期文档里的这个符号在本树中没有任何定义（`grep -rn "def normalize_entries" tools/CustomModel/*.py` 为空）。段归一化现在由 `bem_merge` 承担。照抄旧骨架会在 import 行就 `ImportError`，且看起来像"环境问题"，很容易被误判。
-
-```python
-"""Dedicated assembly script for non-standard mod conversion."""
-import sys, copy, json
-from pathlib import Path
-
-# --- 1. 相对定位工具根：从脚本位置向上找，找不到就明确失败 -------------------
-def find_tools_root(start: Path) -> Path:
-    for base in [start, *start.parents]:
-        candidate = base / "CustomModel"
-        if (candidate / "bem_v1.py").is_file():
-            return candidate
-        if (base / "bem_v1.py").is_file() and base.name == "CustomModel":
-            return base
-    raise SystemExit("TOOLS_ROOT_NOT_FOUND: 把本脚本放进 worktree 内，或用 --tools-root 指定")
-
-TOOLS_ROOT = find_tools_root(Path(__file__).resolve().parent)
-sys.path.insert(0, str(TOOLS_ROOT))
-sys.path.insert(0, str(TOOLS_ROOT / "skills/bem-creator/scripts"))
-
-import bem_v1 as bem
-import component_auto
-import bem_merge
-from convert_efmi_poc import Source
-from efmi_source import value
-from bem_projects import validated
-
-
-class Overlay(Source):
-    """In-memory INI overlay that never touches source files on disk."""
-
-    def __init__(self, src: Source, ini: str, sec_dict: dict[str, str]):
-        self.source, self.path, self.names = src, src.path, src.names
-        self.ini = ini
-        self.raw = "\n\n".join("[" + n + "]\n" + b for n, b in sec_dict.items()).encode("utf-8")
-
-    def read_exact(self, name: str) -> bytes:
-        if name.replace("\\", "/") == self.ini.replace("\\", "/"):
-            return self.raw
-        return self.source.read_exact(name)
-
-
-def flatten_live_sections(merged: bem_merge.MergeResult) -> dict[str, str]:
-    """All surviving sections, keyed by written name, as raw bodies.
-
-    Flattens every document (not just documents()[0]): entries frequently live in
-    an included file, and prepare() looks them up by name in one flat dict.
-    Sections that lost a duplicate are absent — that is the point.
-
-    KNOWN LIMIT: this collapses namespaces. When the same plain name lives in two
-    namespaces (measured: 182 such names in one real package), only the first
-    survives here. The loader keeps both. prepare() only understands plain names,
-    so this is a lossy compromise forced by the route, not a correct merge.
-    If merged.collisions() is non-empty, check that the lost copies are not
-    referenced by a namespaced `run = CommandList\\Name` you care about; if they
-    are, this route is not safe for that package.
-    """
-    out: dict[str, str] = {}
-    for _relative, sections in merged.documents():
-        for name, section in sections.items():
-            out.setdefault(name, section.body)
-    return out
-
-
-def build_package(source_dir: Path, output_bem: Path, character_id: str, package_name: str,
-                  legacy_aliases: dict | None = None, clamp_draws: list | None = None,
-                  root_offset_y: float | None = None, material_overrides: dict | None = None):
-    src = Source(source_dir)
-    merged = bem_merge.merge(source_dir)
-    if not merged.entry:
-        raise SystemExit("NO_ENTRY: bem_merge 没找到入口 INI，先跑 bem_triage.py 看路由")
-    active_ini = merged.entry
-    clean_sec = flatten_live_sections(merged)
-
-    # 2. 净化全局雨雪等外部冲突贴图（哈希取自实际源包，不要凭记忆写）
-    for section, body in list(clean_sec.items()):
-        if section.startswith("TextureOverride_Texture") and value(body, "hash") in ("7d330dbd", "e69d7088"):
-            del clean_sec[section]
-
-    # 3. 匹配角色 Catalog（可注入历史哈希别名）
-    db = copy.deepcopy(component_auto.catalogs())
-    cat = next((c for c in db if c["character_id"] == character_id), None)
-    if cat is None:
-        raise SystemExit(f"CATALOG_MISS: catalog/ 里没有 {character_id}，不要手改 catalog 凑数")
-    if legacy_aliases:
-        cat["entries"].update(legacy_aliases)
-
-    # 4. 剥离 3DMigoto 运行时触发器（BEM 里没有这个命令）
-    for key in list(clean_sec):
-        if key.startswith("CommandList_Draw_Component"):
-            clean_sec[key] = clean_sec[key].replace("run = CommandListTriggerResourceOverrides", "")
-    clean_sec.pop("CommandListTriggerResourceOverrides", None)
-
-    # 5. 修复 IB 越界：改的是 draw 声明的 count，不是缓冲区本身。
-    #    clamp_draws 的每一项必须是 (component_id, declared_count, safe_count, first)，
-    #    safe_count 由 bem_repair.py ib-audit 给出，不要自己估。
-    if clamp_draws:
-        for cid, declared, safe, first in clamp_draws:
-            draw_key = f"CommandList_Draw_Component{cid}"
-            body = clean_sec.get(draw_key)
-            if body is None:
-                raise SystemExit(f"DRAW_SECTION_MISSING: {draw_key}")
-            old = f"drawindexed = {declared}, {first}, 0"
-            new = f"drawindexed = {safe}, {first}, 0"
-            if old not in body:
-                raise SystemExit(f"DRAW_PATTERN_MISS: 在 {draw_key} 里找不到 {old!r}，先 dump 原文核对")
-            clean_sec[draw_key] = body.replace(old, new)
-
-    # 6. 内存装配。prepare 内部已跑 validate_manifest + check_geometry。
-    overlay = Overlay(src, active_ini, clean_sec)
-    builder, info = component_auto.prepare(overlay, active_ini, database=[cat])
-    builder.m["name"] = package_name
-
-    # 7. 注入 BEM 1.5 特性。能力声明与字段必须同时出现，否则校验会拒。
-    if root_offset_y is not None:
-        caps = builder.m.setdefault("required_capabilities", [])
-        if "root-offset-v1" not in caps:
-            caps.append("root-offset-v1")
-        builder.m["root_offset"] = {"path": "Bip001", "translation": [0.0, float(root_offset_y), 0.0]}
-
-    if material_overrides:
-        caps = builder.m.setdefault("required_capabilities", [])
-        if "material-overrides-v1" not in caps:
-            caps.append("material-overrides-v1")
-        for mesh in builder.m.get("meshes", []):
-            for draw in mesh.get("draws", []):
-                draw.setdefault("material_overrides", {}).update(material_overrides)
-
-    # 8. 原子写入 + 逐字节回读。只写不读回来，等于没验证。
-    output_bem.parent.mkdir(parents=True, exist_ok=True)
-    tmp = output_bem.with_suffix(output_bem.suffix + ".tmp")
-    builder.write(tmp)
-    m, p = validated(tmp)          # 真的把文件读回来重新校验
-    tmp.replace(output_bem)
-    print(f"built & read back: {output_bem} ({output_bem.stat().st_size} bytes)")
-    return m, p, info
+```sh
+python scripts/bem_assemble.py source --mode states --package-id author.work -o looks.bem
+python scripts/bem_assemble.py source --recipe reviewed.json -o custom.bem
+python scripts/bem_assemble.py source --mode default --ini mod.ini -o default.bem
 ```
 
-**这个骨架仍然做不到的事，别假装它做到了**：`prepare` 只处理"每个部件一条连续索引区间"的情形（`component_auto.py:218-224` 对 `bindings`、缓冲切换、非零 `base` 一律抛错）。多材质槽重排、跨缓冲 draw、需要重建顶点流的包，走 `bem_assemble.py`，或者按 §13.5 自己写 `Builder` 调用。骨架里没有 `bem_peer` 的调用：借用 donor 是独立决策，见 §13.3。
+1. **先确定范围。** `states` 需要仓库工具模块和已解包的单入口目录。它按生效段读取 ComponentN 本地骨架来源。多个活动文件、跨命名空间资源、换缓冲、非零 base vertex 等情形，先查每条调用关系，使用经过核实的配方或可编辑工程。保留原包和中间报告。
+2. **选择状态。** 脚本从初始常量出发，按条件和联动键遍历可达外观。核对 `conversion.states`、`assumptions` 和源侧探测报告。固定外观格式最多 64 套，超出时用 §13.5 的组合规则。不能只取遍历到的前几套。独立转换器可走配方或 `default` 路线，后者只代表初始选择。自动模式在无法使用源码模块时也会使用转换器，务必查看 `conversion.mode`。
+3. **核对实际身份。** 旧入口别名只在原生资料版本、网格 ID、原生部件、名称和原始索引数一致时补入。保留全局贴图和回调语句供工具核实。缺图时 `--peer-root` 仅在失败报告里列出候选，须按 §13.3 查证。
+4. **保留创作者数据。** 使用实际制作基线。可在转换器路线传入 `--deformations`。用 `--patch patch.json` 加载[工程补丁](BEM_PROJECT.md)，或对初步结果单独执行 `bem_project.py apply`。先定位绘制段和目标资源，避免把一个属性写给全部部件。
+5. **复查越界。** 每个状态按实际绑定的 IB 文件、索引宽度、起始下标和数量核对。遇到 `IB_TRUNCATION_NOT_ACCEPTED` 时先执行 §13.2。确认允许裁掉尾部后才能传入 `--accept-truncation`。检查每条 `ib_repairs`，包括受影响的状态和丢失数量。
+6. **核对结果。** 查看 `validated`、`readback`、`conversion` 和 `warnings`。再从实际输出检查默认值、其他外观、贴图和骨架。离线校验不验证运行时画面。
 
-### 13.2 模式一：IB 索引越界安全裁剪（F3 根因自愈）
+### 13.2 模式一　核实越界并修正绘制数量
 
 当 `bem_triage.py` 报出 `INDEX_BUFFER_OVERRUN` 时，先跑：
 
 ```bash
-python scripts/bem_repair.py ib-audit <包根>/Meshes/Component0_IB.buf --first 0 --count 54018 --stride 2
+python scripts/bem_repair.py ib-audit source/Meshes/Component0_IB.buf --first 0 --count 54018 --stride 2
 ```
 
 它会给出 `available_from_first`、`short_by`、`overrun`、`fixable`、`clamped_count`、`dropped_triangles`。**先看数字再决定**，不要凭"越界了"就动手。
@@ -882,62 +725,59 @@ python scripts/bem_repair.py ib-audit <包根>/Meshes/Component0_IB.buf --first 
 
 1. **它完全无视 `first`。** 越界的是 `first + count > total`，而 `total` 是缓冲区长度。从 `first` 之后可用的索引数是 `total - first`，不是 `total`。`first > 0` 时截断到 `total` 等于没修。
 2. **它把缓冲区写短了。** 缓冲区是源包资产，改短会改变 payload 的字节身份，并且同一个 `.buf` 常被多个 draw 共用——为一个 draw 截断，会顺手弄坏其他 draw。
-3. **它不判断丢了多少三角形。** 裁剪必然删几何，删了多少必须能报出来，否则交付说明就是假的。
+3. **未记录受影响的索引数。** 缩短请求会改变绘制范围。应列出原始请求、实际容量、保留的三角形数和无法恢复的部分。
 
-正确做法是只改 INI 里那一条绘制声明的 `count`（见 §13.1 骨架第 5 步），让 `count` 落在 `[3 的倍数, total - first]` 内，缓冲区一个字节都不动：
+按 §13.1 第 5 步，在工作副本只改一条明确的绘制声明。结果应满足 `0 < count <= total - first` 且 `count % 3 == 0`。
 
 ```bash
 # 先算出安全值，再决定接受不接受。结果打到 stdout（不写文件）
-python scripts/bem_repair.py ib-clamp <包根>/Meshes/Component0_IB.buf \
+python scripts/bem_repair.py ib-clamp source/Meshes/Component0_IB.buf \
     --first 0 --count 54018 --stride 2
 # 不接受几何损失时它会拒绝，并给出 IB_TRUNCATION_NOT_ACCEPTED
 ```
 
-`ib-clamp` 只有在显式传 `--accept-truncation` 时才会给出裁剪结果，并且**永远不写回 `.buf`**——它输出的是"该把 count 改成多少"这份结论。把结论落到 INI 是你的脚本的事。
+无需修正时，`ib-clamp` 返回 `changed=false`。无法保留完整三角形时报 `IB_NOT_FIXABLE`。可修但确有越界时，核实 §3.1 的四项证据并确认允许相应损失，再传 `--accept-truncation`。工具只输出计数，由工作脚本调整指定的绘制声明。
 
-### 13.3 模式二：同名/同哈希 DDS 自动借用与注入（F1 根因自愈）
+### 13.3 模式二　查找和核实缺失的 DDS
 
 当 `bem_triage.py` 报出某个 DDS 缺失时，**"找到了同名文件"不等于"这是同一张贴图"**。同名不同内容的 DDS 在真实包里非常常见（同一角色不同皮肤共用文件名、作者复用旧版资源），盲抄会把错误的法线贴图贴到脸上，而校验器不会报错——它只看字节是否合法。
 
 分两步，中间必须有人（或脚本）做判断：
 
 ```bash
-# 第一步：找候选。输出分两档：strong（相对路径一致）/ weak（仅文件名一致）
-# 结果打到 stdout，按字节大小分组，同名不同大小标 conflict
-python scripts/bem_repair.py donor-find "Body_Diffuse.dds" --root ..
+# 使用缺失项在源包内的相对路径查找候选
+python scripts/bem_repair.py donor-find "Textures/Body_Diffuse.dds" --root peers
 ```
 
 `donor-find` **不复制任何东西**。
 
 ```bash
-# 第二步：带着证据复制。必须给 --expect-size 或 --expect-sha256
-python scripts/bem_repair.py donor-copy "<donor-find 输出里的某一个候选路径>" \
-    -o ./payloads/ --expect-sha256 3f2a...
+# 把路径和数字替换成已核实的候选与实际字节数
+python scripts/bem_repair.py donor-copy "peers/outfit/Textures/Body_Diffuse.dds" -o work/textures --expect-size 1048724
 ```
 
-`donor-copy` 的入参是 `donor-find` 列出的**某一个候选**（不是"缺失文件名 + 源目录"两个自由参数），输出目录用 `-o`。没有 `--expect-size` / `--expect-sha256` 时它拒绝（`DONOR_NO_EVIDENCE`），目标已存在时拒绝（`DONOR_WOULD_OVERWRITE`，需显式 `--force`）。这条约束是故意的：**证据等级必须写在命令里**，不能写在注释里。
+`donor-find` 返回 `candidates`、`distinct_sizes` 和 `conflict`。`tier=path` 表示相对路径后缀匹配，`tier=name` 表示仅文件名匹配。请用包含子目录的路径提高区分度。
 
-证据从哪来，按可靠性排序：
-
-| 证据 | 等级 | 说明 |
+| 证据 | 可以确认什么 | 下一步 |
 | --- | --- | --- |
-| 源包 `hash=` 与 donor 包 `hash=` 相同 | exact | 最硬。同一 hash 就是同一资源 |
-| 相对路径完全一致（含子目录） | computed | `strong` 档的含义。路径是作者的身份声明 |
-| 仅文件名一致 + 字节大小一致 | inferred | `weak` 档。可以接受，但要在交付说明里写明 |
-| 仅文件名一致，大小不同 | 不可用 | 这是冲突，不是候选 |
+| 两个源包的 `hash=` 相同 | 可能指向相同的原生触发项 | 继续核对原作者、款式、纹理语义和实际内容 |
+| 相对路径、文件名或大小相同 | 找到待查文件 | 对照原始资料和消费属性，同名文件大小不同要排查冲突 |
+| 已知原文件与候选逐字节一致 | 文件内容一致 | 核对使用范围和具体槽位后，记录来源 |
 
-四个条件都不满足时，正确结论是**这个槽位没有 donor**，走原生材质槽（丢掉该槽位），不要造一张贴图填进去。
+复制时需要 `--expect-size` 或已有的 `--expect-sha256`，否则报 `DONOR_NO_EVIDENCE`。此检查用于确认选中的文件。禁止覆盖同一源路径（`DONOR_WOULD_OVERWRITE`）。目标已有相同文件时返回 `copied=false`，内容冲突时返回 `DONOR_TARGET_EXISTS`。只有明确允许替换工作副本时才用 `--force`。找不到合适来源时按 §3.4 记录缺失，不能把原版回退写成已还原作者贴图。
 
-### 13.4 模式三：超大贴图（16K / >256MB）Mip0 自动剥离（规避硬上限）
+### 13.4 模式三　检查大纹理并保护最高分辨率
 
-当单张 DDS 超过 256 MiB 时引擎会拒绝加载。用工具，不要手写：
+**默认保留 mip 0 和现有 mip 链。** 256 MiB 是 `dds-audit` 的默认比较值，也是 BEM 1.2 及后续作者工具的单张贴图预算。安装和运行还取决于所选数据、设备能力、图形后端与内存。先查格式、尺寸和各层有效字节数，再看实际失败环节。不要仅凭「16K」自动删层。
 
 ```bash
-# 先看清结构：尺寸、格式、mip 数、array size、是否 cubemap
-python scripts/bem_repair.py dds-audit <贴图>.dds
+python scripts/bem_repair.py dds-audit source/Body.dds
+```
 
-# 剥离 mip0 并重建成新文件（输入不动）
-python scripts/bem_repair.py dds-mipdrop <贴图>.dds -o <输出>.dds
+若原始纹理超过当前导出预算，先核实压缩格式、是否误带切片以及目标版本。保留原件并记录缺口。仅在单独制作明确允许降低画质的副本时，才考虑以下工具。要求保持原画质的任务应跳过此操作。
+
+```bash
+python scripts/bem_repair.py dds-mipdrop source/Body.dds -o work/Body-reduced.dds
 ```
 
 **为什么不能照抄早期那段 20 行的 `drop_mip0_dds()`**：它写死了 `mip0_bytes = blocks_w * blocks_h * 16`，而每个块的字节数是随格式变的——BC1/BC4 是 8，BC5/BC6H/BC7 是 16，未压缩格式连块都不是。它还只处理了一个 slice：对 `array_size > 1` 或 cubemap（`misc & 0x4`），mip0 在**每个** slice 里都有一份，只切第一份会让文件长度对不上，运行时直接拒收或读到错位数据。
@@ -946,14 +786,12 @@ python scripts/bem_repair.py dds-mipdrop <贴图>.dds -o <输出>.dds
 
 剥掉 mip0 是**降质**：贴图在近景会糊。这必须写进交付说明，不能当作无损修复。
 
-### 13.5 模式四：多状态空间与 Option Groups 自动转译
+### 13.5 模式四　将多种外观整理为选项组
 
-当 `bem_state_probe.py` 探测出多个按键切换状态时，在 `project.json` 中配置 `option_groups` 与 `component_rules`。
+在 `project.json` 的 `manifest` 中配置 `option_groups` 与 `component_rules`。将固定外观工程改成组合工程时，移除 `appearances` 和 `default_appearance_id`，将 `fixed-appearances` 能力改为 `composable-options`，并按 1.1 及以上格式为各 draw 提供独立的 `indices` 载荷引用。下例是清单片段。
 
-**两个最容易写错的结构细节**（错了只会拿到 `Invalid component rule` / `Invalid condition node` 这种笼统报错，看着像数据问题，其实是格式问题）：
-
-1. `component_rules` 是**每个部件目标一条、按目标顺序排列**，每条形如 `{"target": N, "candidates": [...]}`，**不是** `{"component": N, "rules": [...]}`。校验器要求 `len(component_rules) == len(target.components)` 且 `rule['target'] == 下标`（`bem_v11.py:742-746`）。
-2. `when` **不是字符串表达式**。它是结构化节点——`true`、`{"eq": [组, 选项]}`、`{"all": [...]}`、`{"any": [...]}`、`{"not": ...}`——由 `_condition()` 校验（`bem_v11.py:123-142`）。写 `"glasses == 'off'"` 会直接判为不支持的条件。
+1. `component_rules` 对应每个目标部件，按目标顺序排列。每项用 `{"target": N, "candidates": [...]}` 表示，条数等于 `target.components` 长度。
+2. `when` 接受结构化条件，如 `true`、`{"eq": [组, 选项]}`、`{"all": [...]}`、`{"any": [...]}` 和 `{"not": ...}`。把条件写成表达式字符串会触发 `Invalid condition node`。
 
 ```json
 {
@@ -985,45 +823,28 @@ python scripts/bem_repair.py dds-mipdrop <贴图>.dds -o <输出>.dds
 
 注意目标 0–2 的 `keep` 占位：每个部件至少要有一条候选，且**在任意合法组合下恰好有一条成立**（见 `BEM_FORMAT_SPEC` §7）。没被改动的部件不能省略。
 
-写完之后用 `bem_repair.py option-audit work/project.json` 自检：它会把每个合法组合都跑一遍，
-指出"哪个状态有 0 条或 2 条候选成立"，以及最坏状态下的 draw 数。注意 **256 是按单个网格判的，
-不是各部件求和**（`bem_v11.py:392-394` 对每个被选中的 mesh 单独求 `logic.maximum`），
-把各网格 draw 数相加会误报。详见 §13.15。
+用 `python scripts/bem_repair.py option-audit work/project.json` 检查候选覆盖和最坏绘制数，同时查看 `truncated`。绘制上限按各网格分别计算，详见 §13.15。
 
-### 13.6 模式五：BEM 1.5 专有特效与姿态注入
+### 13.6 模式五　材质、动效与骨架位置
 
-遇到原包的 Shader 特效与高跟悬空，直接写入 BEM 1.5 字段：
+先[审计实际工程](BEM_PROJECT.md)，定位所选外观、材质供体、接收部件和槽位。示例只演示结构，实际属性必须在目标 Shader 中存在。把以下片段存为 `surface.json`。
 
-```python
-# 1. 材质与着色器覆盖 (material_overrides)
-draw_entry["material_overrides"] = {
-    "floats": {
-        "_TransparentDepthWrite": 1.0,
-        "_Cutoff": 0.5,
-        "_Smoothness": 0.3
-    },
-    "colors": {
-        "_BaseColor": [1.0, 1.0, 1.0, 1.0],
-        "_EmissionColor": [0.2, 0.2, 0.2, 1.0]
-    },
-    "disable_keywords": ["_ANISOTROPY_SPECULAR_ON"],
-    "enable_keywords": ["_ALPHAPREMULTIPLY_ON"]
-}
-
-# 2. 根骨偏移 (root_offset 修复高跟插地)
-manifest["required_capabilities"].append("root-offset-v1")
-manifest["root_offset"] = {
-    "path": "Bip001",
-    "translation": [0.0, 0.04, 0.0]
-}
+```json
+{"material_overrides": {"floats": {"_Smoothness": 0.3}}}
 ```
+
+```sh
+python scripts/bem_project.py audit model.bem --section draws
+python scripts/bem_project.py apply model.bem surface.json --draw 0 2 -o surface.bem
+python scripts/bem_project.py audit surface.bem --section draws --mesh 0
+```
+
+- **1.5 材质与动效。** 用 [材质补丁](BEM_MATERIALS.md)逐条或按精确匹配修改。材质滑条绑定已有参数 ID。动效驱动绑定实际接收部件和槽位，另查渲染队列、Pass、关键字和播放后的复位。
+- **1.6 整体位置与道具。** 角色离地高度由[目标骨架的根节点局部位置](BEM_RIG.md)调整。保留原始源姿态，核对每份资源的根、驱动和绑定姿态。仅持物错位时单独校准挂点。
 
 ### 13.7 模式六：入口 INI 重复段归一化（`ini-audit` / `ini-normalize`）
 
-`component_auto.prepare()` 用 `efmi_source.sections()` 读入口 INI，该函数在**任何**重名段上抛
-`duplicate INI section`（`efmi_source.py:20-21`）。这是纯语法门，与重复是否有害无关。
-
-加载器自己对重复段有两条**相反**的规则，搞反了就会改行为：
+`efmi_source.sections()` 对重复段报 `duplicate INI section`。先区分单文件归一化和跨文件合并。以下是 `ini-normalize` 在单文件内使用的规则。跨文件时，还要看 `bem_merge` 的命名空间、include 和实际 `ignored` 记录。
 
 | 段名类别 | 例子 | 重复时的实际语义 |
 | --- | --- | --- |
@@ -1033,8 +854,8 @@ manifest["root_offset"] = {
 所以"保留第一个"对全局段是错的，"全部合并"对带前缀段也是错的。
 
 ```bash
-python bem_repair.py ini-audit F:/zmd/伊冯/伊冯-围裙/mod.ini
-python bem_repair.py ini-normalize F:/zmd/.../mod.ini -o work/mod.norm.ini
+python scripts/bem_repair.py ini-audit source/mod.ini
+python scripts/bem_repair.py ini-normalize source/mod.ini -o work/mod.norm.ini
 ```
 
 `ini-normalize` 在写盘前做两件事，任何一件不成立就拒绝：
@@ -1075,8 +896,8 @@ endif
 选中的资源没变（变了抛 `TEXTURE_SELECTION_CHANGED`）。
 
 ```bash
-python bem_repair.py texture-normalize work/mod.norm.ini -o work/mod.tex.ini
-python bem_repair.py texture-normalize in.ini -o out.ini --set '$swapvar_body=1'
+python scripts/bem_repair.py texture-normalize work/mod.norm.ini -o work/mod.tex.ini
+python scripts/bem_repair.py texture-normalize in.ini -o out.ini --set '$swapvar_body=1'
 ```
 
 环境取值的顺序是有讲究的，写反会静默丢掉全部覆盖：`Constants` 声明 → 内置假设
@@ -1095,8 +916,7 @@ python bem_repair.py texture-normalize in.ini -o out.ini --set '$swapvar_body=1'
 
 ### 13.9 模式八：入口程序降级与模板代差（`entry-normalize`）
 
-`component_auto.validate_entry` 只接受一种分发程序（`component_auto.py:106-111`）。失败时先分清是
-哪一种，三种处理完全不同：
+`component_auto.validate_entry` 核对分发程序。遇到 `ENTRY_PROGRAM` 时，按下列四种情况区分处理。
 
 | 现象 | 判断 | 处理 |
 | --- | --- | --- |
@@ -1121,28 +941,25 @@ CommandList\EFMIv1\Callback_MergedSkeleton_ConnectComponent = ref CommandList_Me
 
 反向的例子是 `伊冯-沁夏霓光`：10 个入口全是旧式内联（`handling = skip` 在守卫内），降级后 10/10
 通过 `validate_entry`，分发器与 `$component_count = 10` 自动补齐，其中 4 个入口原本只抑制不绘制，
-按 `standard_worker.normalize_entries` 的同一约定合成了空的 `CommandListBEMReviewedHideN` 回调。
+由 `entry-normalize` 合成空的 `CommandListBEMReviewedHideN` 回调。
 
 两个容易踩的细节：
 
 - 倒卖水印（`【防倒卖：…】_702728`）会被塞在 `endif` 之后。它不是语句，用 `bem_merge` 的同一条
   规则（无 `=` 且有方括号 CJK 横幅）剔除后再做结构分析；否则 10 个入口会误判 2 个。
-- 降级后的文件会被重新解析，并对每个入口再跑一次真实的 `component_auto.validate_entry`；任何
-  一个不过就抛 `ENTRY_STILL_INVALID`，绝不写出未验证的结果。这条检查需要 `component_auto`，
-  所以在发行包里该子命令会拒绝（`ENTRY_TEMPLATE_UNAVAILABLE`），其余子命令不受影响。
+- 改写后会重新解析每个入口，调用 `component_auto.validate_entry` 复核。仍有错误时报 `ENTRY_STILL_INVALID`，无法导入所需模块时报 `ENTRY_TEMPLATE_UNAVAILABLE`。
 
 ### 13.10 模式九：蒙皮调色板与顶点压缩（`skin-audit` / `skin-fix` / `vertex-compact`）
 
 这三条只对**已解包工程**（`project.json` + `payloads/`）生效。打包后的 `.bem` 里 payload 是压缩的，
 "改一个顶点"等于重写整个容器。
 
-规则来自校验器，不来自口味：调色板索引是 UINT8、至多 256 项；每个带权顶点的权重和是 65535
-（UNORM16）或 1.0（float）；索引**只有在该槽权重为 0 时**才允许越出调色板。
+先按 §5.1 确认索引宽度。工具对规范输出采用 256 项调色板预算。带权顶点的目标权重和为 65535（UNORM16）或 1.0（float）。零权重槽可以清理无效占位索引，带权引用必须指向有效骨骼。
 
 ```bash
-python bem_repair.py skin-audit work/project.json
-python bem_repair.py skin-fix  work/project.json -o work/fixed
-python bem_repair.py vertex-compact work/project.json --mesh 0 -o work/compact
+python scripts/bem_repair.py skin-audit work/project.json
+python scripts/bem_repair.py skin-fix  work/project.json -o work/fixed
+python scripts/bem_repair.py vertex-compact work/project.json --mesh 0 -o work/compact
 ```
 
 `skin-fix` 只把**零权重**槽上的越界索引清零；带权重的越界一律拒绝
@@ -1158,8 +975,7 @@ python bem_repair.py vertex-compact work/project.json --mesh 0 -o work/compact
    （`VERTEX_COMPACT_NOOP`），而不是交出一个更大的包。
 2. **写前逐行校验**。每条 draw 的每个索引，新缓冲对应行的字节必须和旧缓冲完全相同；这是比
    "三角形数没变"强得多的证明，顶点位置、权重、骨骼任一变化都会被抓到。
-3. **清理孤儿载荷**。压缩会新增一份顶点缓冲，旧的不清掉包只会变大。`prune_payloads` 遍历整个清单
-   收集 `payload` / `indices` 及顶层 `preview` / `ui` 引用（包括动画帧、音频、封面与网页），重编号后再写。
+3. **复核重编号。** 顶点压缩按同一映射重排稀疏形变，保留索引宽度和被绘制的顶点行。`prune_payloads` 会同步处理驱动音效、静止姿态、组件绑定矩阵和包级资源。按清单引用核对新编号，再执行 `deformation-audit` 与 `bem_project.py audit --deep`。
 
 ### 13.11 模式十：合并骨架蒙皮改写（`skin-convert`）
 
@@ -1171,20 +987,15 @@ EFMI 里一旦出现 `Callback_MergedSkeleton_ConnectComponent`，蒙皮流写�
 | 8 | 刚性 | 4 × UINT16 全局骨骼 id |
 | 16 | 带权 | 4 × UNORM16 权重（偏移 0）+ 4 × UINT16 全局 id（偏移 8） |
 
-目标布局只有两种，和原生网格一致：stride 12（2×U16 权重 + U8×4 索引）、stride 32
-（4×F32 权重 + U32×4 索引）。
+`skin-convert` 有两个输出布局。stride 12 对应四个 UNORM16 权重和四个 UInt8 索引，stride 32 对应四个 Float32 权重和四个 UInt32 索引。以下命令是可选方案，请按需选一条并使用新的输出目录。
 
 ```bash
-python bem_repair.py skin-convert work/project.json --mesh 0 -o work/native
-python bem_repair.py skin-convert work/project.json --mesh 0 --target-stride 32 -o work/native
-python bem_repair.py skin-convert work/project.json --mesh 0 --palette palette.json -o work/native
+python scripts/bem_repair.py skin-convert work/project.json --mesh 0 -o work/native
+python scripts/bem_repair.py skin-convert work/project.json --mesh 0 --target-stride 32 -o work/native
+python scripts/bem_repair.py skin-convert work/project.json --mesh 0 --palette palette.json -o work/native
 ```
 
-调色板**按首次使用顺序**生成（不是按骨骼表顺序），写前逐顶点核对
-`(权重, 骨骼名)` 二元组，写后重读校验。五个拒绝码：`SKIN_MERGED_PALETTE_TOO_LARGE`
-（>256 根骨骼——这时只能拆网格）、`SKIN_BONE_OUT_OF_TABLE`、`SKIN_ALREADY_NATIVE`、
-`SKIN_NO_BONE_TABLE`（既没给 `--palette`，目标部件也没有骨骼表）、`SKIN_LAYOUT_UNKNOWN`。
-多个 mesh 共用同一份蒙皮缓冲时整组只重写一次，和 `vertex-compact` 同一套 `_stream_group` 逻辑。
+常规目标按首次使用顺序生成调色板。1.0 的转换输出用 stride 12。使用 1.6 骨架时须能确定各接收方共同的原槽位顺序，保留 `bone_paths` 和 `bind_space`。共用蒙皮缓冲的网格一起处理。检查有权重的每个索引、未引用行的 `unreferenced_rows_initialized` 和骨骼路径。常见拒绝码有 `SKIN_PALETTE_OVERFLOW`（有效引用超过工具预算）、`SKIN_BONE_OUT_OF_TABLE`、`SKIN_ALREADY_NATIVE`、`SKIN_NO_BONE_TABLE` 和 `SKIN_UNKNOWN_LAYOUT`。未提供 `--palette` 时，请核对目标部件的骨骼表。
 
 ### 13.12 模式十一：贴图覆盖分类与重复身份（`texture-audit`）
 
@@ -1198,10 +1009,7 @@ python bem_repair.py skin-convert work/project.json --mesh 0 --palette palette.j
 | `empty` | 只有 hash，没有语句 | `TEXTURE_STATE: 不完整的贴图覆盖` |
 | `unsupported` | 其它语句（如 `$active = 1` 标记段） | `TEXTURE_STATE: 不支持的贴图语句` |
 
-只有**重复 hash 是真阻断**（`blockers`）：两个段抢同一个身份，源本身对"哪张贴图生效"是歧义的，
-重写解决不了，必须问人。其余进 `manual_review`，应当原样带过去而不是丢掉。
-`ps-tN = null` 单独收进 `cleared_slots`——BEM 1.5 用 `texture_slots` 表达"这个槽什么都不绑"，
-和"没写这个槽"不是一回事。
+重复 hash 进入 `blockers`。核对触发条件和使用位置，确认哪张贴图实际生效。`manual_review` 中的覆盖也需要逐项检查。`ps-tN = null` 单列在 `cleared_slots` 中。`texture_slots` 用于条件选择贴图，省略替换会保留原生绑定，不能据此声称已经把原生槽清空。具体处理见 §6.3。
 
 实测 `伊冯-围裙`：11 个入口、21 个静态覆盖、0 重复；`诀-庆典`（M0488）两个 `TextureOverride.Active.Mark`
 段带 `$active = 1`，进 `manual_review` 但不阻断。
@@ -1212,13 +1020,13 @@ python bem_repair.py skin-convert work/project.json --mesh 0 --palette palette.j
 `catalog/*.json` 里，缺一个就整包拒绝，而且错误信息不说是哪一个。`catalog-gap` 回答这个问题：
 
 ```bash
-python bem_repair.py catalog-gap work/mod.ini
-python bem_repair.py catalog-gap work/mod.ini --catalog-dir <tool root>/catalog
+python scripts/bem_repair.py catalog-gap work/mod.ini
+python scripts/bem_repair.py catalog-gap work/mod.ini --catalog-dir "../../catalog"
 ```
 
-`verdict` 有五种，处理方式完全不同：
+以下是 `verdict` 的常见取值。若入口族无需查询角色资料，还会返回 `not-required`。
 
-- `matched`：恰好一个资料全覆盖 → 可以自动转换。
+- `matched` 表示资料唯一覆盖。仍需检查入口逻辑、缓冲区和材质。
 - `ambiguous-profile`：多个资料都覆盖 → `match_catalog` 会以"匹配不唯一"拒绝，先查资料是否重复。
 - `mixed-characters`：缺口身份**在别的角色资料里** → 这个包混用了多个角色的部件，任何单一资料都
   满足不了，需要拆包或手工映射。`identities_present_elsewhere` 直接给出归属。
@@ -1247,7 +1055,7 @@ python bem_repair.py catalog-gap work/mod.ini --catalog-dir <tool root>/catalog
 `catalog_required: false`，缺口只是参考信息。
 
 实测复杂集 15 个包：3 个 `matched`、10 个 `unknown-identity`、2 个 `not-required`（入口族没有
-读取器，但也不查资料）。也就是说本语料里"资料缺身份"占 2/3，不是偶发。
+读取器，但也不查资料）。其中有 2/3 属于资料缺少身份的情况。
 
 ### 13.14 模式十三：形态参数与增量载荷（`deformation-audit`）
 
@@ -1255,10 +1063,10 @@ python bem_repair.py catalog-gap work/mod.ini --catalog-dir <tool root>/catalog
 并且**真的解一遍增量载荷**：
 
 ```bash
-python bem_repair.py deformation-audit work/project.json --minor 3
+python scripts/bem_repair.py deformation-audit work/project.json --minor 3
 ```
 
-它核对的是规格第 10 节那些不靠读代码看不出来的点：
+对可编辑工程运行，`--minor` 可选 3、4、5、6。只有材质滑条时也会检查参数引用、绑定类型、数值范围与能力声明。使用 1.6 骨架时另用 `bem_project.py audit --deep` 核对姿态和绑定矩阵，最后用官方 `validate` 核对全包。有形变时还会检查以下项目。
 
 - 帧值从 `min` 起按 `step` 对齐、严格递增、必须**同时覆盖** `min` 和 `max`；
 - 恰好一个 `{"value":neutral,"neutral":true}` 中性帧，且它不带 payload；
@@ -1272,11 +1080,10 @@ python bem_repair.py deformation-audit work/project.json --minor 3
 
 ### 13.15 模式十四：选项空间枚举与 256 上限（`option-audit`）
 
-`bem_v11.selection_plan` 用符号决策图证明"每个部件恰好一个候选"，需要构建器模块（因而需要
-zstandard）。`option-audit` 改成**枚举**合法组合，好处是能说出**是哪个状态**坏了：
+作者工具用 `bem_v11.analyze_selection_space` 做符号分析。`option-audit` 采用枚举，便于定位哪个状态违反了规则。
 
 ```bash
-python bem_repair.py option-audit work/project.json
+python scripts/bem_repair.py option-audit work/project.json
 ```
 
 - 枚举时 `available_when` 不可用的组**没有取值**，针对它的 `eq` 一律为假——所以
@@ -1284,10 +1091,8 @@ python bem_repair.py option-audit work/project.json
 - `selection_constraints` 全部成立才算合法组合；默认组合也必须合法（`OPTION_DEFAULT_ILLEGAL`）。
 - 每个状态下逐条规则求值：0 个候选 → `OPTION_RULE_UNCOVERED`，≥2 个 → `OPTION_RULE_AMBIGUOUS`，
   两者都带第一个违规状态。
-- **256 是按单个网格判的，不是各部件求和**。`bem_v11` 对每个被选中的 mesh 单独做
-  `logic.maximum(active, ...) <= 256`。两个各 200 draw 的网格永不同时出现，就不算超限；
-  把它们的 draw 数相加会误报。
-- 组合数超过 250000 时置 `truncated: true` 并在 `note` 里说明，不假装穷尽。
+- 每个网格在任一有效状态下最多允许 256 条 draw。两个网格各有 200 条 draw 时，分别检查各自的上限。其他总量预算仍按实际选择计算。
+- 枚举达到 250000 个状态时查看 `truncated` 和 `note`。如已截断，仅报告已检查的范围。
 
 ### 13.16 模式十五：CrossIB 几何分组（`ib-groups`）
 
@@ -1296,7 +1101,7 @@ CrossIB 的源侧审计做不了——重定向 shader 一出现，draw 的区�
 按网格**实际索引的字节**做指纹分组。
 
 ```bash
-python bem_repair.py ib-groups work/project.json
+python scripts/bem_repair.py ib-groups work/project.json
 ```
 
 - `shared-topology`（同一份索引字节、顶点不同）就是 CrossIB 的正常形态：一个拓扑、多套蒙皮。
@@ -1311,10 +1116,10 @@ python bem_repair.py ib-groups work/project.json
 所以正确做法是输出两帧覆盖 0..1000，而不是把源默认值烘进顶点后当静态模型交付。
 
 ```bash
-python bem_repair.py shape-params "mod/伊冯" work/project.json --output work/body-morphs.json
+python scripts/bem_repair.py shape-params "mod/伊冯" work/project.json --output work/body-morphs.json
 ```
 
-产出的就是 `deformation-audit` 和构建器本来就要的 `kind: bem-position-morphs` 配置：
+输出是供构建器使用的 `kind: bem-position-morphs` 绑定配置。下例是片段。
 
 ```json
 {"schema":1,"kind":"bem-position-morphs",
@@ -1339,36 +1144,38 @@ python bem_repair.py shape-params "mod/伊冯" work/project.json --output work/b
   `SHAPE_VERTEX_MAP_REQUIRED`（源顶点号超出导出网格，必须显式 `vertex_map`）、
   `SHAPE_KEY_OUT_OF_RANGE`（键号超出 `batch*127`）、`SHAPE_POSITION_ATTRIBUTE`（缺 Float32 XYZ
   位置属性）、`SHAPE_NO_DRIVEN_KEY`（该部件全部权重为 0）。
-- 写完配置后仍要走 `deformation-audit` 复核，再交给构建器：`shape-params` 只负责"该有哪些参数、
-  绑哪个源"，不代替格式校验。
+- `shape-params` 依赖固定默认外观推导组件关系。组合工程应先明确各选项选择的网格，再核对映射。顶点有复制或重排时提供 `vertex_map`，不要仅凭索引范围认定顺序相同。
+- 先通过 `pack --deformations` 解析 `efmi` 绑定，再用 `unpack` 导出含实际增量载荷的工程，最后运行 `deformation-audit`。直接审计绑定配置不会验证最终二进制增量。
 
-### 13.18 自我修改与调试闭环（Self-Correction Loop）
+### 13.18 复测与验证
 
-Agent 编写专有脚本后，必须在工作区执行并校验，绝不把半成品交给用户：
-1. 运行专有脚本：`python workspace/build_mod.py`
-2. 运行双端校验：`python tools/CustomModel/bem_tool.py validate output.bem --report report.json`
-3. 检查校验报告：
-   - 若 `success == true`：校验通过，进入交付流程。
-   - 若校验失败：读取 `issues` 错误码（如 `UNBOUND_MATERIAL`、`BONE_PALETTE_OVERFLOW`），Agent 自行修改 `build_mod.py` 调整绑定，再次运行并校验，直至通过。
+从仓库根运行下面的命令。第一个示例将形态配置应用到已有可编辑工程。如果已用 §13.1 的脚本生成包，直接对实际输出执行 `validate`。
 
-### 13.19 面向小白的通俗交付清单规范
-
-完成制作后，Agent 需生成一份通俗易懂的说明，禁止充斥十六进制 hash，模板如下：
-
-```markdown
-### 转换交付完成
-
-- **产物文件**：`F:\...\package.bem`（已通过离线数据校验，兼容当前游戏版本）
-- **造型与切换说明**：
-  - [默认外观]：包含完整基础服装与发型。
-  - [部件开关]：已适配按键切换（如：按键切换外套穿脱、发型长短）。
-- **自动修复与优化**：
-  - [贴图补全]：原包漏带的 1 张装饰贴图，已自动从同角色资源库借用补齐。
-  - [模型修整]：原模型末尾存在 6 个异常超出边界的索引点，已自动平滑截断，无破面。
-  - [姿态优化]：已为高跟鞋添加 0.04 米站姿抬升微调，防止游戏中鞋跟陷入地面。
-  - [安全过滤]：已自动安全过滤原作者自带的外部 2D 鼠标悬浮菜单脚本。
+```bash
+python tools/CustomModel/bem_tool.py pack work/project.json --deformations work/body-morphs.json -o work/model.bem
+python tools/CustomModel/bem_tool.py validate work/model.bem --report work/validate.json
+python tools/CustomModel/bem_tool.py unpack work/model.bem -o work/readback
+python tools/CustomModel/skills/bem-creator/scripts/bem_repair.py deformation-audit work/readback/project.json
 ```
 
+1. 每次解包使用新的输出目录。核对 `success`、`issues`、格式版本和包 ID。失败时从 `issues[].message` 找到具体原因，修正工作副本，再验证同一项。
+2. 1.4 显式资源按 §9.1 分平台检查。作者工具校验、运行时导入与实机渲染分别记录。导入时若提示局部部件无法应用，回查其原生来源和数据。
+3. 将最终文件与报告中的选项、材质、形变范围逐一对照。保留仍需实机检查的清单。
+
+### 13.19 面向使用者的交付说明
+
+用具体结果替换下例中的方括号。只列实际完成的检查、修复和舍弃项。
+
+```markdown
+### 转换结果
+
+- **文件**　`output/model.bem`，包版本 [版本]，格式 [BEM 版本]。
+- **可用造型**　[默认外观]。在模型管理器的 [选项组] 中切换 [部件]。
+- **已做的调整**　[部件、调整依据和可见影响，例如修正了某段的绘制数量，保留原索引缓冲]。
+- **未保留或近似的内容**　[外部菜单、材质效果或其他差异]。
+- **已验证**　[具体检查和通过的平台]。
+- **待确认**　[场景、配队、动作、贴图细节或平台]。
+```
 
 ---
 
@@ -1378,7 +1185,7 @@ Agent 编写专有脚本后，必须在工作区执行并校验，绝不把半�
 
 | 来源 | 识别特征 | 怎么读 | 结论 |
 | --- | --- | --- | --- |
-| **源包内部** | `[CommandList...]` 在本包内有定义 | 当普通命令列表读 | 能读到底，`bem_merge.py` 会算出来 |
+| **源包内部** | `[CommandList...]` 在本包内有定义 | 当普通命令列表读 | 能读到底，`bem_merge.py` 可定位生效的段，另查其调用和运行条件 |
 | **loader 自带库** | `CommandList\EFMIv1\*`、`Resource\EFMIv1\*` | 读 `references/efmi/core/` 里的原件 | 语义确定，可按定义执行静态求值 |
 | **第三方框架，本体可公开取得** | 包内无定义，框架有独立发布页 | 按附 A.3 的接口事实读；本体不随包分发 | 槽位与委托 draw 可展开；材质语义仍逐包核 |
 | **哪里都取得不到** | 包内无定义，也没有可查的来源 | 不可知 | 逐 draw 取值读不出，必须如实披露 |
@@ -1415,16 +1222,9 @@ Agent 编写专有脚本后，必须在工作区执行并校验，绝不把半�
 
 ### A.3 第三方框架：以 RabbitFX 为例
 
-`RabbitFX` 是 caverabbit 的第三方框架，按 loader 逐个发行，**EFMI 版对应终末地**：
-<https://gamebanana.com/mods/651557>。源包里通常只有"调用"，本体装在游戏 mod 目录，
-所有包共用一份。
+`RabbitFX` 是 caverabbit 按加载器分别发布的第三方框架，终末地使用 EFMI 版。原记录中的发布页为 `https://gamebanana.com/mods/651557`。源包通常只包含调用，多个包可能共享游戏 Mod 目录里的同一个框架。
 
-**不随包分发是许可问题，不是体积问题。** 本体合计约 47 KB（`RabbitFX.ini` 43 KB + 4 个 HLSL 2.3 KB + `deltaTime.ini` 0.5 KB），
-带着完全不影响包体；但发布页标注 **CC BY-NC-ND 4.0**——ND 禁止分发演绎版本，NC 禁止商业用途，
-而本项目是 AGPL-3.0，AGPL §10 不允许对作品附加额外限制。两者不能共存，所以这里给链接与事实，
-不给文件。需要核对原文时按链接取，**把取到的版本记进转换记录**（接口会随版本变）。
-
-以下每一条都影响"源里这句话在说什么"，属于事实而非代码。
+原记录注明该版本约 47 KB，包含 `RabbitFX.ini`、4 个 HLSL 文件与 `deltaTime.ini`，许可标注为 CC BY-NC-ND 4.0。本工具只提供接口说明。核对所使用版本的原始文件和许可，并在转换记录中注明版本。下列槽位和编号对应记录中的版本。
 
 **① 槽位名就是属性声明，不是约定俗成。** 框架本体第一行是 `namespace = RabbitFX`，
 所以 `[ResourceDiffuse]`、`[ResourceGlowMap]` 这些空占位段，在引擎里的实际名字是
@@ -1478,9 +1278,7 @@ Resource\RabbitFX\Diffuse = ref Resource_Texture16
 两者争同一着色器，表现为用骨架系统的那个包整件不可见。这是源的装机环境问题，对转换只有一条结论：
 本包不能自动处理，按 §12 记录。
 
-**⑤ 框架的值不是颜色，是常量缓冲。** `Run` 把 `$h/$s/$v/$brightness/$interpolate` 写成
-217 号常量缓冲的 `x/y/z/w` 分量（HSV 加插值），再叠加 172 号上的开关位。这些是运行期参数，
-BEM 侧只能映射成参数滑条，不能当贴图，也不能当固定颜色。
+**⑤ 核对实际参数。** 原记录里的 `Run` 使用 `$h/$s/$v/$brightness/$interpolate` 等参数，并涉及 217 与 172 两组常量。先查哪些参数控制颜色、亮度、插值或开关，再按实际 Shader 支持映射成静态覆盖、参数绑定或时钟驱动。保留未能等价表达的行为说明。
 
 **⑥ 只认一种拼写会漏。** 语料里同一命名空间存在 `RabbitFX`、`RabbitFx` 两种写法，
 `Commandlist` 也有小写变体。匹配一律大小写无关。
@@ -1495,21 +1293,21 @@ BEM 侧只能映射成参数滑条，不能当贴图，也不能当固定颜色�
 
 ```
 -1 算有效段（所有后续步骤的前提）
-   bem_merge.py <包>
-   同名段取首条、include 展开、命名空间改写、去水印行
+   python scripts/bem_merge.py source
+   核对重复段、include、命名空间和实际忽略项，见 §13.7
    列出被丢弃的段及原因；不先算这步，后面全在重复计数
 ⓪ 机械体检（5 分钟，省几小时）
-   bem_triage.py <包>
-   缺失资源分三级：Draw 路径引用=阻断 / 框架通道=警告 / 无人引用=无害
+   python scripts/bem_triage.py source
+   缺失资源分三级。直接用于绘制的先查缺口，框架通道查用途，无引用的记为模板残留
    索引越界：报 first+count vs 容量；CrossIB section 跳过
    入口族：ComponentN / HASH_N_N / LODN.HASH_N_N；TextureN 不是入口
 ① 读入口
    外层目录 → 入口 INI → 可达状态清单（含持久键初值）
-   bem_state_probe.py <包>  查每个状态画什么、用哪张图
+   python scripts/bem_state_probe.py source  查每个状态画什么、用哪张图
    框架委托 draw（DrawMesh 之类）：源包参数 + 框架动作，两半合起来算（附 A.3）
 ② 定身份
    catalog/别名库 → 字节比对 → 几何比对 → 描述符重算 → 跨包复用
-   bem_peer.py --target <包>   缺文件时找同字节 donor（候选≠同一性证明）
+   python scripts/bem_peer.py --root peers --target source   核对候选来源与使用位置
    每条落 L1/L2/L3，L4 不用
 ③ 核完整性
    IB/VB 四条判据 → 可修/不可修
@@ -1518,7 +1316,7 @@ BEM 侧只能映射成参数滑条，不能当贴图，也不能当固定颜色�
    一对一 / 一对多（按三角面分类）/ 多对一（双子网格）
    合并网格拆分 + 权重逐块核
 ⑤ 映射骨骼
-   调色板 ≤120 → 组偏移 → 骨名 → 带权引用总数校验
+   索引宽度与有效调色板 → 组偏移 → 骨名 → 带权引用总数
    跨代断位单独处理（自顶向下重映射）
 ⑥ 路由材质
    先查目标材质自己的表 → donor 整份替换的代价 → 按 draw 绑定
@@ -1528,8 +1326,8 @@ BEM 侧只能映射成参数滑条，不能当贴图，也不能当固定颜色�
 ⑧ 划剔除
    判定树过一遍；动画按"值不值"判，不按"能不能"判
 ⑨ 写包 + 校验 + 披露
-   临时文件 → 读回 → 逐字节相等 → 原子替换 → 再读回
-   双端离线 + 每个属性凭什么 + 四个必需字段
+   写候选 → 回读结构与几何 → 同版本重写对照 → 原子替换
+   逐平台记录离线结果、属性依据和待测场景
    登记完成时重新读包复算外观数，不信报告
    bem_audit.py 周期性核对账本/报告/实物
 ```
@@ -1540,22 +1338,33 @@ BEM 侧只能映射成参数滑条，不能当贴图，也不能当固定颜色�
 
 ## 附 C：工具链
 
-六个脚本，在 `scripts/` 下，纯标准库，只读，不写源目录。`python scripts/<名字>.py <包目录>`。
+以下路径从 `skills/bem-creator/` 开始。先对源目录进行只读检查，需要写入的命令请指定工作目录或候选输出文件。各工具接受的参数不同，运行前可用 `--help` 核对。
 
-| 脚本 | 用在哪一步 | 给什么 |
+```bash
+python scripts/bem_merge.py source --show-ignored --show-includes
+python scripts/bem_triage.py source --json
+python scripts/bem_state_probe.py source --limit 512 --json
+python scripts/bem_peer.py --root peers --target source --json
+python scripts/bem_audit.py --package work/model.bem --json
+```
+
+| 脚本 | 用途 | 结果与范围 |
 | --- | --- | --- |
-| `bem_merge.py` | ⓪ 之前 | 按 loader 规则算出**最终生效的段**（同名段首条生效、include 展开、文件自带的 `namespace =` 改写、去水印行），并列出哪些段被丢弃及原因。第三方框架的槽位名就是靠这一步还原成 `Resource\RabbitFX\Diffuse` 这种可读形式 |
-| `bem_triage.py` | ⓪ 体检 | 入口族、缺失资源三级分类（框架通道再按「名字身份 → 槽位名 → 文件名角色词」定级，并标出用的是哪一种）、索引越界、输出通道污染、框架定义是否在包内、判决与阻断点 |
-| `bem_state_probe.py` | ① 读入口 | 键域、可达状态、每状态选中的贴图、零索引绘制、风险 |
-| `bem_peer.py` | ② 缺文件时 | 按需在兄弟包里找同字节的 donor；名字对但字节不同的单列成冲突 |
-| `bem_audit.py` | ⑨ 之后 | 账本/报告/实物三方不一致清单 |
-| `bem_ini.py` | 被上面调用 | INI 解析与条件求值；未定义标识符返回 `None`，永不返回 0 |
+| `bem_merge.py` | 解析实际生效的 INI 段 | 展开 include，处理命名空间，列出被忽略的段。显式传 `--emit` 可写出结果 |
+| `bem_triage.py` | 开工检查 | 入口族、资源缺口、框架引用和疑似越界。`--output` 可保存报告 |
+| `bem_state_probe.py` | 核对状态 | 查看按键取值、各状态下的贴图和绘制。默认检查预算为 512 个状态 |
+| `bem_peer.py` | 搜索同类包 | `--root` 指定检索范围，`--target` 可从源包推导待找项，`--need` 可单独指定。候选还要按 §13.3 核实 |
+| `bem_ini.py` | 供其他脚本调用 | 解析 INI 并求条件值，未定义的标识符返回 `None` |
+| `bem_repair.py` | 审计和修复工作副本 | 各子命令见 §13。写入前先检查所支持的布局和版本 |
+| `bem_assemble.py`、`bem_compose.py` | 装配和组合 | 转换器可处理配方和默认外观。多状态装配使用源码模块，组合使用原生组合器 |
+| `bem_project.py`、`bem_rig.py` | 检查与修改单个作品 | [工程命令](BEM_PROJECT.md)、[材质](BEM_MATERIALS.md)、[骨架](BEM_RIG.md) |
+| `bem_audit.py` | 交付后复查 | `--package` 检查单文件。批量记录可配合 `--tasks` 和 `--reports` 核对 |
 
-用法上只有两条硬规则：
+**交付前核对**
 
-- **先跑 `bem_merge` 再跑别的**。后面三个都从它取有效段；不先算有效段，同名段会被重复计入。
-- **`bem_peer` 的候选不是同一性证明**。它只回答"这个字节串在别的包里也存在吗"，换不换由身份锚定决定。
+- [ ] 能从每个要替换的绘制段追溯到原资源、骨骼、材质槽和源文件。
+- [ ] 核实 Windows 与 Android 的目标、基线、LOD、贴图尺寸和 mip。未确认的替代或降质没有混入正式包。
+- [ ] 复测默认状态、切换条件和形态端点。记录未枚举的范围及未承载的行为。
+- [ ] 用主工具回读最终文件，分开标明作者校验、安装结果和实机表现。交付包、报告与待验证事项。
 
-六者都遵循同一条原则：**报事实，不替人决定**。越界报容量与需求，修不修看四判据；
-身份报零命中，不按序号兜底；缺失报引用位置，阻断还是警告由引用通道决定。
-
+**阅读完毕**

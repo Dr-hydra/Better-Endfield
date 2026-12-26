@@ -5,6 +5,7 @@
 #include "../modules/custom_model/mod_registry.h"
 #include "../modules/custom_model/resource_policy.h"
 #include "../modules/custom_model/generic_model_matcher.h"
+#include "../modules/custom_model/android_bem2_mapping.h"
 #include "../modules/custom_model/texture_binding_policy.h"
 #include <atomic>
 #include <cmath>
@@ -12,6 +13,7 @@
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <type_traits>
 #include <limits>
 
@@ -153,8 +155,8 @@ bool SameMeshSpace(void* a,void* b) {
 }
 std::vector<Slot> ReadMaterialTextureSlots(void* material) { return static_cast<Object*>(material)->slots; }
 void LogTexturePinFailure(const char*,void*,const std::vector<Slot>&,const std::string&) {}
-void* NewArrayLike(void* original,int count,bool skip_validation=false) {
-    if (!original || count<=0 || (!skip_validation && count>256)) return nullptr;
+void* NewArrayLike(void* original,int count,bool=false) {
+    if (!original || count<=0) return nullptr;
     auto* result=Make(); result->array.resize(count); return result;
 }
 bool SetArrayValue(void* array,int index,void* object) {
@@ -166,6 +168,30 @@ bool ReadCompletedAndroidDonor(const CharacterAdapter&,const BemPocData&,void*,s
 }
 bool PrepareResource(const CharacterAdapter&,const BemPocData&,void*,std::vector<PreparedBinding>& output) {
     ++ui_prepare_calls; output=ui_sources; return true;
+}
+// BEM 1.6 can have distinct World and UI bindposes. Stand in for the native
+// skeleton builder at the same boundary as PrepareResource above.
+bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& data,void* root) {
+    return data.skeletons.empty() || (ObjectName(root)==adapter.world_resource &&
+        std::any_of(data.skeletons.begin(),data.skeletons.end(),[&](const auto& s){ return s.resource_id==adapter.world_resource; }));
+}
+const BemComponentPalette* FindSkeletonPalette(const BemComponent& component,std::string_view id) {
+    for (const auto& palette:component.skeleton_palettes) if (palette.resource_id==id) return &palette;
+    return nullptr;
+}
+bool PreparePalette(const CharacterAdapter& adapter,const BemPocData&,void* root,const BemComponent& component,
+                    PreparedBinding& target,const std::vector<PreparedBinding>&,void*& poses,bool) {
+    const auto* palette=FindSkeletonPalette(component,ObjectName(root));
+    if (!palette || palette->resource_id!=adapter.world_resource || palette->bone_paths.empty() ||
+        palette->bone_paths.size()!=palette->bindposes.size()) return false;
+    target.custom_bones=DonorBones(target);
+    poses=Make("World poses");
+    return true;
+}
+bool g_model_build_mesh(const BemComponent&,void* donor,void*& mesh,void* poses) {
+    if (!donor || ObjectName(poses)!="World poses") return false;
+    mesh=Make("World replacement");
+    return true;
 }
 #include "../modules/custom_model/generic_model_matcher.inc"
 bool ReadGenericPristineMesh(const CharacterAdapter&,void*,const GenericRendererCandidate& candidate,
@@ -179,10 +205,10 @@ bool ReadGenericPristineMesh(const CharacterAdapter&,void*,const GenericRenderer
     const auto mesh=identity.mesh; const auto origin=identity.origin;
     return ReadGenericMeshIdentity(mesh,origin,identity);
 }
-#include "../../android/app/src/main/cpp/modules/custom_model/world_resource_adapter.inc"
 bool shadow_contracts=true,shadow_getter=true;
 bool AndroidShadowContractsAvailable() {return shadow_contracts;}
 bool ReadNullableObject(const char*,void* object,void*& value) {value=static_cast<Object*>(object)->shadow_mesh;return shadow_getter;}
+#include "../../android/app/src/main/cpp/modules/custom_model/world_resource_adapter.inc"
 void* PristineShadowMesh(const PreparedBinding& binding) {
     if (auto it=saved_shadow_states.find(binding.renderer);it!=saved_shadow_states.end()) return it->second.second;
     return binding.original_shadow_mesh;
@@ -266,6 +292,65 @@ struct Fixture {
         b.custom_mesh=(bem.components[0].info.flags&kComponentFlagNoGeometry)?DonorMesh(b):Make("Explicit replacement");bindings={b};
     }
 };
+void IndependentWorldChecks() {
+    Fixture f;
+    Check(!AndroidBem2::IsWorld(f.adapter,f.world->name),"legacy World bypassed the UI donor");
+    f.adapter.bem2=true;
+    Check(AndroidBem2::IsWorld(f.adapter,f.world->name) && !AndroidBem2::IsWorld(f.adapter,f.ui_renderer->name),
+        "2.0 did not limit World remapping to the World resource");
+    const auto valid=[](const auto& c){return c.pristine.mesh!=nullptr;};
+    for (const auto& relation:AndroidLodRelations()) {
+        const GenericMatching::Request request{relation.character,relation.target_resource,relation.source_mesh,
+            GenericMatching::Region::Lod0,300,true,{}};
+        GenericMatching::Candidate candidate{{relation.character,relation.target_resource,relation.target_path,
+            GenericMatching::Region::Lod1},f.world_renderer,
+            {GenericMatching::DonorOrigin::Pristine,f.world_renderer->mesh,relation.target_mesh,3,true}};
+        Check(AndroidBem2::SelectWorld(std::span(&candidate,1),request,relation.source_resource,valid).status==
+            GenericMatching::MatchStatus::Matched,"2.0 rejected a known native World LOD1 relationship");
+    }
+    const GenericMatching::Request request{f.adapter.id,f.adapter.world_resource,"Body_lod0_20",
+        GenericMatching::Region::Lod0,300,true,{}};
+    GenericMatching::Candidate candidate{{f.adapter.id,f.adapter.world_resource,"Mesh_all/lod1/Body_lod1",
+        GenericMatching::Region::Lod1},f.world_renderer,
+        {GenericMatching::DonorOrigin::Pristine,f.world_renderer->mesh,"Body_lod1_11",3,true}};
+    auto select=[&](const auto& list){return AndroidBem2::SelectWorld(list,request,f.adapter.ui_resource,valid);};
+    Check(select(std::array{candidate}).status==GenericMatching::MatchStatus::Matched,
+        "a new World with reordered geometry needed a UI donor");
+    Check(select(std::array{candidate,candidate}).status==GenericMatching::MatchStatus::Ambiguous,
+        "two possible World receivers were resolved by order");
+    Check(AndroidBem2::MeshPart("hair_02_lod1_11")=="hair_02" &&
+        AndroidBem2::MeshPart("hair_02")!="hair_01" &&
+        AndroidBem2::MobileName("M_actor_lod_example_hair_01")=="M_actor_example_hair_01" &&
+        AndroidBem2::MobileName("T_actor_lod_example_cloth_02")=="T_actor_example_cloth_02",
+        "Android asset aliases removed a component identifier");
+    f.Explicit();f.adapter.explicit_resource=false;f.adapter.ui_resource="chr_test_uimodel";
+    f.Proxy();
+    Check(PrepareExplicitAndroidShadows(f.adapter,f.bem,f.world,f.bindings) && f.bindings.size()==2 &&
+        !f.bindings.back().custom_enabled && ui_load_calls==0 && ui_prepare_calls==0,
+        "2.0 World did not own a matching mobile caster independently");
+    Fixture reduced;
+    reduced.world_renderer->bones=Array({reduced.world_bone,Make("Extra")});
+    reduced.Explicit();reduced.adapter.explicit_resource=false;reduced.adapter.bem2=true;
+    reduced.bindings[0].receiver_key={"chr_test","chr_test_postmodel","Mesh_all/lod1/Body_lod1",GenericMatching::Region::Lod1};
+    auto* caster=reduced.Proxy("Body_shadowProxyMobile",false);
+    Check(PrepareExplicitAndroidShadows(reduced.adapter,reduced.bem,reduced.world,reduced.bindings) &&
+            reduced.bindings.size()==2 && reduced.bindings[1].renderer==caster && !reduced.bindings[1].custom_enabled,
+        "2.0 failed to recognize a dedicated caster with a reduced palette");
+    reduced.bindings.resize(1);
+    caster->bones=Array({Make("Unrelated")});
+    Check(PrepareExplicitAndroidShadows(reduced.adapter,reduced.bem,reduced.world,reduced.bindings) &&
+            reduced.bindings.size()==1,"2.0 shadow name alone claimed an unrelated caster");
+    auto* lod3=Make("Body_lod3","chr_test_postmodel/Mesh_all/lod3/Body_lod3");
+    lod3->mesh=caster->mesh;lod3->materials=caster->materials;lod3->bones=caster->bones;
+    static_cast<Object*>(reduced.world->renderers)->array.push_back(lod3);
+    Check(PrepareExplicitAndroidShadows(reduced.adapter,reduced.bem,reduced.world,reduced.bindings) &&
+            reduced.bindings.size()==2 && reduced.bindings[1].renderer==caster,
+        "native LOD3 twin incorrectly blocked the corresponding SP_Mobile caster");
+    reduced.bindings.resize(1);
+    lod3->materials=Array({Make("Foreign material")});
+    Check(PrepareExplicitAndroidShadows(reduced.adapter,reduced.bem,reduced.world,reduced.bindings) &&
+            reduced.bindings.size()==1,"a foreign LOD3 material table justified a shadow handoff");
+}
 void ExplicitAndroidLod1Checks() {
     // These are synthetic Android layouts. They prove the LOD1 route without
     // asserting that any Windows prefab describes a real mobile game asset.
@@ -301,6 +386,14 @@ void ExplicitAndroidLod1Checks() {
 }
 void ExplicitShadowChecks() {
     const auto run=[](Fixture& f){return PrepareExplicitAndroidShadows(f.adapter,f.bem,f.world,f.bindings);};
+    const auto keeps_projection=[&](Fixture& f) {
+        const auto before=f.bindings;
+        return run(f) && f.bindings.size()==before.size() &&
+            std::equal(before.begin(),before.end(),f.bindings.begin(),[](const auto& a,const auto& b) {
+                return !b.change_shadow && a.renderer==b.renderer && a.component_id==b.component_id &&
+                    a.custom_mesh==b.custom_mesh && a.custom_materials==b.custom_materials && a.custom_enabled==b.custom_enabled;
+            });
+    };
     {
         Fixture f;f.Explicit();auto* original=Make("proxy field");f.world_renderer->shadow_mesh=original;f.world_renderer->shadow_mode=2;
         Check(run(f) && f.bindings[0].change_shadow && f.bindings[0].original_shadow_mesh==original &&
@@ -318,7 +411,7 @@ void ExplicitShadowChecks() {
     }
     {
         Fixture f;f.Explicit();f.Proxy("Body_shadowProxyMobile",false);
-        Check(!run(f) && f.bindings.size()==1 && !f.bindings[0].change_shadow,"reduced proxy was guessed from a matching name or changed a refused transaction");
+        Check(keeps_projection(f),"reduced proxy was guessed from a matching name or blocked geometry");
     }
     {
         Fixture f;f.Explicit();auto* proxy=f.Proxy("reduced",false);f.world_renderer->shadow_mesh=proxy->mesh;
@@ -326,13 +419,13 @@ void ExplicitShadowChecks() {
     }
     {
         Fixture f;f.Explicit();f.Proxy();f.bindings.push_back(f.bindings[0]);f.bem.components.push_back(f.bem.components[0]);
-        Check(!run(f),"shared proxy Mesh with two receiver owners was resolved by order");
+        Check(keeps_projection(f),"shared proxy Mesh with two receiver owners was resolved by order");
     }
     {
         Fixture f;f.Explicit();f.Proxy();auto* sibling=Make("other",f.world->path+"/Mesh_all/lod1/other");
         sibling->mesh=f.world_renderer->mesh;sibling->bones=f.world_renderer->bones;
         static_cast<Object*>(f.world->renderers)->array.push_back(sibling);
-        Check(!run(f),"proxy owner uniqueness ignored a receiver outside the package component subset");
+        Check(keeps_projection(f),"proxy owner uniqueness ignored a receiver outside the package component subset");
     }
     {
         Fixture f;f.Explicit();auto* proxy=f.Proxy("unrelated",false);proxy->bones=Array({Make("other bone")});
@@ -340,17 +433,17 @@ void ExplicitShadowChecks() {
     }
     {
         Fixture f;f.Explicit();auto* proxy=f.Proxy();proxy->bones=Array({Make("wrong bone")});
-        Check(!run(f),"shared Mesh accepted a proxy with different bones");
+        Check(keeps_projection(f),"shared Mesh accepted a proxy with different bones");
     }
     {
         Fixture f;f.Explicit();auto* proxy=f.Proxy();proxy->matrix.m[12]=1;
-        Check(!run(f),"shared Mesh accepted a proxy in another mesh space");
+        Check(keeps_projection(f),"shared Mesh accepted a proxy in another mesh space");
     }
     {
         Fixture f;f.Explicit();auto* proxy=f.Proxy("kept-part",false);
         auto* kept=Make("kept",f.world->path+"/Mesh_all/lod1/kept");kept->mesh=proxy->mesh;kept->bones=proxy->bones;
-        PreparedBinding b=f.bindings[0];b.renderer=kept;b.original_mesh=kept->mesh;b.original_bones=kept->bones;f.bindings.push_back(b);
-        BemComponent c;c.info.flags=kComponentFlagNoGeometry;f.bem.components.push_back(c);
+        PreparedBinding b=f.bindings[0];b.component_id=1;b.renderer=kept;b.original_mesh=kept->mesh;b.original_bones=kept->bones;f.bindings.push_back(b);
+        BemComponent c;c.info.component_id=1;c.info.flags=kComponentFlagNoGeometry;f.bem.components.push_back(c);
         Check(run(f) && f.bindings.size()==2,"proxy proven to belong to an unchanged component blocked a different replacement");
     }
     {
@@ -360,8 +453,49 @@ void ExplicitShadowChecks() {
     }
     {
         Fixture f;f.Explicit();shadow_getter=false;
-        Check(!run(f) && !f.bindings[0].change_shadow,"unreadable nullable shadow getter accepted as an empty proxy");shadow_getter=true;
-        shadow_contracts=false;Check(!run(f),"missing shadow setters accepted");shadow_contracts=true;
+        Check(keeps_projection(f),"unreadable nullable shadow getter accepted as an empty proxy");shadow_getter=true;
+        shadow_contracts=false;Check(keeps_projection(f),"missing shadow setters blocked the prepared geometry");shadow_contracts=true;
+        f.world->renderers=nullptr;
+        Check(keeps_projection(f),"unavailable renderer list caused a blind shadow write or blocked geometry");
+    }
+    enum class Issue { Ambiguous, UnknownCompetitor, MissingPalette, MissingOriginal, UnreadableMode, DuplicatePath, MissingMaterials };
+    for (const auto issue:{Issue::Ambiguous,Issue::UnknownCompetitor,Issue::MissingPalette,Issue::MissingOriginal,
+            Issue::UnreadableMode,Issue::DuplicatePath,Issue::MissingMaterials}) {
+        Fixture f;f.Explicit();
+        // The surviving component need not occupy slot zero or have a dense
+        // ID. Its proxy must commit in the same group as its visible renderer.
+        auto* bad=f.Proxy("cloth",false);bad->bones=Array({Make("cloth-bone")});
+        auto* good=f.Proxy("body");
+        auto* cloth=Make("cloth",f.world->path+"/Mesh_all/lod1/cloth");
+        cloth->mesh=Make("cloth");cloth->bones=bad->bones;cloth->materials=bad->materials;cloth->shadow_mesh=bad->mesh;
+        static_cast<Object*>(f.world->renderers)->array.push_back(cloth);
+        PreparedBinding part=f.bindings[0];part.renderer=cloth;part.original_mesh=cloth->mesh;part.original_bones=cloth->bones;
+        part.original_materials=part.custom_materials=cloth->materials;part.custom_mesh=Make("cloth replacement");part.component_id=2;
+        f.bindings[0].component_id=f.bem.components[0].info.component_id=7;
+        f.bindings.insert(f.bindings.begin(),part);
+        BemComponent component;component.info.component_id=part.component_id;f.bem.components.push_back(component);
+        if (issue==Issue::Ambiguous || issue==Issue::UnknownCompetitor) {
+            auto* sibling=Make("sibling",f.world->path+"/Mesh_all/lod1/sibling");
+            sibling->mesh=bad->mesh;sibling->bones=issue==Issue::Ambiguous?bad->bones:nullptr;
+            static_cast<Object*>(f.world->renderers)->array.push_back(sibling);
+        } else if (issue==Issue::MissingOriginal) known_custom_receivers.push_back(bad);
+        else if (issue==Issue::MissingPalette) bad->bones=nullptr;
+        else if (issue==Issue::UnreadableMode) cloth->shadow_mode=-1;
+        else if (issue==Issue::DuplicatePath) {
+            auto* duplicate=f.Proxy("cloth",false);duplicate->mesh=bad->mesh;duplicate->bones=bad->bones;
+        } else bad->materials=nullptr;
+        Check(run(f) && f.bindings.size()==3 && f.bindings[0].custom_mesh==part.custom_mesh && !f.bindings[0].change_shadow &&
+            f.bindings[1].change_shadow && f.bindings[1].custom_shadow==1 &&
+            f.bindings[2].renderer==good && f.bindings[2].component_id==7 && !f.bindings[2].custom_enabled &&
+            bad->enabled && cloth->shadow_mesh==bad->mesh && good->enabled,
+            "unresolved Android proxy changed projection, lost a component ID or blocked an independent shadow group");
+    }
+    {
+        Fixture f;f.bem.components[0].info.flags=kComponentFlagNoGeometry;
+        saved_shadow_states.emplace(f.world_renderer,std::pair{2,Make("saved projection")});f.Explicit();
+        auto* unowned=f.Proxy("without owner",false);unowned->enabled=false;pristine_meshes[unowned]=unowned->mesh;
+        Check(run(f) && f.bindings.size()==1 && f.bindings[0].change_shadow && !unowned->enabled,
+            "a kept receiver restored an unrelated proxy via the default component");
     }
     {
         Fixture f;auto* proxy=f.Proxy("shared-shape");auto* source_mesh=f.world_renderer->mesh;
@@ -408,12 +542,26 @@ int main() {
             type->type_object=transform_type; return BE_Result_Ok;
         };
         g_skinned_renderer_class.type_object=renderer_type;
+        IndependentWorldChecks();
         ExplicitAndroidLod1Checks();
         ExplicitShadowChecks();
         {
             Fixture fixture; Check(fixture.Run(),"baseline world binding failed");
             Check(ArrayValue(fixture.bindings[0].custom_bones,0)==fixture.world_bone,"world renderer retained UI bones");
             Check(fixture.bindings[0].change_shadow && fixture.bindings[0].custom_shadow==1,"replacement lost its shadow");
+            auto* other=Make("Other","chr_test_postmodel/Mesh_all/lod1/Other");
+            auto* duplicate=Make(other->name,other->path);
+            fixture.world->renderers=Array({other,nullptr,fixture.world_renderer,duplicate});
+            Check(fixture.Run() && fixture.bindings.size()==1 && fixture.bindings[0].renderer==fixture.world_renderer,
+                  "an unrelated duplicate or dead renderer invalidated an independent binding");
+            fixture.bem.skeletons.emplace_back().resource_id=fixture.adapter.world_resource;
+            auto& palette=fixture.bem.components[0].skeleton_palettes.emplace_back();
+            palette.resource_id=fixture.adapter.world_resource;
+            palette.bone_paths={"Root/Bone"};
+            palette.bindposes.resize(1);
+            Check(fixture.Run() && ObjectName(fixture.bindings[0].custom_mesh)=="World replacement" &&
+                  ArrayValue(fixture.bindings[0].custom_bones,0)==fixture.world_bone,
+                  "a package with World bindposes reused its UI mesh or palette");
         }
         for (bool hot_switch:{false,true}) {
             Fixture fixture; g_hot_switch_runtime=hot_switch;
@@ -507,7 +655,11 @@ int main() {
             Check(!run({"Android",""}) && !run({"Windows","test-snapshot"}) && !run({"Android","old-snapshot"}),
                 "unknown/foreign/stale asset scope enabled an Android _8 relationship");
             relation.target_indices=3; // UI original count must not be applied to world.
-            Check(!run({"Android","test-snapshot"}),"world original count mismatch ignored in exact relationship");
+            Check(!run({"Android","test-snapshot"}),"malformed count drift accepted in exact relationship");
+            auto* live=static_cast<Object*>(relation_fixture.world_renderer->mesh);
+            live->indices=6;
+            Check(run({"Android","test-snapshot"}),"one additional triangle rejected on a unique verified World receiver");
+            live->indices=7;
             relation.target_indices=7;
             relation.target_path="Mesh_all/lod1/x";
             relation_fixture.world_renderer->name="x"; relation_fixture.world_renderer->path=relation_fixture.world->path+"/Mesh_all/lod1/x";
@@ -542,7 +694,9 @@ int main() {
             second->mesh=proxy->mesh; second->bones=fixture.world_renderer->bones;
             second->materials=fixture.world_renderer->materials;
             static_cast<Object*>(fixture.world->renderers)->array.push_back(second);
-            Check(!fixture.Run(),"proxy owner ambiguity ignored a visible component absent from the BEM");
+            Check(fixture.Run() && fixture.bindings.size()==1 && fixture.bindings[0].custom_mesh==ui_sources[0].custom_mesh &&
+                !fixture.bindings[0].change_shadow && proxy->enabled,
+                "ambiguous mobile caster altered native projection or invalidated the visible mesh");
         }
         {
             Fixture fixture; fixture.Proxy();
@@ -755,7 +909,8 @@ int main() {
             Fixture fixture; static_cast<Object*>(fixture.world_renderer->mesh)->submeshes=0;
             Check(!fixture.Run(),"world donor with no valid submesh identity was accepted");
             static_cast<Object*>(fixture.world_renderer->mesh)->submeshes=257;
-            Check(!fixture.Run(),"world donor exceeded the checked native submesh bounds");
+            Check(fixture.Run() && fixture.bindings.size()==1,
+                "a valid native donor beyond 256 submeshes was refused");
         }
         {
             Fixture fixture; fixture.KeepTexture(); fixture.world_material->name="DifferentMaterial";
@@ -786,7 +941,10 @@ int main() {
         {
             Fixture fixture; fixture.bem.components[0].bone_names.resize(257,"Bone");
             static_cast<Object*>(ui_sources[0].custom_bones)->array.resize(257,fixture.ui_bone);
-            Check(!fixture.Run(),"validated world ignored the palette capacity limit");
+            fixture.bem.components[0].bone_names.resize(257,"Bone");
+            Check(fixture.Run() && ArrayLength(fixture.bindings[0].custom_bones)==257,
+                "a complete verified palette was refused solely because it exceeded 256 bones");
+            fixture.bindings.clear();
             fixture.bem.skip_validation=true;
             Check(fixture.Run() && ArrayLength(fixture.bindings[0].custom_bones)==257,"unchecked world still applies the palette capacity limit");
         }

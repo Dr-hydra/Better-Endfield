@@ -1,54 +1,38 @@
-﻿"""Autonomous BEM assembly and conversion engine.
+#!/usr/bin/env python3
+"""Build reviewed ComponentN states or a CLI conversion, then apply an optional project patch.
 
-Bridges raw/non-standard source mods into valid, fully-formed BEM packages.
-Pure Python standard library (using repo modules bem_v1, component_auto, bem_projects).
-
-Core capabilities:
-- Watermark cleaning and active section resolution (via bem_merge)
-- Legacy EFMI hash resolution (via verified-legacy-aliases & native-vb-region-identities)
-- Entry normalization (converts legacy skip+draw into uniform callbacks)
-- Runtime trigger stripping (cleans CheckTextureOverride hooks)
-- Global rain/snow texture conflict omission (7d330dbd / e69d7088)
-- In-memory IB draw count clamping (bounds requested count to complete triangles)
-- State-space exploration and multi-appearance merging
-- BEM 1.5 material overrides and root offset injection
-- Atomic write, readback verification, and geometry validation
+A sibling tool checkout enables state assembly. The frozen converter also supports
+the default-state and recipe routes. Inputs are read-only on all routes.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
-import ast
 import copy
 import json
-import math
 import os
 import re
-import shutil
-import struct
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
-
-SCRIPTS_DIR = Path(__file__).resolve().parent
-TOOLS_DIR = SCRIPTS_DIR.parents[2]
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import bem_v1 as bem
-import bem_v11
-import bem_v15
-import component_auto
-import bem_projects
-from convert_efmi_poc import Source, parse_ini_constants, parse_dds
-from efmi_source import sections, value
+from typing import Any, Dict, List, Tuple
 
 import bem_merge
-import bem_repair
 import bem_peer
+import bem_project
+import bem_repair
+from bem_workspace import ToolError, discover_cli, load_object, new_output, run_cli
+
+
+def source_tools(cli):
+    """Only use the trusted CLI installation or a configured checkout for imports."""
+    candidates = [Path(cli[-1]).parent]
+    if repo := os.environ.get("BEM_REPO"):
+        candidates.extend((Path(repo), Path(repo) / "tools/CustomModel"))
+    for root in candidates:
+        if all((root / name).is_file() for name in ("component_auto.py", "bem_projects.py", "bem_v1.py")):
+            return root.resolve()
+    return None
 
 
 def need(test: bool, message: str):
@@ -64,50 +48,42 @@ def serialize(sec: Dict[str, str]) -> str:
     return '\n\n'.join('[' + n + ']\n' + b for n, b in sec.items()) + '\n'
 
 
-class Overlay(Source):
-    """In-memory INI overlay that never modifies source files on disk."""
-    def __init__(self, source: Source, ini: str, sec: Dict[str, str]):
+class Overlay:
+    """Expose only the reviewed INI in memory. All buffers come from the original Source."""
+    def __init__(self, source, ini, sec):
         self.source = source
         self.path = source.path
         self.names = source.names
         self.ini = ini
-        self.raw = serialize(sec).encode('utf-8')
+        self.raw = serialize(sec).encode("utf-8")
 
-    def read_exact(self, name: str) -> bytes:
-        if name.replace('\\', '/') == self.ini.replace('\\', '/'):
-            return self.raw
-        return self.source.read_exact(name)
-
-    def close(self):
-        self.source.close()
+    def read_exact(self, name):
+        return self.raw if name == self.ini else self.source.read_exact(name)
 
 
-def catalogs_with_legacy_aliases() -> List[Dict[str, Any]]:
-    """Loads catalogs and supplements them with verified legacy EFMI/VB0 hashes."""
-    database = copy.deepcopy(component_auto.catalogs())
-    cat_map = {c['character_id']: c for c in database}
-
-    # 1. verified-legacy-aliases
-    p1 = TOOLS_DIR / 'catalog/identities/verified-legacy-aliases.json'
-    if not p1.exists():
-        p1 = TOOLS_DIR / 'catalog/verified-legacy-aliases.json'
-    if p1.exists():
-        d1 = json.loads(p1.read_text(encoding='utf-8'))
-        for k, row in d1.get('characters', {}).items():
-            if k in cat_map:
-                cat_map[k]['entries'].update(row.get('entries', {}))
-
-    # 2. native-vb-region-identities
-    p2 = TOOLS_DIR / 'catalog/identities/native-vb-region-identities.json'
-    if p2.exists():
-        d2 = json.loads(p2.read_text(encoding='utf-8'))
-        for row in d2:
-            k = row.get('character')
-            h = row.get('unverified_default_vertex_buffer_descriptor_hash')
-            cid = row.get('component')
-            if k in cat_map and h and cid is not None:
-                cat_map[k]['entries'][h.lower()] = int(cid)
-
+def catalogs_with_legacy_aliases(root, database):
+    """Use a recorded alias only for its exact native snapshot and component."""
+    database = copy.deepcopy(database)
+    path = root / "catalog/identities/verified-legacy-aliases.json"
+    if not path.is_file():
+        path = root / "catalog/verified-legacy-aliases.json"
+    if not path.is_file():
+        return database
+    verified = load_object(path)
+    for catalog in database:
+        version = catalog.get("source_snapshot", {}).get("manifest_version")
+        if not version or version != verified.get("manifest_version"):
+            continue
+        row = verified.get("characters", {}).get(catalog["character_id"], {})
+        for alias, cid in row.get("entries", {}).items():
+            proof = row.get("evidence", {}).get(alias, {})
+            native = catalog["components"].get(str(cid))
+            mesh = proof.get("native_mesh_id")
+            if (native and mesh and mesh == native.get("evidence", {}).get("mesh_id")
+                    and proof.get("native_component") == cid
+                    and proof.get("native_mesh_name") == native.get("mesh_name")
+                    and proof.get("original_index_count") == native.get("original_index_count")):
+                catalog["entries"].setdefault(alias, cid)
     return database
 
 
@@ -132,113 +108,26 @@ def normalize_variable_syntax(sec: Dict[str, str]) -> Tuple[Dict[str, str], List
     return sec, changes
 
 
-def bounded_condition(expression: str, constants: Dict[str, Any]) -> bool:
-    rewritten = re.sub(r'\$(\w+)', r'v_\1', expression).replace('&&', ' and ').replace('||', ' or ')
-    rewritten = re.sub(r'!(?!=)', ' not ', rewritten).strip()
-    tree = ast.parse(rewritten, mode='eval')
-    need(sum(1 for _ in ast.walk(tree)) <= 4096, 'STATE_EXPRESSION: too complex')
-
-    def visit(n):
-        if isinstance(n, ast.Constant) and type(n.value) in (int, float):
-            need(math.isfinite(n.value), 'STATE_EXPRESSION: nonfinite')
-            return n.value
-        if isinstance(n, ast.Name) and n.id.startswith('v_'):
-            key = '$' + n.id[2:]
-            need(key in constants, 'STATE_EXPRESSION: unknown ' + key)
-            return constants[key]
-        if isinstance(n, ast.UnaryOp):
-            v = visit(n.operand)
-            if isinstance(n.op, ast.Not): return not v
-            if isinstance(n.op, ast.USub): return -v
-            if isinstance(n.op, ast.UAdd): return v
-        if isinstance(n, ast.BinOp):
-            a, b = visit(n.left), visit(n.right)
-            if isinstance(n.op, ast.Mod):
-                need(b != 0, 'STATE_EXPRESSION: modulo zero')
-                return math.fmod(a, b)
-            if isinstance(n.op, ast.Add): return a + b
-            if isinstance(n.op, ast.Sub): return a - b
-            if isinstance(n.op, ast.Mult): return a * b
-        if isinstance(n, ast.BoolOp):
-            if isinstance(n.op, ast.And): return all(bool(visit(v)) for v in n.values)
-            if isinstance(n.op, ast.Or): return any(bool(visit(v)) for v in n.values)
-        if isinstance(n, ast.Compare) and len(n.ops) == 1:
-            a, b = visit(n.left), visit(n.comparators[0])
-            op = n.ops[0]
-            if isinstance(op, ast.Eq): return a == b
-            if isinstance(op, ast.NotEq): return a != b
-            if isinstance(op, ast.Lt): return a < b
-            if isinstance(op, ast.LtE): return a <= b
-            if isinstance(op, ast.Gt): return a > b
-            if isinstance(op, ast.GtE): return a >= b
-        raise ValueError('STATE_EXPRESSION: unsupported ' + expression)
-
-    return bool(visit(tree.body))
-
-
-def state_review(sec: Dict[str, str]) -> Dict[str, Any]:
-    constants = {'$' + k: v for k, v in parse_ini_constants(sec.get('Constants', '')).items()}
-    keys, variables, defaults = [], {}, {}
-    for name, body in sec.items():
-        if not name.lower().startswith('key'):
-            continue
-        typ = value(body, 'type')
-        if typ != 'cycle':
-            continue
-        assignments = []
-        guard = value(body, 'condition') or '1'
-        for line in lines(body):
-            if re.fullmatch(r'(?:condition|key|back|type)\s*=.*', line):
-                continue
-            match = re.fullmatch(r'(\$\w+)\s*=\s*(-?\d+(?:\s*,\s*-?\d+)*)', line)
-            if match is None:
-                continue
-            var, vals = match[1], [int(v.strip()) for v in match[2].split(',')]
-            if var not in constants:
-                constants[var] = vals[0]
-            variables[var] = vals
-            defaults[var] = constants[var]
-            assignments.append((var, vals))
-        if assignments and len({len(v) for _, v in assignments}) == 1:
-            keys.append({'section': name, 'key': value(body, 'key'), 'condition': guard, 'assignments': assignments})
-
-    names = list(variables)
-    if not names:
-        return {'keys': [], 'variables': {}, 'defaults': {}, 'states': [{}], 'state_count': 1}
-
-    initial = tuple(defaults[v] for v in names)
-    seen = {initial}
-    queue = [initial]
-    dynamic = {'$object_detected': 1, '$mod_enabled': 1, '$lod_level': 0, '$lod_detected': 0}
-
-    for current in queue:
-        state = dict(zip(names, current))
-        env = {**constants, **state, **dynamic}
-        for key in keys:
-            if not bounded_condition(key['condition'], env):
-                continue
-            size = len(key['assignments'][0][1])
-            matches = [i for i in range(size) if all(state[v] == vals[i] for v, vals in key['assignments'])]
-            next_idx = (matches[0] + 1) % size if matches else 0
-            updated = dict(state)
-            for var, vals in key['assignments']:
-                updated[var] = vals[next_idx]
-            item = tuple(updated[v] for v in names)
-            if item not in seen:
-                seen.add(item)
-                queue.append(item)
-                if len(queue) >= 64:
-                    break
-
-    return {'keys': keys, 'variables': variables, 'defaults': defaults,
-            'states': [dict(zip(names, t)) for t in queue], 'state_count': len(queue)}
+def state_review(sec):
+    from bem_ini import Section
+    from bem_state_probe import cycle_states
+    from convert_efmi_poc import parse_ini_constants
+    constants = {"$" + k: v for k, v in parse_ini_constants(sec.get("Constants", "")).items()}
+    dynamic = {"$object_detected": 1, "$mod_enabled": 1, "$lod_level": 0, "$lod_detected": 0, "DRAW_TYPE": 4}
+    table = {name: Section(name, 0, body) for name, body in sec.items()}
+    states, truncated, assumptions = cycle_states([("", table)], constants, dynamic, 64)
+    if truncated:
+        raise ToolError("STATE_SPACE", "The fixed-appearance format permits 64 looks. "
+                        "Use composable option_groups and component_rules for this source.")
+    return {"states": states, "state_count": len(states), "guard_assumptions": assumptions}
 
 
 def override_constants(sec: Dict[str, str], state: Dict[str, Any]) -> Dict[str, str]:
     sec = copy.deepcopy(sec)
     for var, val in state.items():
-        pattern = r'(?m)^(\s*global\s+(?:persist\s+)?' + re.escape(var) + r'\s*=\s*)-?\d+\s*(;[^\n]*)?$'
+        pattern = r'(?m)^(\s*global\s+(?:persist\s+)?' + re.escape(var) + r'\s*=\s*)-?\d+[ \t]*(;[^\n]*)?$'
         sec['Constants'], n = re.subn(pattern, lambda m: m[1] + str(val), sec['Constants'])
+        need(n == 1, f"STATE_DEFAULT: expected one assignment to {var}")
     return sec
 
 
@@ -261,108 +150,86 @@ def remove_zero_draws(sec: Dict[str, str]) -> Tuple[Dict[str, str], List[Dict[st
     return sec, evidence
 
 
-def normalize_entries(sec: Dict[str, str], entries: List[Dict[str, Any]]) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
-    sec = copy.deepcopy(sec)
-    evidence = []
-    dispatcher = 'CommandListBEMReviewedDispatcher'
-    for entry in entries:
-        name = entry['section']
-        body = lines(sec[name])
-        try:
-            component_auto.validate_entry(sec, entry)
-            continue
-        except ValueError:
-            pass
-        cid = entry['source_component']
-        guard = 'if $mod_enabled && DRAW_TYPE == 4'
-        if body.count(guard) != 1 or body.count('endif') != 1:
-            continue
-        before = body[:body.index(guard)]
-        inside = body[body.index(guard) + 1 : body.index('endif')]
-        callback = None
-        for line in inside:
-            if line == 'handling = skip': continue
-            m = re.fullmatch(r'run\s*=\s*(CommandList\w+)', line)
-            if m and m[1] in sec:
-                callback = m[1]
-                break
-        if callback is None:
-            callback = f'CommandListBEMReviewedHide{cid}'
-            sec[callback] = ''
-        declaration = [line for line in before if re.match(r'(hash|match_index_count|match_first_index)\s*=', line)]
-        sec[name] = '\n'.join(declaration + [
-            '$object_detected = 1', guard,
-            f'$\\EFMIv1\\component_id = {cid}', '$\\EFMIv1\\gpu_posed = 1', '$lod_level = 0',
-            f'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref {callback}',
-            f'run = {dispatcher}', 'endif'
-        ])
-        evidence.append({'source_section': name, 'callback': callback})
-    if evidence:
-        sec[dispatcher] = '\n'.join([
-            'handling = skip', '$\\EFMIv1\\component_count = $component_count',
-            '$\\EFMIv1\\identification_min_components = 3', 'run = CommandList\\EFMIv1\\Object_ReadConfig',
-            '$\\EFMIv1\\lod_level = $lod_level', 'run = CommandList\\EFMIv1\\Component_ReadConfig',
-            'Pool\\EFMIv1\\Input_ObjectSpatialIdentity = ref Pool_ObjectSpatialIdentity',
-            'run = CommandList\\EFMIv1\\SpatialIdentity_IdentifyComponentInstances',
-            'run = CommandList\\EFMIv1\\Component_DrawInstances'
-        ])
-        if not re.search(r'(?m)^\s*global\s+\$component_count\s*=', sec.get('Constants', '')):
-            sec['Constants'] = sec.get('Constants', '') + f'\nglobal $component_count = {len(entries)}\n'
-    return sec, evidence
+def normalize_entries(sec, entries):
+    """Reuse the same checked lowering as the repair command. Never discard a callback."""
+    import component_auto
+    from efmi_source import sections
+
+    def check():
+        for entry in entries:
+            callback = component_auto.validate_entry(sec, entry)
+            need(callback in sec, f"ENTRY_CALLBACK: missing [{callback}]")
+
+    try:
+        check()
+        return sec, []
+    except ValueError:
+        pass
+    with tempfile.TemporaryDirectory(prefix="bem-entry-") as folder:
+        src, dst = Path(folder) / "source.ini", Path(folder) / "normalized.ini"
+        src.write_text(serialize(sec), encoding="utf-8")
+        report = bem_repair.entry_normalize(src, dst, zero_draw_policy="refuse")
+        if not report["ok"] or not report["written"]:
+            raise ToolError("ENTRY_PROGRAM", "Review the unresolved entry or supply a recipe.",
+                            entries=report.get("refused_sections"))
+        sec = sections(dst.read_text(encoding="utf-8-sig"))
+        check()
+        return sec, report["lowered"]
 
 
-def auto_repair_draw_counts(
-    src: Source,
-    ini: str,
-    sec: Dict[str, str],
-    entries: List[Dict[str, Any]]
-) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
-    """Inspects draw calls in callbacks; if requested count exceeds available IB, clamps to complete triangles."""
-    sec = copy.deepcopy(sec)
+def auto_repair_draw_counts(src, ini, sec, entries, accept_truncation=False):
+    """Check resolved, active draws. Never assume a filename, stride, start or binding."""
+    import component_auto as auto
+    from efmi_source import value
+
+    state = auto.default_constants(sec)
+    sec = dict(sec)
     repairs = []
-    base_dir = PurePosixPath(ini).parent
-
     for entry in entries:
-        callback = component_auto.validate_entry(sec, entry)
-        if not callback or callback not in sec:
+        callback = auto.validate_entry(sec, entry)
+        if lines(sec[callback]) == ["drawindexed = INDEX_COUNT, FIRST_INDEX, 0"]:
             continue
-        body = sec[callback]
-        
-        # Look for IB in standard naming convention: Meshes/Component{sc}_IB.buf
-        sc = entry['source_component']
-        candidate_names = [
-            str(base_dir / f"Meshes/Component{sc}_IB.buf"),
-            str(base_dir / f"Meshes/Component{entry['target']}_IB.buf"),
-        ]
-        ib_name = next((n for n in candidate_names if n in src.names or n.replace('\\', '/') in [x.replace('\\', '/') for x in src.names]), None)
-        
-        if not ib_name:
+        draws = auto.selected_draws(sec, callback, static_constants=state)
+        if not draws:
             continue
-
-        raw_ib = src.read_exact(ib_name)
-        stride = 2
-        total_indices = len(raw_ib) // stride
-
-        # Match drawindexed / drawindexedinstanced
-        for line in lines(body):
-            m = re.match(r'(drawindexed(?:instanced)?\s*=\s*)(\d+)(.*)', line)
-            if not m:
+        buffers = draws[0]["buffers"]
+        if not all(not d["bindings"] and d["base"] == 0 and d["buffers"] == buffers for d in draws):
+            raise ToolError("DRAW_STATE", "Changing buffers, textures or base vertices need a reviewed recipe.",
+                            callback=callback)
+        ib = buffers.get("ib")
+        need(ib in sec, f"INDEX_RESOURCE: {callback} has no static IB")
+        fmt = value(sec[ib], "format") or ""
+        width = {"R16_UINT": 2, "R32_UINT": 4}.get(fmt.removeprefix("DXGI_FORMAT_"))
+        need(width, f"INDEX_FORMAT: {ib} uses {fmt}")
+        # Match the exact file in the source directory. The builder still enforces its byte limit.
+        filename = value(sec[ib], "filename")
+        need(filename, f"INDEX_RESOURCE: missing filename on {ib}")
+        relative = PurePosixPath(ini).parent / filename.replace("\\", "/")
+        path = (src.path / relative).resolve()
+        need(str(relative) in src.names and path.is_relative_to(src.path.resolve()), f"INDEX_PATH: {relative}")
+        need(path.stat().st_size % width == 0, f"INDEX_FORMAT: truncated {relative}")
+        changed = False
+        for draw in draws:
+            count = draw["count"]
+            if draw["start"] + count <= path.stat().st_size // width:
                 continue
-            requested = int(m[2])
-            if requested > total_indices:
-                safe_count = (total_indices // 3) * 3
-                new_line = f"{m[1]}{safe_count}{m[3]}"
-                sec[callback] = sec[callback].replace(line, new_line)
-                repairs.append({
-                    "component": entry['target'],
-                    "callback": callback,
-                    "ib_file": ib_name,
-                    "original_requested": requested,
-                    "available_indices": total_indices,
-                    "clamped_indices": safe_count,
-                    "truncated_indices": requested - safe_count
-                })
-
+            result = bem_repair.clamp_ib(path, draw["start"], count, width, accept_truncation)
+            draw["count"] = result["clamped_count"]
+            repairs.append(dict(component=entry["target"], callback=callback, resource=ib, ib_file=str(relative),
+                                stride=width, first=draw["start"], original_requested=count,
+                                clamped_indices=draw["count"], truncated_indices=count - draw["count"]))
+            changed = True
+        if changed:
+            # Lower this state's actual resolved draws only. A textual replacement would also
+            # change inactive branches or another entry using the same nested command list.
+            isolated = f"CommandListBEMAdjusted{entry['source_component']}"
+            need(isolated not in sec, f"ENTRY_NAME_TAKEN: {isolated}")
+            sec[isolated] = "\n".join([f"{slot} = {name}" for slot, name in buffers.items()] +
+                                      [f"drawindexed = {d['count']}, {d['start']}, 0" for d in draws])
+            field = entry["section"]
+            sec[field], n = re.subn(r"(\bref\s+)" + re.escape(callback) + r"\b",
+                                    lambda match: match[1] + isolated, sec[field])
+            need(n == 1, f"ENTRY_CALLBACK: ambiguous {callback}")
     return sec, repairs
 
 
@@ -374,170 +241,200 @@ def append_unique(rows: List[Any], item: Any) -> int:
     return len(rows) - 1
 
 
-def merge_into(out: bem.Builder, part: bem.Builder) -> Dict[str, Any]:
+def merge_into(out, part) -> Dict[str, Any]:
     need(out.m['target'] == part.m['target'], 'APPEARANCE_TARGET')
-    pm = {i: out.payload(p) for i, p in enumerate(part.payloads)}
+    # prepare_builder can promote even a single look for 32-byte skin streams.
+    # Preserve that look's exact draw order when adding it to a multi-state project.
+    def ref(key):
+        return out.payload(part.payloads[key])
     tm, mm = {}, {}
     for i, raw in enumerate(part.m['textures']):
         t = copy.deepcopy(raw)
-        t['payload'] = pm[t['payload']]
+        t['payload'] = ref(t['payload'])
         tm[i] = append_unique(out.m['textures'], t)
     for i, raw in enumerate(part.m['meshes']):
         m = copy.deepcopy(raw)
-        m['indices'] = pm[m['indices']]
+        if 'indices' in m:
+            m['indices'] = ref(m['indices'])
+        else:
+            data = bytearray()
+            for draw in m['draws']:
+                draw['start'] = len(data) // m['index_size']
+                data.extend(part.payloads[draw.pop('indices')])
+            m['indices'] = out.payload(data)
+            m['index_count'] = len(data) // m['index_size']
         for s in m['streams']:
-            s['payload'] = pm[s['payload']]
+            s['payload'] = ref(s['payload'])
         for d in m['draws']:
             d['textures'] = [tm[n] for n in d['textures']]
         mm[i] = append_unique(out.m['meshes'], m)
-    app = copy.deepcopy(part.m['appearances'][0])
+    if 'component_rules' in part.m:
+        need(len(part.m['option_groups']) == 1 and len(part.m['option_groups'][0]['choices']) == 1,
+             "STATE_SOURCE: expected a single prepared source look")
+        app = dict(components=[])
+        for rule in part.m['component_rules']:
+            need(len(rule['candidates']) == 1, "STATE_SOURCE: multiple candidates on a prepared look")
+            item = copy.deepcopy(rule['candidates'][0])
+            item.pop('when', None)
+            app['components'].append(dict(item, target=rule['target']))
+    else:
+        app = copy.deepcopy(part.m['appearances'][0])
     for op in app['components']:
         if op['operation'] == 'replace':
             op['mesh'] = mm[op['mesh']]
     return app
 
 
-# ---------------------------------------------------------------------------
-# Main Conversion Engine
-# ---------------------------------------------------------------------------
+def assemble_states(source, scratch, root, ini, accept_truncation, game_baseline):
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import bem_v1 as bem
+    import bem_projects
+    import component_auto
+    from bem_export import prepare_builder
+    from convert_efmi_poc import Source
+    from efmi_shapes import require_shape_binding
 
-def assemble_source(
-    source_path: Path | str,
-    output_bem: Path | str,
-    package_name: Optional[str] = None,
-    peer_root: Optional[Path | str] = None,
-    root_offset_y: Optional[float] = None,
-    material_overrides: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
-    """Converts a source mod directory into a verified BEM package."""
-    source_path = Path(source_path)
-    output_bem = Path(output_bem)
-
-    # 1. Run merge and extract active sections
-    merged_info = bem_merge.merge(source_path)
-    need(bool(merged_info.entry), f"No valid entry INI found in {source_path}")
-    active_ini = merged_info.entry
-
-    src = Source(source_path)
-    docs = merged_info.documents()
-    entry_doc = next((s for rel, s in docs if rel.replace('\\', '/') == active_ini.replace('\\', '/')), None)
-    if not entry_doc and docs:
-        entry_doc = docs[0][1]
-        active_ini = docs[0][0]
-    need(bool(entry_doc), f"No sections extracted for {active_ini}")
-
-    clean_sec = {name: s.body for name, s in entry_doc.items()}
-
-    # 2. Omit global rain/snow or external shared texture overrides that block character packaging
-    for section, body in list(clean_sec.items()):
-        if section.startswith('TextureOverride_Texture'):
-            h = value(body, 'hash')
-            if h in ('7d330dbd', 'e69d7088'):
-                del clean_sec[section]
-
-    # 3. Match catalog with legacy alias support
-    database = catalogs_with_legacy_aliases()
-    matched_catalog, entries = component_auto.match_catalog(clean_sec, database)
-    char_id = matched_catalog['character_id']
-    char_name = matched_catalog.get('name', char_id)
-
-    # 4. Clean entries, zero draws, runtime triggers, and repair IB bounds
-    clean_sec, _ = normalize_entries(clean_sec, entries)
-    clean_sec, _ = remove_zero_draws(clean_sec)
-
-    # Strip runtime trigger calls from draw callbacks
-    for entry in entries:
-        key = f"CommandList_Draw_Component{entry['source_component']}"
-        if key in clean_sec:
-            clean_sec[key] = clean_sec[key].replace("run = CommandListTriggerResourceOverrides", "")
-    clean_sec.pop("CommandListTriggerResourceOverrides", None)
-
-    clean_sec, ib_repairs = auto_repair_draw_counts(src, active_ini, clean_sec, entries)
-
-    # 5. Explore appearance state space
-    review = state_review(clean_sec)
-    pkg_id = "bem." + hashlib.md5(f"{source_path.name}_{char_id}".encode()).hexdigest()
-    pkg_name = package_name or f"{char_name} - {source_path.name}"
-
-    out_builder = None
-    appearance_list = []
-
-    for idx, state in enumerate(review['states']):
-        state_sec = override_constants(clean_sec, state)
-        part, _ = component_auto.prepare(Overlay(src, active_ini, state_sec), active_ini, database=[matched_catalog])
-        if out_builder is None:
-            out_builder = bem.Builder(pkg_id, pkg_name, "Converted", "1.0.0", part.m['target'])
-        app = merge_into(out_builder, part)
-        app['id'] = f"state_{idx}"
-        app['name'] = f"外观 {idx + 1}" if len(review['states']) > 1 else "默认外观"
-        appearance_list.append(app)
-
-    out_builder.m['default_appearance_id'] = appearance_list[0]['id']
-    out_builder.m['appearances'] = appearance_list
-
-    # 6. Inject BEM 1.5 Capabilities
-    if root_offset_y is not None:
-        caps = out_builder.m.setdefault("required_capabilities", [])
-        if "root-offset-v1" not in caps: caps.append("root-offset-v1")
-        out_builder.m["root_offset"] = {
-            "path": "Bip001",
-            "translation": [0.0, float(root_offset_y), 0.0]
-        }
-
-    if material_overrides:
-        caps = out_builder.m.setdefault("required_capabilities", [])
-        if "material-overrides-v1" not in caps: caps.append("material-overrides-v1")
-        for mesh in out_builder.m.get("meshes", []):
-            for draw in mesh.get("draws", []):
-                ovr = draw.setdefault("material_overrides", {})
-                for k, v in material_overrides.items():
-                    if isinstance(v, dict):
-                        ovr.setdefault(k, {}).update(v)
-                    elif isinstance(v, list):
-                        ovr.setdefault(k, []).extend(v)
-
-    # 7. Validate and write package atomically
-    bem.validate_manifest(out_builder.m, len(out_builder.payloads))
-    from bem_tool import check_geometry
-    check_geometry(out_builder.m, out_builder.payloads)
-
-    output_bem.parent.mkdir(parents=True, exist_ok=True)
-    out_builder.write(output_bem)
-
-    # Roundtrip readback
-    read_m, read_p = bem.read_package(output_bem)
-    need(read_m == out_builder.m and read_p == out_builder.payloads, "ROUNDTRIP_MISMATCH: readback differs from memory")
-
-    # Final geometry validation
-    bem_projects.validated(output_bem)
-
-    src.close()
-    return {
-        "success": True,
-        "package_id": pkg_id,
-        "name": pkg_name,
-        "character": char_id,
-        "output": str(output_bem),
-        "output_bytes": output_bem.stat().st_size,
-        "appearances": len(appearance_list),
-        "ib_repairs": ib_repairs,
-        "watermarks_cleaned": len(merged_info.scrubbed)
-    }
+    need(source.is_dir(), "STATE_SOURCE: extract the source directory first or use a reviewed recipe")
+    if ini:
+        need((source / ini).resolve().is_relative_to(source.resolve()), "ENTRY_PATH: INI escapes source")
+    merged = bem_merge.merge(source, ini)
+    docs = merged.documents()
+    if len(docs) != 1 or docs[0][0] != merged.entry:
+        raise ToolError("ENTRY_SCOPE", "Review the active INIs with bem_merge.py and provide a recipe.",
+                        entry=merged.entry, active=[path for path, _ in docs], notes=merged.notes)
+    require_shape_binding(source, None)
+    ini, document = docs[0]
+    sec, syntax = normalize_variable_syntax({name: section.body for name, section in document.items()})
+    catalogs = catalogs_with_legacy_aliases(root, component_auto.catalogs())
+    catalog, entries = component_auto.match_catalog(sec, catalogs)
+    sec, lowered = normalize_entries(sec, entries)
+    sec, zeros = remove_zero_draws(sec)
+    review = state_review(sec)
+    repairs, warnings, states = [], [], []
+    output = None
+    with closing(Source(source)) as src:
+        for number, state in enumerate(review["states"]):
+            active = override_constants(sec, state)
+            active, fixes = auto_repair_draw_counts(src, ini, active, entries, accept_truncation)
+            repairs.extend(dict(fix, state=number) for fix in fixes)
+            part, evidence = component_auto.prepare(Overlay(src, ini, active), ini, database=[catalog])
+            warnings.extend(row for row in evidence.get("warnings", []) if row not in warnings)
+            if output is None:
+                output = bem.Builder(part.m["package_id"], part.m["name"], part.m["author"],
+                                     part.m["version"], part.m["target"], catalog)
+            appearance = merge_into(output, part)
+            appearance.update(id=f"state_{number}", name=f"外观 {number + 1}" if state else "默认外观",
+                              description=", ".join(f"{k}={v}" for k, v in state.items()))
+            output.m["appearances"].append(appearance)
+            states.append(dict(id=appearance["id"], values=state))
+    output.m["default_appearance_id"] = states[0]["id"]
+    prepare_builder(output)
+    bem.require_game_baseline(output.m, game_baseline, catalog)
+    project = scratch / "assembled"
+    project.mkdir()
+    bem_projects._stage_project(output.m, output.payloads, project)
+    evidence = dict(mode="states", entry=ini, character=catalog["character_id"],
+                    entries=entries, states=states, assumptions=review.get("guard_assumptions", {}),
+                    ib_repairs=repairs, lowered=lowered, zero_draws=zeros, normalized=len(syntax),
+                    scrubbed=len(merged.scrubbed), warnings=warnings, notes=merged.notes)
+    return project, evidence
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Input source mod directory")
-    parser.add_argument("-o", "--output", type=Path, required=True, help="Output .bem file path")
-    parser.add_argument("--name", help="Package name override")
-    parser.add_argument("--peer-root", type=Path, help="Root folder of sibling packages for peer borrowing")
-    parser.add_argument("--root-offset", type=float, help="Root offset Y translation in meters (e.g. 0.04)")
-    args = parser.parse_args()
+def assemble_source(source_path, output_bem, package_name=None, peer_root=None, *, mode="auto",
+                    recipe=None, ini=None, package_id=None, author=None, package_version=None,
+                    game_baseline=None, patch=None, draw=None, accept_truncation=False,
+                    cli_path=None, deformations=None):
+    source, output = Path(source_path).resolve(), new_output(output_bem)
+    if output.suffix.lower() not in (".bem", ".zip"):
+        raise ToolError("OUTPUT_PATH", "Choose a fresh .bem or single-model .zip.")
+    cli = discover_cli(cli_path)
+    root = source_tools(cli)
+    if mode == "auto":
+        mode = "states" if source.is_dir() and root and not (recipe or deformations) else "default"
+    if mode == "states" and (recipe or deformations or not root):
+        raise ToolError("STATE_TOOLS", "For states use BEM_REPO with a source checkout. "
+                        "For a recipe or shape spec use --mode auto.")
+    if mode != "states" and accept_truncation:
+        raise ToolError("TRUNCATION_MODE", "--accept-truncation applies to reviewed states only.")
+    if recipe and ini:
+        raise ToolError("RECIPE_INI", "Set the source INI in the recipe when using --recipe.")
+    changes = load_object(patch) if patch else {}
+    metadata = changes.setdefault("package", {})
+    for k, v in (("name", package_name), ("package_id", package_id), ("author", author), ("version", package_version)):
+        if v is not None:
+            need(k not in metadata or metadata[k] == v, f"PACKAGE: conflicting {k}")
+            metadata[k] = v
+    if "game_baseline" in changes:
+        need(game_baseline is None, "BASELINE: pass a baseline once")
+        values = bem_project.baseline(changes.pop("game_baseline"))
+        game_baseline = ",".join(f"{key}={v}" for key, v in values.items())
+    try:
+        with tempfile.TemporaryDirectory(prefix="bem-source-") as temp:
+            scratch = Path(temp)
+            if mode == "states":
+                candidate, evidence = assemble_states(source, scratch, root, ini, accept_truncation, game_baseline)
+            else:
+                candidate = scratch / "conversion.bem"
+                options = []
+                for key, value in (("--recipe", recipe), ("--ini", ini), ("--deformations", deformations),
+                                   ("--game-baseline", game_baseline)):
+                    if value is not None:
+                        options.extend((key, value))
+                report = run_cli(cli, "convert", source, "-o", candidate, *options)
+                evidence = dict(mode="recipe" if recipe else "default", issues=report.get("issues", []))
+                if not recipe:
+                    evidence["scope"] = "Converter default selection only. Compare reachable source states separately."
+            result = bem_project.apply(candidate, changes, output, draw=draw, cli_path=cli[-1])
+    except (ValueError, OSError, bem_repair.Refused) as exc:
+        if not peer_root or not source.is_dir():
+            raise
+        needs = bem_peer.missing_from_target(source)
+        if not needs:
+            raise
+        raise ToolError("MISSING_ASSETS", str(exc), peers=bem_peer.search(needs, Path(peer_root), source),
+                        hint="Check each candidate and its consumer. No files were borrowed.") from exc
+    result.update(success=True, source=str(source), conversion=evidence, render_verified=False,
+                  package_id=result["package"]["package_id"], name=result["package"]["name"],
+                  output_bytes=output.stat().st_size)
+    if mode == "states":
+        result.update(appearances=len(evidence["states"]), character=evidence["character"],
+                      ib_repairs=evidence["ib_repairs"])
+    return result
 
-    res = assemble_source(args.source, args.output, args.name, args.peer_root, args.root_offset)
-    print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0
+
+def main(argv=None):
+    parser = bem_project.Parser(description=__doc__)
+    parser.add_argument("source_path", type=Path, help="source directory or CLI-supported archive")
+    parser.add_argument("-o", "--output", dest="output_bem", type=Path, required=True)
+    parser.add_argument("--mode", choices=("auto", "states", "default"), default="auto",
+                        help="auto uses directory state assembly when source modules are present, "
+                             "otherwise the converter's default selection or the supplied recipe")
+    parser.add_argument("--cli", dest="cli_path")
+    parser.add_argument("--ini")
+    parser.add_argument("--recipe", type=Path)
+    parser.add_argument("--deformations", type=Path)
+    parser.add_argument("--name", dest="package_name")
+    parser.add_argument("--package-id", help="reuse the published ID for an update")
+    parser.add_argument("--author")
+    parser.add_argument("--package-version")
+    parser.add_argument("--game-baseline")
+    parser.add_argument("--patch", type=Path, help="optional bem_project.py patch")
+    parser.add_argument("--draw", type=int, nargs=2, metavar=("MESH", "DRAW"))
+    parser.add_argument("--accept-truncation", action="store_true", help="accept reviewed whole-triangle IB tail loss")
+    parser.add_argument("--peer-root", type=Path, help="report candidates for missing files on failure")
+    try:
+        result = assemble_source(**vars(parser.parse_args(argv)))
+    except bem_repair.Refused as exc:
+        result = exc.as_dict()
+    except (ValueError, OSError, TypeError, AttributeError, SyntaxError, ArithmeticError,
+            RecursionError, ImportError, KeyError, IndexError) as exc:
+        result = bem_project.failure(exc)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0 if result["ok"] else 2
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

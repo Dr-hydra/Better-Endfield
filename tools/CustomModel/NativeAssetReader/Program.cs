@@ -117,10 +117,27 @@ static class Program
                 errors.Add(text.Length > 2000 ? text[..2000] : text);
         }
     }
+    static void ReadCloth(AssetObject obj, Dictionary<string,object?> row)
+    {
+        static System.Collections.IDictionary Fields(object? x) => x as System.Collections.IDictionary
+            ?? throw new InvalidDataException("Expected native cloth fields");
+        var tree=Fields(obj.ToType());
+        var owner=Fields(tree["m_GameObject"]);
+        var data=Fields(tree["serializeData"]);
+        var build=Fields(Fields(tree["serializeData2"])["preBuildData"]);
+        row["owner"]=owner["m_PathID"];
+        row["script"]=tree["m_Script"];
+        row["enabled"]=Convert.ToBoolean(tree["m_Enabled"]);
+        row["cloth_type"]=data["clothType"];
+        row["roots"]=data["rootBones"];
+        row["colliders"]=Fields(data["colliderCollisionConstraint"])["colliderList"];
+        row["prebuilt"]=Convert.ToBoolean(build["enabled"]);
+    }
     static int Run(string[] args)
     {
-        if (args.Length != 2 && !(args.Length==3 && args[2]=="--resource-identities") && !(args.Length==4 && (args[2]=="--shader-metadata" || args[2]=="--texture-bytes" || args[2]=="--preview-assets"))) {
-            Console.Error.WriteLine("NativeAssetReader <bundle-directory> <raw-graph.json> [--resource-identities | --shader-metadata directory | --texture-bytes directory | --preview-assets directory]"); return 1;
+        if (args.Length != 2 && !(args.Length==3 && args[2]=="--resource-identities") &&
+            !(args.Length==4 && args[2] is "--shader-metadata" or "--texture-bytes" or "--preview-assets" or "--prefab-inputs" or "--prefab-overlay" or "--prefab-peers")) {
+            Console.Error.WriteLine("NativeAssetReader <bundle-directory> <raw-graph.json> [--resource-identities | --shader-metadata directory | --texture-bytes directory | --preview-assets directory | --prefab-inputs directory | --prefab-overlay directory | --prefab-peers directory]"); return 1;
         }
         string input=Path.GetFullPath(args[0]), output=Path.GetFullPath(args[1]);
         bool resourceIdentities=args.Length==3 && args[2]=="--resource-identities";
@@ -131,6 +148,24 @@ static class Program
         if(textureBytes!=null) Directory.CreateDirectory(textureBytes);
         var files=Directory.GetFiles(input,"*.ab",SearchOption.AllDirectories).Order().ToArray();
         if (files.Length==0) throw new InvalidDataException("No .ab bundles in input directory");
+        bool prefabOverlay=args.Length==4 && args[2] is "--prefab-overlay" or "--prefab-peers";
+        if (prefabOverlay && args[2]=="--prefab-peers") {
+            var peers=Directory.GetFiles(Path.GetFullPath(args[3]),"*.ab");
+            var originals=files.Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (peers.Length==0 || peers.Any(p=>originals.Contains(Path.GetFileName(p))))
+                throw new InvalidDataException("Expected distinct test bundles alongside original bundles");
+            files=files.Concat(peers).ToArray();
+        } else if (prefabOverlay) {
+            // Substitute in this reader only. Keep all other dependencies at their original paths.
+            var replacements=Directory.GetFiles(Path.GetFullPath(args[3]),"*.ab")
+                .ToDictionary(p=>Path.GetFileName(p),StringComparer.OrdinalIgnoreCase);
+            if (replacements.Count==0) throw new InvalidDataException("Empty prefab overlay");
+            foreach (var (name,path) in replacements) {
+                int index=Enumerable.Range(0,files.Length).Single(i=>
+                    string.Equals(name,Path.GetFileName(files[i]),StringComparison.OrdinalIgnoreCase));
+                files[index]=path;
+            }
+        }
         var logger=new ReportLogger(); Logger.Default=logger; Logger.Flags=LoggerEvent.Error|LoggerEvent.Warning;
         foreach (ClassIDType type in Enum.GetValues<ClassIDType>()) TypeFlags.SetType(type,false,false);
         var supported=new[] { ClassIDType.GameObject,ClassIDType.Transform,ClassIDType.SkinnedMeshRenderer,
@@ -140,6 +175,22 @@ static class Program
         var manager=new AssetsManager { Game=GameManager.GetGameByType(GameType.ArknightsEndfield)
             ?? throw new InvalidDataException("Backend has no Endfield support") };
         manager.LoadFiles(files);
+        if (args.Length==4 && args[2]=="--prefab-inputs") {
+            var destination=Path.GetFullPath(args[3]);
+            Directory.CreateDirectory(destination);
+            foreach (var file in manager.assetsFileList) {
+                if (!file.m_Objects.Any(o=>o.classID is 137 or 43 or 21 or 28)) continue;
+                if (!Regex.IsMatch(file.fileName, @"^CAB-[a-f0-9]{32}$", RegexOptions.IgnoreCase))
+                    throw new InvalidDataException("Unexpected serialized member name: "+file.fileName);
+                var source=file.reader.BaseStream;
+                long position=source.Position;
+                try {
+                    source.Position=0;
+                    using var target=new FileStream(Path.Combine(destination,file.fileName),FileMode.CreateNew,FileAccess.Write);
+                    source.CopyTo(target);
+                } finally { source.Position=position; }
+            }
+        }
         var assetPaths=new Dictionary<string,SortedSet<string>>();
         foreach (var bundle in manager.assetsFileList.SelectMany(f=>f.Objects).OfType<AssetBundle>())
             foreach (var entry in bundle.m_Container)
@@ -150,7 +201,10 @@ static class Program
         var objects=new List<Dictionary<string,object?>>();
         foreach (var file in manager.assetsFileList.OrderBy(f=>f.fileName))
             foreach (var obj in file.Objects.OrderBy(o=>o.m_PathID))
-                if ((supported.Contains(obj.type) && obj.type!=ClassIDType.AssetBundle) || obj.type==ClassIDType.Shader)
+                if ((supported.Contains(obj.type) && obj.type!=ClassIDType.AssetBundle) || obj.type==ClassIDType.Shader ||
+                    (prefabOverlay && obj.type==ClassIDType.MonoBehaviour &&
+                     obj.serializedType?.m_Type?.m_Nodes.Any(n=>n.m_Level==1 && n.m_Name=="serializeData2")==true &&
+                     obj.serializedType.m_Type.m_Nodes.Any(n=>n.m_Name=="clothSimulateWeight")))
                 {
                     try {
                         if(obj.type==ClassIDType.Shader && shaderDumps!=null) {
@@ -176,6 +230,9 @@ static class Program
                                     parsed_form=metadata["m_ParsedForm"] },Json));
                         }
                         var row=Record(obj);
+                        if (prefabOverlay && obj.type==ClassIDType.MonoBehaviour) ReadCloth(obj,row);
+                        if (prefabOverlay && obj is SkinnedMeshRenderer)
+                            row["enabled"]=Convert.ToBoolean(obj.ToType()?["m_Enabled"]);
                         if(resourceIdentities) {
                             try {
                                 if(obj is Mesh identityMesh) row["resource_identity"]=NativeResourceIdentity.MeshIdentity(identityMesh);

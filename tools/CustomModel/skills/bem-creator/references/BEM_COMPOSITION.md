@@ -1,5 +1,11 @@
 # 外观组合与身体分区 / Appearance composition
 
+> **动手前请完整读到文末「阅读完毕」。** AI 助手若分段读取，请从断点顺序续读。末尾说明了哪些功能无法组合，以及为什么必须检查全部输出。
+>
+> **Read through ‘End of document’ before you start.** Resume in order if a read is truncated. The last section explains how to check every output and distinguish preview drafts from final builds.
+
+面向使用 Python 辅助脚本的作者。界面操作、正式生成与命令行请求见[组合指南](BEM_COMPOSER_PC.md)。两个或更多完整作品仅需打包下载时，见[创作者指南的合集步骤](BEM_CREATOR_GUIDE.md#6-发布和更新)。
+
 用于把同一角色的已制成 BEM 包组合为新包，也可附带整件武器或大招资源。
 调用 skill 的 scripts/bem_compose.py；组合算法由共享原生 CustomModelCore 实现。
 脚本只需 Python 标准库，另需 Windows 原生 BetterEndfieldNext.BemCompose.exe。
@@ -16,7 +22,7 @@ Android 是输出平台选项；这不表示 Windows EXE 可以在 Termux 上执
     python scripts/bem_compose.py build --plan plan.json --choices choices.json --output-dir composition-output
 
 PC 使用 --platform windows-x64。已有完整请求也可用 plan --request request.json --json plan.json。
-不手填源版本：原生规划根据来源版本生成组合版本。计划包含来源路径、大小、时间等 generation 信息，
+使用 `--request` 时省略 `version`，原生规划会根据来源版本生成显示版本。脚本直接接收 `--source` 时会默认传入 `--version auto`，请在正式生成前检查结果里的版本。计划包含来源路径、大小、时间等 generation 信息，
 来源变化后重新 plan。输出目录和 --json 文件必须尚不存在，源包不会被覆盖。
 summary 省略长三角形数组，给出真实部件 ID、来源 ID、选项分组、分区及三角形数量。
 脚本不自动安装、不启用源包、不启动游戏、不计算产物哈希。
@@ -71,6 +77,15 @@ build 进行完整组合验证，输出正式 composition.bem 和 compose-report
 Android 预览可切换部件并“应用到组合”；身体修正使用点按，拖动旋转，双指平移/缩放，支持撤销。
 最终生成安装仍是独立操作。预览画面不等同于游戏内效果保证。
 
-当前组合入口会明确拒绝尚未实现的来源特性，如参数/形变/drivers、root offset 或材质属性覆盖；
+当前组合入口不接受 1.6 输入，也会拒绝带有参数、形变、drivers 或绘制段材质属性覆盖的来源。
 整个格式支持这些功能不代表组合器已能保留它们。遇到 COMPOSE_UNSUPPORTED_FEATURE，应说明具体特性，
 不要为凑合组合而删除它们。布局冲突、源包变化等错误应按原生错误处理，不能绕过验证或盲目放大限制。
+
+## 交付检查
+
+- 确认所有来源的授权、目标平台和选项联动。检查身体分区是否有缺口或重叠。
+- 使用 `build` 的 `outputs` 逐一验包，记录哪些场景已在游戏中验证。
+
+**阅读完毕**
+
+**End of document**

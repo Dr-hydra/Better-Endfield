@@ -18,6 +18,8 @@ final class BemInstaller {
     static final String CLONE_SUPPORT = "bem_clone_support";
     static final String RELEASE_RETIRED_RESOURCES = "bem_release_retired_resources";
     static final String FAST_LOADING = "bem_fast_loading";
+    static final String PROBE_LEVEL = "bem_probe_level";
+    static final String AUTO_STACK = "bem_auto_stack";
     static final String KEEP_LOCAL_COPIES = "bem_keep_local_copies";
     /** Idle hint. The page compares against it instead of matching localized status text. */
     static final String IDLE_STATUS = Text.of("导入 BEM 包；不支持的纹理格式会自动转换。");
@@ -46,7 +48,11 @@ final class BemInstaller {
     }
     interface Inspector { JSONObject inspect(File file,boolean skipValidation) throws Exception; }
     static volatile PendingBundle pendingBundle;
-    static native String convertNative(String input, String output, String rules, boolean astc) throws IOException;
+    private static native String convertNativeWithOptions(String input, String output, String rules, boolean astc,
+            long supportedFormats, boolean skipValidation) throws IOException;
+    static String convertNative(String input, String output, String rules, boolean astc) throws IOException {
+        return convertNativeWithOptions(input,output,rules,astc,0,false);
+    }
     static native String repairNormalsNative(String input, String output, boolean astc) throws IOException;
     static native String inspectNativeWithOptions(String input, boolean skipValidation) throws IOException;
     static String inspectNative(String input) throws IOException { return inspectNativeWithOptions(input, false); }
@@ -126,7 +132,7 @@ final class BemInstaller {
                         entry.put("bytes",bemFile.length());
                     }
                 }
-                if(entry.optInt("bem_minor",0)>=1) {
+                if(BemOptions.usesOptions(entry)) {
                     String selection=entry.optString("selected_options",entry.getString("default_options"));
                     try {selection=BemOptions.encode(BemOptions.parse(entry,selection));}
                     catch(Exception stale) {selection=BemOptions.encode(BemOptions.parse(entry,entry.getString("default_options")));}
@@ -188,6 +194,7 @@ final class BemInstaller {
                     String mode=bundle.packages.get(0).report.optString("texture_mode","original");
                     status=(mode.equals("original")?Text.of("已原样导入："):Text.of("已转换："))
                             +bundle.packages.get(0).report.getString("name")+Text.of("。重启游戏后生效。");
+                    if(bundle.packages.get(0).report.optBoolean("global_scope")) status=app.getString(R.string.bem_global_imported);
                 }
             } catch(Throwable error) {
                 status=Text.of("导入未完成：")+importError(error);
@@ -236,7 +243,7 @@ final class BemInstaller {
     private static void installBundle(PendingBundle bundle,boolean[] choices) {
         int selected=0,installed=0;for(boolean choice:choices) if(choice) selected++;
         java.util.List<String> issues=new java.util.ArrayList<>(bundle.issues);
-        boolean stopped=false;
+        boolean stopped=false,globalImported=false;
         try {
             if(selected==0) {status=Text.of("未选择模型包，已取消 ZIP 导入。");return;}
             awaitPublishing();int current=0;
@@ -245,7 +252,7 @@ final class BemInstaller {
                 checkpoint();PreparedPackage item=bundle.packages.get(i);
                 status=Text.of("正在导入 ")+(++current)+" / "+selected+Text.of("：")+item.report.optString("name",item.item.name);
                 progressPercent=(current-1)*100/selected;
-                try {installPrepared(bundle.app,item);installed++;}
+                try {installPrepared(bundle.app,item);installed++;globalImported|=item.report.optBoolean("global_scope");}
                 catch(Exception error) {
                     checkpoint();issues.add(item.item.name+Text.of("：")+importError(error));
                 }
@@ -259,7 +266,8 @@ final class BemInstaller {
                 status=(stopped?(cancelled?Text.of("已取消 ZIP 导入"):Text.of("ZIP 导入未完成")):Text.of("ZIP 导入完成"))
                         +Text.of("：成功 ")+installed+Text.of(" 个，未导入 ")+(selected-installed)+Text.of(" 个")
                         +(issues.isEmpty()?Text.of("。"):Text.of("，无效或失败项 ")+issues.size()+Text.of(" 个。\n")+String.join("\n",issues))
-                        +(installed>0?Text.of("\n重启游戏后生效。"):"");
+                        +(globalImported?"\n"+bundle.app.getString(R.string.bem_global_imported):
+                                installed>0?Text.of("\n重启游戏后生效。"):"");
             }
             busy=false;
         }
@@ -278,43 +286,27 @@ final class BemInstaller {
             android.util.Log.i("BetterEndfieldNext.Install",
                     "install texture decision: "+gpu.describe()+" formats="+formats+" rewrite="+rewrite);
             if(rewrite) {
-                if(containsAstcTexture(formats) && !gpu.astc)
-                    throw new IOException(Text.of("此包包含 ASTC 纹理，但当前设备不支持 ASTC"));
                 File converted=new File(item.item.directory,"installed.bem.converted");
                 status=gpu.astc?Text.of("正在自动转换手机纹理（ASTC）…")
                         :Text.of("正在自动转换手机纹理（RGBA32）…");
                 loadCodec();
                 try {
-                    convertNative(bemFile.getAbsolutePath(),converted.getAbsolutePath(),normalRules(app),gpu.astc);
+                    convertNativeWithOptions(bemFile.getAbsolutePath(),converted.getAbsolutePath(),normalRules(app),
+                            gpu.astc,gpu.supportedMask(),FrameworkSettings.open(app).getBoolean(SKIP_VALIDATION,false));
                     if(!converted.isFile() || converted.length()==0)
                         throw new IOException(Text.of("纹理转换未完成"));
-                    java.nio.file.Files.move(converted.toPath(),bemFile.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    File source=new File(item.item.directory,"source.bem");
+                    java.nio.file.Files.move(bemFile.toPath(),source.toPath());
+                    java.nio.file.Files.move(converted.toPath(),bemFile.toPath());
                 } finally {
                     if(converted.exists()) converted.delete();
                 }
                 item.report.put("texture_mode",gpu.astc?"astc":"rgba32");
                 item.report.put("astc_converted",gpu.astc);
                 item.report.put("auto_converted",true);
-                item.report.put("normal_repaired",true);
                 item.report.put("gpu_texture",gpu.describe());
                 item.report.put("bytes",bemFile.length());
-            } else {
-                File repaired=new File(item.item.directory,"installed.bem.repaired");
-                try {
-                    loadCodec();
-                    repairNormalsNative(bemFile.getAbsolutePath(),repaired.getAbsolutePath(),gpu.astc);
-                    if(repaired.isFile() && repaired.length()>0) {
-                        if(bemFile.delete() && repaired.renameTo(bemFile)) {
-                            item.report.put("normal_repaired",true);
-                            item.report.put("bytes",bemFile.length());
-                        }
-                    }
-                } catch(Throwable ignored) {
-                    if(repaired.exists()) repaired.delete();
-                }
-                item.report.put("gpu_texture",gpu.describe());
-            }
+            } else item.report.put("gpu_texture",gpu.describe());
         }
         publishPrepared(app, item.item.directory, item.report, null);
     }
@@ -341,7 +333,10 @@ final class BemInstaller {
                 checkpoint();JSONArray previous=index(app),next=installedIndex(previous,report,previousGeneration);
                 commitIndex(app,previous.toString(),next,Text.of("安装索引保存失败"));committed=true;
             }
-            if(!FrameworkSettings.open(app).getBoolean(KEEP_LOCAL_COPIES,true)) new File(installed,"installed.bem").delete();
+            if(!FrameworkSettings.open(app).getBoolean(KEEP_LOCAL_COPIES,true)) {
+                new File(installed,"installed.bem").delete();
+                new File(installed,"source.bem").delete();
+            }
         } finally {
             if(moved && !committed) {
                 // If a failed rollback left a durable reference, keep its payload for recovery.
@@ -380,17 +375,6 @@ final class BemInstaller {
         }
         return false;
     }
-    private static boolean containsAstcTexture(JSONObject formats) {
-        if(formats==null) return false;
-        java.util.Iterator<String> keys=formats.keys();
-        while(keys.hasNext()) {
-            try {
-                int format=Integer.parseInt(keys.next());
-                if(format>=TextureSupport.ASTC_4X4 && format<=TextureSupport.ASTC_6X6) return true;
-            } catch(NumberFormatException ignored) {}
-        }
-        return false;
-    }
     private static synchronized boolean run(Context context, Uri uri, String previousGeneration) {
         if(busy) return false;
         boolean converting=previousGeneration!=null;
@@ -416,7 +400,8 @@ final class BemInstaller {
                     previousEntry=findEntry(index(app),previousGeneration);
                     if(previousEntry==null) throw new IOException(Text.of("模型包已被替换，请刷新后重试"));
                 }
-                File localSource=converting?new File(new File(root,previousGeneration),"installed.bem"):null;
+                File localSource=converting?new File(new File(root,previousGeneration),"source.bem"):null;
+                if(converting && !localSource.isFile()) localSource=new File(new File(root,previousGeneration),"installed.bem");
                 if(converting && !localSource.isFile()) {
                     if(!FrameworkSettings.isConnected()) status=Text.of("正在等待框架服务连接…");
                     FrameworkSettings.awaitConnection();
@@ -437,10 +422,12 @@ final class BemInstaller {
                     gpu=TextureSupport.probe();
                     boolean astc=gpu.astc;
                     status=astc?Text.of("正在转换 ASTC 纹理；大包可能需要数分钟…"):Text.of("设备未报告 ASTC，正在生成 RGBA32 资源…");
-                    result=new JSONObject(convertNative(source.getAbsolutePath(),output.getAbsolutePath(),
-                            normalRules(app),astc));
+                    result=new JSONObject(convertNativeWithOptions(source.getAbsolutePath(),output.getAbsolutePath(),
+                            normalRules(app),astc,0,skipValidation));
                     result.put("texture_mode",astc?"astc":"rgba32");
-                    source.delete();
+                    result.put("astc_converted",astc);
+                    result.put("normal_repaired",true);
+                    copyPlanFlags(previousEntry,result);
                 } else {
                     result=new JSONObject(inspectNativeWithOptions(source.getAbsolutePath(),skipValidation));
                     gpu=TextureSupport.probe();
@@ -449,21 +436,19 @@ final class BemInstaller {
                     android.util.Log.i("BetterEndfieldNext.Install",
                             "texture decision: "+gpu.describe()+" formats="+formats+" rewrite="+rewrite);
                     if(rewrite) {
-                        if(containsAstcTexture(formats) && !gpu.astc)
-                            throw new IOException(Text.of("此包包含 ASTC 纹理，但当前设备不支持 ASTC"));
                         autoConvert=true;
                         status=gpu.astc?Text.of("正在自动转换手机纹理（ASTC）…")
                                 :Text.of("正在自动转换手机纹理（RGBA32）…");
                         File original=new File(stage,"source.bem");
                         if(!output.renameTo(original)) throw new IOException(Text.of("无法准备纹理转换"));
                         JSONObject inspected=result;
-                        result=new JSONObject(convertNative(original.getAbsolutePath(),output.getAbsolutePath(),
-                                normalRules(app),gpu.astc));
+                        result=new JSONObject(convertNativeWithOptions(original.getAbsolutePath(),output.getAbsolutePath(),
+                                normalRules(app),gpu.astc,gpu.supportedMask(),skipValidation));
+                        copyPlanFlags(inspected,result);
                         result.put("texture_mode",gpu.astc?"astc":"rgba32");
                         result.put("auto_converted",true);
                         if(inspected.optJSONObject("texture_formats")!=null)
                             result.put("texture_formats",inspected.optJSONObject("texture_formats"));
-                        original.delete();
                     } else {
                         result.put("texture_mode","original");
                     }
@@ -478,6 +463,7 @@ final class BemInstaller {
                 stage=null;
                 if(converting) discardGeneration(root,previousGeneration);
                 status=((converting||autoConvert)?Text.of("已转换："):Text.of("已原样导入："))+result.getString("name")+Text.of("。重启游戏后生效。");
+                if(!converting && result.optBoolean("global_scope")) status=app.getString(R.string.bem_global_imported);
             } catch(Throwable error) {
                 String reason=error instanceof SecurityException
                         ?Text.of("没有读取权限或临时授权已失效，请从文件管理器重新打开，或使用应用内文件选择器。")
@@ -505,6 +491,13 @@ final class BemInstaller {
         }
         return null;
     }
+    private static void copyPlanFlags(JSONObject source,JSONObject destination) throws Exception {
+        if(source==null) return;
+        for(String key:new String[]{"prefab_extension","events_only","global_scope","prefab_bundle","can_stack",
+                "game_baseline","drivers","appearance_names","target_name"})
+            if(source.has(key)) destination.put(key,source.get(key));
+    }
+
     /** Preserve immutable package identities; conversion replaces only its target. */
     static JSONArray installedIndex(JSONArray previous,JSONObject report,String previousGeneration) throws Exception {
         JSONArray entries=BemOptions.exclusive(previous),next=new JSONArray();
@@ -525,8 +518,10 @@ final class BemInstaller {
         if(latest!=null && !BemOptions.resourceKeys(result).equals(BemOptions.resourceKeys(latest)) && latest.has("resource_keys"))
             throw new IOException(Text.of("转换结果的资源目标不匹配"));
         if(findEntry(entries,result.getString("generation"))!=null) throw new IOException(Text.of("模型包版本重复"));
-        result.put("enabled",latest==null || latest.optBoolean("enabled",true));
-        if(result.optInt("bem_minor",0)>=1) {
+        // A global plan is installed without changing the active model until
+        // the creator explicitly enables it. Re-encoding retains that choice.
+        result.put("enabled",latest==null?!result.optBoolean("global_scope"):latest.optBoolean("enabled",true));
+        if(BemOptions.usesOptions(result)) {
             String saved=latest==null?result.getString("default_options"):latest.optString("selected_options",result.getString("default_options"));
             // Conversion may not silently discard a user's saved choice.
             result.put("selected_options",BemOptions.encode(BemOptions.parse(result,saved)));
@@ -689,10 +684,14 @@ final class BemInstaller {
                         }
                         if(temp.length()!=bytes || !temp.renameTo(local)) {temp.delete();throw new IOException(Text.of("本地副本写入失败"));}
                         changed+=bytes;
-                    } else if(local.isFile()) {
+                    } else {
+                        File source=new File(local.getParentFile(),"source.bem");
+                        if(!local.isFile() && !source.isFile()) continue;
                         // Never drop the last copy of a package.
                         if(!published) {missing.append(missing.length()>0?Text.of("、"):"").append(entry.getString("name"));continue;}
                         if(local.delete()) changed+=bytes;
+                        long sourceBytes=source.length();
+                        if(source.delete()) changed+=sourceBytes;
                     }
                 }
                 status=(keepLocal?Text.of("已恢复本地副本 "):Text.of("已移除本地副本 "))+megabytes(changed)+Text.of("。")
@@ -714,73 +713,10 @@ final class BemInstaller {
     static synchronized void select(Context app,String generation,String appearance,boolean enabled) throws Exception {
         saveAll(app,new JSONArray().put(new JSONObject().put("generation",generation).put("appearance",appearance).put("enabled",enabled)));
     }
-    static synchronized boolean convertToAstc(Context context, String generation) {
-        if(busy) return false;
-        Context app = context.getApplicationContext();
-        progressPercent = -1; startedAt = android.os.SystemClock.elapsedRealtime();
-        busy = true; cancelled = false; status = Text.of("正在准备转换为 ASTC 格式…");
-        worker.execute(() -> {
-            File root = new File(app.getFilesDir(), "bem-installed");
-            File folder = new File(root, generation);
-            File bemFile = new File(folder, "installed.bem");
-            File tempRepaired = new File(folder, "installed.bem.tmp");
-            try {
-                checkpoint();
-                loadCodec();
-                String rules = normalRules(app);
-                TextureSupport.Profile gpu = TextureSupport.probe();
-                boolean astc = gpu.astc;
-
-                status = astc ? Text.of("正在转换为 ASTC 格式并流压缩…")
-                        : Text.of("设备不支持 ASTC，正在转换为 RGBA32…");
-                convertNative(bemFile.getAbsolutePath(), tempRepaired.getAbsolutePath(), rules, astc);
-                if(tempRepaired.isFile() && tempRepaired.length() > 0) {
-                    if(bemFile.delete() && tempRepaired.renameTo(bemFile)) {
-                        File reportFile = new File(folder, "report.json");
-                        JSONObject reportJson = reportFile.isFile()
-                            ? new JSONObject(new String(java.nio.file.Files.readAllBytes(reportFile.toPath()), StandardCharsets.UTF_8))
-                            : new JSONObject();
-                        reportJson.put("astc_converted", astc);
-                        reportJson.put("texture_mode", astc ? "astc" : "rgba32");
-                        reportJson.put("normal_repaired", true);
-                        reportJson.put("bytes", bemFile.length());
-                        try(FileOutputStream out = new FileOutputStream(reportFile)) {
-                            out.write(reportJson.toString(2).getBytes(StandardCharsets.UTF_8));
-                            out.getFD().sync();
-                        } catch(Throwable ignored) {}
-
-                        JSONArray list = index(app);
-                        String modelName = generation;
-                        String remote = "bem-" + generation + ".bem";
-                        for(int i = 0; i < list.length(); ++i) {
-                            JSONObject item = list.getJSONObject(i);
-                            if(generation.equals(item.optString("generation"))) {
-                                modelName = item.optString("name", modelName);
-                                remote = item.optString("remote", remote);
-                                item.put("astc_converted", astc);
-                                item.put("texture_mode", astc ? "astc" : "rgba32");
-                                item.put("normal_repaired", true);
-                                item.put("bytes", bemFile.length());
-                                break;
-                            }
-                        }
-                        commitIndex(app, list.toString(), list, Text.of("保存 ASTC 转换索引失败"));
-                        FrameworkSettings.publishBem(bemFile, remote);
-                        status = Text.of("「") + modelName
-                                + (astc ? Text.of("」已成功转换为 ASTC 格式。重启游戏后生效。")
-                                        : Text.of("」已成功转换为 RGBA32 格式。重启游戏后生效。"));
-                    } else {
-                        throw new IOException(Text.of("无法替换转换后的模型包"));
-                    }
-                }
-            } catch(Throwable error) {
-                if(tempRepaired.exists()) tempRepaired.delete();
-                status = Text.of("纹理转换未完成：") + importError(error);
-            } finally {
-                busy = false; progressPercent = -1;
-            }
-        });
-        return true;
+    // A texture rewrite needs a fresh generation even when the byte length is
+    // unchanged. A live game can keep the old package open through a switch.
+    static boolean convertToAstc(Context context,String generation) {
+        return run(context,null,generation);
     }
 
     // Section 15 backfill. Only a package whose own revision names a declared

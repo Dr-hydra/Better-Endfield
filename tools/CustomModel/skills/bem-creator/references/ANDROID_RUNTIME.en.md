@@ -1,134 +1,78 @@
-# BEM Tools on an Android Host
+# Running BEM Tools on Android
 
-This page covers running BEM Tools on an Android device (Termux, a root shell, or an adb shell) and how it differs from the Windows desktop build. Skip it when the host is not Android.
+> **Read through ‘End of document’ before you start.** Running a converter on a phone and targeting an Android game resource are separate decisions. AI assistants should resume interrupted reads at the last line covered and finish the setup, input and output checks before acting.
 
-The distribution is `BEM-Tools-<version>-android-arm64.tar.gz`, published with the other assets on the release page. It is a source tree, not an APK, and it has no GUI.
+Use this page for `BEM-Tools-<version>-android-arm64.tar.gz` in an Android terminal or adb shell. To install finished packages in the game, see [Android import (Chinese)](ANDROID_BEM_ZIP_IMPORT.md).
 
-## 1. Establish where you are
+## 1. Install and check the environment
 
-```sh
-/data/local/tmp/bem-cli/bem-tools doctor
-```
+The Android package contains a command-line launcher and Python sources. Use Python 3.10 or later. In Termux, `pkg install python` installs the interpreter. Choose a directory where the current user can read, write and execute files. Shared download folders work for data but typically cannot run the launcher directly.
 
-Proceed with this page when `host.is_android` is `true`. A missing command means a repository checkout or the Windows distribution — follow the default entry points in [SKILL.md](../SKILL.md).
-
-`doctor` answers four questions at once instead of probing for them one by one:
-
-- `python` — interpreter version and path; below 3.10 the tool cannot run, and `python.ext_suffix` / `python.platform_tag` decide whether a prebuilt extension loads
-- `deps.zstd_backend` — where zstd comes from: `cext` for the `zstandard` extension, `stdlib` for `compression.zstd` (Python 3.14+)
-- `capabilities.source_formats` — the source formats this device actually reads
-- `paths.tmpdir` — the scratch directory `convert` will use
-
-When `success` is `false`, fix `issues` first. Converting with a missing dependency only produces a misleading format error.
-
-## 2. Command entry points
-
-| Host | Entry point |
-|---|---|
-| Windows distribution | `BEM-Tools\BetterEndfieldNext.BemConverter.exe` |
-| Repository checkout | `python tools/CustomModel/bem_tool.py` |
-| Android | `/data/local/tmp/bem-cli/bem-tools` (default install) |
-
-There is no `.exe` on Android, and do not assemble `python bem_tool.py` by hand: `bem-tools` sets `TMPDIR`, `PYTHONPATH` and UTF-8 output, then picks either the system `python3` or a bundled runtime. Calling the module directly writes temporary files into the current directory, which fails immediately on `/sdcard`.
-
-The command set matches `bem_tool.py`, plus three:
-
-```
-inspect  convert  validate  pack  pack-zip  unpack  bundle
-new-project  build  init-workspace  target-profile  doctor  install-wheel  repair
-```
-
-## 3. Capability differences
-
-| Capability | Android | Notes |
-|---|---|---|
-| Sources: directory, ZIP | Supported | ZIP goes through `zipfile`, the same path as desktop |
-| Sources: RAR, 7z | **Not supported** | No 7-Zip backend ships; refuses with `ARCHIVE_BACKEND` |
-| GUI | None | CLI only |
-| Native asset dump | None | Needs .NET and Windows tooling |
-| `bem_repair.py` and friends | **Available** | See below |
-| `bem_assemble.py` | **Available** | See below |
-
-The last two rows invert the Windows distribution, and that is worth remembering. The PyInstaller build ships only `catalog/` and `profiles/` with no `.py` files, so `bem_repair.py` cannot find `component_auto.py` and refuses with `ENTRY_TEMPLATE_UNAVAILABLE`. The Android package is a source tree: three levels up from `app/skills/bem-creator/scripts/` is `app/`, so the same check passes.
+The example uses the Termux home directory. Use the version you downloaded. In an adb shell with suitable permissions, omit the destination argument to `install.sh` to use `/data/local/tmp/bem-cli`.
 
 ```sh
-/data/local/tmp/bem-cli/bem-tools repair ib-audit <project> --draw N
-python3 /data/local/tmp/bem-cli/app/skills/bem-creator/scripts/bem_repair.py --help
+tar -xzf BEM-Tools-1.7.5-android-arm64.tar.gz
+cd BEM-Tools-1.7.5-android-arm64
+sh install.sh "$HOME/bem-cli"
+"$HOME/bem-cli/bem-tools" doctor
+"$HOME/bem-cli/bem-tools" --version
 ```
 
-The first form is a forward provided by `bem-tools`; it is equivalent to the second.
+Before upgrading, preserve your own work and any modified data. Installation copies the new `app/` and supporting files to the chosen location. Use a fresh directory to keep two versions separate. Run `doctor` independently after installation and check `success` and `issues`.
 
-## 4. Paths and permissions
+| Diagnostic field | What to check |
+| --- | --- |
+| `host.is_android` and `python.version` | Active host and interpreter |
+| `deps.zstd_backend` | `stdlib` for the standard library or `cext` for the `zstandard` extension |
+| `python.ext_suffix` and `python.platform_tag` | Compatibility with a prebuilt extension |
+| `capabilities.source_formats` | Input formats this tool can open |
+| `paths.tmpdir` and `paths.tmpdir_writable` | A writable scratch directory with enough free space |
 
-Three hard constraints, in order:
+## 2. Choose a command
 
-1. `/sdcard` (including `Download`) is readable and writable but mounted `noexec` — scripts and binaries will not run from there.
-2. Since Android 10 (`targetSdk ≥ 29`) SELinux denies `execve` on an app's private directory, whatever the permission bits say.
-3. `/data/local/tmp` is both writable and executable, the only location without a caveat, which is why `install.sh` defaults there.
+`bem-tools` sets the temporary directory, module path and UTF-8 output. Override the interpreter with `BEM_PYTHON` or the temporary directory with `BEM_TOOLS_TMP`. Otherwise the launcher tries a writable `TMPDIR`, `/data/local/tmp`, the installation's `tmp` folder and `HOME`.
 
-Working conventions:
-
-- Reading sources: `/sdcard/Download/...` is fine.
-- Writing output: prefer `/data/local/tmp/...` and let the user move it. Writing to `/sdcard` also works, because the code stages temporary files with `mkstemp` in the destination directory and never crosses a filesystem boundary.
-- Scratch space: the entry script points `TMPDIR` at `/data/local/tmp`, then `<install>/tmp`, then `$HOME`. Override with `BEM_TOOLS_TMP`.
-- There is no `/tmp` on Android. Without `TMPDIR`, `tempfile` falls back to the current directory, which is the most common porting failure.
-
-## 5. Output contract
-
-Identical to desktop, so callers parse both the same way:
-
-- Every command prints exactly one JSON document to stdout, `ensure_ascii=false`, two-space indent.
-- Success is `exit 0` with `"success": true`; failure is `exit 2` with `"success": false` and the reason in `issues[].code` / `issues[].message`.
-- `--report <path>` writes a second copy; the path may not overwrite an input or the output.
-- stderr only carries interpreter-level failures. Normal failures never write stderr.
-
-Do not truncate stdout on long runs: `convert` emits once, at the end, with no progress lines.
-
-## 6. The host does not rewrite the platform declaration
-
-A converted package carries `target.platform`, decided by the profile and the source, not by where the converter ran. The bundled `catalog/` only covers `windows-x64` character data, so a package converted on Android is still a Windows target.
-
-`--platform android-arm64` on `inspect` / `validate` only changes how `selection_plan` is expanded; it does not change the package. Do not expect an Android target merely because the host is a phone — that needs `android-arm64` profiles and receiver evidence, which is a different question from the runtime host.
-
-## 7. Error codes
-
-| Code | Meaning | Action |
-|---|---|---|
-| `PYTHON_TOO_OLD` | Interpreter below 3.10 | `pkg install python`, or set `BEM_PYTHON` |
-| `ZSTANDARD_MISSING` | Neither zstd backend is available | `bem-tools install-wheel`, or move to Python 3.14+ |
-| `WHEEL_UNSUPPORTED_PYTHON` | The bundled wheel's `cp3XX` does not match this interpreter | Upgrade Python, or rebuild with `build_zstandard_wheel.py` |
-| `IMPORT_FAILED` | The wheel landed but the extension will not load | Compare `EXT_SUFFIX`; this is an ABI mismatch |
-| `TMPDIR_NOT_WRITABLE` | Scratch directory not writable | `export TMPDIR=/data/local/tmp` |
-| `ARCHIVE_BACKEND` | Source is RAR/7z | Unpack to a directory, or repack as zip |
-| `ARCHIVE_FORMAT` | Neither zip nor directory | Check the extension and file header |
-
-When `Permission denied` appears at execution rather than conversion time, confirm the script is not on `/sdcard`, then confirm `chmod 755` took effect.
-
-## 8. Install and upgrade
+The following assumes `source.zip` is in the current directory. Read the inspection report before running the last two commands. Continue with automatic conversion only for a ready standard source.
 
 ```sh
-tar -xzf BEM-Tools-<version>-android-arm64.tar.gz
-sh BEM-Tools-<version>-android-arm64/install.sh           # -> /data/local/tmp/bem-cli
-sh BEM-Tools-<version>-android-arm64/install.sh <dir>     # custom location
+bem="$HOME/bem-cli/bem-tools"
+"$bem" inspect source.zip --report inspect.json
+"$bem" convert source.zip -o model.bem --report convert.json
+"$bem" validate model.bem --report validate.json
 ```
 
-`install.sh` checks the Python version, settles the zstd backend, copies the tree, and finishes with `doctor`. Re-running it upgrades in place: `app/` is replaced wholesale, and `catalog/` / `profiles/` come from the new package without manual cleanup.
+| Task | Commands |
+| --- | --- |
+| Save and repeat an export | `new-project`, `workspace init` and `build` |
+| Edit projects and model packages | `unpack`, `pack`, `pack-zip` and `extract-assets` |
+| Distribute independent packages together | Use `bundle` for the collection and `inspect` to check its members |
+| Create weapon or ultimate target data | Use `target-profile` with a prepared native graph and versioned target specification |
+| Diagnose an input | Run `"$bem" repair --help`. For example, `"$bem" repair ib-audit body.buf --first 0 --count 300 --stride 2` uses sample draw values. Substitute the actual ones |
 
-## 9. The zstd backend
+Ordinary inspection, conversion and packaging actions return JSON on stdout. A successful command exits with 0. Failures normally return 2 with `issues[].code` and `issues[].message`. Argument errors, interpreter startup, `--help` and `--version` can produce different output. Give each saved `--report` a separate path. See the [Creator Guide](BEM_CREATOR_GUIDE.en.md) and [Conversion playbook](BEM_SOURCE_CONVERSION_PLAYBOOK.en.md).
 
-Conversion reads and writes zstd frames: payloads are zstd-compressed, and the reader checks the declared content size before decompressing. Two backends cover that, and `deps.zstd_backend` in `doctor` says which one is live:
+## 3. Distinguish the host from the target
 
-| Value | Source | Cost on device |
-|---|---|---|
-| `stdlib` | `compression.zstd`, Python 3.14+ | Nothing to install; the Termux `python` package is 3.14 and ships it |
-| `cext` | the `zstandard` extension, bundled wheel or pip | One install |
+- The slim Android package reads directories and ZIP sources directly. Extract RAR and 7z first. The full Windows distribution includes a 7-Zip backend.
+- The Android source package includes `app/skills/bem-creator/scripts/` and the builder modules. `repair` forwards to `bem_repair.py`. `bem_assemble.py` needs the accompanying modules. A copied skill folder may lack dependencies. Independent Python helpers still work alongside the frozen Windows distribution, but scripts that import top-level builder sources need those sources separately.
+- The Windows native composer and external native asset extraction tools are outside this mobile CLI. The in-app composer is separate from the Windows `compose` command.
+- Legacy characters and [explicit resources (Chinese)](BEM_V1_4_SPEC.md) follow their actual package definitions. `--platform android-arm64` on `inspect` or `validate` selects the reported plan for explicit targets. It cannot add Android bone, material or resource data. Check world and UI separately.
+- Compare the output version, target, choices, textures and resource semantics on readback. Compression can produce different file bytes across environments.
 
-Both backends emit identical bytes: zstd 1.5.7 on either side, same level, so a package converted on a phone has the same digests as one converted on Windows. The source still says `import zstandard`; `app/zstd_compat.py` attaches the stdlib implementation when the extension is missing, so agents never branch on it.
+## 4. Dependencies and common errors
 
-To install the extension, use the bundled wheel:
+Python 3.14+ can use `compression.zstd`. Earlier interpreters require the `zstandard` extension. For a matching wheel, run `"$bem" install-wheel` or `"$bem" install-wheel path/to/file.whl`. The installer extracts the extension, adapts its local suffix and checks the import. Run `doctor` again afterwards.
 
-```sh
-/data/local/tmp/bem-cli/bem-tools install-wheel        # defaults to <install>/wheels
-```
+| Error | Action |
+| --- | --- |
+| `Permission denied` | Check user permissions, launcher mode and executable directory access |
+| `PYTHON_TOO_OLD` | Check `BEM_PYTHON` and switch to Python 3.10 or later |
+| `ZSTANDARD_MISSING` | Choose a working standard library backend or install the matching extension |
+| `WHEEL_NOT_FOUND` or `WHEEL_UNSUPPORTED_PYTHON` | Supply an existing wheel built for the active Python version. Maintainers can rebuild with the repository's `build_zstandard_wheel.py` |
+| `IMPORT_FAILED` | Check CPU architecture, interpreter version, extension suffix and installation location |
+| `TMPDIR_NOT_WRITABLE` | Set `BEM_TOOLS_TMP` to a writable directory and rerun the check |
+| `ARCHIVE_BACKEND` or `ARCHIVE_FORMAT` | Verify the real file format. Extract RAR and 7z first, then use a directory or standard ZIP |
 
-It deliberately **does not use pip**. Termux's Python reports `sys.platform == 'android'`, so pip expects an `android_<api>_arm64_v8a` tag, while Linux-flavoured embedded interpreters such as Chaquopy expect `linux_aarch64`. A wheel filename carries one platform tag, so the installer copies `zstandard/` out of the wheel into `site-packages` and renames the extension to the local `EXT_SUFFIX` instead. That works on both hosts and needs no compiler. Failures come back as `WHEEL_UNSUPPORTED_PYTHON` (interpreter mismatch) or `IMPORT_FAILED` (ABI mismatch), each with the next step.
+Before delivery, check the `validate` report, every collection member and the actual appearance on the intended device. Identify any missing device checks.
+
+**End of document**

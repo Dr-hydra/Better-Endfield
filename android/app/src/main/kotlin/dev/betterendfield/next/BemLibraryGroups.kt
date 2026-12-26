@@ -131,13 +131,24 @@ internal fun requestModelToggle(
                 && !next.getJSONObject(i).optBoolean("enabled", true))
                 entry.optString("name") else null
         }
-        if (replaced.isEmpty()) {
+        val globals = (0 until current.length()).mapNotNull { i ->
+            val entry = current.getJSONObject(i)
+            if (enabled && entry.optBoolean("global_scope") && !entry.optBoolean("enabled", true)
+                && next.getJSONObject(i).optBoolean("enabled", true))
+                entry.getString("name") + " · " + BemOptions.targetLabel(BemOptions.targetKey(entry))
+            else null
+        }
+        if (replaced.isEmpty() && globals.isEmpty()) {
             save(changes)
             return
         }
-        AlertDialog.Builder(activity).setTitle(R.string.library_replace_title)
-            .setMessage(activity.getString(R.string.library_conflict) + "\n\n" + replaced.joinToString("\n"))
-            .setPositiveButton(R.string.library_replace) { _, _ ->
+        val messages = buildList {
+            if (globals.isNotEmpty()) add(activity.getString(R.string.bem_global_warning) + "\n" + globals.joinToString("\n"))
+            if (replaced.isNotEmpty()) add(activity.getString(R.string.library_conflict) + "\n" + replaced.joinToString("\n"))
+        }
+        AlertDialog.Builder(activity).setTitle(if (globals.isEmpty()) R.string.library_replace_title else R.string.bem_enable_global)
+            .setMessage(messages.joinToString("\n\n"))
+            .setPositiveButton(if (replaced.isEmpty()) R.string.bem_enable else R.string.library_replace) { _, _ ->
                 try {
                     if (current.toString() == BemInstaller.index(activity).toString()) save(changes)
                     else requestModelToggle(activity, generations, enabled, save, error, reviewed)

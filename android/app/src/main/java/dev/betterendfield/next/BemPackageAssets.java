@@ -105,7 +105,7 @@ final class BemPackageAssets {
         JSONObject result = new JSONObject();
         File dir = directory(context, entry);
         if (dir != null && (!entry.has("author") || !entry.has("version") ||
-                (entry.optInt("bem_minor") == 0 && !entry.has("appearance_names")))) {
+                (!BemOptions.usesOptions(entry) && !entry.has("appearance_names")))) {
             JSONObject cached = cachedInfo(new File(dir, ASSETS));
             if (cached != null) result = cached;
         }
@@ -219,7 +219,8 @@ final class BemPackageAssets {
         ByteBuffer data = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
         long length = input.length(), manifestBytes = data.getLong(24);
         int count = data.getInt(32);
-        if (data.getShort(8) != 1 || data.getInt(12) != 40 || data.getLong(16) != length
+        int major = data.getShort(8);
+        if ((major != 1 && major != 2) || data.getInt(12) != 40 || data.getLong(16) != length
                 || manifestBytes <= 0 || manifestBytes > MANIFEST_LIMIT || count < 0
                 || 40 + manifestBytes + 32L * count > length || data.getInt(36) != 0)
             throw new IOException("Invalid BEM asset directory");

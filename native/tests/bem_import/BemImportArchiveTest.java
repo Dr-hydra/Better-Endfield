@@ -64,6 +64,12 @@ final class BemImportArchiveTest {
         try {
             byte[] first=bem(32,1),second=bem(48,2);
             String base="{\"package_id\":\"asset.test\",\"target\":{}";
+            byte[] v2Plan=(base+",\"schema\":2,\"prefab_plan\":{\"version\":1,\"entries\":[{\"bundle\":{\"payload\":0}}]}}").getBytes("UTF-8");
+            byte[] v2Zip=zip(Map.of("dir/manifest.json",v2Plan,"dir/0000.bin",second));
+            var package2=read(v2Zip,stage(root));
+            check(Arrays.equals(v2Zip,Files.readAllBytes(package2.packages.get(0).file.toPath())),
+                    "2.0 bundle-only payload was discarded");
+            rejects(()->limited(v2Zip,stage(root),second.length-1,1));
             byte[] withPanel=zip(Map.of("manifest.json",(base+"}").getBytes("UTF-8"),
                 "preview.png",new byte[]{1,2,3},"ui/index.html","<main/>".getBytes("UTF-8")));
             var panel=read(withPanel,stage(root));
@@ -92,6 +98,11 @@ final class BemImportArchiveTest {
                     "Binary payload zero is a valid cover");
             check(!new File(assets,"ui").exists() && !new File(assets,"ui.pending").exists() &&
                     !new File(assets,"outside.js").exists(),"Unsafe page escaped staging or left a partial UI");
+            binary.putShort(8,(short)2);
+            var model2=read(binary.array(),stage(root)).packages.get(0);
+            BemPackageAssets.extract(model2.file,model2.directory,new org.json.JSONObject(),CONTINUE);
+            check(Arrays.equals(png,Files.readAllBytes(new File(model2.directory,"assets/preview.png").toPath())),
+                    "2.0 binary preview was discarded");
             for(String field:List.of("\"preview\":0","\"ui\":0","\"appearances\":[{\"preview\":0}]",
                 "\"option_groups\":[{\"choices\":[{\"preview\":0}]}]")){
                 byte[] invalid=zip(Map.of("manifest.json",(base+","+field+"}").getBytes("UTF-8"),"payloads/0000.bin",first));

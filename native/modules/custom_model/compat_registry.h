@@ -1,5 +1,6 @@
 #pragma once
-// Compatibility repair layer.
+// Runtime compatibility repairs. Match first, consult only the package's
+// declared source release, then apply ordinary platform matching rules.
 //
 // This layer is an entry point, not a specification. It answers two questions
 // only: when a repair gets a chance to run, and what context it can read. How a
@@ -93,6 +94,7 @@ struct DataRepairRecord {
     // BundleManifest.Version this was observed under. A mismatch is reported
     // but never changes the outcome; a stale record simply stops proving.
     const char* observed_at;
+    PackageBaseline source;
 
     // Opt in to an Ambiguous result. Needed when the client merged two slots
     // onto one Mesh and the package cannot name which slot it meant: every
@@ -115,6 +117,7 @@ struct FunctionRepair {
     // satisfied name therefore proves nothing about geometry. Declared per
     // repair on purpose: it is a choice, not a default.
     bool also_when_unchecked;
+    PackageBaseline source;
 };
 
 // Defined once per program: the data table lives in compat_records.inc, the
@@ -124,7 +127,8 @@ std::span<const FunctionRepair> CompatFunctionRepairs();
 
 namespace detail {
 inline bool RepairScopeMatches(const DataRepairRecord& r,const RepairContext& ctx) {
-    if (r.character && std::string_view(r.character) != std::string_view(ctx.adapter.id)) return false;
+    if (!r.source.Known() || r.source!=ctx.adapter.baseline) return false;
+    if (r.character && (!ctx.adapter.id || std::string_view(r.character) != ctx.adapter.id)) return false;
     if (r.resource && std::string_view(r.resource) != ctx.request.resource) return false;
     if (r.component >= 0 && uint32_t(r.component) != ctx.component_id) return false;
     return true;
@@ -198,11 +202,14 @@ template<class Validate,class Report>
 Match SelectRepairedFrom(RepairContext ctx,Match match,Validate&& validate,Report&& report,
     const char** applied=nullptr) {
     if (applied) *applied=nullptr;
+    if (match.status==MatchStatus::InvalidIndex ||
+        (match.status==MatchStatus::Matched && ctx.request.check_indices)) return match;
+    if (!ctx.adapter.baseline.Known())
+        return SelectNativeFallback(ctx.candidates,ctx.request,match,validate);
     ctx.accept=[](const void* user,const Candidate& candidate) {
         return (*static_cast<const std::remove_reference_t<Validate>*>(user))(candidate);
     };
     ctx.accept_user=&validate;
-    if (match.status==MatchStatus::InvalidIndex) return match;
 
     // Only an unchecked satisfied match is re-opened; a checked one is already
     // the exact answer the package asked for.
@@ -226,7 +233,7 @@ Match SelectRepairedFrom(RepairContext ctx,Match match,Validate&& validate,Repor
         }
     }
     for (const auto& e:CompatFunctionRepairs()) {
-        if (!e.fn) continue;
+        if (!e.fn || e.source!=ctx.adapter.baseline) continue;
         if (match.status!=MatchStatus::Missing && !(consult_matched && e.also_when_unchecked)) continue;
         if (e.character && !ctx.adapter.id) continue;
         if (e.character && std::string_view(e.character) != std::string_view(ctx.adapter.id)) continue;
@@ -253,7 +260,7 @@ Match SelectRepairedFrom(RepairContext ctx,Match match,Validate&& validate,Repor
         return retry;
     }
     ctx.request=original;
-    return match;
+    return SelectNativeFallback(ctx.candidates,ctx.request,match,validate);
 }
 
 template<class Validate,class Report>

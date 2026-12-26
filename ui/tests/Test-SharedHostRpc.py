@@ -78,6 +78,20 @@ def check_desktop_settings(client, root):
     for enabled in (True, False):
         client.call("model.setSetting", key="forceApply", value=enabled)
         assert client.call("model.listPackages")["settings"]["forceApply"] == enabled
+    settings = client.call("model.listPackages")["settings"]
+    assert settings["autoStack"]
+    assert settings["probeLevel"] == 0 and settings["probeHotkey"] == "CTRL+SHIFT+F9"
+    assert not settings["splitUpload"] and settings["fastLoading"]
+    client.call("model.setSetting", key="splitUpload", value=True)
+    settings = client.call("model.listPackages")["settings"]
+    assert settings["splitUpload"] and not settings["fastLoading"]
+    client.call("model.setSetting", key="fastLoading", value=True)
+    assert not client.call("model.listPackages")["settings"]["splitUpload"]
+    client.call("model.setSetting", key="probeLevel", value=2)
+    client.call("model.setSetting", key="probeHotkey", value="ctrl+shift+F10")
+    probe = client.call("model.listPackages")
+    assert probe["settings"]["probeLevel"] == 2 and probe["settings"]["probeHotkey"] == "CTRL+SHIFT+F10"
+    assert Path(probe["probeDirectory"]) == root / "profile/catalog/custom-model/scene-probes"
 
     client.call("config.patch", key="mod.MediaScreen.Resolution", value={"width": 1536, "height": 864})
     client.call("config.patch", key="mod.MediaScreen.Window", value={"handle": 4294967297, "pid": 123})
@@ -200,6 +214,61 @@ def check_author_panel(client, install):
     assert client.call("model.authorApply", **session, operation="reset", args={})["snapshot"] == initial
     page.write_bytes(entry + b" ")
     assert apply(options={"outfit": "b"}) == {"stale": True}
+
+
+def check_prefab_stack(client, install, profile):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/CustomModel"))
+    from test_bem_v1 import fixture
+    from bem_v1 import write_package
+    sys.path.pop(0)
+    base = fixture()
+    folder = install / "models"
+    target = dict(character_id="chr_stack", world_resource="chr_stack_postmodel", ui_resource="chr_stack_uimodel")
+    base.m["target"].update(target)
+    base.m.update(schema=2, package_id="stack.base", name="Z")
+    write_package(folder / "base.bem", base.m, base.payloads)
+    for key, label in (("one", "B"), ("two", "A"), ("events", "0 - events"), ("compiled", "C")):
+        entry = dict(id="extra", target="world", nodes=[dict(id=key, name=label)])
+        plan = dict(version=1, entries=[entry])
+        if key == "one":
+            plan["scope"] = "global"
+            entry["nodes"].append(dict(id="tip", parent=key, name="Tip", position=[0, -0.1, 0]))
+            entry["cloth"] = [dict(id="chain", roots=[key])]
+        if key == "two": entry["scope"] = "global"
+        if key == "events":
+            entry.pop("nodes")
+            entry["events"] = dict(rules=[dict(on="enter", actions=[dict(op="active", path="Lamp", value=True)])])
+        if key == "compiled":
+            entry["bundle"] = dict(asset_path="assets/test.prefab", platform="windows-x64", payload=0)
+        write_package(folder / (key + ".bem"), dict(schema=2, package_id="stack." + key, name=label, author="fixture",
+                      version="1", target=target, prefab_plan=plan), [b"binary"] if key == "compiled" else [])
+
+    def packages():
+        return {p["id"]: p for p in client.call("model.listPackages")["packages"] if p["id"].startswith("stack.")}
+
+    active = ["stack.events", "stack.two", "stack.one", "stack.base"]
+    items = packages()
+    assert all(items[p]["isAttachment"] and items[p]["hasGlobalScope"] for p in active[1:3])
+    assert items["stack.events"]["isAttachment"] and not items["stack.events"]["hasGlobalScope"]
+    assert not items["stack.compiled"]["isAttachment"] and set(items["stack.compiled"]["conflicts"]) == set(active)
+    client.call("model.setPackagesEnabled", ids=active, enabled=True, replace=[])
+    notice = packages()["stack.base"]["prefabNotice"]
+    assert notice and client.call("model.listPackages")["notices"].count(notice) == 1
+    client.call("model.setAppearance", id="stack.base", appearanceId="hidden")
+    ini = (profile / "catalog/custom-model/runtime.ini").read_text(encoding="utf-8")
+    order = next(row for row in ini.splitlines() if row.startswith("stack_order=")).split("=", 1)[1].split(",")
+    assert [key for key in order if key.startswith("stack.")] == active, order
+    client.call("model.setSetting", key="autoStack", value=False)
+    items = packages()
+    assert all(items[p]["enabled"] for p in active) and items["stack.base"]["selectedAppearance"] == "hidden"
+    assert not items["stack.base"].get("prefabNotice")
+    assert [items[p]["stackPaused"] for p in active] == [True, True, True, False]
+    client.call("model.setPackageEnabled", id="stack.base", enabled=False)
+    items = packages()
+    assert [items[p]["stackPaused"] for p in active] == [True, False, True, False]
+    client.call("model.setSetting", key="autoStack", value=True)
+    items = packages()
+    assert all(items[p]["enabled"] and not items[p]["stackPaused"] for p in active[:3])
 
 
 def check_display_files(client, root):
@@ -423,6 +492,7 @@ def main():
                 assert not desktop.call("model.listPackages")["packages"][0]["enabled"]
 
             check_author_panel(desktop, install)
+            check_prefab_stack(desktop, install, profile)
             steam = root / "Steam"
             (steam / "steamapps").mkdir(parents=True)
             (steam / "steam.exe").touch()

@@ -1,4 +1,4 @@
 interface:
   display_name: "BEM 创作者工具"
-  short_description: "转换与校验 BEM 模型包，解包项目和制作多 Mod ZIP"
-  default_prompt: "使用 $bem-creator 检查并处理这个 BEM 项目或源 Mod。源 Mod 转换按 references/BEM_SOURCE_CONVERSION_PLAYBOOK 逐关取证，先跑 scripts/bem_merge 与 scripts/bem_triage，说明每处判断的证据级别与缺项。"
+  short_description: "制作、转换和修复 BEM 模型，检查材质、骨架及实验性 2.0 装配"
+  default_prompt: "使用 $bem-creator 逐段读完流程和相关文档，根据实际模型、工程或源 Mod 选择工具，在副本上完成修改并交代回读结果与待实机确认的效果。"

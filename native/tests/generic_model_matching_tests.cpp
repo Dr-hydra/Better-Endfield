@@ -91,8 +91,22 @@ void ExplicitResourceChecks() {
     auto request=BodyRequest();request.region=Region::Explicit;request.verified_receiver_path="Weapon/Meshes/blade";
     std::vector<Candidate> candidates{candidate};
     Check(Find(candidates,request).status==MatchStatus::Matched,"explicit non-character path rejected");
+    const auto accept=[](const Candidate&) { return true; };
+    const auto fallback=[&] {return SelectNativeFallback(candidates,request,Find(candidates,request),accept);};
+    candidates[0].pristine.indices+=3;
+    Check(Find(candidates,request).status==MatchStatus::Missing && fallback().status==MatchStatus::Matched,
+          "an index count change on the exact same slot and Mesh could not bind");
+    candidates[0].pristine.indices++;
+    Check(fallback().status==MatchStatus::Missing,"a partial triangle became a valid donor");
+    candidates[0].pristine.indices=0;
+    Check(fallback().status==MatchStatus::Missing,"empty donor geometry accepted");
+    candidates[0].pristine.indices=request.indices+3;
+    candidates[0].pristine.indices_known=false;
+    Check(fallback().status==MatchStatus::Missing,"unknown explicit geometry accepted on the relaxed route");
+    candidates[0]=candidate;
     request.verified_receiver_path="Meshes/blade";
     Check(Find(candidates,request).status==MatchStatus::Missing,"explicit path fell back to nested weapon name");
+    Check(fallback().status==MatchStatus::Missing,"relaxed explicit match crossed receiver paths");
     request.verified_receiver_path="";
     Check(Find(candidates,request).status==MatchStatus::Missing,"empty root path matched a nested receiver");
     candidates[0].key.path="";
@@ -101,6 +115,17 @@ void ExplicitResourceChecks() {
     Check(Find(candidates,request).status==MatchStatus::Missing,"explicit root path crossed resources");
     candidates={candidate};request=BodyRequest();
     Check(Find(candidates,request).status==MatchStatus::Missing,"legacy contract acquired explicitly scoped nested geometry");
+    request.region=Region::Explicit;
+    request.verified_receiver_path="Mesh_all/lod0/Body_lod0";
+    candidates={Body("Mesh_all/lod2/Body_lod2"),Body("Mesh_all/lod1/Body_lod1")};
+    for (auto& c:candidates) c.key.region=Region::Explicit;
+    candidates[1].renderer=&renderer_b;
+    auto sibling=SelectAndroidSibling(candidates,request,accept);
+    Check(sibling.status==MatchStatus::Matched && sibling.index==1,
+          "Android world picked a lower-detail sibling by child order");
+    candidates[0].key.path=candidates[1].key.path;
+    Check(SelectAndroidSibling(candidates,request,accept).status==MatchStatus::Ambiguous,
+          "Android world chose an ambiguous sibling");
 }
 void KnownNameChecks() {
     // Names in the existing Windows reference audit. These verify same-LOD

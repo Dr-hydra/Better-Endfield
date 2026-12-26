@@ -1,4 +1,4 @@
-"""BEM 1.0/1.1/1.2/1.3/1.4 container and v1.0 migration.
+"""Binary BEM 1.0–1.6 and BEM 2.0 containers.
 
 The manifest is data, never executable. Payload IDs are directory indices.
 """
@@ -149,7 +149,7 @@ def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
                     'material_overrides', 'floats', 'colors', 'vectors', 'translation', 'prop_offsets',
                     # Section 13 clock parameters are fractional by nature and are
                     # validated field by field in bem_v15.
-                    'drivers'))
+                    'drivers', 'prefab_plan'))
         elif isinstance(value, list):
             for v in value: tree(v, depth+1, allow_float)
         elif type(value) in (int, float):
@@ -165,6 +165,10 @@ def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
     validate_game_baseline(m)
     import bem_assets
     bem_assets.check_fields(m, payload_count, payload_lengths)
+    if m.get('schema') == 2:
+        import bem_v2
+        return bem_v2.validate_manifest(m, payload_count, payload_lengths)
+    require('prefab_plan' not in m, 'prefab_plan requires BEM 2.0')
     import bem_v16
     if minor == 6 or (minor is None and bem_v16.used(m)):
         return bem_v16.validate_manifest(m, payload_count, minor, payload_lengths)
@@ -275,10 +279,12 @@ def validate_manifest(m, payload_count, minor=None, payload_lengths=None):
 
 
 def write_package(path, manifest, payloads):
+    import bem_v2
+    manifest = copy.deepcopy(manifest)
+    bem_v2.defaults(manifest)
     validate_manifest(manifest, len(payloads), payload_lengths=[len(payload) for payload in payloads])
     import bem_assets
     bem_assets.validate(manifest, payloads)
-    manifest = copy.deepcopy(manifest)
     unique, mapping = [], []
     for data in payloads:
         index = next((i for i, old in enumerate(unique) if old == data), None)
@@ -286,8 +292,10 @@ def write_package(path, manifest, payloads):
             index = len(unique); unique.append(data)
         mapping.append(index)
     composable = 'option_groups' in manifest
-    minor = 0
-    if composable:
+    major, minor = manifest['schema'], 0
+    if major == 2:
+        manifest.pop('format_version', None)
+    elif composable:
         import bem_v11
         import bem_v16
         analysis_manifest = manifest
@@ -303,11 +311,11 @@ def write_package(path, manifest, payloads):
     payloads = unique
     # Deduplication changes directory IDs; validate the remapped manifest under
     # the actual header limits, rather than comparing old IDs with the new count.
-    if composable:
+    if composable or major == 2:
         validate_manifest(manifest, len(payloads), minor,
                           payload_lengths=[len(payload) for payload in payloads])
     raw = json.dumps(manifest, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
-    require(len(raw) <= 4 * 1024 * 1024 and len(payloads) <= (16384 if minor >= 2 else 4096),
+    require(len(raw) <= 4 * 1024 * 1024 and len(payloads) <= directory_limit(major, minor),
             'Manifest/directory too large')
     pos = HEADER.size + len(raw) + ENTRY.size * len(payloads)
     entries, blocks = [], []
@@ -321,7 +329,7 @@ def write_package(path, manifest, payloads):
         blocks.append(block)
         pos += len(block)
     require(pos <= 2 * 1024**3, 'Package exceeds 2 GiB')
-    atomic_write(path, HEADER.pack(MAGIC, 1, minor, HEADER.size, pos, len(raw), len(entries), 0)
+    atomic_write(path, HEADER.pack(MAGIC, major, minor, HEADER.size, pos, len(raw), len(entries), 0)
                  + raw + b''.join(entries) + b''.join(blocks))
 
 
@@ -363,7 +371,7 @@ def set_game_baseline(path, baseline, output=None, validate=True):
         header = source.read(HEADER.size)
         require(len(header) == HEADER.size, 'Truncated BEM header')
         magic, major, minor, header_size, file_size, manifest_size, count, flags = HEADER.unpack(header)
-        require(magic == MAGIC and major == 1 and header_size == HEADER.size and not flags,
+        require(magic == MAGIC and supported(major, minor) and header_size == HEADER.size and not flags,
                 'Unsupported BEM header')
         require(0 < manifest_size <= 4 * 1024 * 1024, 'Invalid BEM manifest size')
         raw = source.read(manifest_size)
@@ -371,6 +379,7 @@ def set_game_baseline(path, baseline, output=None, validate=True):
         table = source.read(ENTRY.size * count)
         require(len(table) == ENTRY.size * count, 'Truncated payload directory')
         manifest = json.loads(raw.decode('utf-8'))
+        require(manifest.get('schema') == major, 'BEM version/manifest mismatch')
         if 'game_baseline' in manifest:
             return False
         if validate:
@@ -395,7 +404,7 @@ def set_game_baseline(path, baseline, output=None, validate=True):
         os.close(handle)
         try:
             with open(temporary, 'wb') as destination:
-                destination.write(HEADER.pack(MAGIC, 1, minor, HEADER.size, file_size + delta,
+                destination.write(HEADER.pack(MAGIC, major, minor, HEADER.size, file_size + delta,
                                               len(rewritten), count, 0))
                 destination.write(rewritten)
                 position = payload_start + delta
@@ -415,14 +424,38 @@ def set_game_baseline(path, baseline, output=None, validate=True):
     return True
 
 
-def package_minor(path):
-    """Header minor version without reading the manifest."""
+def supported(major, minor):
+    return (major == 1 and 0 <= minor <= 6) or (major, minor) == (2, 0)
+
+
+def directory_limit(major, minor):
+    return 16384 if (major, minor) >= (1, 2) else 4096
+
+
+def package_version(path):
+    """Read the binary header's major and minor without decoding its payloads."""
     with Path(path).open('rb') as f:
         h = f.read(HEADER.size)
     require(len(h) == HEADER.size, 'Truncated BEM header')
     magic, major, minor = HEADER.unpack(h)[:3]
-    require(magic == MAGIC and major == 1 and minor in (0, 1, 2, 3, 4, 5, 6), 'Unsupported BEM header/version')
-    return minor
+    require(magic == MAGIC and supported(major, minor), 'Unsupported BEM header/version')
+    return major, minor
+
+
+def package_minor(path):
+    return package_version(path)[1]
+
+
+def format_version(path):
+    return '%d.%d' % package_version(path)
+
+
+def geometry_minor(manifest, minor=None):
+    """BEM 2.0 selects either fixed 1.0 draws or the 1.6 composable layout."""
+    if manifest.get('schema') == 2:
+        import bem_v2
+        return 6 if 'option_groups' in manifest and bem_v2.model_present(manifest) else 0
+    return minor if minor is not None else (6 if 'option_groups' in manifest else 0)
 
 
 def read_package(path, decode=True, *, assets_only=False):
@@ -431,10 +464,10 @@ def read_package(path, decode=True, *, assets_only=False):
         h = f.read(HEADER.size)
         require(len(h) == HEADER.size, 'Truncated BEM header')
         magic, major, minor, hs, fs, ms, count, flags = HEADER.unpack(h)
-        require(magic == MAGIC and major == 1 and minor in (0, 1, 2, 3, 4, 5, 6) and hs == HEADER.size and not flags,
+        require(magic == MAGIC and supported(major, minor) and hs == HEADER.size and not flags,
                 'Unsupported BEM header/version')
         require(fs == size and fs <= 2 * 1024**3 and 0 < ms <= 4 * 1024**2 and
-                count <= (16384 if minor >= 2 else 4096), 'Invalid BEM sizes')
+                count <= directory_limit(major, minor), 'Invalid BEM sizes')
         def no_duplicates(pairs):
             d = {}
             for k, v in pairs:
@@ -442,7 +475,10 @@ def read_package(path, decode=True, *, assets_only=False):
                 d[k] = v
             return d
         m = json.loads(f.read(ms).decode('utf-8'), object_pairs_hook=no_duplicates)
-        require(('option_groups' in m) == (minor >= 1), 'BEM version/manifest mismatch')
+        require(isinstance(m, dict) and m.get('schema') == major and
+                (major == 2 or ('option_groups' in m) == (minor >= 1)), 'BEM version/manifest mismatch')
+        import bem_v2
+        bem_v2.defaults(m)
         table = f.read(count * ENTRY.size)
         require(len(table) == count * ENTRY.size, 'Truncated payload directory')
         entries = list(ENTRY.iter_unpack(table))

@@ -1,5 +1,4 @@
-# Platform-neutral package decoding and resource selection, shared by PC/Android.
-# Engine calls, process memory access and native layout discovery stay in adapters.
+# Shared package decoding, resource selection and optional native prefab delivery.
 file(GLOB BEM_ZSTD_COMMON CONFIGURE_DEPENDS ../../shared/third_party/zstd/lib/common/*.c)
 file(GLOB BEM_ZSTD_DECODE CONFIGURE_DEPENDS ../../shared/third_party/zstd/lib/decompress/*.c)
 file(GLOB BEM_ZSTD_COMPRESS CONFIGURE_DEPENDS ../../shared/third_party/zstd/lib/compress/*.c)
@@ -17,9 +16,11 @@ if(NOT MSVC)
 endif()
 set_target_properties(BetterEndfieldNext.BemMiniz PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(BetterEndfieldNext.CustomModelCore STATIC bem.cpp bem_preview.cpp bem_compose.cpp bem_compose_project.cpp mod_registry.cpp)
+add_library(BetterEndfieldNext.CustomModelCore STATIC bem.cpp bem_preview.cpp bem_compose.cpp bem_compose_project.cpp mod_registry.cpp
+    prefab/delivery.cpp prefab/events.cpp)
 target_compile_features(BetterEndfieldNext.CustomModelCore PUBLIC cxx_std_20)
-target_include_directories(BetterEndfieldNext.CustomModelCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(BetterEndfieldNext.CustomModelCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/include")
 target_link_libraries(BetterEndfieldNext.CustomModelCore PUBLIC BetterEndfieldNext.BemZstd BetterEndfieldNext.BemMiniz)
 set_target_properties(BetterEndfieldNext.CustomModelCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -41,7 +42,7 @@ target_link_libraries(BetterEndfieldNext.BemValidate PRIVATE BetterEndfieldNext.
 add_executable(BetterEndfieldNext.BemV11CapacityTests EXCLUDE_FROM_ALL ../../tests/bem_v11_capacity_tests.cpp)
 add_executable(BetterEndfieldNext.BemV13MorphTests EXCLUDE_FROM_ALL ../../tests/bem_v13_morph_tests.cpp)
 add_executable(BetterEndfieldNext.AnimationDriverTests EXCLUDE_FROM_ALL
-    ../../tests/animation_driver_tests.cpp animation_driver.cpp)
+    ../../tests/animation_driver_tests.cpp animation_driver.cpp prefab/events.cpp)
 target_include_directories(BetterEndfieldNext.AnimationDriverTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(BetterEndfieldNext.AnimationDriverTests PRIVATE cxx_std_20)
 add_executable(BetterEndfieldNext.BemV14ResourceTests EXCLUDE_FROM_ALL ../../tests/bem_v14_resource_tests.cpp)

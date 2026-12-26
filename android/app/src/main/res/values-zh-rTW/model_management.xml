@@ -4,11 +4,24 @@
     <string name="bem_all_characters">全部模型</string>
     <string name="bem_disable_all">關閉全部模型</string>
     <string name="bem_all_disabled">已關閉全部模型</string>
-    <string name="bem_fast_loading">載入速度優先</string>
+    <string name="bem_fast_loading">分段上傳</string>
     <string name="bem_storage">儲存空間</string>
     <string name="bem_keep_local_copies">保留本機副本</string>
     <string name="bem_clean_unused">清理未使用資料</string>
     <string name="bem_backfill_baseline">補全版本資訊</string>
     <string name="bem_clone_support">實驗：複製模型支援</string>
     <string name="bem_release_retired_resources">實驗：釋放舊模型資源</string>
+    <string name="bem_auto_stack">自動疊加附加包</string>
+    <string name="bem_probe">場景探針</string>
+    <string name="bem_probe_off">關閉</string>
+    <string name="bem_probe_roles">角色清單</string>
+    <string name="bem_probe_renderers">角色與渲染器</string>
+    <string name="bem_probe_full">完整骨骼與材質</string>
+    <string name="bem_global_changes">全域修改</string>
+    <string name="bem_enable_global">啟用全域修改</string>
+    <string name="bem_global_warning">以下模型聲明了全域修改，可能影響其他角色或共用資源。</string>
+    <string name="bem_stack_paused">疊加已暫停</string>
+    <string name="bem_extension">附加包</string>
+    <string name="bem_enable">啟用</string>
+    <string name="bem_global_imported">全域修改已匯入，啟用後生效。</string>
 </resources>

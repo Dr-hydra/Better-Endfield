@@ -19,18 +19,21 @@ bool RendererStatic(const J& node) {
     Check(kind=="skinned" || kind=="static","Invalid renderer kind");
     return kind=="static";
 }
-void ReadResourceTargets(const J& target,BemPackageInfo& info) {
+void ReadResourceTargets(const J& target,BemPackageInfo& info,bool runtime) {
     info.target_kind=S(target.at("kind"));
-    Check(info.target_kind=="character" || info.target_kind=="weapon","Invalid target kind");
+    const auto& kind=info.target_kind;
+    Check(kind=="character" || kind=="weapon" || (info.major==2 &&
+        (kind=="npc" || kind=="enemy" || kind=="effect" || kind=="object" || kind=="scene")),
+        "Invalid target kind");
     info.target_id=Id(target.at("id")); info.character_id=info.target_id;
-    S(target.at("snapshot"));
+    if(info.major==1) S(target.at("snapshot"));
     Check(!target.contains("character_id") && !target.contains("world_resource") && !target.contains("ui_resource"),
         "BEM 1.4 must use explicit resource targets");
     const auto& resources=target.at("resources");
-    Check(resources.is_array() && !resources.empty() && resources.size()<=32,"Invalid resource targets");
+    Check(resources.is_array() && !resources.empty() && resources.size()<=(runtime?INT32_MAX:32),"Invalid resource targets");
     std::set<std::string> ids,keys;
     for(const auto& row:resources) {
-        Check(row.is_object() && row.size()==5,"Invalid resource fields");
+        Check(row.is_object() && (info.major==2 || row.size()==5),"Invalid resource fields");
         BemResourceInfo resource; resource.id=Id(row.at("id")); resource.name=Id(row.at("name"));
         Check(ids.insert(resource.id).second,"Duplicate resource ID");
         resource.asset_path=CheckedRelativeReceiver(row.at("asset_path"));
@@ -54,7 +57,8 @@ void ReadResourceTargets(const J& target,BemPackageInfo& info) {
         info.resources.push_back(std::move(resource));
     }
     const auto& components=target.at("components");
-    Check(components.is_array() && !components.empty() && components.size()<=64,"Invalid target components");
+    Check(components.is_array() && (!components.empty() || info.HasPrefabPlan()) &&
+        components.size()<=(runtime?INT32_MAX:kMaxBemComponents),"Invalid target components");
     std::set<std::pair<std::string,std::string>> paths,names;
     for(size_t index=0;index<components.size();++index) {
         const auto& component=components[index];
@@ -74,7 +78,7 @@ void ReadResourceTargets(const J& target,BemPackageInfo& info) {
             "Duplicate resource receiver/mesh identity");
         const bool isStatic=RendererStatic(component);
         Check(component.at("bone_names").is_array() && component.at("materials").is_array(),"Invalid donor tables");
-        Check(component.at("bone_names").size()<=65536 && component.at("materials").size()<=256,"Invalid donor table size");
+        Check(component.at("bone_names").size()<=INT32_MAX && component.at("materials").size()<=INT32_MAX,"Invalid donor table size");
         for(const auto& bone:component.at("bone_names")) S(bone);
         for(const auto& material:component.at("materials")) S(material);
         Check(!isStatic || component.at("bone_names").empty(),"Static component must not declare bones");
@@ -82,23 +86,24 @@ void ReadResourceTargets(const J& target,BemPackageInfo& info) {
         found->component_ids.push_back(static_cast<uint32_t>(index));
         info.component_resources.push_back(id); info.component_paths.push_back(path); info.component_static.push_back(isStatic);
     }
-    for(const auto& resource:info.resources) Check(!resource.component_ids.empty(),"Resource has no components");
+    if(!info.HasPrefabPlan())
+        for(const auto& resource:info.resources) Check(!resource.component_ids.empty(),"Resource has no components");
 }
 // Validate all mesh descriptors, including unselected options. A resource may
 // share immutable payload bytes, never borrow another resource's live donors.
-void ValidateResourceMeshes(const J& manifest,const BemPackageInfo& info) {
+void ValidateResourceMeshes(const J& manifest,const BemPackageInfo& info,bool runtime) {
     const auto& meshes=manifest.at("meshes");
     const auto& components=manifest.at("target").at("components");
     std::vector<std::string> owners;
     std::vector<bool> staticMeshes;
-    Check(meshes.is_array() && meshes.size()<=4096,"Invalid mesh table");
+    Check(meshes.is_array() && (runtime || meshes.size()<=4096),"Invalid mesh table");
     for(const auto& mesh:meshes) {
         const bool isStatic=RendererStatic(mesh); staticMeshes.push_back(isStatic);
         const auto& streams=mesh.at("streams");
         Check(streams.is_array() && streams.size()>=1 && streams.size()<=3 &&
               (isStatic || streams.size()==3),"Invalid stream count for renderer kind");
         const auto& bones=mesh.at("bones");
-        Check(bones.is_array() && (isStatic?bones.empty():!bones.empty()) && bones.size()<=256,"Invalid palette for renderer kind");
+        Check(bones.is_array() && (isStatic?bones.empty():!bones.empty()) && bones.size()<=INT32_MAX,"Invalid palette for renderer kind");
         std::string owner;
         auto donor=[&](const J& value) {
             const auto id=U(value); Check(id<components.size(),"Donor component outside target table");
@@ -110,14 +115,14 @@ void ValidateResourceMeshes(const J& manifest,const BemPackageInfo& info) {
         for(const auto& bone:bones) {
             const auto id=donor(bone.at("component")),index=U(bone.at("index"));
             const auto& names=components[id].at("bone_names");
-            Check(!info.component_static[id] && index<names.size() && names[index]==bone.at("name"),"Invalid resource bone donor");
+            Check(!info.component_static[id] && (runtime || (index<names.size() && names[index]==bone.at("name"))),"Invalid resource bone donor");
         }
         const auto& draws=mesh.at("draws");
         Check(draws.is_array() && !draws.empty(),"Mesh has no draw candidates");
         for(const auto& draw:draws) {
             const auto id=donor(draw.at("material_component")),slot=U(draw.at("material_slot"));
             const auto& materials=components[id].at("materials");
-            Check(slot<materials.size() && materials[slot]==draw.at("material_name"),"Invalid resource material donor");
+            Check(runtime || (slot<materials.size() && materials[slot]==draw.at("material_name")),"Invalid resource material donor");
         }
         const auto& attributes=mesh.at("attributes");
         Check(attributes.is_array() && !attributes.empty() && attributes.size()<=16,"Invalid attributes");
@@ -127,12 +132,19 @@ void ValidateResourceMeshes(const J& manifest,const BemPackageInfo& info) {
         }
         owners.push_back(std::move(owner));
     }
-    const auto& rules=manifest.at("component_rules");
-    Check(rules.is_array() && rules.size()==components.size(),"Incomplete component rules");
-    for(size_t i=0;i<rules.size();++i) for(const auto& candidate:rules[i].at("candidates")) {
-        if(candidate.at("operation")!="replace") continue;
+    const auto validateCandidate=[&](size_t i,const J& candidate) {
+        if(candidate.at("operation")!="replace") return;
         const auto mesh=U(candidate.at("mesh")); Check(mesh<meshes.size(),"Missing mesh reference");
         Check(owners[mesh]==info.component_resources[i],"Replacement uses cross-resource donors");
         Check(staticMeshes[mesh]==info.component_static[i],"Replacement renderer kind differs");
+    };
+    if(manifest.contains("appearances")) {
+        for(const auto& appearance:manifest.at("appearances"))
+            for(const auto& op:appearance.at("components")) validateCandidate(U(op.at("target")),op);
+    } else {
+        const auto& rules=manifest.at("component_rules");
+        Check(rules.is_array() && rules.size()==components.size(),"Incomplete component rules");
+        for(size_t i=0;i<rules.size();++i)
+            for(const auto& candidate:rules[i].at("candidates")) validateCandidate(i,candidate);
     }
 }

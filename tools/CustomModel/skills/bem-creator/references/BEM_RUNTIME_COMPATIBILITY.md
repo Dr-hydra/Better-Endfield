@@ -1,313 +1,293 @@
-# BEM 运行时行为与兼容性
+# BEM 运行时兼容性与故障排查
 
-当前 BE 4.0.3 / Windows 游戏 1.6.3、Android 游戏 1.6.4 的定向检查与实机边界见 [BEM 链路核查](research/1.6.3/bem-chain-audit/BEM_CHAIN_AUDIT.md)。Windows 已用现有凛包验证真实开屏提交；手机缺语言资源，本轮只完成静态与离线检查。
+> **动手前请完整读到文末「阅读完毕」。**
+> AI 助手若分段读取，请从上次停下的位置继续，直到看到文末独立一行的结束标记，再修改模型包、游戏设置或给出修复建议。角色详情正常、场景里仍是原版，既可能是平台资源选错，也可能只有一对部件未能绑定。只看前半篇就关闭校验，会掩盖真正的原因。
 
-本页下文说明旧 1.0–1.3 角色包的 world/UI 路径。当前版本的多资源、武器与形态目标见 [BEM 1.4 规范](BEM_V1_4_SPEC.md)：各资源使用显式接收器路径与平台声明；Windows 仅执行 LOD0 目标，Android 使用声明资源自身的 donor。真实新目标仍需平台资料和游戏内验收。
+本文按 `dev/bem-2.0` 开发分支整理，重点解释 1.x 包的匹配、热切换和回退。**包格式、应用版本和制作时的游戏资源版本相互独立。** 请对照安装版本的界面与日志确认可用功能。第 12 节说明还需实机确认的范围。
 
-Android 场景使用 LOD1 是原有设计：旧包的 LOD0 指 UI donor，场景接收器仍是 LOD1；1.4 显式包可直接声明自身的 LOD1 接收器与 donor。Windows 的 LOD0 限制不会套到 Android。Android 所有启用模型包均参与既有 `lod_pipeline` 偏置维护，保留游戏的 QualitySettings；`EnableForceLOD0` 的函数名不表示手机必须使用 LOD0。
+**2.0 的检查入口。** 先读 [创作与装配](BEM_V2_AUTHORING.md)，核对资源名、平台、外观及叠加顺序。使用预装配时，再对照 `index.json` 和 `report.json`。Windows 轻量模型会在交付前填入对应网格和贴图。单张贴图不可用时，优先保留相应的原生贴图或材质。如果只剩占位数据且无法安全恢复，当前资源会退回其他可用路径。
 
-### BEM 1.4 的两端资源路径
+第一次做包可从[创作者指南](BEM_CREATOR_GUIDE.md)开始。查字段、版本与能力声明用[格式规范](BEM_FORMAT_SPEC.md)，从现有 Mod 整理来源数据用[源 Mod 转换指南](BEM_SOURCE_MOD_CONVERSION.md)。
 
-- Windows 与 Android 都按当前平台展开 `target.resources`，使用每个组件声明的精确路径与 renderer 类型；同名 Sprite/Texture2D 不进入模型 API。
-- 蒙皮大招使用所属 prefab 的骨骼和材质 donor；静态武器使用 MeshRenderer 与同对象的唯一 MeshFilter，不插入伪骨骼。Android 显式资源不借普通角色的 UI donor。
-- Android 1.4 首次启用发现只处理声明给 `android-arm64` 的显式资源，按包中 LOD 与接收器路径校验后重绑；Windows 仍限制显式 LOD0。旧 Android 包继续使用 UI LOD0→world LOD1 适配，未将其替换成显式资源算法。
-- 1.4 冲突按当前平台资源根判断。没有当前平台资源的包不能导入；纹理转换不改变平台资源声明。
-- 武器、大招加载及 PC 热切换已有用户实机验收；Android 接线和回归不等于手机渲染验收。Windows 样包不能仅补平台标签就作为 Android 已验证样包。
+## 1. 先按现象定位
 
-下文第 1–6 节的 world/UI、LOD 与骨骼说明主要针对旧角色包；1.4 的具体资源合同以扩展规范为准。
+保持「关闭模型校验」和「强制应用模型修改」两个开关都关闭。记录游戏版本、平台、包版本、当前选项、出问题的角色及画面。在同一位置切换一次，每次只改变一个选项。
 
-本文说明游戏加载 BEM 包时实际做了什么：怎样找到要替换的部件、对几何和贴图有哪些要求、加载开销、选择何时生效，以及日志里各类拒绝信息的含义。格式字段见 [格式规范](BEM_FORMAT_SPEC.md)，制作流程见 [创作者指南](BEM_CREATOR_GUIDE.md)。
+| 看到的现象 | 优先核对 | 下文 |
+| --- | --- | --- |
+| 导入成功，模型完全没变 | 包是否启用，是否有冲突，热切换是否在本次启动前生效 | 第 2、8 节 |
+| 详情页正常，开屏或场景是原版 | 比较 `*_uimodel` 和 `*_postmodel`，确认 Android 场景接收器 | 第 3 节 |
+| 只有衣服、头发或武器没换 | 从日志找到组件编号及第一条失败原因，检查路径、骨骼和材质来源 | 第 2、5、6、11 节 |
+| 模型已换，地上仍是旧影子 | 检查同一组件的阴影代理是否有唯一归属 | 第 4 节 |
+| 贴图发糊、颜色异常或切换时卡顿 | 比较实际尺寸、颜色空间、mip 和上传量，区分贴图问题与几何 LOD | 第 6、7 节 |
+| 切回原版后仍有残留，或仅某个副本没变 | 对比在场实例、已提交选择、局部保留状态和原版恢复日志 | 第 8、11 节 |
+| 动效闪烁、停止后姿势不对 | 检查滑条和动效是否写入同一组顶点，分清暂停与停止 | 第 8 节 |
+| 只有第一人称挡脸或缺面 | 暂停独立相机模块再对比权重和镜头位置 | 第 9 节 |
 
-Windows 与 Android 使用同一套原生读取与构建代码（`native/modules/custom_model`），差异只在场景模型、阴影和贴图格式三处，下文分别标注。
+**导入校验、游戏加载和画面验收各回答一个问题。** 校验工具检查包的结构与内容。运行时还要从游戏里找到相符的对象。最后要在实际画面里检查结果。预览正常不能证明手机场景或某个大招使用了相同的资源。
 
-## 1. 替换发生的时机
-
-- 游戏加载角色资源（`*_postmodel` 场景模型、`*_uimodel` 详情模型）时，模块在资源交给游戏之前**同步**构建替换网格和材质并一次提交。之后游戏实例化的所有副本都直接使用替换结果。
-- 任何一步失败，都会恢复原绑定并交付原模型，游戏不会拿到半成品。
-- 每个角色同时只能启用一个包。同一角色有两个启用包、或两个包的资源根重复时，这些包全部不生效，日志为 `Conflicting enabled package`。
-- 资源名比较前会去掉 `(Clone)` 和 `#数字` 后缀，同一角色的场景副本都能识别。
-- 开屏角色走场景模型（`*_postmodel`）的加载路径，按场景模型规则替换。
-- 普通角色的非编队 NPC 若使用同名 `*_postmodel`，且在外层 prefab 下有唯一的同名模型子节点，可以复用同一个 BEM。运行时定位实际模型根后继续执行原有网格、材质、骨骼和 LOD 校验，资源仍以原来的外层 prefab 交给游戏；加载登记及关闭恢复使用实际模型根。无需另做或另导入一份 NPC 模型包。
-- 包装层有歧义、缺少必要方法或部件校验失败时保留原模型。该适配不改变 BEM 1.4 显式路径的根。2026-10-10，Android aglina 非编队 NPC 使用凛 1.2.1 BEM 的替换已通过用户实机测试；其他 NPC 仍需相应资源结构与实机验证。
+游戏交付资源时，模块登记实际承载网格的渲染器（接收器）。后台线程解码，游戏线程构建网格、绑定材质并提交。能定位到具体组件的几何、形变、贴图或绑定错误会尽量局部处理。未成功的部件保留原版或上一次有效结果，依赖它的部件也可能暂时不变。文件损坏、共享数据无法解压、跨资源引用错误、总预算不足或没有任何可用修改仍可能使本次加载失败。
 
 ## 2. 部件匹配
 
-`target.components` 里的**每个**部件（包括 keep 和 hide）都必须在资源里找到唯一的对应 Renderer，否则整包不生效。
+### 先看清单里的 `target`
 
-匹配条件：
-1. Renderer 位于资源根下的 `Mesh_all/lod0/`。
-2. 它当前使用的 Mesh 的**完整名称**等于 `mesh_name`。`_lod0_20`、`_8` 这类后缀是名称的一部分，不会被去掉；大小写也不归一化。
-3. 该 Mesh 所有子网格的索引数之和等于 `original_index_count`（子网格不超过 256 个）。
-4. 材质数 1..256 且都有效；骨骼不超过 256 根，并且全部在资源根下。
+| 目标结构 | 运行时查找什么 | 做包时检查什么 |
+| --- | --- | --- |
+| `world_resource` 和 `ui_resource` | 同一角色的场景与详情资源，按目标 LOD 下的原始 Mesh 名、索引数和来源匹配 | Renderer 名可与 Mesh 名不同。`mesh_name` 和 `original_index_count` 取自原版网格 |
+| `target.resources` | 按当前平台展开资源，检查资源根、接收器完整相对路径、渲染器类型及网格身份 | 从 [BEM 1.4 显式资源规范](BEM_V1_4_SPEC.md) 核对 `platforms`、`lod` 和每个部件的声明 |
 
-补充说明：
-- Renderer 自身的名字不参与匹配。Renderer 名和 Mesh 名不同的部件也能正常匹配。
-- 满足条件的 Renderer 有两个及以上时视为歧义，拒绝；两个部件指向同一个 Renderer 也拒绝。
-- 游戏更新改变了 Mesh 名或索引数时，旧包会被拒绝，需要用新的角色资料重新导出。
+1.5、1.6 的包也可以沿用传统角色目标。版本号本身不能判断走哪条路径。按现行格式，`target.platform` 仍填 `windows-x64`。显式资源的适用平台写在各资源的 `platforms` 中。
+
+**1.5 旧包的整体位移。** 当前分支不会应用 `root_offset` 或 `visual_root_offset`。包内其他功能仍按各自的声明处理。请按 [1.6 规范第 6.1 节](BEM_V1_6_SPEC.md#61-校准角色整体离地高度)校准骨架根的目标静止姿态。
+
+- **Windows** 使用 `windows-x64` 资源。**Android** 优先选择 `android-arm64` 资源。只有整个包都没有 Android 候选时，才尝试其中的 Windows 资源。已有部分 Android 声明时，不会逐项补入剩余 Windows 资源。贴图转码不会改写这些声明。
+- **冲突**按实际选中的资源根检查。两个传统角色包占用同一角色、两个包占用同一平台的同名资源根，或重复使用同一个包 ID，都会冲突。独立武器与角色包可以共存，前提是各自的包 ID 和资源根不冲突。看到 `Conflicting enabled package` 时，检查所有启用项，保留预期的组合。
+- **资源身份**从游戏交付的 `GameObject` 开始。同名的 Sprite 或 Texture2D 不会作为模型处理。蒙皮大招用其自身预制体的骨骼和材质。静态武器用 `MeshRenderer` 与同一对象上的唯一 `MeshFilter`，无需伪造骨骼。
+- **重名和版本变化。**传统目标的多个槽若共享同一个原生 Mesh，且只有一个接收器的路径末段等于完整 Mesh 名，运行时可据此区分。显式目标的资源、完整路径、类型和 Mesh 名都吻合时，原生索引数允许变化，但变更后的数量必须可读、非零且对应完整三角形。不要把替换网格的索引数填进原版字段。
+
+### 游戏更新后只有旧包失效
+
+`game_baseline` 记录制作时采用的游戏资源版本。先核对 `windows-x64`、`android-arm64` 和 `hotfix` 三项，再对照现场的接收器。缺少或无法读取基线时，运行时按最新版本走常规路径。没有命中规则的基线也不做历史修复。修复仅作用于当前绑定，原包不变。
+
+| 已登记的旧包情形 | Windows / Android / 热更序号 | 运行时还会核对 |
+| --- | --- | --- |
+| 昼雪旧骨槽重排，仅 Windows | `1.5.3 / 1.5.3 / 0` | 原槽路径、Mesh、87 根骨骼及绑定姿势 |
+| 祀合并前的槽位 | `1.6.3 / 1.6.4 / 0` | 指定路径、共用原 Mesh 和几何证据 |
+
+只在能确认制作来源时补写基线。把当前客户端版本填入旧包，可能使原本适用的修复无法匹配。Android 同一部件在其他 LOD 上的匹配属于平台适配，无需伪造历史基线。
 
 ## 3. LOD
 
-**Windows**：场景模型和详情模型都只替换 LOD0。启用任意包时，模块会强制使用 LOD0（`EnableForceLOD0`、`QualitySettings.maximumLODLevel=0`，并调高 NPC 人群的 LOD 距离），全部停用后恢复原设置。强制失败时日志为 `LOD prerequisite unavailable`，交付原模型。没有启用包时，可以在管理页单独开启“锁定高精度 LOD”。
+先分清角色详情、场景、武器和大招资源。开屏角色通常也走 `*_postmodel`。对照时尽量用同一角色、同一外观和同一相机距离。
 
-**Android**：手机上的场景模型使用 LOD1，替换数据从详情模型的 LOD0 构建：
-1. 先准备（或复用）同一选择下的详情模型 LOD0 替换结果。
-2. 详情模型的 `Mesh_all/lod0/X_lod0` 对应场景模型的 `Mesh_all/lod1/X_lod1`。详情 Renderer 名不以 `_lod0` 结尾的部件不能映射，日志为 `unsupported UI receiver path`。
-3. 严格校验时，场景 LOD1 的 Mesh 名必须**恰好**是 `X_lod1`；名称带其他后缀的角色会被拒绝（`world mesh identity differs`）。关闭模型校验后，会在同一角色、资源根和 LOD 区域内尝试受限的 `_8` / `_20` 后缀匹配；候选不唯一或资源结构不符仍会拒绝。
-4. 详情与场景 Renderer 的局部空间必须一致，否则拒绝（`Android world mesh space differs`）。
-5. 骨骼按相对资源根的完整路径映射到场景骨架；路径找不到时，只在同一父节点下尝试包里声明的骨骼别名。名称必须与包一致。
-6. 详情模型与场景模型在同一事务中提交，失败时一起回滚。
+| 观察位置 | Windows | Android |
+| --- | --- | --- |
+| 传统角色的详情模型 | UI LOD0 | UI LOD0，提供旧包使用的原始网格、材质和骨骼来源 |
+| 传统角色的场景模型 | World LOD0 | World 没有 LOD0，使用 LOD1 接收器与场景骨架 |
+| 显式目标 | 执行 LOD0 声明 | 从声明资源自身取原始数据，优先精确路径，必要时检查同槽的其他 LOD |
 
-手机上的 LOD 偏置由安装器默认开启，不修改 `QualitySettings`。
+**Windows** 启用任意模型包后沿用强锁 LOD0 的实现，包括 `EnableForceLOD0`、`QualitySettings.maximumLODLevel=0` 和人群 LOD 距离。停用全部包后按「锁定高精度 LOD」独立设置执行。出现 `LOD prerequisite unavailable` 时先检查程序和游戏版本的兼容性。
 
-## 4. 阴影（Android 场景模型）
+**Android** 默认沿用 `lod_pipeline` 管线偏置，启用的显式目标也参与。函数名 `EnableForceLOD0` 表示请求最高可用细节，手机端保持游戏的 `QualitySettings.maximumLODLevel`。显式包不会借用普通角色的 UI 骨骼编号。若声明的槽位需要跨 LOD 查找，运行时优先选取可验证的最高细节候选，同层仍有歧义时保留原状。
 
-- 被替换的部件改为自身投影（`ShadowCastingMode.On`），不再使用阴影代理网格。
-- 被替换或隐藏部件对应的 `Shadow_Proxy/SP_Mobile/*` 代理会被关闭。对应关系先按“代理原 Mesh 与该部件 LOD1 原 Mesh 是同一个对象”判断，再按路径 `Shadow_Proxy/SP_Mobile/X_shadowProxyMobile` 判断。
-- 一个代理同时对应多个部件，而其中有被改动的部件时，拒绝替换（`ambiguous mobile proxy owner`）。
-- 只保留（keep）的部件和 `SP_Desktop` 不受影响。
+### 详情正确，Android 场景不变
 
-## 5. 几何与蒙皮
+**先分版本。** 2.0 的传统角色可只为一个根提供骨架。请在未打开详情页时直接进入场景，检查 World 自身的骨骼路径、`bind_space`、材质和移动端投影。确认 UI 没有被套用 World 的骨槽编号。以下 UI 供体步骤适用于 1.x 传统角色。
 
-| 项 | 要求 |
+1. 对传统包，先确认同一选择下的 UI LOD0 已能构建。运行时优先检查当前资源快照中已核实的 UI → World 对应关系。表中能确认的 `_8`、`_20` 等 Mesh 后缀在正常校验下也能使用。
+2. 无对应记录时，常见路径是 `Mesh_all/lod0/X_lod0` 对应 `Mesh_all/lod1/X_lod1`。请核对实际 Renderer 路径与 Mesh 名。部分场景的 LOD1 目录仍使用 `_lod0` 末段，不能仅靠替换名字中的数字来生成配对。
+3. 检查两边的网格空间和相对资源根的骨骼路径。找不到路径时，运行时可在同一父节点下检查包里声明的别名。出现多个同样合适的候选时，先消除歧义。
+4. 提交按组件配对。准备某一对失败时，该对保留当前状态，其他有效配对可以继续。用 1.6 包内骨架时，还要分别核对两边的骨骼表和绑定姿势。
+
+## 4. 阴影
+
+如果新网格已经出现，地面却仍显示旧轮廓，请先检查阴影代理与可见部件的对应关系。可见网格和确认归属的代理按同一组件编号提交和恢复。
+
+- Android 传统场景模型依据原始 LOD1 Mesh 和资源内的 `Shadow_Proxy/SP_Mobile/*` 路径确认代理。显式资源要求原 Mesh 或 `shadowProxyMesh` 引用、渲染器类型和网格空间能证明唯一归属。蒙皮网格还要核对骨骼对象和顺序，检查范围包括包未选中的同资源渲染器。
+- 确认归属后，替换部件可以接管投影，隐藏部件会同时关闭相应代理。切回 `keep` 时仅恢复有原始记录且仍能证明归属的代理。代理有歧义、状态不可读或缺少接口时，受影响的投影保持原状，其他可靠映射和独立几何、材质仍可应用。
+- Windows 使用 `SP_Desktop`。投影接管被跳过时先检查对应路径和骨架。排查手机阴影时保留桌面代理原有设置。
+
+## 5. 几何、蒙皮与包内骨架
+
+| 现象 | 对照方法 |
 | --- | --- |
-| 顶点声明 | 运行时按包内声明构建新网格，不要求与原 Mesh 布局一致；构建后回读声明和 stride，必须与包一致 |
-| 法线与切线 | 不重新计算，使用包里的数据 |
-| bindpose | 包里没有 bindpose，使用原 Mesh 的 bindpose，数量必须大于最大骨骼索引。几何要按原 Mesh 的空间和 bindpose 制作 |
-| 每顶点骨骼影响数 | 不得超过原 Mesh 的原生设置（1、2 或 4）。原 Mesh 是刚性蒙皮（1）时，替换也必须是刚性 |
-| 权重 | 每个顶点至少一个非零影响，权重和为 1±0.01 |
-| 跨部件借骨骼 | 借用的骨骼取自 donor 部件原 Renderer 的骨骼和原 Mesh 的 bindpose；donor 与目标必须在同一 Mesh 空间 |
-| 骨骼名 | 运行时骨骼名必须等于包内名或已声明的别名 |
-| 新 Mesh 名称 | 沿用原 Mesh 名称 |
+| 只有某块网格没换 | 按各顶点流的字节数除以 `stride`，结果应为相同的完整顶点数。当前运行时可接收多于声明的完整顶点。重新导出时仍应写回准确数量，核对索引、draw 范围和形变记录 |
+| 表面发黑、法线断裂 | 核对顶点属性、流编号和步长。新 Mesh 使用包内声明，法线和切线由作者提供。用只保留原版法线贴图的对照包复测 |
+| 接缝拉长、衣摆跟错骨骼 | 查骨骼表顺序、相对路径、别名和网格空间。跨部件取骨骼时，原 Renderer 的骨骼与原 Mesh 的 bindpose 必须配套 |
+| 静止正常，动作时变形 | 检查每个顶点的有效影响数和原生布局。在 Windows 上，原生蒙皮字段只容纳 1、2 或 4 个影响时，替换须能在对应容量内表达 |
+| 只有某个形态或克隆体出错 | 对照实际资源 ID、当前实例的骨骼路径以及对应绑定姿势。不要把角色详情的骨骼序号直接用于场景或大招 |
+
+**权重。** 导出前清掉无效影响并归一化。每个顶点至少有一个有效影响，权重应有限、非负、总和大于零。正常校验下，后台会归一化可处理的权重并忽略零权重槽里的占位索引。有效权重指向调色板以外的骨骼仍会失败。静态网格没有这一步。
+
+**绑定姿势。** 没有声明包内骨架时，使用原始网格的绑定姿势。含包内骨架的 1.6 包应分别检查原生源姿态、目标姿态和组件在各资源下的 `bind_space`。每个骨骼表条目对应一份 16 个浮点数的矩阵。角色刚载入时若日志提示等待 PlayerLoop 阶段确认，让游戏继续运行几帧。若持续失败，检查源节点、目标路径、道具偏移和蒙皮前回调，详见 [BEM 1.6 骨架规范](BEM_V1_6_SPEC.md)。
+
+**角色悬空或陷地。** 在 1.6 工程中核对目标根节点的局部平移与驱动、网格顶点和绑定矩阵。按 A → B → A 对比脚底和挂点，检查是否有位移叠加。只偏移道具时，核对对应资源的 `target.prop_offsets`。
 
 ## 6. 材质与贴图
 
-**材质**
-- `replace` 的每条 draw 复制指定的原材质（名称必须一致），保留原 Shader、关键字和数值参数。
-- `keep` 保留原网格，但整组材质会被复制；`material_overrides` 只替换指定槽位的贴图。
-- `hide` 关闭该 Renderer，原网格不变。
-- Android 场景模型直接复用详情模型准备好的材质和网格。keep 覆盖要求两边材质同名，或符合 `M_actor_X` 对应 `M_actor_lod_X` 的关系。
+### 先确认操作选中的槽
 
-**贴图替换**：在复制出的材质里，按 `original_name` 查找使用该原贴图的属性。
-- 多个属性指向同一个原贴图对象：全部替换。
-- 不同的贴图对象同名：判为歧义，拒绝。可以改用 1.2 贴图槽，或换一个 donor。
-- 找不到对应属性：拒绝（`Texture name pin missing`）。
-- 新贴图复制原贴图的采样设置（wrap、filter、各向异性、mip bias）；颜色空间由 `srgb` 决定；不重新生成 mip。
+| 操作 | 实际效果 | 常见误会 |
+| --- | --- | --- |
+| `replace` | 每条 draw 从指定的原材质复制实例，继承 Shader、关键字和数值参数，再应用贴图和属性 | 材质名相同的两个槽仍可能使用不同贴图对象 |
+| `keep` | 保留原网格，在材质副本上修改指定槽 | 旧包中 `material_overrides` 可以只改贴图。不要与 1.5 的 draw 属性覆盖混用 |
+| `hide` | 关闭接收器，保留原网格 | 阴影代理需要独立确认归属，见第 4 节 |
 
-**平台格式**
-- Windows：使用 BC1/BC3/BC4/BC5/BC7、RGBA32、R8。
-- Android：设备不支持的格式会被拒绝（`Texture format unsupported by game backend`）。多数手机不支持 BC 格式，需要在安装页点“转换纹理”：
-  - 支持 ASTC 的设备：颜色贴图转 ASTC 6×6，线性数据转 ASTC 4×4；不支持 ASTC 的设备转 RGBA32。R8 和已经是 ASTC 的贴图不转换。
-  - 转换后单张不超过 8192 像素且不超过 64 MiB；超出时丢弃最高级 mip，单级贴图则按 2 的幂缩小。被缩小的贴图在报告里记为 `android_install_mip_skip`。
-  - 法线贴图必须能确定编码：`semantic:"normal"` 加 `normal_encoding`，或命中内置法线规则（目前只覆盖部分角色的 `_N` 贴图）。否则会提示“此包缺少已确认的法线贴图编码信息”。`xy-unorm` 会重建 Z 分量。
+贴图按 `original_name` 在指定材质中查找。多个属性引用同一对象时一起替换。若不同对象重名，先核对材质来源和实际属性 ID。1.2 及以上的贴图槽可组织候选项，同一槽仍须对应同一个原始贴图名。槽位声明本身无法消除材质内两个同名对象的歧义。
+
+### Android 只有某个颜色选项没生效
+
+传统包的 UI 和场景网格可能有不同数量的材质槽。场景侧可以复用 UI 准备好的几何与材质数据，再按场景接收器处理骨架和材质。`keep` 覆盖核对同名材质，或支持的 `M_actor_X` 与 `M_actor_lod_X` 对应关系。
+
+- 槽位在 UI 上存在、在 World 的非空材质表中被裁掉时，只跳过该槽。日志 `Android platform-trimmed keep slot skipped` 给出 `slot`、`worldSlots` 和 `uiSlots`。
+- 若 UI 上也没有该槽，或场景材质表整体不可用，检查对应部件的来源。显式资源使用自身的材质表。
+- 旧版实机记录中，`chr_0003_endminf` 的头发在详情侧有两个材质槽，Android 场景只有一个。`hair_color=white` 的槽 1 被跳过，槽 0 仍正常换色。这是该资源的已知差异，其他角色要按各自现场核对。
+
+### 贴图发糊或颜色异常
+
+1. 用[在场角色探针](MODEL_SCENE_PROBE.md)的「渲染详情」找到实际显示的 Renderer，按材质槽和 `property_id` 比较贴图名、宽高及 `graphics_format`。预览器的缩略图不能代替游戏内读数。
+2. 比较 `filter`、`aniso`、`mip_bias` 与 `loaded_mip`。运行时沿用原贴图的采样设置，按包内 `srgb` 解释颜色，上传已提供的各级 mip，不重建或主动裁掉层级。对新建的多级 BEM 贴图会尝试设置并回读 `ignoreMipmapLimit`。若此接口不可用，仍上传完整数据，实际驻留情况需另查。
+3. 区分纹理格式转换与尺寸变化。Windows 常用 BC1、BC3、BC4、BC5、BC7、RGBA32 和 R8。Android 导入时探测设备支持，保留可用格式。不支持的 BC 优先转 ASTC 4×4，否则展开为 RGBA32。设备未报告 ASTC 支持时，原 ASTC 也会按原尺寸展开。探测失败会保留原格式并提示手动转换。游戏还会核对当前图形后端的支持情况。
+4. 转换保留宽高和每一级 mip，重新压缩可能改变像素细节。设备尺寸提示需要结合实机检查。R8 使用线性空间。法线贴图声明 `semantic` 为 `normal` 并填写 `normal_encoding`。XY 法线转换会重建 Z 分量。只在确认编码后再使用手动法线修复。
+
+### 1.5 起的材质和滑条
+
+- draw 的 `material_overrides` 作用于材质副本。常规属性按 float、color、vector、关闭关键字、开启关键字的顺序处理。使用 `render_queue` 或 `shader_passes` 时核对相应能力声明。材质没有预期效果时先查游戏正在使用的 Shader 和属性名。
+- `material_parameter_bindings` 把滑条应用到指定 draw 的属性。动效可以临时接管该属性，停止后检查是否恢复到当前滑条值、静态覆盖值或绑定下界。需要保留特定关键字状态时明确声明静态覆盖。
 
 ## 7. 加载开销与显存
 
-**上传量按解压后的贴图大小计算，和 BEM 文件大小、压缩率无关。** 常见单张贴图（含完整 mip 链）：
+**先算上传量，再看内存曲线。** 包文件的压缩率不能用来估算显存。下表按正方形贴图、完整 mip 链和格式块大小估算单张原始上传量，不包含驱动开销、材质、几何或切换时并存的新旧资源。
 
 | 尺寸 | RGBA32 | BC7 / ASTC 4×4 | ASTC 6×6 |
 | --- | --- | --- | --- |
-| 2048² | 约 21 MiB | 约 5.3 MiB | 约 2.4 MiB |
-| 4096² | 约 85 MiB | 约 21 MiB | 约 9.5 MiB |
-| 8192² | 约 341 MiB | 约 85 MiB | 约 40 MiB |
+| 2048² | 21.3 MiB | 5.3 MiB | 2.4 MiB |
+| 4096² | 85.3 MiB | 21.3 MiB | 9.5 MiB |
+| 8192² | 341.3 MiB | 85.3 MiB | 38.0 MiB |
 
-参考：一套 7 张 8K BC7 贴图的包，每次加载要上传约 448 MiB。编队里多个角色同时加载时，这些开销会叠加。
+7 张 8K BC7 贴图只算最高层为 448 MiB，包含完整 mip 链约 597 MiB。若手机需要 RGBA32，同样尺寸的上传量约为 BC7 的四倍。优先去掉未使用的贴图，检查重复引用和材质槽，再决定是否另做移动端资源。
 
-对创作者的建议：
-- 8K BC7 单张约 85 MiB，超过 1.0/1.1 的单张 64 MiB 上限，只能用 1.2 及以上；手机安装时也会被自动缩小。
-- 面向手机的包优先使用 4K 或 2K 贴图。
-- 不需要替换的贴图不要放进包里，未替换的槽位继续使用原贴图。
+正常校验下，1.0、1.1、1.2–1.6 的选中内容预算分别为 512、768、1536 MiB。运行时的贴图掩码每次选择最多绑定 64 张贴图。这个数字不限制部件数量。材质和 draw 依实际数组检查，超过 256 条 draw 本身不会否决一个部件。制作工具对格式版本另有校验，详见[格式规范](BEM_FORMAT_SPEC.md)。
 
-**加载模式**
-- 默认是低峰值模式：每上传约 4 MiB 贴图就和渲染线程同步一次，降低瞬时内存和显存峰值。
-- 打开“加载速度优先”后改为每 128 MiB 同步一次，加载更快、峰值更高，适合内存充足的设备。
-- 两种模式都在同一次资源交付内完成，日志为 `Model loading mode=...`。该选项需要重启游戏生效。
+### 分片上传
 
-**其他**
-- 贴图数据逐张解压，上传后立即释放 CPU 副本。
-- 同一次加载中重复引用的贴图只上传一次。同一角色已显示的模型仍在使用相同贴图时，详情页重建会直接复用。
-- 没有空闲缓存：关掉的详情页再次打开时会重新加载。
+默认关闭。低内存或低显存设备可按需开启。旧配置中的 `fast_loading=true` 对应分片上传关闭，`fast_loading=false` 对应开启。
+
+| 开关 | 多角色共享的分帧上传预算 | 请求渲染同步的累计贴图量 | 适合的对照场景 |
+| --- | --- | --- | --- |
+| 开启 | 32 MiB / 帧 | 约 4 MiB | 内存或显存紧张，先测峰值 |
+| 关闭，默认 | 128 MiB / 帧 | 约 128 MiB | 有足够余量，希望缩短加载等待 |
+
+两档都保留贴图尺寸和 mip。单张纹理的 `Apply` 要一次提交完整内容。超过分帧预算的纹理可以独占一次提交，随后放缓新上传。游戏启动早期、帧回调停滞或克隆回调不完整时，模块可能同步交付，仍按累计上传量请求同步。同步请求无法证明显存已经释放。
+
+上表的每帧预算适用于分帧构建任务。Windows 2.0 轻量模板在原生交付回调中同步补齐资源。开启「分片上传」后，先提交并释放当前贴图的解码数据，再解下一张。多个根可共享仍在使用、载荷与采样方式匹配的贴图。
+
+### 连续切换后占用升高
+
+贴图按需解压，上传后释放可读 CPU 副本。重复引用可共用一次上传，仍在使用的兼容贴图可由其他实例复用。过期 CPU 缓存自动淘汰。恢复原版所需的原网格和仍被克隆体引用的资源可能继续存活。
+
+「释放旧模型资源」是默认关闭的实验选项，修改后需重启游戏。开启后，替换或移除产生旧资源时，模块会在空闲阶段请求 Unity 运行 `Resources.UnloadUnusedAssets`。引擎决定哪些资源可释放。原版保护条件或引擎接口不可用时，清理可能延后或沿用被动回收。
+
+固定场景、视角、配队和画质，分别记录首次加载、A → B → A、停用和静置后的内存。再单独切换一项加载或回收设置复测。探针的 CPU 缓存字节数和全局纹理读数适合看趋势，实际进程显存峰值和回落请结合平台内存工具。
 
 ## 8. 选择何时生效与热切换
 
-- **默认**：启用/停用、外观、选项、滑条的修改都在**下次启动游戏**后生效。
-- **实验性热切换**（需要先开启，并重启一次游戏）：
-  - 之后修改选择由游戏帧调度消费，更新已登记模板与场景实例；不必等待切换配队或重新打开详情页。PC 还发现首次启用时未登记的缓存资源；Android 1.4 也对显式资源执行这项发现。后续正常资源交付仍可应用最新选择。
-  - 停用包会恢复原模型。为此，显示替换模型期间会保留原 Mesh，内存略有增加。
-  - 原资源已被游戏卸载时，重建会被拒绝（`Hot switch Original ... unavailable`），重新进入场景或重启游戏即可。
-  - 热切换、关闭模型校验、加载速度优先这三个开关本身都只在重启后生效。
-  - 未开启热切换时加载的模型，开启后也不能直接切换，需要重启一次。
-- 1.3/1.4 滑条通过选择变化触发重建，不是逐帧顶点动画；开启热切换时按上述调度应用，否则下次启动生效。
+### 在游戏里做一次来回切换
+
+1. 在 Windows「角色外观 → 设置 → 实验功能」或 Android「第三方模型 → 实验功能」中开启「模型热切换」，重启游戏一次。可以在还没有包时开启。开关默认关闭，此时游戏运行中也可安装、更新和移除包，选择通常在下次启动生效。
+2. 让目标角色留在画面里。Windows 新导入的包默认停用，请手动启用。Android 新包默认启用，导入后检查是否有冲突项被停用。更新已有包还要检查原外观选项是否仍然存在。
+3. 在正常校验下依次测试 A → B → A，再停用、重新启用，最后移除该包。包含滑条时提交一次新值。热切换生效后，这些变化会触发受影响资源更新，无需主动换队或重开详情。运行时分帧准备并提交，提交前可能仍看见上一次的结果。
+4. 对比详情和场景。切换期间又提交新选择时，以最后一次确认的配置为准。若原网格或原材质已无法恢复，先保留相关日志，再重新进入场景或重启游戏。
+
+**想知道某个角色究竟换了没有？** 启用[在场角色开发者探针](MODEL_SCENE_PROBE.md)后重启游戏，切换前后各导出一次「完整诊断」。Windows 默认用 `Ctrl+Shift+F9`，Android 还可以从游戏内「模型管理」导出。先比较 `resource` 和 `instance_id`，再看 `selection_current`、`partial` 和 `building`。新选择已经提交与部分部件仍沿用旧结果可以同时发生。
+
+### 只有克隆体或 NPC 没变
+
+资源名保持原名，双端默认识别 `(Clone)` 和末尾的 `#数字`。不用为每个副本另做包。名称帮助定位资源，实际绑定还要验证来源、网格和该实例的骨骼。完整继承结果的克隆可以保留私有材质并复用已上传的资源。未知 Mesh、原版数据丢失或必要骨骼缺失、重名都可能让某个实例保留旧状态。
+
+普通角色的非编队 NPC 若复用同一场景模型，外层预制体下唯一的同名 `*_postmodel` 子节点可能就是实际模型根。先确认该子节点下的 `Mesh_all` 和完整接收器路径。包装层不明确时不要按 NPC 名猜测，更不要强行改写武器或大招的资源根。旧版已在 Android 的 aglina 非编队 NPC 上验证过这一类结构，其他角色仍需单独核对。
+
+### 动效不播放、暂停后不复位或形变闪烁
+
+从 1.5 起，运行时读取清单内的 `drivers`。同目录的 `.anim.json` 不参与加载。双端共用一个动效宿主，已有的有效宿主优先保留。需要重新选择时，按启用列表找到第一个能加载驱动的包。若同时启用了多个带动效的包，先单独启用目标包，查看 `[AnimDriver] Owner loaded`。
+
+| 操作或现象 | 运行时行为与检查方法 |
+| --- | --- |
+| 开始、暂停、停止 | 双端游戏内面板提供控制和速度调整。`playing` 推进，`paused` 保持当前采样，`finished` 保持单次播放的末尾采样，`stopped` 释放控制。需要复位时选择停止 |
+| 速度与周期 | `loop` 循环，`once` 到达末尾后保持。基础频率和速度均为正时，理想周期为 `1 / (base_frequency × speed_multiplier)` 秒。每帧最多按 0.1 秒推进，卡顿会影响实际耗时 |
+| 配置和快捷键 | 面板操作作用于当前会话。Windows 可在管理器配置各控制器快捷键，由运行中的模型悬浮窗进程在游戏前台切换开始与停止，隐藏面板仍可用。`[Mod.*]` 中的 `drivers=cape_open:play` 是兼容配置示例，配置文本变更才重新应用 |
+| 材质没有变化 | 核对 `component`、`material_slot`、属性名和关键字。找不到目标的绑定可能被跳过。没有静态覆盖时，停止后的关键字通常关闭 |
+| 姿势残留或表面闪烁 | 比如披风展开参数 `cape_open` 同时受滑条和时钟控制。让一组顶点只受一种控制，或拆成互不重叠的顶点区间。先停用驱动再移动滑条验证 |
+| 跨平台表现不同 | 形变以加载时的顶点位置加插值偏移。Windows 可使用整条位置通道或局部字节区间，Android 使用位置通道。两者不靠重建法线、UV 或骨骼流来驱动形变 |
+| 动效正常但无声 | 如包内配置了 `sound`，检查 `[driver-audio]` 日志和所引用的载荷。音效准备与动效时钟独立，声音还未就绪时画面可先推进 |
 
 ## 9. 第一人称兼容
 
-第一人称模式会隐藏头部附近的几何，避免挡住镜头。判断依据是**骨骼权重**，名称只用于缩小扫描范围。
+第一人称由 **E Mod Loader 的独立模块**提供。排查时先关闭第一人称，对照正常视角下同一角色的轮廓、动作和材质。若第三人称也缺面，先查 BEM 的可见部件与蒙皮。
 
-- 归为“头部”的骨骼：`Bip001_Head` 子树、尾巴链（`tail`、`tail_*`、`bip001_tail*`），以及角色资料中登记的头饰骨骼（例如 `maozi_*`）。Neck 不算头部。
-- 一个部件全部权重都在头部骨骼上时，整个部件改为只投影：不可见，但保留影子。
-- 头部与身体混在同一网格时，只裁掉三个顶点的全部非零权重都在头部骨骼上的三角形。任何颈部、躯干、衣服权重都会让这个面保留。
+只有第一人称出错时，检查头发、耳饰与头部的权重是否误连颈部或衣服，身体是否被误绑到头骨。混合网格要检查接缝处每个顶点的非零影响。大幅修改比例后还要看相机锚点和近裁剪距离。具体隐藏规则取决于所装独立模块的版本。
 
-制作建议：
-- 头发、头饰、耳朵只绑定到 Head 子树或尾巴骨骼，第一人称时才能正确隐藏。
-- 不要把身体或衣服的顶点绑到 Head 上，否则第一人称时会被裁掉。
-- 替换网格不超过 200,000 顶点、6,000,000 索引、64 条 draw 时，可以精确裁剪；超出时使用通用回退。
+## 10. 两个创作者开关怎么用
 
-## 10. 关闭模型校验（实验）
+正常切换与发布前验收都让两个开关保持关闭。它们彼此独立，启用其中一个可能掩盖错误，严重时会出现局部错乱或游戏崩溃。
 
-关闭后跳过兼容性校验，例如能力声明、上限、骨骼名、索引数、Mesh 空间、权重、影响数，以及 Android 提交后的回读。容器边界、payload 完整性、贴图格式、蒙皮布局和资源根/接收器边界仍然检查。Android 可以在同一角色、资源根、组件路径和 LOD 区域内使用受限的 `_8` / `_20` Mesh 名回退；候选不唯一时仍拒绝。找不到的贴图保留原贴图，同名的多个贴图会全部替换。
+| 设置 | 适合临时定位的问题 | 结果的含义 |
+| --- | --- | --- |
+| 关闭模型校验 `skip_validation` | 兼容性检查、声明、原始计数、骨骼名、影响数或贴图匹配 | 可放宽部分校验。Android 传统路径还可在相同资源和 LOD 内尝试受限后缀匹配。缺失贴图可沿用原图，重名匹配可能写入多个对象 |
+| 强制应用模型修改 `force_apply` | 已完成准备，写入或回读阶段却未按预期生效 | 尽量执行已准备的绑定，容忍部分回读差异，提交失败时不做常规回滚。该开关独立于包内容校验 |
 
-这个选项只用于开发测试，可能导致渲染错误或游戏崩溃。日志会出现 `Developer mode: model validation disabled`。
+在「关闭模型校验」下，加载器会临时把绘制段材质覆盖的浮点数限制在 `−128…128`，颜色通道限制在 `0…8`，向量分量限制在 `−65,536…65,536`。源包中的值保持不变。排查时应回到工程确认原始数值。
+
+不能从无效文件、缺失的数据或无法确定归属的代理中推导出可靠绑定。每次只打开一项做对照，记录第一条不同的日志，再关闭它重测。已启用热切换时，两项开关与「分片上传」可随配置更新。热切换开关、实验回收和首次启用探针需要重启游戏。
 
 ## 11. 日志拒绝信息对照
 
-日志位置：Windows `%LOCALAPPDATA%\BetterEndfieldNext\logs\BetterEndfieldNext.log`；Android 为框架模块日志。
+Windows 默认日志位于 `%LOCALAPPDATA%\BetterEndfieldNext\logs\BetterEndfieldNext.log`。Android 可在 Logcat 中按 `BetterEndfieldNext` 标签筛选原生日志，在框架模块日志中检查导入和配置交付。复现前记下时间。先搜资源名或包 ID，再从该次操作向前找第一条具体原因。
 
-**包与配置**
+下表使用可搜索的消息片段。`C` 后的数字是组件编号。`Model Ready committed` 是一次分帧提交的成功记录，仍要核对同一时间附近是否有部件保留、任务取消或恢复失败。
 
-| 信息 | 原因 | 处理 |
+### 文件、版本与选择
+
+| 消息片段 | 含义 | 下一步 |
 | --- | --- | --- |
-| `Refused non-BEMv1 package` | 配置里的文件不是 `.bem` | 只导入 `.bem` |
-| `Package refused: Mod.x: …` | 读取包失败，后面跟具体原因 | 按原因修正 |
-| `Conflicting enabled package` | 同一角色启用了多个包 | 只保留一个启用 |
-| `Appearance removed; using package default` / `Parameters removed or invalid` | 保存的选择在新版包里已不存在 | 重新选择 |
-| `Only BEM 1.0/1.1/1.2/1.3 packages are supported` | 文件头或版本不对 | 用当前工具重新导出 |
-| `Invalid BEM file size` / `Trailing or missing BEM bytes` / `Invalid payload …` | 文件损坏或超出容器上限 | 重新导出、重新下载 |
-| `Unsupported required capability` / `… capability mismatch` | 能力未声明、未知或与版本不符 | 用 `pack` 重新打包，工具会补齐能力 |
-| `Unsupported target platform` | `target.platform` 不是 `windows-x64` | 保持 `windows-x64` |
+| `Refused non-BEMv1 package` | 配置的文件名或扩展名无效 | 从管理器重新导入有效的 `.bem` 或受支持的 ZIP |
+| `Package refused` / `Hot switch configuration rejected` | 读取某个包或整份配置失败 | 读完同一行的原因，检查实际安装文件，重新保存选择 |
+| `Conflicting enabled package` | 包 ID、传统角色或资源根冲突 | 只启用预期组合，检查当前平台选中的资源 |
+| `Appearance removed` / `Parameters removed or invalid` | 新版已删除或更改原选项 | 重新选择外观并提交参数 |
+| `Only BEM 1.0 through 1.6 packages are supported` | 文件头或格式版本有误 | 核对读取工具和导出工具版本，重新打包 |
+| `Invalid BEM file size` / `Trailing or missing BEM bytes` / `Invalid payload extent/codec/budget` | 文件不完整、目录越界或编码异常 | 重新下载或重新导出，确认文件可完整解压 |
+| `Unsupported required capability` / `capability mismatch` | 能力缺失、未知或版本不符 | 核对 `required_capabilities` 与实际使用的字段 |
+| `Unsupported target platform` / `Package has no resource for` | 顶层平台或资源平台不符 | 分别检查 `target.platform` 和每项 `platforms` |
+| `Target has multiple selected operations` / `Target has no selected operation` / `Unreachable option combination` | 某组选项无法得出唯一操作 | 检查 `component_rules` 和 `selection_constraints`，重现具体选择 |
 
-**结构与上限**
+### 几何、骨骼与资源预算
 
-| 信息 | 原因 | 处理 |
+| 消息片段 | 含义 | 下一步 |
 | --- | --- | --- |
-| `Target has multiple/no selected operation` / `Unreachable option combination` | 组合规则不唯一或不完整 | 修正 `component_rules` 或 `selection_constraints` |
-| `… exceeds decoded payload budget` / `… runtime memory budget` | 选中内容超过版本预算 | 缩小贴图，或改用 1.2 |
-| `Appearance exceeds N texture bindings` / `Texture exceeds N MiB` | 贴图数量或单张大小超限 | 合并、缩小贴图 |
-| `Unsupported texture format` / `R8 texture must be linear` / `Invalid texture dimensions` | 贴图格式或尺寸不合法 | 换成受支持的格式 |
-| `Invalid geometry counts/index type` / `Selected draw limit exceeded` / `Draws must partition IB` | 顶点、索引、draw 超限，或 draw 没有覆盖整条索引流 | 拆分部件、修正 draw |
-| `Unsupported skin layout/declaration` / `Declaration/stride or skin indices differ` | 蒙皮流不是允许的三种布局之一 | 按格式规范第 7 节导出 |
-| `Skin index outside palette` / `Bone identity differs` / `Invalid skin weight sum` | 骨骼索引越界、骨骼名不符、权重未归一 | 修正骨骼映射，归一化权重 |
-| `Texture slot candidates must replace one original texture` | 一个贴图槽对应了多张原贴图 | 拆成多个槽 |
+| `Selected appearance exceeds decoded payload budget` / `Appearance exceeds runtime memory budget` | 选中内容超过对应版本的解码或驻留预算 | 先统计本次选择实际使用的贴图与几何，清除重复数据 |
+| `texture bindings` | 当前选择的贴图引用超过容量 | 核对 draw 和 `keep` 槽实际引用了哪些贴图 |
+| `Vertex stream counts disagree` / `Draw exceeds index buffer` / `Index outside vertex buffer` | 顶点流不一致或访问越界 | 逐流核对字节数、步长和顶点数，再查 draw 的起点与长度 |
+| `Unsupported skin layout` / `Declaration/stride or skin indices differ` | 蒙皮流与声明不匹配 | 核对格式规范的蒙皮布局、属性顺序和索引类型 |
+| `Skin index outside palette` / `Invalid skin weight` / `No active skin weights` | 骨骼越界或权重无效 | 检查有权重的骨槽和每个顶点的权重总和 |
+| `Generic model donor is missing/ambiguous` | 原部件缺失或有多个候选 | 对照未替换时的路径、Mesh、类型及索引数 |
+| `Merged palette donor missing or mesh spaces differ` / `bindpose palette too small` | 借骨来源或绑定姿势不完整 | 检查原网格的空间、骨骼顺序和绑定姿势数量 |
+| `source native skin field cannot represent replacement influences` | 活跃影响数超出原生容量 | 减少受影响顶点的非零骨骼数量并归一化 |
+| `BEM 1.6 skeleton resource key missing` / `BEM 1.6 cannot bind animated pose` | 骨架资源键或节点映射未匹配 | 按日志中的资源 ID 和节点路径检查 1.6 骨架声明 |
 
-**游戏内构建**
+### 材质、贴图和投影
 
-| 信息 | 原因 | 处理 |
+| 消息片段 | 含义 | 下一步 |
 | --- | --- | --- |
-| `Generic model donor is missing/ambiguous: <mesh_name>` | 找不到唯一匹配的原部件（第 2 节） | 核对 `mesh_name`、`original_index_count` 是否对应当前游戏版本 |
-| `Merged palette donor missing or mesh spaces differ` | 借用的骨骼来源部件缺失或不在同一空间 | 只从同一空间的部件借骨骼 |
-| `bindpose palette too small` | 原 bindpose 数量不足 | 检查骨骼表 |
-| `source native skin field cannot represent replacement influences` | 每顶点影响数超过原 Mesh 设置 | 减少每顶点骨骼数 |
-| `invalid skin weights at vertex` | 运行时解码出非法权重 | 归一化权重 |
-| `Texture name pin missing` | 材质里没有 `original_name` 对应的原贴图 | 核对贴图名和 donor 材质 |
-| `Ambiguous v25 texture name pin` | 多个不同的原贴图同名 | 改用贴图槽或换 donor |
-| `Duplicate texture slot assignment` | 同一原贴图被赋值两次 | 去掉重复 |
-| `Texture format unsupported by game backend` | 设备不支持该贴图格式（多见于手机上的 BC 格式） | 在安装页“转换纹理” |
-| `Android world adapter refused: …` | 手机场景模型映射失败，后面跟具体原因 | 见第 3、4 节 |
-| `Android world bone path missing` / `bone name differs from package` | 场景骨架路径或名称不同 | 声明骨骼别名 |
-| `LOD prerequisite unavailable` | Windows 强制 LOD0 失败 | 通常是游戏更新导致，需要更新程序 |
-| `Resource preparation failed; original retained` | 准备阶段失败，前面的日志有原因 | 查看前几行 |
-| `Hot switch configuration rejected` / `Hot switch flags changed; restart the game` | 热切换期间配置无效，或修改了需要重启的开关 | 重启游戏 |
+| `Unsupported texture format` / `R8 texture must be linear` / `Invalid texture dimensions` | 格式、颜色空间或尺寸字段不合法 | 核对尺寸、mip 数、块格式及 `srgb` |
+| `Texture slot candidates must replace one original texture` | 同槽候选指向不同原图 | 按原图拆分贴图槽 |
+| `Texture name pin missing` / `Ambiguous v25 texture name pin` / `Duplicate texture slot assignment` | 目标缺失、同名异物或同槽重复写入 | 核对 `original_name`、材质来源和属性 ID，移除重复赋值 |
+| `Texture format unsupported by game backend` / `texture format unsupported t=` | 当前设备后端无法使用该格式 | 检查导入时的能力报告，在手机端按需手动转换 |
+| `Texture2D.ignoreMipmapLimit unavailable` | 无法确认单张贴图是否绕过全局 mip 限制 | 比较近景下实际尺寸与驻留 mip，不能据此认定贴图被缩小 |
+| `Android platform-trimmed keep slot skipped` | Android 场景中没有这个 UI 槽 | 若其他槽正常，检查该场景是否确实需要这个覆盖 |
+| `Explicit Android shadow projection retained` / `Android retained native projection` / `Windows shadow takeover skipped` | 未接管部分投影 | 单独核对第 4 节的代理归属，再检查几何是否已生效 |
 
-## 实验：克隆模型支持
+### 游戏交付和恢复
 
-PC 与 Android 模型管理页提供独立的“实验：克隆模型支持”开关，默认关闭，重启游戏后生效。PC 的配置项为 `[CustomModel] clone_support=false`；Android 保存为 `bem_clone_support`，启动和热更新均传递同一会话值。热切换、加载速度优先和关闭模型校验仍各自独立。
-
-开启后，模块监听已登记模型来源的实例化，保存生成时的来源与包选择代次。模板交付仍同步完成，不因开启 Clone 支持切换为分帧异步。已完整继承结果的实例保留自己的材质对象和参数，不重复上传模型；需要重新准备的实例使用记录中的原版数据，并将骨骼按资源根内路径映射到自身。
-
-克隆实例的独立材质对象不会单独导致拒绝。未知 Mesh、原版数据已释放、来源声明变化、接收器歧义、缺失或重复的必要骨骼仍拒绝，保留当前绑定。识别依赖真实来源和对象身份，`(Clone)` 名称仅用于资源路由。Android 旧角色包继续按 UI LOD0 → world LOD1 的原有适配保存来源；显式包沿用自身资源路径。
-
-同一个已完成接收器重新持有记录中的原版 Mesh 时，会重新准备当前选择，修复资源二次交付后世界模型保持原版的问题。此修复始终启用，不依赖实验开关。
-
-目前已通过离线生命周期回归及两端 Release 构建；大招状态下传送、对象池复用、NPC 包装根和真实私有材质变化仍需实机验收。
-
-
-## BEM 1.5 材质覆盖运行时行为与容错规则
-
-BEM 1.5 引入的 `material-overrides-v1` 特质在游戏运行时具有以下确定的生命周期与错误隔离行为：
-
-### 1. 作用域隔离与材质克隆
-- 游戏为当前角色部位准备网格与材质时，从原始角色 Renderer 的共享材质中提取模板，并通过 `UnityEngine.Object.Instantiate` 进行实例克隆。
-- 所有 `material_overrides`（浮点、颜色、向量、着色器关键字）均只注入到当前克隆实例上，绝不修改共享全局材质，确保切换配队或停用 Mod 时材质状态不被跨场景污染。
-
-### 2. 注入时序与属性降级
-- 材质属性覆盖在网格装配阶段逐个 DrawCall 依次执行：
-  - `Material.SetFloat(name, value)`
-  - `Material.SetColor(name, color)`
-  - `Material.SetVector(name, vector)`
-  - `Material.DisableKeyword(keyword)`
-  - `Material.EnableKeyword(keyword)`
-- 若目标原生 Shader 未定义某个重载属性，底层引擎会自动忽略该属性写入，不会引发渲染中断或异常退出。
-
-### 3. 「实验：关闭模型校验」联动
-开启「实验：关闭模型校验」（`skip_validation=true`）时：
-- 放宽命名与格式限制：允许属性名缺少 `_` 前缀，放宽关键字大小写要求；
-- 数值饱和截断：超出范围的浮点数与颜色值自动截断（Clamp）至合法边界，不拒绝模型包加载；
-- 扩展属性配额：单个 DrawCall 的重载项上限放宽至严格模式的 4 倍。
-
-### 4. 根骨骼位移变换与防漂移回滚（root-offset-v1）
-- **基准锁定（Pristine Baseline）**：模型初次挂载时，系统捕获指定骨骼节点的原生 `localPosition` 存入 `visual_pristine`；所有换装与形态切换计算均以此绝对基准为底数累加，避免多次换装导致高度累加。
-- **卸载还原**：在停用 Mod 或切换到无偏移的模型包时，精确将 Transform 的本地坐标恢复至 `visual_original`。
-
-
-## BEM 1.5 动态时钟驱动器运行时行为（dynamic-drivers-v1）
-
-本节记录 `drivers` 在当前开发树中的实际行为。它是实现边界说明，不是完整承诺；目标语义见[格式规范第 13 节](BEM_FORMAT_SPEC.md)。
-
-### 1. 挂载与时钟来源
-- 驱动器在 **Windows 与 Android 两端**都运行。PC 端在渲染线程的 `ResourcePump` 中每帧调用一次 Tick；Android 端由同一个 pump 在 Unity 线程经原生桥驱动。
-- Δt 取 `GetTickCount64()` 的相邻帧差，首帧按 16 ms 处理，单帧上限截断为 0.1 s，避免卡顿或断点后相位跳变。
-- `loop` 下相位按 `phase = (phase + Δt × base_frequency × speed_multiplier) mod 1` 累加，再按 `waveform` 映射到 0..1 的归一化值。
-- `once` 下相位同样推进，但**钳制在 1**。到达后驱动进入「已结束」，仍每帧投递 phase = 1，因此末帧保持住、不回弹。时长 = `1 / (base_frequency × speed_multiplier)` 秒。
-
-### 2. 加载与切换
-- 目标结构由 `target` 自身决定：带 `resources` 走 1.4 显式资源目标，不带就用 `world_resource` / `ui_resource`，与头部次版本无关。因此 1.3 结构的包只要声明 `dynamic-drivers-v1` 就按 1.5 接受，不需要重建为 1.4 结构。
-- 启用包清单里出现 `drivers` 时，运行时在需要它的第一帧就地解析并安装；包路径与当前已加载路径相同就不再重读（没有驱动的包也会记住路径，不会每帧重新打开文件）。
-- 清单解析失败记 `[AnimDriver]` 日志并保持无驱动状态，5 s 后重试；不影响模型替换本身。
-- 只有一份驱动宿主：启用列表里第一个真正带驱动的包生效，处于暂停的驱动集不会被下一个包顶掉。
-- 侧车 `.anim.json` 兜底已删除，只认清单内化的 `drivers`。
-
-### 3. 目标分发
-- **材质 float / color / keyword**：按 `component` + `material_slot` 定位已装配的克隆材质，逐帧调用 `material.set_float` / `set_color` / `enable_keyword`。属性名按第 12 节正则校验；槽位越界或组件不存在时不写入，并记一次日志。
-- **形态（Windows）**：按参数名匹配动态网格通道，在该参数相邻的 `mesh_deformations` 帧之间插值出每顶点绝对偏移，加到加载时捕获的基准顶点位置上再上传。存在两条等价路径，可在悬浮窗运行期切换：
-  - `channel`（默认）：重建整条 Position 通道，通过 `SetNativeArrayForChannelImpl` 上传。跨平台，也是 Android 唯一可用的路径；
-  - `byte_range`：只重写发生位移的顶点区间，通过 `InternalSetVertexBufferData` 上传。
-- **形态（Android）**：同样的「基准 + 偏移」计算，但只经 `Mesh.SetNativeArrayForChannelImpl` 上传。`InternalSetVertexBufferData` 与 `MarkModified` 未被 Android 的 Unity 导出，因此该端不存在区间写入路径。
-- 两条路径都不触碰 Stream 1（法线/切线/UV）与 Stream 2（骨骼），因此着色与蒙皮保持原样。必须守住的不变量是：**绝不在这类原生多流网格上调用 `Mesh.AddBlendShapeFrame`**，它会重组内部流并破坏着色。
-- 未匹配到目标时该绑定静默跳过，不报错、不中断其余绑定。
-
-#### 重要限制：不要同时把动画和滑条绑定到同一组顶点
-
-同一参数的动画驱动与手动滑条不应同时作用于同一批顶点，实测会出现以下现象：
-
-- 动画播放后原位置仍有残留几何，残留姿势随滑条值变化；
-- 动画过程中模型表面闪烁、看起来发虚；
-- 不同道具之间表现不一致（静止姿势是否露出体表决定了残影是否可见）。
-
-根因：滑条变更在加载期按所选刻度重建网格并整条上传，驱动则在运行期每帧改写位置分量。两者共同作用于同一组顶点时，运行期写入会与重建时上传的基准姿势相互覆盖。
-
-推荐做法：
-
-- 每个参数只保留一种控制方式（驱动播放或手动滑条），不要在两者间反复切换；
-- 需要「滑条定基准 + 动画往复」时，拆成两个参数并各自绑定互不重叠的顶点区间；
-- 不同顶点区间上的不同参数（例如道具 A 与道具 B）可以各自独立控制，互不影响。
-
-### 4. 播放状态与控制
-
-每个控制器有四个状态：`stopped`、`playing`、`paused`、`finished`（最后一种仅 `once`）。暂停与已结束都**继续投递**冻结或末帧的采样值，只有停止才释放参数。
-
-| 入口 | 可用操作 | 平台 |
+| 消息片段 | 含义 | 下一步 |
 | --- | --- | --- |
-| 悬浮窗「动效」分区 | 开始 / 暂停 / 停止 + 速度滑条 | Windows、Android |
-| 管理器 GUI 配置的快捷键 | 开始 / 结束 二元切换（无暂停） | 仅 Windows |
-| `runtime.ini` `drivers=` | `id:play` / `id:pause` | 双端，无面板时的兼容入口 |
+| `Android world adapter refused` / `Android world retains original binding for C` | 某个 UI 与 World 配对未通过 | 读具体原因与组件编号，检查资源、绑定空间和材质槽 |
+| `Android world bone path missing` / `Android world bone name differs from package` | 场景骨架路径或别名不符 | 对照实际父节点检查完整路径和别名 |
+| `LOD prerequisite unavailable` | Windows LOD0 前置条件未就绪 | 确认应用与游戏版本匹配，保留启动日志 |
+| `Model Job failed` / `Resource preparation failed` | 构建阶段失败 | 查看 `phase`、`component`、`reason` 和相邻日志，确认后续是否回退成功 |
+| `Model component retained after unsuccessful publication C` / `Keeping previous renderer` | 指定部件保留前一状态 | 按组件和路径查第一条错误，检查其他部件是否已生效 |
+| `Model stale Job cancelled` | 任务目标已失效或选择已经改变 | 连续切换时可能正常，检查最终选择对应的提交 |
+| `Hot switch discovery refused` / `Experimental clone refused` | 在场对象或克隆来源无法确认 | 对照实例、原网格和当前资源根，保留 `reason` |
+| `Hot switch Original Mesh unavailable` / `Hot switch Original materials unavailable` | 恢复需要的原始数据不可用 | 先保存日志与报告，再重新进入场景或重启 |
+| `[RetiredResourceCleanup] deferred` / `native sweep unavailable` | 主动回收延后或无法使用 | 检查是否仍有活跃实例，静置后再测 |
 
-- `runtime.ini` 的 `[Mod.*]` 段 `drivers=控制器ID:play&控制器ID:pause` 仍可读，作为无面板时的入口；只有文本变化时才重新应用，不会每帧覆盖面板设置。
-- PC 悬浮窗的模型详情页已有「动效」分区：每个控制器一行，含开始、暂停、停止三个按钮与一条 0.25x~4.00x 速度滑条。改动经共享内存回写运行时，**当次会话有效**，不写回 `runtime.ini`，也不改包内默认值。
-- Android 的 GameOverlay 设置页提供同样的三按钮布局与速度滑条，经 `NativeCommandBridge.setCustomModelDriver` 转发。该桥只承载播放状态与千分比速度，会话语义与 PC 一致。
-- **桌面快捷键**由管理器 GUI 按控制器配置，保存在 `runtime.ini` 的 `[Mod.<包id>]` 段 `driver_hotkeys`。它只做开始/结束切换，在游戏前台时以只读方式轮询，不拦截游戏输入；由悬浮窗进程执行，所以面板隐藏时依然有效，也不依赖管理器保持运行。
-- 停用 Mod 或卸载模型时，材质属性按第 13 节的恢复规则交还（静态覆盖值，或绑定的下界），形变回放加载时采样的帧权重。停止、换包、模型卸载与模块退出走同一条路径；暂停与已结束不走。
+## 12. 发布前核对
 
-### 5. 验证边界
-- 已在真实包上核对形态通道与差量（`vag_morph 1637`、`anal_morph 180`、`dildo_depth 6358`、`anal_plug_depth 1434`，与 Python 解包逐项吻合），单元测试覆盖通道合并、刻度域映射与帧插值。
-- Android 已实机验证：日志 `Android position upload: vertices=119860 touched=6358 maxDelta=0.007353` 证明通道上传真正到达 GPU，两个驱动可并行且相位交替。
-- 多驱动并发、热切换中途的相位连续性、以及大量顶点通道下的帧耗尚未系统测量。
-- 关键字恢复存在已知限制：没有静态覆盖时一律关闭（见格式规范第 13 节）。
-- 形态驱动与手动滑条共存于同一组顶点时会出现原位置残影、闪烁与发虚（见上文「重要限制」）；该组合不属于受支持用法。
+旧版本已有武器、大招、Windows 热切换及部分 Android 角色和动效的实机记录。当前分支的离线回归能检查匹配、局部提交、任务取消、恢复和探针输出。新包、当前游戏版本与具体设备上的画面、响应时间和显存回落仍需实机确认。
+
+- [ ] 正常校验下重新导入最终分发文件，检查默认选项、边界值和冲突项。
+- [ ] 在目标平台分别查看详情、配队、场景和实际声明的武器、大招或其他资源，检查远近景、阴影和动作。
+- [ ] 测试首次启用、更新、A → B → A、禁用和移除，确认旧部件没有意外残留。
+- [ ] 对比切换前后与静置后的报告，记录应用、游戏和包版本。对未验证的平台明确标注。
+
+**阅读完毕**

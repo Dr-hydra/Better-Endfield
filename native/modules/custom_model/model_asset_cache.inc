@@ -54,5 +54,8 @@ void PublishModelAsset(std::string key,void* object,const std::vector<void*>& do
     }
     entry.used=++g_model_asset_serial;
     std::erase_if(g_model_assets,[&](const auto& old){return old.key==entry.key;});
-    g_model_assets.push_back(std::move(entry));PruneModelAssets(GetTickCount64());
+    g_model_assets.push_back(std::move(entry));
+    // Full donor liveness is checked on borrow and during pump maintenance.
+    // Avoid walking every cached bone once per mesh in this publication.
+    if (g_model_assets.size()>kModelAssetEntryLimit) PruneModelAssets(GetTickCount64());
 }

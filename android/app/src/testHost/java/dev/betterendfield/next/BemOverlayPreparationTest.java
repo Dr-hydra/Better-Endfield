@@ -31,6 +31,20 @@ public final class BemOverlayPreparationTest {
         String updated = BemInstalledResources.prepare(context, new JSONArray().put(entry).toString(), source, value -> {}, true, true, true);
         check(updated.contains("packages=" + existing.getAbsolutePath()), "created a second model path");
         check(updated.contains("options=body:off;parameters=shape:800"), "selection update lost fields");
+        JSONObject v2=new JSONObject(entry.toString()).put("bem_major",2).put("bem_minor",0)
+                .put("target_kind","character").put("target_id","same")
+                .put("resource_keys",new JSONArray().put("android-arm64:same_postmodel"));
+        String composable=BemInstalledResources.prepare(context,new JSONArray().put(v2).toString(),source,value->{});
+        check(composable.contains("appearances=;options=body:off;parameters=shape:800"), "2.0 options mistaken for appearance");
+        v2.put("option_groups",new JSONArray()).put("parameters",new JSONArray())
+                .put("default_options","").put("selected_options","").put("selected_parameters","");
+        String additions=BemInstalledResources.prepare(context,new JSONArray().put(v2).toString(),source,value->{});
+        check(additions.contains("packages="+existing.getAbsolutePath()+";appearances=;options=;parameters=;"),
+                "2.0 plan-only addition lost");
+        v2.remove("option_groups");
+        v2.put("default_appearance","main").put("appearances",new JSONArray().put("main"));
+        String fixed=BemInstalledResources.prepare(context,new JSONArray().put(v2).toString(),source,value->{});
+        check(fixed.contains("appearances=main;options=;parameters=;"), "2.0 fixed appearance mistaken for options");
         entry.put("enabled", false);
         String empty = BemInstalledResources.prepare(context, new JSONArray().put(entry).toString(), source, value -> {}, true, true, true);
         check(empty.contains("packages=;appearances=;options=;parameters=;skip_validation=1;hot_switch=1"), "disable all lost runtime mode");
@@ -76,6 +90,56 @@ public final class BemOverlayPreparationTest {
         config = BemInstalledResources.prepare(context, OverlayWritePolicy.apply(entries, disabled).toString(), source,
                 value -> {}, true, true, true);
         checkConfig(config, installed, new JSONObject[0], "", "");
+        JSONObject main=resourceEntry(installed,6,"character","role","body:off","shape:600","android-arm64:role_postmodel")
+                .put("bem_major",2).put("bem_minor",0).put("name","Main").put("can_stack",true);
+        JSONObject first=resourceEntry(installed,7,"character","role","body:on","shape:700","android-arm64:role_postmodel")
+                .put("bem_major",2).put("bem_minor",0).put("name","Alpha").put("can_stack",true).put("prefab_extension",true);
+        JSONObject second=resourceEntry(installed,8,"character","role","body:on","shape:800","android-arm64:role_postmodel")
+                .put("bem_major",2).put("bem_minor",0).put("name","Beta").put("can_stack",true).put("prefab_extension",true);
+        JSONArray layered=BemOptions.exclusive(new JSONArray().put(second).put(main).put(first));
+        check(BemOptions.pausedExtensions(layered).equals(java.util.Set.of(first.getString("generation"),second.getString("generation"))),
+                "paused stack did not prioritize the model");
+        check(BemOptions.pausedExtensions(new JSONArray().put(second).put(first)).equals(java.util.Set.of(second.getString("generation"))),
+                "extensions without a model did not use shelf order");
+        check(BemOptions.pausedExtensions(new JSONArray().put(second).put(new JSONObject(first.toString()).put("events_only",true)))
+                        .equals(java.util.Set.of(first.getString("generation"))),
+                "an events-only extension displaced an installable add-on");
+        String paused=BemInstalledResources.prepare(context,layered.toString(),source,value->{},false,true,true,false,
+                false,false,false,3,false);
+        check(paused.contains(";options=body:on,body:off,body:on;parameters=shape:800,shape:600,shape:700;") &&
+                paused.endsWith(";probe_level=3;auto_stack=0;stack_order=fixture.7,fixture.8,fixture.6"),
+                "2.0 paused stack lost saved state or stable order");
+        check(BemOptions.conflicts(main,new JSONObject(second.toString()).put("prefab_bundle",true)) &&
+                BemOptions.conflicts(main,new JSONObject(second.toString()).put("prefab_extension",false)),
+                "2.0 stack accepted a second model or a bundle");
+        JSONObject event=new JSONObject(first.toString()).put("events_only",true).put("option_groups",new JSONArray())
+                .put("parameters",new JSONArray()).put("default_options","").put("selected_options","")
+                .put("default_parameters","").put("selected_parameters","");
+        JSONArray eventStack=new JSONArray().put(event).put(main);
+        String eventConfig=BemInstalledResources.prepare(context,eventStack.toString(),source,value->{},false,true,true);
+        check(eventConfig.contains(";appearances=,;options=,body:off;parameters=,shape:600;") &&
+                eventConfig.endsWith(";auto_stack=1;stack_order=fixture.7,fixture.6"),
+                "a leading events-only package shifted the primary model's selections");
+        File cache=new File(installed,".bem-cache");
+        File active=new File(cache,main.getString("generation")+".bem");
+        File retired=new File(cache,second.getString("generation")+".bem");
+        Files.createDirectories(active.toPath());Files.createDirectories(retired.toPath());
+        File activeBundle=new File(active,"64-16120740-100.ab");
+        File inactiveBundle=new File(retired,"65-16120740--101.ab");
+        File stagedBundle=new File(retired,"65-16120740--101.ab.234.tmp");
+        File external=new File(retired,"custom.ab");
+        for(File f:new File[]{activeBundle,inactiveBundle,stagedBundle,external}) Files.write(f.toPath(),new byte[]{1});
+        BemInstalledResources.prepare(context,eventStack.toString(),source,value->{},false,true,true,false);
+        check(inactiveBundle.exists() && stagedBundle.exists(),"hot switch pruned a live reader's bundle");
+        BemInstalledResources.prepare(context,eventStack.toString(),source,value->{},false,true,true,true);
+        check(activeBundle.exists() && external.exists() && !inactiveBundle.exists() && !stagedBundle.exists(),
+                "cold-start cleanup crossed generations or removed an unknown file");
+        Files.delete(activeBundle.toPath());Files.delete(external.toPath());
+        String probeOnly=BemInstalledResources.prepare(context,"[]",source,value->{},false,false,true,false,
+                false,false,false,2,true);
+        check(probeOnly.contains(";packages=;appearances=;") && probeOnly.contains(";probe_level=2;"),
+                "probe required a model or hot switching");
+        System.out.println("PASS BEM 2.0 fixed, options, extension-only, paused stack, selection order and probe-only startup");
         System.out.println("PASS BEM 1.4 overlay preparation: multi-resource character/forms/weapons, Android conflicts, Windows-only filtering and aligned selections");
     }
 
@@ -102,7 +166,8 @@ public final class BemOverlayPreparationTest {
         }
         String expected = "resource=auto;replace=1;lod_pipeline=1;lod_npc=1;packages=" + String.join(",", paths)
                 + ";appearances=" + String.join(",", appearances) + ";options=" + options + ";parameters=" + parameters
-                + ";skip_validation=1;hot_switch=1;fast_loading=1;clone_support=0;release_retired_resources=0;force_apply=0";
+                + ";skip_validation=1;hot_switch=1;fast_loading=1;clone_support=0;release_retired_resources=0;force_apply=0"
+                + ";probe_level=0;auto_stack=1;stack_order=";
         check(expected.equals(actual), "BEM 1.4 runtime configuration differs: " + actual);
     }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }

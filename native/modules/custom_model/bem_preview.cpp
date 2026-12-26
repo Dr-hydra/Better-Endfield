@@ -252,10 +252,10 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
             }
             stream.close();Require(bool(stream) && written==length,"Cannot write compressed preview texture");return name;
         };
-        J scene={{"schema",1},{"package",{{"name",info.name},{"formatVersion","1."+std::to_string(info.minor)}}},
+        J scene={{"schema",1},{"package",{{"name",info.name},{"formatVersion",std::to_string(info.major)+"."+std::to_string(info.minor)}}},
             {"resources",J::array()},{"resource",resourceId},{"selection",selected},{"parameters",savedParameters},
             {"meshes",J::array()},{"textures",J::array()},{"channels",J::array()},{"warnings",J::array()}};
-        scene["controls"]={{"composable",info.minor>0},{"optionGroups",manifest.value("option_groups",J::array())},
+        scene["controls"]={{"composable",info.UsesOptions()},{"optionGroups",manifest.value("option_groups",J::array())},
             {"appearances",manifest.value("appearances",J::array())},{"parameters",manifest.value("parameters",J::array())},
             {"availableGroups",state.available_groups},{"availableParameters",state.available_parameters}};
         scene["compositionSegments"]=manifest.value("composition_segments",J::array());

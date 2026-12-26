@@ -145,6 +145,10 @@ def model_refs(m):
     for component in target.get('components', []):
         for binding in component.get('bind_space', {}).values():
             yield binding, 'poses'
+    if 'prefab_plan' in m:
+        from bem_v2 import payload_refs
+        for obj, key, _ in payload_refs(m['prefab_plan']):
+            yield obj, key
 
 
 def detach(m, payloads):

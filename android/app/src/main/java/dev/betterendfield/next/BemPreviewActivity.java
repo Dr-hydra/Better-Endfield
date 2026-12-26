@@ -247,8 +247,8 @@ public final class BemPreviewActivity extends ModuleActivity {
             }
             JSONObject entry=installed();
             JSONObject change=new JSONObject().put("generation",generation)
-                .put(entry.optInt("bem_minor",0)>0?"options":"appearance",selectionDraft);
-            if(entry.optInt("bem_minor",0)>=3) {
+                .put(BemOptions.usesOptions(entry)?"options":"appearance",selectionDraft);
+            if(BemOptions.supportsParameters(entry)) {
                 // Only declared sliders enter the patch; the transaction retains unknown remembered values.
                 java.util.Map<String,Integer> remembered=BemParameters.remembered(parameterDraft);
                 java.util.LinkedHashMap<String,Integer> values=new java.util.LinkedHashMap<>();
@@ -271,7 +271,7 @@ public final class BemPreviewActivity extends ModuleActivity {
             JSONObject entry=composition==null?installed():null;
             File input=composition==null?source():prepareComposition();
             long size=input.length(),time=input.lastModified();
-            if(selection==null)selection=entry==null?"":entry.optInt("bem_minor",0)>0?entry.optString("selected_options",entry.optString("default_options")):entry.optString("selected_appearance",entry.optString("default_appearance"));
+            if(selection==null)selection=entry==null?"":BemOptions.usesOptions(entry)?entry.optString("selected_options",entry.optString("default_options")):entry.optString("selected_appearance",entry.optString("default_appearance"));
             if(parameters==null)parameters=entry==null?"":entry.optString("remembered_parameters",entry.optString("selected_parameters",entry.optString("default_parameters")));
             // Optional resources must never prevent the BEM itself from loading.
             GameResourceStore.Snapshot nativePack=GameResourceStore.resolve(this,"preview");

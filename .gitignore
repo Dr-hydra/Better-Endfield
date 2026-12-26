@@ -116,6 +116,7 @@ __pycache__/
 
 # Workspace-local settings, inputs, tools and reproducible outputs.
 /config/workspace.local.json
+/tools/CustomModel/skills/bem-creator/.bem-cli.local
 /config/android-signing.local.properties
 /config/android-next-signing.local.properties
 !scripts/InitializeNextSigning.ps1

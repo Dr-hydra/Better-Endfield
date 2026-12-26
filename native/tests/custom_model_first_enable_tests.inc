@@ -60,7 +60,15 @@ void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesy
         for (const auto& mod:preview.enabled) {
             auto payload=std::make_shared<BemPocData>();
             Check(LoadBem(mod.package,*payload,error,mod.appearance,nullptr,false,mod.loading_optimization,mod.parameters,
-                UINT64_MAX,false,mod.resource_id),error.c_str());strip_uploads(*payload);fixtures.emplace(mod.resource_id,payload);
+                UINT64_MAX,false,mod.resource_id),error.c_str());strip_uploads(*payload);
+            // The legacy fixture's second slot is a keep operation. Toggle its
+            // visibility to make independent publication and restoration observable.
+            if (!mod.adapter->explicit_resource) {
+                Check(payload->components.size()==2 && (payload->components[1].info.flags&kComponentFlagNoGeometry),
+                    "legacy fixture needs an independent keep slot");
+                payload->components[1].info.flags|=kComponentFlagHidden;
+            }
+            fixtures.emplace(mod.resource_id,payload);
         }
         AsyncBemLoader::Backend backend;
         backend.plan=[](const BemRequest&,BemLoadPlan& plan,std::string&){plan.reservation_bytes=1024*1024;return true;};
@@ -118,6 +126,8 @@ void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesy
             }
             if (result.defect=="wrong-mesh") result.originals[0]->name="unrelated_mesh";
             if (result.defect=="wrong-count") ++result.originals[0]->index_count;
+            if (result.defect=="empty-count") result.originals[0]->index_count=0;
+            if (result.defect=="unknown-count") result.originals[0]->submesh_count=0;
             if (result.defect=="wrong-type") result.renderers[0]->runtime_class=Make("unrelated-renderer-class");
             if (result.defect=="missing-material") result.renderers[0]->materials=Array({});
             if (result.defect=="foreign-bone" && result.renderers[0]->bones) {
@@ -131,22 +141,30 @@ void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesy
             }
             return result;
         };
-        std::vector<Receiver> valid,invalid;int invalid_serial=100;
+        std::vector<Receiver> valid,invalid,partial;int invalid_serial=100;
         for (const auto& mod:preview.enabled) {
             const std::vector<std::string> names=mod.adapter->explicit_resource?std::vector<std::string>{mod.adapter->world_resource}:
                 std::vector<std::string>{mod.adapter->world_resource,mod.adapter->ui_resource};
             for (const auto& name:names) {
                 valid.push_back(receiver(mod,name));
                 auto clone=receiver(mod,name+"(Clone)#37",{},&valid.back());valid.push_back(std::move(clone));
+                if (mod.adapter->explicit_resource) {
+                    auto edited=receiver(mod,name+"(Clone)#41");
+                    edited.originals[0]->index_count+=3;
+                    valid.push_back(std::move(edited));
+                }
             }
-            for (const auto* defect:{"wrong-mesh","wrong-count","wrong-type","missing-material","missing-receiver","dead","non-gameobject-owner"})
+            auto& defective_part=mod.adapter->components.size()>1?partial:invalid;
+            for (const auto* defect:{"wrong-mesh","wrong-count","empty-count","unknown-count","wrong-type","missing-material","missing-receiver"})
+                defective_part.push_back(receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#"+std::to_string(invalid_serial++),defect));
+            for (const auto* defect:{"dead","non-gameobject-owner"})
                 invalid.push_back(receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#"+std::to_string(invalid_serial++),defect));
             invalid.push_back(receiver(mod,"unrelated-global-root"));
             invalid.push_back(receiver(mod,""));
             invalid.push_back(receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#"+std::to_string(invalid_serial++),
                 mod.adapter->explicit_resource?"wrong-path":"wrong-lod"));
             if (!mod.adapter->components.front().static_mesh)
-                invalid.push_back(receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#"+std::to_string(invalid_serial++),"foreign-bone"));
+                defective_part.push_back(receiver(mod,std::string(mod.adapter->world_resource)+"(Clone)#"+std::to_string(invalid_serial++),"foreign-bone"));
             // Even an invalid object returned by a simulated global enumeration
             // must be gated before any GameObject instance API is invoked.
             auto* sprite=Make(mod.adapter->world_resource);sprite->runtime_class=Make("SpriteClass");scene_objects->array.push_back(sprite);
@@ -201,6 +219,11 @@ void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesy
         verify(fake_mesh_builds>builds_before,label+" first enable never reached production Mesh construction");
         for (const auto& root:invalid) for (size_t i=0;i<root.renderers.size();++i)
             verify(current_mesh(root.renderers[i])==root.originals[i],label+" discovered an invalid/global receiver: "+root.defect+" "+root.root->name);
+        for (const auto& root:partial) {
+            verify(current_mesh(root.renderers[0])==root.originals[0],label+" overwrote a defective slot: "+root.defect);
+            verify(!root.renderers[1]->enabled && current_mesh(root.renderers[1])==root.originals[1],
+                label+" dropped an independent valid hide operation: "+root.defect);
+        }
         // No ordinary frame may start replacing later unknown roots just
         // because they happen to share a resource name after the change scan.
         auto late=receiver(preview.enabled.front(),std::string(preview.enabled.front().adapter->world_resource)+"(Clone)#999");
@@ -210,6 +233,9 @@ void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesy
         for (int i=0;i<128;++i) tick();
         for (const auto& root:valid)
             verify(current_mesh(root.renderers[0])==root.originals[0],label+" first-enable ownership could not restore Original on disable");
+        for (const auto& root:partial)
+            verify(current_mesh(root.renderers[0])==root.originals[0] && current_mesh(root.renderers[1])==root.originals[1] && root.renderers[1]->enabled,
+                label+" partial handoff could not restore the independent slot: "+root.defect);
         if (failures.size()!=failures_before) {
             std::cerr<<"First-enable diagnostics "<<label<<'\n';int shown=0;
             for (const auto& line:captured_logs) if (line.find("refused")!=line.npos || line.find("failed")!=line.npos ||

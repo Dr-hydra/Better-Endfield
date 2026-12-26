@@ -4,11 +4,24 @@
     <string name="bem_all_characters">모든 모델</string>
     <string name="bem_disable_all">모든 모델 끄기</string>
     <string name="bem_all_disabled">모든 모델을 껐습니다</string>
-    <string name="bem_fast_loading">로딩 속도 우선</string>
+    <string name="bem_fast_loading">분할 업로드</string>
     <string name="bem_storage">저장 공간</string>
     <string name="bem_keep_local_copies">로컬 사본 보관</string>
     <string name="bem_clean_unused">사용하지 않는 데이터 정리</string>
     <string name="bem_backfill_baseline">버전 정보 채우기</string>
     <string name="bem_clone_support">실험: 복제 모델 지원</string>
     <string name="bem_release_retired_resources">실험: 이전 모델 리소스 해제</string>
+    <string name="bem_auto_stack">추가 팩 자동 적용</string>
+    <string name="bem_probe">장면 프로브</string>
+    <string name="bem_probe_off">끄기</string>
+    <string name="bem_probe_roles">캐릭터 목록</string>
+    <string name="bem_probe_renderers">캐릭터 및 렌더러</string>
+    <string name="bem_probe_full">본 및 머티리얼 전체 정보</string>
+    <string name="bem_global_changes">전역 변경</string>
+    <string name="bem_enable_global">전역 변경 활성화</string>
+    <string name="bem_global_warning">다음 모델에는 다른 캐릭터나 공유 리소스에 영향을 줄 수 있는 전역 변경이 포함되어 있습니다.</string>
+    <string name="bem_stack_paused">추가 적용 일시 중지됨</string>
+    <string name="bem_extension">추가 팩</string>
+    <string name="bem_enable">활성화</string>
+    <string name="bem_global_imported">전역 변경을 가져왔습니다. 활성화하면 적용됩니다.</string>
 </resources>

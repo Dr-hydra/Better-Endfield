@@ -341,6 +341,8 @@ class RepairCase(unittest.TestCase):
 
     def test_override_accepts_colors_and_vectors(self) -> None:
         data, is_project = repair.load_project(self._project())
+        draw = data["manifest"]["meshes"][0]["draws"][0]
+        draw["material_overrides"] = {"render_queue": 2100, "floats": {"_A": 0.1}}
         result = repair.apply_overrides(
             data, is_project,
             colors={"_BaseColor": [0.1, 0.2, 0.3, 0.75]},
@@ -349,19 +351,14 @@ class RepairCase(unittest.TestCase):
         )
         self.assertEqual(result["colors"]["_BaseColor"], [0.1, 0.2, 0.3, 0.75])
         self.assertEqual(result["enable_keywords"], ["_ALPHAPREMULTIPLY_ON"])
+        self.assertEqual((result["render_queue"], result["floats"]), (2100, {"_A": 0.1}))
+        before = json.dumps(data)
+        with self.assertRaises(repair.Refused):
+            repair.apply_overrides(data, True, floats={f"_V{i}": 1 for i in range(32)})
+        with self.assertRaises(repair.Refused):
+            repair.apply_overrides(data, True, floats={"_A": 2}, colors={"_C": [-1, 0, 1, 1]})
+        self.assertEqual(json.dumps(data), before)
         self.assertIn("material-overrides-v1", data["manifest"]["required_capabilities"])
-
-    def test_root_offset_rejects_more_than_twenty_centimetres(self) -> None:
-        data, is_project = repair.load_project(self._project())
-        with self.assertRaises(repair.Refused) as caught:
-            repair.apply_root_offset(data, is_project, (0.0, 0.5, 0.0))
-        self.assertEqual(caught.exception.code, "ROOT_OFFSET_TOO_LARGE")
-
-    def test_root_offset_accepts_within_limit(self) -> None:
-        data, is_project = repair.load_project(self._project())
-        result = repair.apply_root_offset(data, is_project, (0.0, 0.04, 0.0))
-        self.assertEqual(result["translation"], [0.0, 0.04, 0.0])
-        self.assertIn("root-offset-v1", data["manifest"]["required_capabilities"])
 
     # -- INI duplicates -----------------------------------------------------
 
@@ -614,17 +611,19 @@ class RepairCase(unittest.TestCase):
         project = self._skin_project(
             weights=[[1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]],
             indices=[[0, 9, 9, 0], [1, 2, 0, 0]],
-            draws=[[0, 1, 0]],
+            draws=[[0, 1, 0]], meshes=2,
         )
-        before = sha(project)
+        before = project.read_bytes()
         out = self.tmp / "fixed"
-        report = repair.fix_skin(project, out)
+        report = repair.fix_skin(project, out, mesh_index=0)
         self.assertTrue(report["written"])
         self.assertEqual(report["changed_meshes"][0]["zeroed_indices"], 2)
-        self.assertEqual(sha(project), before)          # input untouched
-        after = repair.audit_skin(out / "project.json")
+        self.assertEqual(project.read_bytes(), before)
+        after = repair.audit_skin(out / "project.json", mesh_index=0)
         self.assertTrue(after["ok"])
         self.assertEqual(after["meshes"][0]["out_of_palette_with_zero_weight"], 0)
+        untouched = repair.audit_skin(out / "project.json", mesh_index=1)
+        self.assertEqual(untouched["meshes"][0]["out_of_palette_with_zero_weight"], 2)
 
     def test_skin_fix_refuses_a_weighted_overrun(self) -> None:
         project = self._skin_project(
@@ -718,7 +717,7 @@ class RepairCase(unittest.TestCase):
             repair.vertex_compact(project, self.tmp / "compact", 0)
         self.assertEqual(caught.exception.code, "VERTEX_COMPACT_NOOP")
 
-    def test_vertex_compact_refuses_u16_indices(self) -> None:
+    def test_vertex_compact_checks_width_and_remaps_sparse_deltas(self) -> None:
         project = self._skin_project(
             weights=[[1.0, 0.0, 0.0, 0.0]] * 6,
             indices=[[0, 0, 0, 0]] * 6,
@@ -727,7 +726,27 @@ class RepairCase(unittest.TestCase):
         )
         with self.assertRaises(repair.Refused) as caught:
             repair.vertex_compact(project, self.tmp / "compact", 0)
-        self.assertEqual(caught.exception.code, "VERTEX_COMPACT_NEEDS_U32")
+        self.assertEqual(caught.exception.code, "INDEX_PAYLOAD_SIZE")  # still a u32 buffer
+        (project.parent / "payloads/0003.bin").write_bytes(struct.pack("<3H", 2, 3, 5))
+        (project.parent / "delta.bin").write_bytes(delta_payload())
+        data, _ = repair.load_project(project)
+        data["payload_files"].append("delta.bin")
+        data["manifest"]["mesh_deformations"] = deform_manifest()["mesh_deformations"]
+        data.update(preview="cover.png", ui="panel", minor=6)
+        (project.parent / "cover.png").write_bytes(b"cover")
+        (project.parent / "panel").mkdir()
+        (project.parent / "panel/index.html").write_bytes(b"panel")
+        project.write_text(json.dumps(data), encoding="utf-8")
+        out = self.tmp / "compact"
+        repair.vertex_compact(project, out, 0)
+        result, _ = repair.load_project(out / "project.json")
+        frame = result["manifest"]["mesh_deformations"][0]["frames"][1]
+        self.assertEqual(frame["count"], 1)
+        self.assertEqual((out / result["payload_files"][frame["payload"]]).read_bytes(),
+                         delta_payload([(0, 0.1, 0, 0)]))
+        self.assertEqual((out / result["preview"]).read_bytes(), b"cover")
+        self.assertEqual((out / result["ui"] / "index.html").read_bytes(), b"panel")
+        self.assertEqual(result["minor"], 6)
 
     def test_vertex_compact_treats_a_shared_buffer_as_one_unit(self) -> None:
         # Two meshes read the same vertex buffer. Compacting only one would have
@@ -751,12 +770,19 @@ class RepairCase(unittest.TestCase):
             "deformations": [{"frames": [{"value": 0, "payload": 3, "count": 1,
                                           "encoding": "sparse-position-f32"}]}],
             "audio": [{"payload": 4}],
+            "drivers": [{"sound": {"payload": 8}}],
+            "target": {"skeletons": {"world": {"rest_poses": {"source_payload": 9, "target_payload": 10}}},
+                       "components": [{"bind_space": {"world": {"poses": 11}}}]},
             "preview": 5, "ui": 7,
         }
-        payloads = [bytes([index]) * 4 for index in range(8)]  # 6 is orphaned
+        payloads = [bytes([index]) * 4 for index in range(12)]  # 6 is orphaned
         pruned, kept, report = repair.prune_payloads(manifest, payloads)
         self.assertEqual(report["dropped"], 1)
-        self.assertEqual(len(kept), 7)
+        self.assertEqual(len(kept), 11)
+        self.assertEqual(pruned["drivers"][0]["sound"]["payload"], 7)
+        self.assertEqual(pruned["target"]["skeletons"]["world"]["rest_poses"],
+                         {"source_payload": 8, "target_payload": 9})
+        self.assertEqual(pruned["target"]["components"][0]["bind_space"]["world"]["poses"], 10)
         self.assertEqual(pruned["ui"], 6)
         self.assertEqual(kept[6], payloads[7])
         self.assertEqual(pruned["preview"], 5)
@@ -924,7 +950,7 @@ class RepairCase(unittest.TestCase):
     def test_skin_convert_rewrites_a_shared_skin_buffer_once(self) -> None:
         rows = [((65535, 0, 0, 0), (1, 0, 0, 0)),
                 ((65535, 0, 0, 0), (2, 0, 0, 0))]
-        project = self._merged_skin_project(rows, draws=[[0, 1]], meshes=2)
+        project = self._merged_skin_project(rows, draws=[[0, 1, 0]], meshes=2)
         report = repair.skin_convert(project, self.tmp / "native", 0)
         self.assertEqual(report["converted_meshes"], [0, 1])
         data, _ = repair.load_project(self.tmp / "native" / "project.json")
@@ -1478,9 +1504,26 @@ class RepairCase(unittest.TestCase):
         manifest = deform_manifest()
         del manifest["parameters"]
         del manifest["mesh_deformations"]
-        report = repair.deformation_audit(self._deform(manifest), 3)
+        manifest["visual_root_offset"] = {"path": "Bip001", "translation": [0, 0.04, 0]}
+        report = repair.deformation_audit(self._deform(manifest), 5)
         self.assertTrue(report["ok"])
         self.assertFalse(report["applicable"])
+        self.assertEqual(report["legacy_offsets"], ["visual_root_offset"])
+
+    def test_deformation_audit_checks_material_only_sliders_in_16(self) -> None:
+        manifest = deform_manifest()
+        del manifest["mesh_deformations"]
+        manifest["required_capabilities"].remove("mesh-position-deltas")
+        manifest["required_capabilities"].append("material-parameter-bindings-v1")
+        binding = {"parameter": "body", "range": [[0, 0, 0, 1], [1, 1, 1, 1]]}
+        manifest["meshes"][0]["draws"][0]["material_parameter_bindings"] = {"colors": {"_Color": binding}}
+        report = repair.deformation_audit(self._deform(manifest), 6)
+        self.assertTrue(report["ok"])
+        self.assertEqual((report["material_bindings"], report["channels"]), (1, 0))
+        binding["range"][0][0] = -1
+        binding["parameter"] = "unknown"
+        report = repair.deformation_audit(self._deform(manifest), 6)
+        self.assertEqual(set(report["codes"]), {"MATERIAL_BINDING_RANGE", "MATERIAL_BINDING_PARAMETER"})
 
     def test_deformation_audit_flags_a_pre_1_3_header(self) -> None:
         report = repair.deformation_audit(self._deform(), 2)

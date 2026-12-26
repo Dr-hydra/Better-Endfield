@@ -88,6 +88,26 @@ class Bem16Tests(unittest.TestCase):
             bem.validate_manifest(manifest, len(self.builder.payloads),
                                   payload_lengths=[len(payload) for payload in self.builder.payloads])
 
+    def test_weighted_added_bone_uses_the_palette_of_each_receiver(self):
+        from bem_tool import check_geometry
+
+        m = self.builder.m
+        component = m['target']['components'][0]
+        component['bone_paths']['body'].append('ActorRoot/Bip001/Custom')
+        unit = struct.pack('<16f', *(float(i % 5 == 0) for i in range(16)))
+        component['bind_space']['body'].update(count=2, poses=self.builder.payload(unit * 2))
+        mesh = m['meshes'][0]
+        self.assertEqual(len(mesh['bones']), 1)
+        mesh['streams'][2].update(stride=12, payload=self.builder.payload(
+            struct.pack('<4H4B', 65535, 0, 0, 0, 1, 0, 0, 0) * mesh['vertex_count']))
+        mesh['attributes'][-1:] = [[12, 4, 4, 2, 0], [13, 6, 4, 2, 8]]
+        bem.write_package(self.path, m, self.builder.payloads)
+        bem_projects.validated(self.path)
+        # The same mesh cannot also be bound to the one-slot ultimate palette.
+        m['component_rules'][1]['candidates'][0]['mesh'] = 0
+        with self.assertRaisesRegex(ValueError, 'Bone index outside palette'):
+            check_geometry(m, self.builder.payloads, 6)
+
     def test_world_prop_offset_with_fractional_rotation_round_trips(self):
         builder = legacy_fixture()
         builder.m['required_capabilities'].append('prop-offsets-v1')
@@ -138,6 +158,19 @@ class Bem16Tests(unittest.TestCase):
         readback, _ = bem.read_package(path, decode=False)
         self.assertNotIn('resources', readback['target'])
         self.assertEqual(set(readback['target']['skeletons']), {'world', 'ui'})
+
+        del target['skeletons']['ui']
+        for component in target['components']:
+            del component['bone_paths']['ui'], component['bind_space']['ui']
+        with self.assertRaisesRegex(ValueError, 'every skinned target resource'):
+            bem.write_package(path, builder.m, builder.payloads)
+        builder.m['schema'] = 2
+        bem.write_package(path, builder.m, builder.payloads)
+        readback, _ = bem.read_package(path)
+        self.assertEqual(set(readback['target']['skeletons']), {'world'})
+        target['components'][0]['bind_space'].clear()
+        with self.assertRaisesRegex(ValueError, 'cover its target resources'):
+            bem.write_package(path, builder.m, builder.payloads)
 
 
 if __name__ == '__main__':

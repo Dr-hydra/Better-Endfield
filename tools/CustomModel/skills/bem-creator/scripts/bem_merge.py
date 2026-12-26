@@ -39,7 +39,7 @@ Rules implemented
 Only the standard library is used. Nothing is written; sources are read-only.
 
 Usage:
-    python bem_merge.py "F:\\zmd\\伊冯\\某包"
+    python bem_merge.py "path/to/source"
     python bem_merge.py <package> --json
     python bem_merge.py <package> --show-ignored --show-includes
     python bem_merge.py <package> --emit merged.txt

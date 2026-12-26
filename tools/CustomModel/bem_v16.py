@@ -153,7 +153,7 @@ def _validate_prop_offsets(target, declared):
                             'Prop offset rotation must be a unit quaternion')
 
 
-def validate_manifest(manifest, payload_count, minor=None, payload_lengths=None):
+def validate_manifest(manifest, payload_count, minor=None, payload_lengths=None, *, single_root=False):
     bem.require(minor in (None, 6), 'Skeleton and prop offset packages require BEM 1.6')
     bem.require('option_groups' in manifest, 'BEM 1.6 requires a composable project')
     target = manifest.get('target', {})
@@ -180,8 +180,14 @@ def validate_manifest(manifest, payload_count, minor=None, payload_lengths=None)
         target_resource_ids = [target['world_resource'], target['ui_resource']]
         skinned_components = {component['id'] for component in target['components']
                               if component.get('bone_names')}
+        # BEM 2.0 can supply a package palette to just one legacy root. Its
+        # sibling must keep its own native binding and never borrow that palette.
+        applicable = target_resource_ids
+        if single_root and isinstance(target.get('skeletons'), dict):
+            applicable = [rid for rid in target_resource_ids if rid in target['skeletons']]
+            bem.require(not skinned_components or applicable, 'No skeleton for a declared resource')
         component_resources = {
-            component['id']: (target_resource_ids if component.get('bone_names') else [])
+            component['id']: (applicable if component.get('bone_names') else [])
             for component in target['components']
         }
     bem.require(len(target_resource_ids) == len(set(target_resource_ids)),

@@ -72,6 +72,8 @@ if ($LASTEXITCODE -ne 0) { throw "Install tools/CustomModel/requirements-build.t
     --hidden-import bem_v14 `
     --hidden-import bem_v15 `
     --hidden-import bem_v16 `
+    --hidden-import bem_v2 `
+    --hidden-import bem_motion `
     --hidden-import efmi_shapes `
     --distpath (Join-Path $Destination "dist") `
     --workpath (Join-Path $Destination "work") `

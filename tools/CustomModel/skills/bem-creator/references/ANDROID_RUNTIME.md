@@ -1,136 +1,78 @@
-# Android 宿主上的 BEM Tools
+# 在 Android 上运行 BEM 创作者工具
 
-本页说明 agent 在 Android 设备（Termux、root shell 或 adb shell）上运行 BEM Tools 时，与 Windows 桌面端的差异。宿主不是 Android 时不必读本页。
+> **动手前请完整读到文末「阅读完毕」。** 在手机上运行转换器和给手机制作模型包是两件事。AI 助手遇到长文截断时，请从最后读到的行继续，读完安装、输入格式和输出检查再开始操作。
 
-发行包名为 `BEM-Tools-<version>-android-arm64.tar.gz`，与其他产物一样从 release 页面下载。它是源码形态，不是 APK，也不含 GUI。
+本页适用于在 Android 的终端或 adb shell 内运行 `BEM-Tools-<版本>-android-arm64.tar.gz`。如果只是把成品装进游戏，直接看 [Android 导入 BEM 与 ZIP](ANDROID_BEM_ZIP_IMPORT.md)。
 
-## 1. 先确认自己在哪
+## 1. 安装与自检
 
-```sh
-/data/local/tmp/bem-cli/bem-tools doctor
-```
+Android 工具包提供命令行和 Python 源码。准备 Python 3.10 或更新版本。用 Termux 时可先执行 `pkg install python`。将工具放在当前用户有读、写和执行权限的目录中。共享下载目录适合存放作品，通常不能直接执行脚本。
 
-`host.is_android` 为 `true` 时按本页执行。命令不存在说明当前是仓库检出或 Windows 发行版，按 [SKILL.md](../SKILL.md) 的默认入口走。
-
-`doctor` 一次给出四类事实，比逐个试探便宜：
-
-- `python`：解释器版本与路径，低于 3.10 直接不可用；`python.ext_suffix` 与 `python.platform_tag` 决定预编译扩展能否加载
-- `deps.zstd_backend`：zstd 后端来源，`cext`（`zstandard` 扩展）或 `stdlib`（Python 3.14+ 的 `compression.zstd`）
-- `capabilities.source_formats`：这台设备实际能读的源格式
-- `paths.tmpdir`：临时目录，决定能否在 `convert` 里落中间产物
-
-`success` 为 `false` 时先修 `issues`，不要带着缺依赖的环境去转换——那只会得到一条误导性的格式错误。
-
-## 2. 命令入口
-
-| 宿主 | 入口 |
-|---|---|
-| Windows 发行版 | `BEM-Tools\BetterEndfieldNext.BemConverter.exe` |
-| 仓库检出 | `python tools/CustomModel/bem_tool.py` |
-| Android | `/data/local/tmp/bem-cli/bem-tools`（默认装法） |
-
-Android 上不存在 `.exe`，也不要自己拼 `python bem_tool.py`：`bem-tools` 会先设好 `TMPDIR`、`PYTHONPATH`、UTF-8 输出，再在系统 `python3` 与随包运行时之间择一。绕过它调用会把临时文件写到当前目录，在 `/sdcard` 上直接踩 FUSE。
-
-命令集与 `bem_tool.py` 完全一致，另外多两个：
-
-```
-inspect  convert  validate  pack  pack-zip  unpack  bundle
-new-project  build  init-workspace  target-profile  doctor  install-wheel  repair
-```
-
-## 3. 能力差异
-
-| 能力 | Android | 说明 |
-|---|---|---|
-| 源：目录、ZIP | 支持 | ZIP 走标准库 `zipfile`，与桌面端同一路径 |
-| 源：RAR、7z | **不支持** | 发行包不带 7-Zip 后端，拒绝码 `ARCHIVE_BACKEND` |
-| GUI | 无 | 只有 CLI |
-| 原生资产 dump | 无 | 依赖 .NET 与 Windows 工具链，手机上做不了 |
-| `bem_repair.py` 等修复脚本 | **可用** | 见下 |
-| `bem_assemble.py` | **可用** | 见下 |
-
-最后两行与 Windows 发行版相反，值得记住。Windows 的 PyInstaller 产物只留 `catalog/` 与 `profiles/`，不带 `.py`，所以 `bem_repair.py` 的 `_tools_root()` 找不到 `component_auto.py`，会以 `ENTRY_TEMPLATE_UNAVAILABLE` 拒绝；Android 包是源码形态，`app/skills/bem-creator/scripts/` 向上三层就是 `app/`，这个检查反而能通过。
-
-调用方式：
+下面使用 Termux 主目录。文件名换成实际下载的版本。若用 adb shell 且有相应权限，可省略 `install.sh` 的目标参数，默认安装到 `/data/local/tmp/bem-cli`。
 
 ```sh
-/data/local/tmp/bem-cli/bem-tools repair ib-audit <project> --draw N
-python3 /data/local/tmp/bem-cli/app/skills/bem-creator/scripts/bem_repair.py --help
+tar -xzf BEM-Tools-1.7.5-android-arm64.tar.gz
+cd BEM-Tools-1.7.5-android-arm64
+sh install.sh "$HOME/bem-cli"
+"$HOME/bem-cli/bem-tools" doctor
+"$HOME/bem-cli/bem-tools" --version
 ```
 
-前者是 `bem-tools` 提供的转发，等价于后者。
+升级时先保留自己的工程和改过的资料。安装脚本会复制新包的 `app/` 等内容到指定位置。若希望隔离版本，指定一个新目录。部署结束后单独运行 `doctor`，查看 `success` 及 `issues`。
 
-## 4. 路径与权限
+| 自检字段 | 建议核对 |
+| --- | --- |
+| `host.is_android` 和 `python.version` | 正在使用的宿主与解释器 |
+| `deps.zstd_backend` | `stdlib` 表示标准库后端，`cext` 表示 `zstandard` 扩展 |
+| `python.ext_suffix`、`python.platform_tag` | 预编译扩展与当前 Python 的兼容性 |
+| `capabilities.source_formats` | 当前工具可以直接读取的来源格式 |
+| `paths.tmpdir` 与 `paths.tmpdir_writable` | 临时文件能否写入，剩余空间是否足够 |
 
-三条硬约束，顺序不能颠倒：
+## 2. 选择命令
 
-1. `/sdcard`（含 `Download`）可读写，但挂载为 `noexec`——脚本和可执行文件放这里跑不起来。
-2. Android 10 起（`targetSdk ≥ 29`）应用私有目录被 SELinux 禁止 `execve`，即便 `chmod 755` 也没用。
-3. `/data/local/tmp` 同时可写可执行，是唯一没有附加条件的落点，所以 `install.sh` 默认装这里。
+`bem-tools` 负责设置临时目录、模块搜索路径和 UTF-8 输出。可用 `BEM_PYTHON` 指定解释器，`BEM_TOOLS_TMP` 指定临时目录。未设置自定义路径时，启动器会尝试可写的 `TMPDIR`、`/data/local/tmp`、安装目录下的 `tmp` 和 `HOME`。
 
-给 agent 的操作约定：
-
-- 读源：`/sdcard/Download/...` 直接读，没问题。
-- 写产物：优先 `/data/local/tmp/...`，完成后由用户自行拷走；直接写 `/sdcard` 也能成功，因为代码用同目录 `mkstemp` 落临时文件，不会触发跨文件系统的 `EXDEV`。
-- 临时目录：`TMPDIR` 由入口脚本指向 `/data/local/tmp`（其次 `<安装目录>/tmp`、`$HOME`）。需要覆盖时设 `BEM_TOOLS_TMP`。
-- 设备没有 `/tmp`。`tempfile` 找不到 `TMPDIR` 时会退到当前目录，这是移植期最常见的坑。
-
-## 5. 输出契约
-
-与桌面端一致，调用方按同一套规则解析：
-
-- 每条命令都向 stdout 打印**一份** JSON 文档，`ensure_ascii=false`、两空格缩进。
-- 成功 `exit 0`、`"success": true`；失败 `exit 2`、`"success": false`，原因在 `issues[].code` 与 `issues[].message`。
-- 需要留档时加 `--report <path>`，JSON 会另存一份；该路径不允许覆盖输入或输出。
-- stderr 只在解释器层出错（语法、缺模块）时出现，正常失败不写 stderr。
-
-在手机上跑长任务时不要用管道截断 stdout 早期内容——`convert` 只在结束时一次性输出，过程中没有进度行。
-
-## 6. 平台声明不会被宿主改写
-
-`convert` 产出的包带 `target.platform`，由 profile 与源决定，与运行宿主无关。当前 `catalog/` 只提供 `windows-x64` 角色资料，所以在 Android 上转换得到的仍是 Windows 目标包。
-
-`inspect` / `validate` 上的 `--platform android-arm64` 只影响 `selection_plan` 的展开方式，不改包内容。不要因为宿主是手机就期待"自动产出 Android 包"——那需要 `android-arm64` 的 profile 与接收器证据，与运行环境不是一回事。
-
-## 7. 常见错误码
-
-| 错误码 | 含义 | 处理 |
-|---|---|---|
-| `PYTHON_TOO_OLD` | 解释器低于 3.10 | `pkg install python`，或 `BEM_PYTHON=` 指定 |
-| `ZSTANDARD_MISSING` | 两种 zstd 后端都不可用 | `bem-tools install-wheel`；或升到 Python 3.14+ |
-| `WHEEL_UNSUPPORTED_PYTHON` | 随包 wheel 的 `cp3XX` 与本机解释器不符 | 升 Python，或用 `build_zstandard_wheel.py` 按本机版本重编 |
-| `IMPORT_FAILED` | wheel 已落盘但扩展加载失败 | 看 `EXT_SUFFIX` 是否与本机一致，多半是 ABI 不匹配 |
-| `TMPDIR_NOT_WRITABLE` | 临时目录不可写 | `export TMPDIR=/data/local/tmp` |
-| `ARCHIVE_BACKEND` | 源是 RAR/7z | 解压成目录，或重打包为 zip |
-| `ARCHIVE_FORMAT` | 既不是 zip 也不是目录 | 查扩展名与文件头 |
-
-`Permission denied` 出现在执行阶段而不是转换阶段时，先确认脚本不在 `/sdcard` 上，再确认 `chmod 755` 生效。
-
-## 8. 安装与升级
+以下示例假设当前目录有 `source.zip`。先看检查报告，只有确认标准来源可以自动转换时才执行后两条命令。
 
 ```sh
-tar -xzf BEM-Tools-<version>-android-arm64.tar.gz
-sh BEM-Tools-<version>-android-arm64/install.sh          # -> /data/local/tmp/bem-cli
-sh BEM-Tools-<version>-android-arm64/install.sh <目标目录>  # 自定义位置
+bem="$HOME/bem-cli/bem-tools"
+"$bem" inspect source.zip --report inspect.json
+"$bem" convert source.zip -o model.bem --report convert.json
+"$bem" validate model.bem --report validate.json
 ```
 
-`install.sh` 会校验 Python 版本、确认 zstd 后端、复制文件、最后跑一次 `doctor`。升级时重复执行即可，它整目录覆盖 `app/`；`catalog/` 与 `profiles/` 会保持新版本内容，不需要手动清理。
+| 任务 | 用法 |
+| --- | --- |
+| 准备和重复导出 | `new-project`、`workspace init`、`build` |
+| 编辑工程和模型包 | `unpack`、`pack`、`pack-zip`、`extract-assets` |
+| 组合多个独立下载文件 | 用 `bundle` 打成合集，用 `inspect` 检查每个成员 |
+| 制作武器和大招的目标资料 | `target-profile` 读取已准备好的原生图谱和版本说明 |
+| 检查问题源文件 | `"$bem" repair --help`，例如 `"$bem" repair ib-audit body.buf --first 0 --count 300 --stride 2`，按实际绘制数据填数值 |
 
-## 9. zstd 后端
+普通检查、转换和打包命令在标准输出返回 JSON。成功时退出码为 0，失败时通常为 2，查看 `issues[].code` 和 `issues[].message`。参数解析、解释器启动、`--help` 和 `--version` 的输出形式可不同。需要保存报告的命令用单独的 `--report` 路径。完整操作见[创作者指南](BEM_CREATOR_GUIDE.md)和[转换手册](BEM_SOURCE_CONVERSION_PLAYBOOK.md)。
 
-转换要读写 zstd 帧：payload 用 zstd 压缩，读之前还要核对帧头声明的解压尺寸。这里有两条后端，`doctor` 的 `deps.zstd_backend` 告诉你在哪条上：
+## 3. 工具所在平台与成品目标
 
-| 值 | 来源 | 设备上的代价 |
-|---|---|---|
-| `stdlib` | Python 3.14+ 的 `compression.zstd` | 零安装。当前 Termux `pkg install python` 装的 3.14 就自带 |
-| `cext` | `zstandard` 扩展（随包 wheel 或 pip） | 装一次 |
+- Android 精简包直接读取目录和 ZIP 来源。RAR、7z 先解压。完整 Windows 工具包另有 7-Zip 后端。
+- Android 源码包带有 `app/skills/bem-creator/scripts/` 和构建模块。`repair` 转交 `bem_repair.py`，`bem_assemble.py` 需要随包的 Python 模块。只复制技能目录可能缺少依赖。Windows 冻结版仍可运行独立 Python 辅助脚本，但缺少需导入的顶层源码。
+- Windows 原生组合器和外部原生资源提取工具不在这套手机 CLI 内。应用里的组合界面与 Windows 的 `compose` 命令是各自独立的入口。
+- 传统角色与[显式资源](BEM_V1_4_SPEC.md)按包中实际声明处理。`inspect` 或 `validate` 的 `--platform android-arm64` 只影响显式目标的检查报告，不会自动补充 Android 的骨骼、材质或资源信息。请分别检查场景和详情页。
+- 回读成品时，核对版本、目标、选项、贴图和资源含义。不同压缩环境下的文件字节可能不同。
 
-两条后端产出同样的字节：两边都是 zstd 1.5.7，同一份数据在同一级别下压缩结果逐字节相同，手机上的 `convert` 产物与 Windows 上的 digest 一致。源码里仍然写 `import zstandard`，`app/zstd_compat.py` 在扩展缺失时把标准库实现挂上去，agent 不需要分支。
+## 4. 依赖和错误
 
-需要补装时用随包 wheel：
+Python 3.14 及以上可用 `compression.zstd`。低版本需可用的 `zstandard` 扩展。有适配当前 Python 和架构的 wheel 时，可用 `"$bem" install-wheel` 或 `"$bem" install-wheel path/to/file.whl`。安装器从 wheel 提取扩展、适配本地扩展后缀并验证导入。安装成功后重新运行 `doctor`。
 
-```sh
-/data/local/tmp/bem-cli/bem-tools install-wheel        # 默认找 <安装目录>/wheels
-```
+| 错误 | 处理 |
+| --- | --- |
+| `Permission denied` | 检查目录执行权限、启动脚本权限和当前用户身份。换到有权限的可执行目录 |
+| `PYTHON_TOO_OLD` | 检查或切换 `BEM_PYTHON`，使用 3.10 及以上 |
+| `ZSTANDARD_MISSING` | 选择可用的标准库后端或安装匹配的扩展 |
+| `WHEEL_NOT_FOUND`、`WHEEL_UNSUPPORTED_PYTHON` | 提供实际存在且 Python 版本匹配的 wheel。维护者可用仓库的 `build_zstandard_wheel.py` 重新构建 |
+| `IMPORT_FAILED` | 核对 CPU 架构、解释器版本、扩展后缀和安装位置 |
+| `TMPDIR_NOT_WRITABLE` | 将 `BEM_TOOLS_TMP` 设为可写的临时目录，再次自检 |
+| `ARCHIVE_BACKEND`、`ARCHIVE_FORMAT` | 检查真实文件格式。RAR 和 7z 解压后使用目录或普通 ZIP |
 
-它**不走 pip**。Termux 的 Python 报 `sys.platform == 'android'`，pip 认的是 `android_<api>_arm64_v8a` 标签；Linux 形态的嵌入式解释器（如 Chaquopy）认 `linux_aarch64`。一个文件名只能带一个平台标签，所以安装器把 wheel 里的 `zstandard/` 直接拷进 `site-packages`，并按本机 `EXT_SUFFIX` 重命名扩展文件——两种宿主都适用，也不需要编译器。失败时返回 `WHEEL_UNSUPPORTED_PYTHON`（解释器版本不符）或 `IMPORT_FAILED`（ABI 不符），两者都写明下一步。
+交付前请检查 `validate` 的实际结果、合集内每个成员和目标机型上的游戏画面。无法实测时请明确标注。
+
+**阅读完毕**

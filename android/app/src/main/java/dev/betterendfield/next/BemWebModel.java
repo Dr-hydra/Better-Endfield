@@ -15,7 +15,7 @@ final class BemWebModel {
     private BemWebModel() {}
 
     private static LinkedHashMap<String, String> options(JSONObject entry) throws Exception {
-        if (entry.optInt("bem_minor") > 0) {
+        if (BemOptions.usesOptions(entry)) {
             return BemOptions.parse(entry, entry.optString("selected_options", entry.getString("default_options")));
         }
         LinkedHashMap<String, String> result = new LinkedHashMap<>();
@@ -41,7 +41,7 @@ final class BemWebModel {
         JSONArray groups = new JSONArray(), parameters = new JSONArray();
         JSONArray visible = new JSONArray(), visibleParameters = new JSONArray();
         JSONObject available = new JSONObject();
-        if (entry.optInt("bem_minor") == 0) {
+        if (!BemOptions.usesOptions(entry)) {
             JSONArray source = entry.getJSONArray("appearances"), choices = new JSONArray();
             JSONObject names = metadata.optJSONObject("appearance_names");
             for (int i = 0; i < source.length(); i++) {
@@ -98,11 +98,11 @@ final class BemWebModel {
     /** Form one installer edit from the latest index and validate the final combination, not each intermediate step. */
     static JSONObject change(JSONObject entry, String method, JSONObject patch) throws Exception {
         JSONObject result = new JSONObject().put("generation", entry.getString("generation"));
-        int minor = entry.optInt("bem_minor");
+        boolean optionsMode = BemOptions.usesOptions(entry);
         if ("reset".equals(method)) {
             require(patch.length() == 0);
-            if (minor == 0) return result.put(APPEARANCE, entry.getString("default_appearance"));
-            if (minor >= 3) result.put("parameters", entry.optString("default_parameters", ""));
+            if (!optionsMode) return result.put(APPEARANCE, entry.getString("default_appearance"));
+            if (BemOptions.supportsParameters(entry)) result.put("parameters", entry.optString("default_parameters", ""));
             return result.put("options", entry.getString("default_options"));
         }
         require("apply".equals(method));
@@ -110,7 +110,7 @@ final class BemWebModel {
         JSONObject ticks = patch.has("parameters") ? patch.getJSONObject("parameters") : new JSONObject();
         require(patch.length() == (patch.has("options") ? 1 : 0) + (patch.has("parameters") ? 1 : 0));
         require(changes.length() + ticks.length() > 0);
-        if (minor == 0) {
+        if (!optionsMode) {
             require(ticks.length() == 0 && changes.length() == 1 && changes.get(APPEARANCE) instanceof String);
             return result.put(APPEARANCE, BemOptions.appearance(entry, changes.getString(APPEARANCE)));
         }

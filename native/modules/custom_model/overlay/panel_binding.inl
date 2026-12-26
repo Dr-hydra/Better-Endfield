@@ -2,6 +2,7 @@
 using Json=Management::Json;
 WebPanel panel;
 std::string lastPanel,detailSection;
+size_t authorRevision=0;
 int ReadZoom() {
     const auto value=current.Get("CustomModel","overlay_zoom","");
     int percent=0;
@@ -35,15 +36,16 @@ void Details(Json& item,const Management::Package& p){
     item["author"]=m.info.author;
     item["version"]=m.info.version;
     item["targetId"]=m.info.target_id;
-    if(p.error.empty()&&panel.authorSupported&&!AuthorFile(m.path,L"index.html").empty()){
+    if(p.error.empty()&&!p.NeedsApproval()&&panel.authorSupported&&!AuthorFile(m.path,L"index.html").empty()){
         static unsigned generation=0;
-        if(panel.authorBase.empty()||panel.authorPackage!=m.path){
+        if(panel.authorBase.empty()||panel.authorPackage!=m.path||authorRevision!=m.revision){
+            authorRevision=m.revision;
             panel.authorPackage=m.path;
             panel.authorBase=L"https://author.invalid/"+std::to_wstring(++generation)+L"/";
         }
         item["base"]=NarrowText(panel.authorBase.c_str(),panel.authorBase.size());
     }else panel.authorBase.clear();
-    if(!m.info.minor){
+    if(!m.info.UsesOptions() && m.manifest.contains("appearances")){
         item["groups"].push_back({{"id",""},{"name",IsEnglish()?"Appearance":"外观"},
             {"value",p.selection.options},{"choices",m.manifest.at("appearances")}});
     }else for(const auto& g:m.groups){
@@ -71,7 +73,7 @@ void Details(Json& item,const Management::Package& p){
 }
 void Publish(){
     const auto status=save_failed||message=="已保存 · 运行时拒绝变更"?StatusText():std::wstring{};
-    Json state={{"items",Json::array()},{"message",NarrowText(status.c_str(),status.size())},
+    Json state={{"items",Json::array()},{"message",NarrowText(status.c_str(),status.size())},{"autoStack",library.auto_stack},
         {"zoom",window.zoom},{"en",IsEnglish()},{"failed",save_failed},{"vertex",shared->vertex_upload_mode!=0}};
     panel.images.clear();
     if(!library.Find(detailSection))panel.authorBase.clear();
@@ -85,6 +87,8 @@ void Publish(){
         const auto role=TargetName(Management::TargetKey(info));
         Json item={{"name",info.name.empty()?Management::PathUtf8(m.path.stem()):info.name},
             {"role",NarrowText(role.c_str(),role.size())},{"id",p.section},{"enabled",p.enabled},
+            {"globalScope",info.HasGlobalScope()},{"review",p.NeedsApproval()},{"revision",std::to_string(m.revision)},
+            {"attachment",Management::CanStack(info)&&info.IsPrefabOverlay()},{"paused",p.stack_paused},{"prepare",Management::NeedsLocalPreparation(info)},
             {"invalid",!m.error.empty()},{"error",m.error.empty()?p.error:m.error},
             {"image",image.empty()?avatar:image},{"avatar",avatar},
             {"groups",Json::array()},{"params",Json::array()},{"drivers",Json::array()}};
@@ -96,7 +100,7 @@ void Publish(){
 }
 void AuthorRequest(const Json& request){
     const auto* p=library.Find(detailSection);
-    if(!window.visible||!IsWindowVisible(window.handle)||!p||panel.authorBase.empty()||
+    if(!window.visible||!IsWindowVisible(window.handle)||!p||p->NeedsApproval()||p->metadata->revision!=authorRevision||panel.authorBase.empty()||
        p->metadata->path!=panel.authorPackage||UI::Wide(request.value("base",""))!=panel.authorBase)
         throw std::runtime_error("Inactive panel");
     const auto method=request.at("method").get<std::string>();
@@ -165,12 +169,18 @@ void DispatchPanel(const wchar_t* raw){
     else if(cmd=="retry")SavePending();
     else if(cmd=="undo"){save_failed=false;pending.reset();Refresh();message="未保存的修改已撤销";}
     else if(cmd=="all")Save({ActionKind::DisableAll,{},{},{}});
+    else if(cmd=="autoStack")Save({ActionKind::AutoStack,{},{},value});
     else if(const auto* p=library.Find(id)){
-        if(cmd=="enable"||cmd=="disable")Save({cmd=="enable"?ActionKind::Enable:ActionKind::Disable,id,{},{}});
+        if(cmd=="approve"&&id==detailSection&&window.visible&&IsWindowVisible(window.handle)){
+            if(library.Approve(id,value)&&key=="enable")Save({ActionKind::Enable,id,{},{}});
+        }
+        else if(cmd=="disable")Save({ActionKind::Disable,id,{},{}});
+        else if(p->NeedsApproval())return;
+        else if(cmd=="enable")Save({ActionKind::Enable,id,{},{}});
         else if(id!=detailSection)return;
         else if(cmd=="defaults")Save({ActionKind::Defaults,id,{},{}});
         else if(cmd=="param"&&Available(p->selection.available_parameters,key))Save({ActionKind::Parameter,id,key,value});
-        else if(cmd=="choice")Save({p->metadata->info.minor?ActionKind::Option:ActionKind::Appearance,id,key,value});
+        else if(cmd=="choice")Save({p->metadata->info.UsesOptions()?ActionKind::Option:ActionKind::Appearance,id,key,value});
         else if(cmd=="vertex"&&VisibleDrivers(*p)){
             InterlockedExchange(&shared->vertex_upload_mode,shared->vertex_upload_mode?0:1);
             InterlockedIncrement(&shared->vertex_upload_revision);

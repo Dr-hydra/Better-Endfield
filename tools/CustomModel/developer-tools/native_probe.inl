@@ -139,31 +139,81 @@ void ReadProbeRequest(const std::filesystem::path& root) {
     Log("Native probe armed: "+g_probe.run+" targets="+std::to_string(g_probe.items.size()));
     WriteProbeStatus("armed",requested_path);
 }
-std::string ProbeRenderer(const NativeProbeItem& expected,void* renderer,bool& ok) {
+// Query the texture actually bound to the shared material. A RenderTexture or
+// a stripped getter must never be treated as a Texture2D resident at mip zero.
+std::string ProbeTextureSampling(void* texture) {
+    const bool texture2d=texture && g_object_class && g_texture2d_class.class_info &&
+        g_object_class(texture)==g_texture2d_class.class_info;
+    const auto integer=[&](const char* key,bool requires2d=false)->std::string {
+        int32_t value=0;
+        if (!texture || (requires2d && !texture2d) ||
+            !Unbox(Invoke(Contract(key),texture,nullptr,false),value)) return "null";
+        return std::to_string(value);
+    };
+    uint8_t streaming=0,ignore_limit=0;
+    float bias=0;
+    return ",\"instance_id\":"+integer("object.instance_id")+
+        ",\"filter\":"+integer("texture.get_filter_mode")+
+        ",\"aniso\":"+integer("texture.get_aniso_level")+
+        ",\"mip_bias\":"+(texture && Unbox(Invoke(Contract("texture.get_mip_map_bias"),texture,nullptr,false),bias) &&
+            std::isfinite(bias)?ProbeFloat(bias):"null")+
+        ",\"streaming\":"+(texture2d && Unbox(Invoke(Contract("android.texture_is_streaming"),texture,nullptr,false),streaming)
+            ? (streaming?"true":"false"):"null")+
+        ",\"ignore_mipmap_limit\":"+(texture2d && Unbox(Invoke(Contract("texture2d.get_ignore_mip_limit"),texture,nullptr,false),ignore_limit)
+            ? (ignore_limit?"true":"false"):"null")+
+        ",\"loaded_mip\":"+integer("android.texture_loaded_mip",true)+
+        ",\"desired_mip\":"+integer("android.texture_desired_mip",true)+
+        ",\"requested_mip\":"+integer("android.texture_requested_mip",true);
+}
+
+std::string ProbeRenderer(const NativeProbeItem& expected,void* renderer,bool& ok,int scene_level=0) {
     std::string json="{\"id\":"+ProbeJson(expected.id)+",\"resource_root\":"+ProbeJson(expected.resource)+
         ",\"path\":"+ProbeJson(expected.path)+",\"mesh_name\":"+ProbeJson(expected.mesh);
-    void* mesh=Invoke(Contract("skinned.get_shared_mesh"),renderer,nullptr);
+    const bool rigid=scene_level && IsStaticRenderer(renderer);
+    void* mesh=scene_level?GetRendererMesh(renderer):Invoke(Contract("skinned.get_shared_mesh"),renderer,nullptr);
+    if (scene_level && (!mesh || !IsNativeObjectAlive(mesh))) {
+        ok=false;
+        return json+",\"complete\":false}";
+    }
     int32_t subs=0,vertices=0; uint64_t count=0;
     VertexDeclaration declaration{}; std::vector<int32_t> strides;
-    bool valid=mesh && ObjectName(mesh)==expected.mesh && ReadVertexDeclaration(mesh,declaration) && ReadMeshStrides(mesh,strides) &&
-        InvokeValue(Contract("mesh.get_vertex_count"),mesh,nullptr,vertices) &&
-        InvokeValue(Contract("mesh.get_sub_mesh_count"),mesh,nullptr,subs) && subs>0 && subs<=256;
-    for (int32_t s=0;valid && s<subs;++s) { uint32_t n=0; void* args[]{&s}; valid=InvokeValue(Contract("mesh.get_index_count"),mesh,args,n); count+=n; }
-    valid=valid && count>0 && count<=UINT32_MAX && (expected.indices==0 || count==expected.indices);
-    json+=",\"original_index_count\":"+std::to_string(count)+",\"vertex_count\":"+std::to_string(vertices)+
-        ",\"submesh_count\":"+std::to_string(subs)+",\"strides\":[";
+    const bool vertex_ok=mesh && InvokeValue(Contract("mesh.get_vertex_count"),mesh,nullptr,vertices);
+    const bool submesh_ok=mesh && InvokeValue(Contract("mesh.get_sub_mesh_count"),mesh,nullptr,subs) && subs>0 && subs<=256;
+    bool indices_ok=submesh_ok;
+    if (scene_level) json+=",\"submesh_indices\":[";
+    for (int32_t s=0;submesh_ok && s<subs;++s) {
+        uint32_t n=0; void* args[]{&s};
+        const bool read=InvokeValue(Contract("mesh.get_index_count"),mesh,args,n);
+        indices_ok&=read;count+=n;
+        if (scene_level) { if (s) json+=','; json+=read?std::to_string(n):"null"; }
+    }
+    if (scene_level) json+="],\"index_count\":"+(indices_ok?std::to_string(count):"null");
+    else json+=",\"original_index_count\":"+std::to_string(count);
+    const bool valid_layout=mesh && ReadVertexDeclaration(mesh,declaration) && ReadMeshStrides(mesh,strides);
+    bool valid=vertex_ok && indices_ok && ObjectName(mesh)==expected.mesh && valid_layout &&
+        count>0 && count<=UINT32_MAX && (expected.indices==0 || count==expected.indices);
+    json+=",\"vertex_count\":"+(vertex_ok?std::to_string(vertices):"null")+
+        ",\"submesh_count\":"+(submesh_ok?std::to_string(subs):"null")+",\"strides\":[";
     for (size_t i=0;i<strides.size();++i) { if (i) json+=','; json+=std::to_string(strides[i]); }
     json+="],\"attributes\":[";
     for (int i=0;i<declaration.count;++i) { const auto& a=declaration.entries[i]; if(i) json+=',';
         json+='['+std::to_string(a.attribute)+','+std::to_string(a.format)+','+std::to_string(a.dimension)+','+std::to_string(a.stream)+']'; }
     json+="],\"bones\":[";
-    void* bones=Invoke(Contract("skinned.get_bones"),renderer,nullptr); int bone_count=ArrayLength(bones);
-    if (bone_count<=0 || bone_count>1024) { valid=false; bone_count=0; }
+    void* bones=rigid?nullptr:Invoke(Contract("skinned.get_bones"),renderer,nullptr);
+    int bone_count=ArrayLength(bones);
+    if (!rigid && (bone_count<=0 || bone_count>1024)) { valid=false; bone_count=0; }
     for (int i=0;i<bone_count;++i) { if(i) json+=','; void* bone=ArrayValue(bones,i);
+        if (scene_level && (!bone || !IsNativeObjectAlive(bone))) {valid=false;json+="null";continue;}
         const auto name=ObjectName(bone); if (name.empty()) valid=false;
-        json+="{\"name\":"+ProbeJson(name)+",\"path\":"+ProbeJson(ProbeCanonicalPath(BuildTransformPath(bone)))+'}'; }
+        auto path=bone?BuildTransformPath(bone):std::string{};
+        if (scene_level) {
+            // Do not include unrelated, possibly player-named, scene ancestors.
+            const auto pos=path.rfind(expected.resource);
+            path=pos==path.npos?name:path.substr(pos);
+        }
+        json+="{\"name\":"+ProbeJson(name)+",\"path\":"+ProbeJson(ProbeCanonicalPath(path))+'}'; }
     json+=']';
-    if(g_probe.sweep) {
+    if(!rigid && (scene_level?scene_level==3:g_probe.sweep)) {
         void* poses=Invoke(Contract("mesh.get_bindposes"),mesh,nullptr,false);
         const int pose_count=ArrayLength(poses);
         if(pose_count!=bone_count || pose_count<=0 || pose_count>1024) valid=false;
@@ -183,9 +233,14 @@ std::string ProbeRenderer(const NativeProbeItem& expected,void* renderer,bool& o
     json+=",\"materials\":[";
     void* materials=Invoke(Contract("renderer.get_shared_materials"),renderer,nullptr); int material_count=ArrayLength(materials);
     if (material_count<=0 || material_count>256) { valid=false; material_count=0; }
+    int inspected_slots=0;
     for (int i=0;i<material_count;++i) {
         if(i) json+=','; void* material=ArrayValue(materials,i);
-        void* shader=Invoke(Contract("probe.material_shader"),material,nullptr,false);
+        if (!material || (scene_level && !IsNativeObjectAlive(material))) {
+            valid=false;json+="null";continue;
+        }
+        void* shader=Invoke(Contract(scene_level?"material.get_shader":"probe.material_shader"),material,nullptr,false);
+        if (scene_level && shader && !IsNativeObjectAlive(shader)) shader=nullptr;
         json+="{\"slot\":"+std::to_string(i)+",\"name\":"+ProbeJson(ObjectName(material))+
             ",\"shader\":"+ProbeJson(ObjectName(shader))+",\"textures\":[";
         // These same ID-based contracts already serve production texture replacement.
@@ -193,15 +248,22 @@ std::string ProbeRenderer(const NativeProbeItem& expected,void* renderer,bool& o
         void* ids=Invoke(Contract("material.get_texture_property_ids"),material,nullptr,false); int texture_count=ArrayLength(ids);
         if (!material || !shader || !ids || texture_count>256) { valid=false; texture_count=0; }
         for (int t=0;t<texture_count;++t) {
+            if (scene_level && ++inspected_slots>1024) { valid=false;break; }
             if(t) json+=','; int32_t id=0; const bool id_ok=Unbox(ArrayValue(ids,t),id); valid=valid && id_ok;
             void* args[]{&id};
             void* texture=id_ok?Invoke(Contract("material.get_texture_by_id"),material,args,false):nullptr;
             int32_t w=0,h=0,format=0;
-            if (texture) valid=InvokeValue(Contract("texture.get_width"),texture,nullptr,w) &&
-                InvokeValue(Contract("texture.get_height"),texture,nullptr,h) &&
-                InvokeValue(Contract("texture.get_graphics_format"),texture,nullptr,format) && valid;
+            if (scene_level && texture && !IsNativeObjectAlive(texture)) { valid=false;texture=nullptr; }
+            const bool width_ok=texture && InvokeValue(Contract("texture.get_width"),texture,nullptr,w);
+            const bool height_ok=texture && InvokeValue(Contract("texture.get_height"),texture,nullptr,h);
+            const bool format_ok=texture && InvokeValue(Contract("texture.get_graphics_format"),texture,nullptr,format);
+            if (texture && !(width_ok && height_ok && format_ok)) valid=false;
             json+="{\"property\":null,\"property_id\":"+std::to_string(id)+",\"name\":"+ProbeJson(ObjectName(texture))+
-                ",\"width\":"+std::to_string(w)+",\"height\":"+std::to_string(h)+",\"graphics_format\":"+std::to_string(format)+'}';
+                ",\"width\":"+(scene_level && !width_ok?"null":std::to_string(w))+
+                ",\"height\":"+(scene_level && !height_ok?"null":std::to_string(h))+
+                ",\"graphics_format\":"+(scene_level && !format_ok?"null":std::to_string(format));
+            if (scene_level) json+=ProbeTextureSampling(texture);
+            json+='}';
         }
         json+="]}";
     }

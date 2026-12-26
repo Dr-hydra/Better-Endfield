@@ -80,16 +80,31 @@ internal sealed class BemPackage
     public string TargetKind { get; init; } = "character";
     public string TargetId => Character;
     public string TargetKey => TargetKind + ":" + TargetId;
+    public ushort FormatMajor { get; init; } = 1;
     public ushort FormatMinor { get; init; }
+    internal bool PreparePrefab { get; init; }
+    internal bool HasPrefabPhysics { get; init; }
+    internal string[] PrefabReferences { get; init; } = [];
+    internal bool CanStack { get; init; }
+    public bool IsAttachment { get; init; }
+    public bool HasGlobalScope { get; init; }
+    public bool StackPaused { get; internal set; }
     public IReadOnlySet<string> ResourceKeys { get; init; } = new HashSet<string>(StringComparer.Ordinal);
-    public bool SupportsCurrentPlatform => FormatMinor < 4 || ResourceKeys.Any(key => key.StartsWith("windows-x64:", StringComparison.Ordinal));
-    public bool ConflictsWith(BemPackage other) => Id.Length > 0 && Id == other.Id ||
-        (FormatMinor < 4 && other.FormatMinor < 4 && TargetKey == other.TargetKey) ||
-        (ResourceKeys.Count > 0 && other.ResourceKeys.Count > 0 ? ResourceKeys.Any(key => key.StartsWith("windows-x64:", StringComparison.Ordinal) && other.ResourceKeys.Contains(key)) : TargetKey == other.TargetKey);
+    private bool LegacyRoots => FormatMajor == 1 && FormatMinor < 4;
+    public bool SupportsCurrentPlatform => LegacyRoots || ResourceKeys.Any(key => key.StartsWith("windows-x64:", StringComparison.Ordinal));
+    public bool ConflictsWith(BemPackage other)
+    {
+        if (Id.Length > 0 && Id == other.Id) return true;
+        // Pausing automatic stacking keeps the enabled choices. Only the primary package runs.
+        if (CanStack && other.CanStack && TargetKey == other.TargetKey && (IsAttachment || other.IsAttachment)) return false;
+        return (LegacyRoots && other.LegacyRoots && TargetKey == other.TargetKey) ||
+            (ResourceKeys.Count > 0 && other.ResourceKeys.Count > 0 ? ResourceKeys.Any(key => key.StartsWith("windows-x64:", StringComparison.Ordinal) && other.ResourceKeys.Contains(key)) : TargetKey == other.TargetKey);
+    }
     // Mutable: normalization renames a package on disk and the service has to
     // carry the new path forward without rebuilding the whole library.
     public string File { get; set; } = "";
     public long Size { get; init; }
+    internal string FileGeneration { get; init; } = "";
     public string DefaultAppearance { get; init; } = "";
     public List<BemAppearance> Appearances { get; init; } = [];
     public bool Enabled { get; set; }
@@ -223,24 +238,35 @@ internal sealed class BemPackageService
     // Packages live beside the program when its directory is writable; settings stay in the profile.
     public string PackageDirectory { get; private set; } = Path.Combine(ConfigurationService.SettingsDirectory, "catalog", "custom-model", "packages");
     public List<BemPackage> Packages { get; } = [];
+    private static IOrderedEnumerable<BemPackage> ByName(IEnumerable<BemPackage> packages) =>
+        packages.OrderBy(p => p.Name).ThenBy(p => p.Id, StringComparer.Ordinal);
+    internal IEnumerable<BemPackage> LibraryOrder => ByName(Packages);
     private readonly List<Func<string>> _notices = [];
-    public IReadOnlyList<string> Notices => _notices.Select(notice => notice()).ToArray();
+    public IReadOnlyList<string> Notices => _notices.Select(notice => notice())
+        .Concat(Packages.Select(BemPrefabCache.Notice).OfType<string>()).ToArray();
     public bool StandaloneLod { get; set; }
     public bool SkipValidation { get; set; }
     public bool ForceApply { get; set; }
     public bool HotSwitch { get; set; }
+    public bool AutoStack { get; set; } = true;
     public bool CloneSupport { get; set; }
     public bool ReleaseRetiredResources { get; set; }
-    public bool FastLoading { get; set; }
+    public bool FastLoading { get; set; } = true;
+    // The existing native key describes the opposite policy. Keep explicit
+    // settings from older installations and expose the actual action in the UI.
+    public bool SplitUpload { get => !FastLoading; set => FastLoading = !value; }
     public bool ModelOverlayEnabled { get; set; } = true;
     public bool ModelOverlayVisible { get; set; }
     public string ModelOverlayHotkey { get; set; } = "PLUS";
+    public int ProbeLevel { get; set; }
+    public string ProbeHotkey { get; set; } = "CTRL+SHIFT+F9";
     public bool EffectiveLod => StandaloneLod || Packages.Any(p => p.Enabled);
     public bool IsSaving => _gate.CurrentCount == 0;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Dictionary<string, Dictionary<string, string>> _settings = new(StringComparer.Ordinal);
     private Dictionary<string, Dictionary<string, string>> _baseline = new(StringComparer.Ordinal);
     private (long Ticks, long Size) _settingsStamp;
+    private string _installRoot = AppContext.BaseDirectory;
 
     private (long Ticks, long Size) SettingsStamp()
     {
@@ -249,6 +275,8 @@ internal sealed class BemPackageService
     }
     public bool HasExternalChanges() => SettingsStamp() != _settingsStamp;
 
+    private static int ParseProbeLevel(string? value) => value switch { "1" => 1, "2" => 2, "3" => 3, _ => 0 };
+
     private void ApplyCommonSettings(Dictionary<string, Dictionary<string, string>> settings)
     {
         settings.TryGetValue("CustomModel", out var common);
@@ -256,9 +284,13 @@ internal sealed class BemPackageService
         SkipValidation = common?.GetValueOrDefault("skip_validation") is "true" or "1";
         ForceApply = common?.GetValueOrDefault("force_apply") is "true" or "1";
         HotSwitch = common?.GetValueOrDefault("hot_switch") is "true" or "1";
+        AutoStack = common?.GetValueOrDefault("auto_stack") is not ("false" or "0");
         CloneSupport = common?.GetValueOrDefault("clone_support") is "true" or "1";
         ReleaseRetiredResources = common?.GetValueOrDefault("release_retired_resources") is "true" or "1";
-        FastLoading = common?.GetValueOrDefault("fast_loading") is "true" or "1";
+        SplitUpload = common?.GetValueOrDefault("fast_loading") is "false" or "0";
+        ProbeLevel = ParseProbeLevel(common?.GetValueOrDefault("probe_level"));
+        ProbeHotkey = HotkeyService.TryNormalize(common?.GetValueOrDefault("probe_hotkey"), out string probeKey)
+            ? probeKey : "CTRL+SHIFT+F9";
         ModelOverlayEnabled = common?.GetValueOrDefault("overlay_enabled", "true") is "true" or "1" || common == null;
         ModelOverlayVisible = common?.GetValueOrDefault("overlay_visible") is "true" or "1";
         ModelOverlayHotkey = HotkeyService.TryNormalize(common?.GetValueOrDefault("overlay_hotkey", "PLUS"), out string hotkey)
@@ -273,7 +305,7 @@ internal sealed class BemPackageService
         return value;
     }
 
-    private static (string Kind, string Id, HashSet<string> Resources) ReadTarget(JsonElement target)
+    private static (string Kind, string Id, HashSet<string> Resources) ReadTarget(JsonElement target, bool useDefaults)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         // The target structure decides the contract, not the header version:
@@ -285,15 +317,18 @@ internal sealed class BemPackageService
             string id = StableId(target, "character_id");
             foreach (string platform in new[] { "windows-x64", "android-arm64" })
                 foreach (string field in new[] { "world_resource", "ui_resource" })
-                    keys.Add(platform + ":" + StableId(target, field));
+                    keys.Add(platform + ":" + (useDefaults && !target.TryGetProperty(field, out _)
+                        ? id + (field == "world_resource" ? "_postmodel" : "_uimodel") : StableId(target, field)));
             if (keys.Count != 4) throw new InvalidDataException(BemText.Get("BEM 资源目标不合法。"));
             return ("character", id, keys);
         }
         string kind = target.GetProperty("kind").GetString() ?? "";
-        if (kind is not ("character" or "weapon")) throw new InvalidDataException(BemText.Get("BEM 目标类别不合法。"));
+        if (kind is not ("character" or "weapon") &&
+            (!useDefaults || kind is not ("npc" or "enemy" or "object" or "scene" or "effect")))
+            throw new InvalidDataException(BemText.Get("BEM 目标类别不合法。"));
         string owner = StableId(target, "id");
         var resources = target.GetProperty("resources");
-        if (resources.ValueKind != JsonValueKind.Array || resources.GetArrayLength() is < 1 or > 32)
+        if (resources.ValueKind != JsonValueKind.Array || resources.GetArrayLength() < 1)
             throw new InvalidDataException(BemText.Get("BEM 资源目标不合法。"));
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var paths = new HashSet<string>(StringComparer.Ordinal);
@@ -326,7 +361,8 @@ internal sealed class BemPackageService
     /// </summary>
     private static BemGameBaseline? ReadGameBaseline(JsonElement manifest)
     {
-        if (!manifest.TryGetProperty("game_baseline", out var baseline) || baseline.ValueKind != JsonValueKind.Object)
+        if (!manifest.TryGetProperty("game_baseline", out var baseline) || baseline.ValueKind != JsonValueKind.Object ||
+            baseline.EnumerateObject().Count() != 3)
             return null;
         string windows = baseline.TryGetProperty("windows-x64", out var w) && w.ValueKind == JsonValueKind.String ? w.GetString() ?? "" : "";
         string android = baseline.TryGetProperty("android-arm64", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() ?? "" : "";
@@ -335,31 +371,42 @@ internal sealed class BemPackageService
             hotfix = h.ValueKind switch
             {
                 JsonValueKind.Number when h.TryGetInt32(out int value) => value,
-                JsonValueKind.String when int.TryParse(h.GetString(), out int value) => value,
+                JsonValueKind.String when h.GetString() is { Length: > 0 and <= 10 } digits &&
+                    digits.All(char.IsAsciiDigit) && int.TryParse(digits, out int value) => value,
                 _ => -1
             };
-        if (windows.Length == 0 || android.Length == 0 || hotfix < 0) return null;
+        static bool ValidVersion(string value) =>
+            value.Length is > 0 and <= 64 && value.All(c => c is >= ' ' and <= '~');
+        if (!ValidVersion(windows) || !ValidVersion(android) || hotfix < 0) return null;
         return new BemGameBaseline { Windows = windows, Android = android, Hotfix = hotfix };
     }
 
     public static BemPackage ReadMetadata(string path, bool skipValidation = false)
     {
-        using var stream = System.IO.File.OpenRead(path);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         using var r = new BinaryReader(stream, Encoding.UTF8);
         if (!r.ReadBytes(8).SequenceEqual(new byte[] { 66, 69, 77, 0, 80, 75, 71, 0 }))
             throw new InvalidDataException(BemText.Get("BEM 包头不合法。"));
-        ushort major = r.ReadUInt16(), minor = r.ReadUInt16();
-        if (major != 1 || minor > 6 || r.ReadUInt32() != 40)
-            throw new InvalidDataException(BemText.Get("仅支持 BEM 1.0–1.6 包。"));
+        ushort major = r.ReadUInt16(), fileMinor = r.ReadUInt16();
+        bool v2 = major == 2 && fileMinor == 0;
+        if ((!v2 && (major != 1 || fileMinor > 6)) || r.ReadUInt32() != 40)
+            throw new InvalidDataException(BemText.Get("仅支持 BEM 1.0–1.6 和 2.0 包。"));
         ulong fileSize = r.ReadUInt64(), manifestSize = r.ReadUInt64();
         uint count = r.ReadUInt32(), flags = r.ReadUInt32();
         if (fileSize != (ulong)stream.Length || manifestSize == 0 || manifestSize > int.MaxValue || flags != 0 ||
             manifestSize > fileSize - 40 || count > (fileSize - 40 - manifestSize) / 32 ||
-            (!skipValidation && (fileSize > 2UL * 1024 * 1024 * 1024 || manifestSize > 4194304 || count > (minor >= 2 ? 16384u : 4096u))))
+            (!v2 && !skipValidation && (fileSize > 2UL * 1024 * 1024 * 1024 || manifestSize > 4194304 || count > (fileMinor >= 2 ? 16384u : 4096u))))
             throw new InvalidDataException(BemText.Get("BEM 文件长度或目录不合法。"));
         using var document = JsonDocument.Parse(r.ReadBytes((int)manifestSize));
         var m = document.RootElement;
-        if (m.GetProperty("schema").GetInt32() != 1 || (!skipValidation && m.GetProperty("target").GetProperty("platform").GetString() != "windows-x64"))
+        // 2.0 keeps the two existing selection layouts. A plan can also stand
+        // on its own, without a fake appearance, receiver or empty draw.
+        bool fixedLayout = v2 ? m.TryGetProperty("appearances", out var apps) && apps.GetArrayLength() != 0 : fileMinor == 0;
+        bool hasGroups = m.TryGetProperty("option_groups", out var groupList);
+        bool composable = v2 ? !fixedLayout && hasGroups && (groupList.GetArrayLength() > 0 ||
+            (m.TryGetProperty("component_rules", out var rules) && rules.GetArrayLength() > 0)) : fileMinor != 0;
+        int minor = v2 ? 6 : fileMinor;
+        if (m.GetProperty("schema").GetInt32() != major || (!v2 && !skipValidation && m.GetProperty("target").GetProperty("platform").GetString() != "windows-x64"))
             throw new InvalidDataException(BemText.Get("不支持的 BEM schema 或目标平台。"));
         bool hasAssets = false;
         foreach (var key in new[] { "preview", "ui" })
@@ -369,23 +416,23 @@ internal sealed class BemPackageService
                 throw new InvalidDataException(BemText.Get("BEM 文件长度或目录不合法。"));
             hasAssets = true;
         }
-        if (minor == 0 ? m.GetProperty("appearances").EnumerateArray().Any(a => a.TryGetProperty("preview", out _))
-            : m.GetProperty("option_groups").EnumerateArray().Any(g => g.GetProperty("choices").EnumerateArray().Any(c => c.TryGetProperty("preview", out _))))
+        if (fixedLayout ? m.GetProperty("appearances").EnumerateArray().Any(a => a.TryGetProperty("preview", out _))
+            : composable && groupList.EnumerateArray().Any(g => g.GetProperty("choices").EnumerateArray().Any(c => c.TryGetProperty("preview", out _))))
             throw new InvalidDataException(BemText.Get("BEM 外观目录不合法。"));
         var targetNode = m.GetProperty("target");
-        var target = ReadTarget(targetNode);
+        var target = ReadTarget(targetNode, v2);
         string revision = targetNode.TryGetProperty("revision", out var revisionNode) &&
             revisionNode.ValueKind == JsonValueKind.String ? revisionNode.GetString() ?? "" : "";
-        var appearances = minor == 0 ? m.GetProperty("appearances").EnumerateArray().Select(a => new BemAppearance
+        var appearances = fixedLayout ? m.GetProperty("appearances").EnumerateArray().Select(a => new BemAppearance
         {
             Id = StableId(a, "id"), Name = a.GetProperty("name").GetString() ?? "",
             Description = a.TryGetProperty("description", out var d) ? d.GetString() ?? "" : ""
         }).ToList() : [];
-        string def = minor == 0 ? StableId(m, "default_appearance_id") : "";
-        if (minor == 0 && (appearances.Count < 1 || (!skipValidation && appearances.Count > 64) || appearances.Select(a => a.Id).Distinct().Count() != appearances.Count || !appearances.Any(a => a.Id == def)))
+        string def = fixedLayout ? StableId(m, "default_appearance_id") : "";
+        if (fixedLayout && (appearances.Count < 1 || appearances.Select(a => a.Id).Distinct().Count() != appearances.Count || !appearances.Any(a => a.Id == def)))
             throw new InvalidDataException(BemText.Get("BEM 外观目录不合法。"));
         var bindings = BemOptionBindings.Read(m);
-        var groups = minor >= 1 ? m.GetProperty("option_groups").EnumerateArray().Select(g => new BemOptionGroup
+        var groups = composable ? groupList.EnumerateArray().Select(g => new BemOptionGroup
         {
             Id = StableId(g, "id"), Name = g.GetProperty("name").GetString() ?? "",
             Default = StableId(g, "default"), RelatedComponents = bindings.GetValueOrDefault(StableId(g, "id"), []),
@@ -395,9 +442,8 @@ internal sealed class BemPackageService
             }).ToList(),
             AvailableWhen = g.TryGetProperty("available_when", out var condition) ? condition.Clone() : null
         }).ToList() : [];
-        int maxChoices = minor >= 2 ? 64 : 16;
-        if (minor >= 1 && ((minor < 3 && groups.Count < 1) || (!skipValidation && groups.Count > 64) || groups.Select(g => g.Id).Distinct().Count() != groups.Count ||
-            groups.Any(g => g.Choices.Count < 1 || (!skipValidation && g.Choices.Count > maxChoices) || g.Choices.Select(c => c.Id).Distinct().Count() != g.Choices.Count ||
+        if (composable && ((minor < 3 && groups.Count < 1) || groups.Select(g => g.Id).Distinct().Count() != groups.Count ||
+            groups.Any(g => g.Choices.Count < 1 || g.Choices.Select(c => c.Id).Distinct().Count() != g.Choices.Count ||
                             g.Choices.All(c => c.Id != g.Default))))
             throw new InvalidDataException(BemText.Get("BEM 选项组目录不合法。"));
         var parameters = minor >= 3 && m.TryGetProperty("parameters", out var parameterList) ? parameterList.EnumerateArray().Select(p => new BemParameterGroup
@@ -408,7 +454,7 @@ internal sealed class BemPackageService
             Step = p.GetProperty("step").GetUInt32(),
             AvailableWhen = p.TryGetProperty("available_when", out var condition) ? condition.Clone() : null
         }).ToList() : [];
-        if ((!skipValidation && parameters.Count > 64) || parameters.Select(p => p.Id).Distinct().Count() != parameters.Count ||
+        if (parameters.Select(p => p.Id).Distinct().Count() != parameters.Count ||
             parameters.Any(p => p.Min > p.Max || p.Max > 1000 || p.Step == 0 || p.Step > 1000 ||
                 (p.Max - p.Min) % p.Step != 0 || !p.Accepts(p.Default) || !p.Accepts(p.Neutral)))
             throw new InvalidDataException(BemText.Get("BEM 滑条目录不合法。"));
@@ -416,9 +462,6 @@ internal sealed class BemPackageService
         // Malformed entries are skipped here; the runtime already logs and drops
         // them, and a bad driver must never block loading the package.
         var drivers = new List<BemDriverInfo>();
-        // Section 13 drivers. The header minor is the authoritative gate, the
-        // same rule the runtime applies, so the GUI and the engine always agree
-        // on which packages can carry drivers at all.
         if (minor >= 5 && m.TryGetProperty("drivers", out var driverList) &&
             driverList.ValueKind == JsonValueKind.Array)
         {
@@ -437,21 +480,30 @@ internal sealed class BemPackageService
                 drivers.Add(new BemDriverInfo { Id = idValue, Name = nameValue.Length == 0 ? idValue : nameValue, Once = onceValue });
             }
         }
+        var plan = v2 ? BemPrefabCache.Inspect(m) : default;
+        bool hasModel = fixedLayout || composable ||
+            (m.TryGetProperty("meshes", out var geometry) && geometry.ValueKind == JsonValueKind.Array && geometry.GetArrayLength() != 0);
+        bool stackable = v2 && !plan.Bundle && target.Kind == "character" && (hasModel || plan.Local || plan.Events);
         var package = new BemPackage
         {
             HasPanelAssets = hasAssets,
+            PreparePrefab = v2 && (hasModel || plan.Local),
+            HasPrefabPhysics = plan.Cloth && !plan.Bundle,
+            PrefabReferences = v2 ? BemPrefabCache.ReferenceSources(m) : [],
+            CanStack = stackable, IsAttachment = stackable && !hasModel, HasGlobalScope = plan.Global,
+            FileGeneration = FileGeneration(path),
             HasPreview = m.TryGetProperty("preview", out _),
             HasAuthorPage = m.TryGetProperty("ui", out _),
             Id = StableId(m, "package_id"), Name = m.GetProperty("name").GetString() ?? "",
             Author = m.GetProperty("author").GetString() ?? "", Version = m.GetProperty("version").GetString() ?? "",
             Revision = revision, GameBaseline = ReadGameBaseline(m),
-            Character = target.Id, TargetKind = target.Kind, FormatMinor = minor, ResourceKeys = target.Resources, File = path, Size = stream.Length,
+            Character = target.Id, TargetKind = target.Kind, FormatMajor = major, FormatMinor = fileMinor, ResourceKeys = target.Resources, File = path, Size = stream.Length,
             Appearances = appearances, DefaultAppearance = def, SelectedAppearance = def,
-            IsComposable = minor >= 1, OptionGroups = groups, Components = BemOptionBindings.Components(m), Parameters = parameters, Drivers = drivers,
-            SelectionConstraints = minor >= 1 && m.TryGetProperty("selection_constraints", out var constraints)
+            IsComposable = composable, OptionGroups = groups, Components = BemOptionBindings.Components(m), Parameters = parameters, Drivers = drivers,
+            SelectionConstraints = composable && m.TryGetProperty("selection_constraints", out var constraints)
                 ? constraints.EnumerateArray().Select(c => c.Clone()).ToList() : []
         };
-        if (minor >= 1) package.RestoreOptions("");
+        if (composable) package.RestoreOptions("");
         package.RestoreParameters("");
         return package;
     }
@@ -550,6 +602,8 @@ internal sealed class BemPackageService
             }
             throw;
         }
+        foreach (var move in moves)
+            if (move.Package.FormatMajor == 2) BemPrefabCache.Remove(move.Source, move.Package.Id);
         return moves.Count;
     }
 
@@ -622,6 +676,7 @@ internal sealed class BemPackageService
 
     public void UseInstallRoot(string? installRoot)
     {
+        _installRoot = string.IsNullOrEmpty(installRoot) ? AppContext.BaseDirectory : Path.GetFullPath(installRoot);
         string? candidate = string.IsNullOrEmpty(installRoot) ? null : Path.Combine(installRoot, "models");
         PackageDirectory = candidate != null && CanWrite(candidate) ? Path.GetFullPath(candidate) : LegacyPackageDirectory;
     }
@@ -666,7 +721,7 @@ internal sealed class BemPackageService
                     if (new FileInfo(temp).Length != new FileInfo(source).Length) throw new IOException(BemText.Get("模型包迁移校验失败。"));
                     var package = ReadMetadata(source, SkipValidation);
                     string installRoot = Directory.GetParent(PackageDirectory)!.FullName;
-                    await InstallWithAssetsAsync(package, temp, target, package, installRoot, token);
+                    await InstallWithAssetsAsync(package, temp, target, package, installRoot, token, migrate: true);
                     RemoveInstalledPackage(package);
                     moved++;
                 }
@@ -677,12 +732,49 @@ internal sealed class BemPackageService
         return moved;
     }
 
+    private static void RestorePackageSettings(BemPackage p, Dictionary<string, string> state, List<Func<string>>? notices = null)
+    {
+        p.Enabled = state.GetValueOrDefault("enabled") is "true" or "1";
+        try
+        {
+            if (p.RestoreParameters(state.GetValueOrDefault("parameters_saved", state.GetValueOrDefault("parameters", ""))))
+                notices?.Add(() => BemText.Format("{0}：部分滑条范围已变化，回退作者默认值。", p.Name));
+        }
+        catch (InvalidDataException) { p.RestoreParameters(""); notices?.Add(() => BemText.Format("{0}：滑条设置损坏，回退作者默认值。", p.Name)); }
+        // Hotkeys must be restored before any save: BuildDesiredSettings
+        // writes the table from DriverHotkeys, and an unrestored (empty)
+        // map would look like the user cleared every binding.
+        if (p.RestoreDriverHotkeys(state.GetValueOrDefault("driver_hotkeys", "")))
+            notices?.Add(() => BemText.Format("{0}：部分动效快捷键不可用，已忽略。", p.Name));
+        if (p.IsComposable)
+        {
+            try { p.RestoreOptions(state.GetValueOrDefault("options", "")); }
+            catch (InvalidDataException) { p.RestoreOptions(""); notices?.Add(() => BemText.Format("{0}：原选项已移除或不可达，回退默认组合。", p.Name)); }
+        }
+        else if (p.Appearances.Count != 0)
+        {
+            string selected = state.GetValueOrDefault("appearance", p.DefaultAppearance);
+            if (p.Appearances.Any(a => a.Id == selected)) p.SelectedAppearance = selected;
+            else
+            {
+                p.SelectedAppearance = p.DefaultAppearance;
+                notices?.Add(() => BemText.Format("{0}：原外观已移除，回退到默认外观。", p.Name));
+            }
+        }
+    }
+
     public void Load()
     {
         Packages.Clear(); _notices.Clear(); StandaloneLod = false; SkipValidation = false;
-        HotSwitch = false; FastLoading = false; CloneSupport = false; ReleaseRetiredResources = false; ForceApply = false;
+        HotSwitch = false; SplitUpload = false; CloneSupport = false; ReleaseRetiredResources = false; ForceApply = false;
         var stamp = SettingsStamp();
-        var settings = _settings = BemRuntimeSettings.Read(Path.Combine(Root, "runtime.ini"));
+        var settings = BemRuntimeSettings.Read(SettingsPath);
+        if (settings.ContainsKey(RetiredSection) && !GameRunningProbe())
+        {
+            settings = CollectRetiredPackages();
+            stamp = SettingsStamp();
+        }
+        _settings = settings;
         ApplyCommonSettings(settings);
         var directories = new List<string> { PackageDirectory };
         if (!UsesLegacyDirectory) directories.Add(LegacyPackageDirectory);
@@ -692,35 +784,12 @@ internal sealed class BemPackageService
             try
             {
                 var p = ReadMetadata(path, SkipValidation);
+                if (settings.TryGetValue(RetiredSection, out var retired) && IsRetired(p, retired)) continue;
                 // A copy not yet migrated from the profile yields to the one beside the program.
                 bool legacy = !UsesLegacyDirectory && SameDirectory(Path.GetDirectoryName(path)!, LegacyPackageDirectory);
                 if (legacy && Packages.Any(x => x.Id == p.Id)) continue;
                 if (Packages.Any(x => x.Id == p.Id)) throw new InvalidDataException(BemText.Get("重复包 ID"));
-                if (settings.TryGetValue("Mod." + p.Id, out var state))
-                {
-                    p.Enabled = state.GetValueOrDefault("enabled") is "true" or "1";
-                    try
-                    {
-                        if (p.RestoreParameters(state.GetValueOrDefault("parameters_saved", state.GetValueOrDefault("parameters", ""))))
-                            _notices.Add(() => BemText.Format("{0}：部分滑条范围已变化，回退作者默认值。", p.Name));
-                    }
-                    catch (InvalidDataException) { p.RestoreParameters(""); _notices.Add(() => BemText.Format("{0}：滑条设置损坏，回退作者默认值。", p.Name)); }                    // Hotkeys must be restored before any save: BuildDesiredSettings
-                    // writes the table from DriverHotkeys, and an unrestored (empty)
-                    // map would look like the user cleared every binding.
-                    if (p.RestoreDriverHotkeys(state.GetValueOrDefault("driver_hotkeys", "")))
-                        _notices.Add(() => BemText.Format("{0}：部分动效快捷键不可用，已忽略。", p.Name));
-                    if (p.IsComposable)
-                    {
-                        try { p.RestoreOptions(state.GetValueOrDefault("options", "")); }
-                        catch (InvalidDataException) { p.RestoreOptions(""); _notices.Add(() => BemText.Format("{0}：原选项已移除或不可达，回退默认组合。", p.Name)); }
-                    }
-                    else
-                    {
-                        string selected = state.GetValueOrDefault("appearance", p.DefaultAppearance);
-                        if (p.Appearances.Any(a => a.Id == selected)) p.SelectedAppearance = selected;
-                        else _notices.Add(() => BemText.Format("{0}：原外观已移除，回退到默认外观。", p.Name));
-                    }
-                }
+                if (settings.TryGetValue("Mod." + p.Id, out var state)) RestorePackageSettings(p, state, _notices);
                 Packages.Add(p);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or InvalidOperationException or KeyNotFoundException or OverflowException or FormatException)
@@ -741,6 +810,14 @@ internal sealed class BemPackageService
         _settingsStamp = stamp;
     }
 
+    private static void WriteStackOrder(Dictionary<string, Dictionary<string, string>> settings, IEnumerable<BemPackage> packages)
+    {
+        string order = string.Join(",", ByName(packages.Where(p => p.CanStack)).Select(p => p.Id));
+        if (order.Length == 0) { settings.GetValueOrDefault("CustomModel")?.Remove("stack_order"); return; }
+        if (!settings.TryGetValue("CustomModel", out var common)) settings["CustomModel"] = common = new(StringComparer.Ordinal);
+        common["stack_order"] = order;
+    }
+
     private Dictionary<string, Dictionary<string, string>> BuildDesiredSettings()
     {
         var settings = BemRuntimeSettings.Clone(_settings);
@@ -749,32 +826,72 @@ internal sealed class BemPackageService
         common["skip_validation"] = SkipValidation ? "true" : "false";
         common["force_apply"] = ForceApply ? "true" : "false";
         common["hot_switch"] = HotSwitch ? "true" : "false";
+        common["auto_stack"] = AutoStack ? "true" : "false";
+        WriteStackOrder(settings, Packages);
         common["clone_support"] = CloneSupport ? "true" : "false";
         common["release_retired_resources"] = ReleaseRetiredResources ? "true" : "false";
         common["fast_loading"] = FastLoading ? "true" : "false";
         common["overlay_enabled"] = ModelOverlayEnabled ? "true" : "false";
         common["overlay_visible"] = ModelOverlayVisible ? "true" : "false";
         common["overlay_hotkey"] = HotkeyService.TryNormalize(ModelOverlayHotkey, out string hotkey) ? hotkey : "PLUS";
+        common["probe_level"] = ProbeLevel.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        common["probe_hotkey"] = HotkeyService.TryNormalize(ProbeHotkey, out string probeKey) ? probeKey : "CTRL+SHIFT+F9";
         common.Remove("loading_optimization");
         foreach (var p in Packages)
         {
             if (!settings.TryGetValue("Mod." + p.Id, out var values)) settings["Mod." + p.Id] = values = new(StringComparer.Ordinal);
-            values["enabled"] = p.Enabled ? "true" : "false";
-            values["package"] = SameDirectory(Path.GetDirectoryName(p.File)!, LegacyPackageDirectory)
-                ? "packages/" + Path.GetFileName(p.File) : Path.GetFullPath(p.File);
-            values[p.IsComposable ? "options" : "appearance"] = p.IsComposable ? p.EncodedOptions() : p.SelectedAppearance;
-            values["parameters"] = p.EncodedParameters();
-            values["parameters_saved"] = p.RememberedParameters();
-            // Written per package so switching packages switches the key table,
-            // and a disabled package simply stops responding.
-            string hotkeys = p.EncodedDriverHotkeys();
-            if (hotkeys.Length > 0) values["driver_hotkeys"] = hotkeys;
-            else values.Remove("driver_hotkeys");
+            WritePackageSettings(p, values);
         }
         return settings;
     }
 
+    private void WritePackageSettings(BemPackage p, Dictionary<string, string> values)
+    {
+        values["enabled"] = p.Enabled ? "true" : "false";
+        values["package"] = SameDirectory(Path.GetDirectoryName(p.File)!, LegacyPackageDirectory)
+            ? "packages/" + Path.GetFileName(p.File) : Path.GetFullPath(p.File);
+        values.Remove(p.IsComposable ? "appearance" : "options");
+        if (p.IsComposable) values["options"] = p.EncodedOptions();
+        else if (p.Appearances.Count != 0) values["appearance"] = p.SelectedAppearance;
+        else values.Remove("appearance");
+        values["parameters"] = p.EncodedParameters();
+        values["parameters_saved"] = p.RememberedParameters();
+        // Written per package so switching packages switches the key table,
+        // and a disabled package simply stops responding.
+        string hotkeys = p.EncodedDriverHotkeys();
+        if (hotkeys.Length > 0) values["driver_hotkeys"] = hotkeys;
+        else values.Remove("driver_hotkeys");
+    }
+
     public Task SaveAsync() => SaveCoreAsync(null);
+
+    public async Task EnsurePrefabCachesAsync(CancellationToken token = default, bool retryFailures = true,
+        bool checkFiles = true)
+    {
+        foreach (var package in Packages.Where(p => (p.PreparePrefab || p.CanStack) && !p.Enabled))
+        {
+            package.StackPaused = false;
+            BemPrefabCache.Forget(package);
+        }
+        foreach (var group in LibraryOrder.Where(p => (p.PreparePrefab || p.CanStack) && p.Enabled).GroupBy(p => p.TargetKey))
+        {
+            // The main model leads even if it sorts after an attachment. Without one,
+            // choose the first structural add-on before any event-only add-on. Events run on
+            // the instantiated object and never change the local prefab cache.
+            var primary = group.FirstOrDefault(p => p.CanStack && !p.IsAttachment)
+                ?? group.FirstOrDefault(p => p.IsAttachment && p.PreparePrefab)
+                ?? group.FirstOrDefault(p => p.IsAttachment);
+            var overlays = group.Where(p => p != primary && p.IsAttachment && p.PreparePrefab).ToArray();
+            foreach (var package in group)
+            {
+                bool secondary = package != primary && package.IsAttachment;
+                package.StackPaused = secondary && !AutoStack;
+                if (secondary || !package.PreparePrefab) { BemPrefabCache.Forget(package); continue; }
+                await BemPrefabCache.EnsureAsync(package, _installRoot, package == primary && AutoStack ? overlays : [],
+                    token, retryFailures, checkFiles);
+            }
+        }
+    }
 
     // Preview drafts enter the same transaction without changing live UI objects before commit.
     public Task SavePreviewAsync(BemPackage package, string selection, string parameters) =>
@@ -829,6 +946,8 @@ internal sealed class BemPackageService
             _baseline = BuildDesiredSettings();
             RestoreNewerEdits(advanced, submittedUi);
             _settingsStamp = committed.Stamp;
+            // Commit first. A missing SDK, bad snapshot or failed build must not undo any settings.
+            await EnsurePrefabCachesAsync(retryFailures: false, checkFiles: forcedEnabledIds != null);
         }
         finally { _gate.Release(); }
     }
@@ -845,12 +964,15 @@ internal sealed class BemPackageService
         if (Changed("CustomModel", "skip_validation")) SkipValidation = common["skip_validation"] == "true";
         if (Changed("CustomModel", "force_apply")) ForceApply = common["force_apply"] == "true";
         if (Changed("CustomModel", "hot_switch")) HotSwitch = common["hot_switch"] == "true";
+        if (Changed("CustomModel", "auto_stack")) AutoStack = common["auto_stack"] == "true";
         if (Changed("CustomModel", "clone_support")) CloneSupport = common["clone_support"] == "true";
         if (Changed("CustomModel", "release_retired_resources")) ReleaseRetiredResources = common["release_retired_resources"] == "true";
         if (Changed("CustomModel", "fast_loading")) FastLoading = common["fast_loading"] == "true";
         if (Changed("CustomModel", "overlay_enabled")) ModelOverlayEnabled = common["overlay_enabled"] == "true";
         if (Changed("CustomModel", "overlay_visible")) ModelOverlayVisible = common["overlay_visible"] == "true";
         if (Changed("CustomModel", "overlay_hotkey")) ModelOverlayHotkey = common["overlay_hotkey"];
+        if (Changed("CustomModel", "probe_level")) ProbeLevel = ParseProbeLevel(common["probe_level"]);
+        if (Changed("CustomModel", "probe_hotkey")) ProbeHotkey = common["probe_hotkey"];
         foreach (var p in Packages)
         {
             string section = "Mod." + p.Id;
@@ -858,24 +980,28 @@ internal sealed class BemPackageService
             if (Changed(section, "enabled")) p.Enabled = state["enabled"] == "true";
             if (p.IsComposable && Changed(section, "options")) p.RestoreOptions(state["options"]);
             if (!p.IsComposable && Changed(section, "appearance")) p.SelectedAppearance = state["appearance"];
-            if (Changed(section, "parameters_saved")) p.RestoreParameters(state["parameters_saved"]);            if (Changed(section, "driver_hotkeys")) p.RestoreDriverHotkeys(state.GetValueOrDefault("driver_hotkeys", ""));
+            if (Changed(section, "parameters_saved")) p.RestoreParameters(state["parameters_saved"]);
+            if (Changed(section, "driver_hotkeys")) p.RestoreDriverHotkeys(state.GetValueOrDefault("driver_hotkeys", ""));
         }
     }
 
     // Overridable so the persistence tests can exercise rename and migration
     // logic on a machine where the game happens to be running.
-    internal static Func<bool> GameRunningProbe { get; set; } =
-        () => Process.GetProcessesByName("Endfield").Length > 0;
+    internal static Func<bool> GameRunningProbe { get; set; } = () =>
+    {
+        var games = Process.GetProcessesByName("Endfield");
+        foreach (var game in games) game.Dispose();
+        return games.Length != 0;
+    };
 
     private static void RequireGameClosed()
     {
         if (GameRunningProbe())
-            throw new InvalidOperationException(BemText.Get("请关闭游戏后导入、更新或删除包，避免资源延迟加载时读到变更文件。启停与外观选择可先保存，下次启动生效。"));
+            throw new InvalidOperationException(BemText.Get("此维护操作会直接改写已安装的模型文件，请先退出游戏。"));
     }
 
     public async Task<BemBundleImport> PrepareBundleAsync(string source, string installRoot, CancellationToken token = default)
     {
-        RequireGameClosed();
         string staging = Path.Combine(Path.GetTempPath(), "BemBundle-" + Guid.NewGuid());
         var result = new BemBundleImport(staging);
         try
@@ -919,7 +1045,9 @@ internal sealed class BemPackageService
             {
                 string name = item.GetProperty("file").GetString() ?? "";
                 if (Path.GetFileName(name) != name || !name.EndsWith(".bem", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(BemText.Get("转换器返回无效文件名。"));
-                result.Packages.Add(ReadMetadata(Path.Combine(staging, name), SkipValidation));
+                try { result.Packages.Add(ReadMetadata(Path.Combine(staging, name), SkipValidation)); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                { result.Issues.Add($"{item.GetProperty("entry").GetString()}：{ex.Message}"); }
             }
             foreach (var issue in json.RootElement.GetProperty("issues").EnumerateArray())
                 result.Issues.Add($"{issue.GetProperty("entry").GetString()}：{issue.GetProperty("message").GetString()}");
@@ -948,7 +1076,7 @@ internal sealed class BemPackageService
         try
         {
             if (OwnsPanel(PanelDirectory(source), id))
-                Directory.Move(PanelDirectory(source), PanelDirectory(target));
+                MovePanel(PanelDirectory(source), PanelDirectory(target));
         }
         catch
         {
@@ -970,8 +1098,8 @@ internal sealed class BemPackageService
         File.Copy(cover, Path.Combine(staged, LocalCover));
     }
 
-    private static async Task InstallWithAssetsAsync(BemPackage package, string temp, string target,
-        BemPackage? old, string installRoot, CancellationToken token)
+    private async Task InstallWithAssetsAsync(BemPackage package, string temp, string target,
+        BemPackage? old, string installRoot, CancellationToken token, bool migrate = false, List<Func<string>>? notices = null)
     {
         string staged = temp + ".assets";
         try
@@ -979,8 +1107,17 @@ internal sealed class BemPackageService
             if (package.HasPanelAssets)
                 await BemToolService.RunAsync(installRoot, ["extract-assets", temp, "-o", staged], token);
             CarryCover(old, staged);
-            RequireGameClosed();
-            PublishPackage(temp, target, package.Id, Directory.Exists(staged) ? staged : null);
+            token.ThrowIfCancellationRequested();
+            string? panel = Directory.Exists(staged) ? staged : null;
+            if (migrate)
+            {
+                RequireGameClosed();
+                PublishPackage(temp, target, package.Id, panel);
+            }
+            else
+            {
+                await Task.Run(() => PublishGeneration(package, old, temp, target, panel, notices), token);
+            }
         }
         finally { if (Directory.Exists(staged)) Directory.Delete(staged, true); }
     }
@@ -1034,16 +1171,33 @@ internal sealed class BemPackageService
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
-    internal static void PublishPackage(string? temp, string target, string id, string? staged)
+    // A Windows reader can briefly hold a newly extracted file without delete sharing.
+    // Remain on the thread that owns the settings mutex and retry only an unmoved tree.
+    private static void MovePanel(string source, string destination)
+    {
+        for (int attempt = 0; ; ++attempt)
+        {
+            try { Directory.Move(source, destination); return; }
+            catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException &&
+                (ex.HResult & 0xffff) is 5 or 32 or 33 && Directory.Exists(source) && !Directory.Exists(destination))
+            {
+                Thread.Sleep(10 << attempt);
+            }
+        }
+    }
+
+    internal static void PublishPackage(string? temp, string target, string id, string? staged,
+        Action? publishSettings = null, bool replace = true)
     {
         string assets = PanelDirectory(target);
         string backup = (temp ?? staged!) + ".previous";
-        bool moved = false, installed = false;
+        string previous = temp + ".previous-bem";
+        bool moved = false, installed = false, published = false;
         try
         {
             if (OwnsPanel(assets, id))
             {
-                Directory.Move(assets, backup);
+                MovePanel(assets, backup);
                 moved = true;
             }
             if (staged != null)
@@ -1052,30 +1206,161 @@ internal sealed class BemPackageService
                 if (Directory.CreateDirectory(parent).Attributes.HasFlag(FileAttributes.ReparsePoint))
                     throw new IOException("Cannot install BEM resources through a directory link.");
                 File.WriteAllText(Path.Combine(staged, ".bem-owner"), id);
-                Directory.Move(staged, assets);
+                MovePanel(staged, assets);
                 installed = true;
             }
-            if (temp != null) File.Move(temp, target, true);
+            if (temp != null)
+            {
+                if (replace && File.Exists(target)) File.Replace(temp, target, previous);
+                else File.Move(temp, target);
+                published = true;
+            }
+            publishSettings?.Invoke();
         }
         catch
         {
-            if (installed) Directory.Move(assets, staged!);
-            if (moved) Directory.Move(backup, assets);
+            if (published)
+            {
+                if (File.Exists(previous)) File.Move(previous, target, true);
+                else File.Delete(target);
+            }
+            if (installed) MovePanel(assets, staged!);
+            if (moved) MovePanel(backup, assets);
             throw;
         }
-        if (moved) Directory.Delete(backup, true);
+        // A reader holding a superseded panel cannot invalidate a committed package.
+        try
+        {
+            if (published) File.Delete(previous);
+            if (moved) Directory.Delete(backup, true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     private static void RemoveInstalledPackage(BemPackage package)
     {
         string assets = PanelDirectory(package.File);
         File.Delete(package.File);
+        if (package.FormatMajor == 2) BemPrefabCache.Remove(package.File, package.Id);
         if (OwnsPanel(assets, package.Id)) Directory.Delete(assets, true);
+    }
+
+    private const string RetiredSection = BemRuntimeSettings.RetiredSection;
+    private string SettingsPath => Path.Combine(Root, "runtime.ini");
+
+    // Keep the file immutable while a game may open it for delayed mesh or
+    // texture reads. The native overlay uses this same identity to skip it.
+    private static string FileGeneration(string path)
+    {
+        var file = new FileInfo(path);
+        return FormattableString.Invariant($"{file.Length}|{file.CreationTimeUtc.ToFileTimeUtc()}|{file.LastWriteTimeUtc.ToFileTimeUtc()}");
+    }
+
+    private static string RetirementKey(BemPackage package) => package.Id + "|" + package.FileGeneration;
+
+    private static bool IsRetired(BemPackage package, Dictionary<string, string> queue) =>
+        queue.TryGetValue(RetirementKey(package), out string? path) &&
+        string.Equals(path, package.File, StringComparison.OrdinalIgnoreCase);
+
+    private static void Retire(Dictionary<string, Dictionary<string, string>> settings, BemPackage package)
+    {
+        if (FileGeneration(package.File) != package.FileGeneration)
+            throw new InvalidOperationException("Model list changed. Refresh and try again.");
+        if (!settings.TryGetValue(RetiredSection, out var queue)) settings[RetiredSection] = queue = new(StringComparer.Ordinal);
+        queue[RetirementKey(package)] = package.File;
+    }
+
+    private Dictionary<string, Dictionary<string, string>> CollectRetiredPackages() => BemRuntimeSettings.Locked(() =>
+    {
+        var settings = BemRuntimeSettings.Read(SettingsPath);
+        if (!settings.TryGetValue(RetiredSection, out var queue)) return settings;
+        int before = queue.Count;
+        foreach (var (key, path) in queue.ToArray())
+        {
+            // Never trust a path supplied by an edited INI. A new package of
+            // the same name, even with the same ID, is a different generation.
+            if (!Path.IsPathFullyQualified(path) || !path.EndsWith(".bem", StringComparison.OrdinalIgnoreCase)) continue;
+            string parent = Path.GetDirectoryName(path)!;
+            if (!string.Equals(parent, PackageDirectory, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(parent, LegacyPackageDirectory, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+                    var old = ReadMetadata(path, true);
+                    if (key == RetirementKey(old) &&
+                        (!settings.TryGetValue("Mod." + old.Id, out var live) ||
+                         !string.Equals(Path.GetFullPath(live.GetValueOrDefault("package", ""), Root), path, StringComparison.OrdinalIgnoreCase)))
+                        RemoveInstalledPackage(old);
+                }
+                queue.Remove(key);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A file lease may still be held. Retry on the next refresh.
+            }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or InvalidOperationException or KeyNotFoundException or OverflowException or FormatException)
+            {
+                queue.Remove(key);
+            }
+        }
+        if (queue.Count == 0) settings.Remove(RetiredSection);
+        if (queue.Count != before) BemRuntimeSettings.Write(SettingsPath, settings);
+        return settings;
+    });
+
+    private Dictionary<string, Dictionary<string, string>> CurrentSettingsFor(string section)
+    {
+        var latest = BemRuntimeSettings.Read(SettingsPath);
+        if (latest.GetValueOrDefault(section)?.GetValueOrDefault("package") !=
+            _settings.GetValueOrDefault(section)?.GetValueOrDefault("package"))
+            throw new InvalidOperationException("Model list changed. Refresh and try again.");
+        return latest;
+    }
+
+    private void PublishGeneration(BemPackage next, BemPackage? old, string temp, string target, string? staged,
+        List<Func<string>>? notices)
+    {
+        bool replace = old != null && string.Equals(old.File, target, StringComparison.OrdinalIgnoreCase);
+        if (replace && !CanReplaceInPlace(target))
+        {
+            target = Path.Combine(PackageDirectory, PackageFileStem(next) + "-" + Guid.NewGuid().ToString("N")[..8] + ".bem");
+            replace = false;
+        }
+        BemRuntimeSettings.Locked(() =>
+        {
+            string section = "Mod." + next.Id;
+            var latest = CurrentSettingsFor(section);
+            if (old != null && !replace) Retire(latest, old);
+            if (old != null && replace && FileGeneration(old.File) != old.FileGeneration)
+                throw new InvalidOperationException("Model list changed. Refresh and try again.");
+            if (!latest.TryGetValue(section, out var state)) latest[section] = state = new(StringComparer.Ordinal);
+            else RestorePackageSettings(next, state, notices);
+            next.File = target;
+            if (next.Enabled && Packages.Any(p => p != old && next.ConflictsWith(p) &&
+                latest.GetValueOrDefault("Mod." + p.Id)?.GetValueOrDefault("enabled") is "true" or "1"))
+                next.Enabled = false;
+            WritePackageSettings(next, state);
+            WriteStackOrder(latest, Packages.Where(p => p != old).Append(next));
+            PublishPackage(temp, target, next.Id, staged, () => BemRuntimeSettings.Write(SettingsPath, latest), replace);
+            return true;
+        });
+    }
+
+    private static bool CanReplaceInPlace(string path)
+    {
+        if (GameRunningProbe()) return false;
+        try
+        {
+            using var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            return true;
+        }
+        catch (IOException) { return false; }
     }
 
     public async Task ImportAsync(string source, string installRoot, CancellationToken token = default)
     {
-        RequireGameClosed();
         if (new FileInfo(source).Length > 2L * 1024 * 1024 * 1024) throw new InvalidDataException(BemText.Get("BEM 包超过 2 GiB 上限。"));
         string dir = PackageDirectory; Directory.CreateDirectory(dir);
         string temp = Path.Combine(dir, Guid.NewGuid() + ".tmp");
@@ -1094,15 +1379,15 @@ internal sealed class BemPackageService
                     await input.CopyToAsync(output, token);
                 }
             }
-            // Validate the exact staged bytes before exposing them to the library/runtime.
-            if (!SkipValidation) await BemToolService.RunAsync(installRoot, ["validate", temp], token);
             var p = ReadMetadata(temp, SkipValidation);
             if (!p.SupportsCurrentPlatform) throw new InvalidDataException(BemText.Get("此模型包没有 Windows 资源目标，无法在当前平台导入或启用。"));
             var old = Packages.FirstOrDefault(x => x.Id == p.Id);
             var caseCollision = Packages.FirstOrDefault(x => x.Id.Equals(p.Id, StringComparison.OrdinalIgnoreCase) && x.Id != p.Id);
             if (caseCollision != null) throw new InvalidDataException(BemText.Get("包 ID 与现有包仅大小写不同，不能安全存储。"));
             if (old != null && old.TargetKey != p.TargetKey) throw new InvalidDataException(BemText.Get("同一个包 ID 不能更新为另一目标。"));
-            RequireGameClosed();
+            // Validate the immutable staged file without holding the settings lock.
+            var importNotices = new List<Func<string>>();
+            if (!SkipValidation) await BemToolService.RunAsync(installRoot, ["validate", temp], token);
             string target = Path.Combine(dir, PackageFileStem(p) + ".bem");
             // Two different packages may share a display name; never overwrite the
             // other one just because the readable stem collided.
@@ -1111,20 +1396,31 @@ internal sealed class BemPackageService
             if (Directory.Exists(PanelDirectory(target)) && !OwnsPanel(PanelDirectory(target), p.Id)
                 && (p.HasPanelAssets || old == null || !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)))
                 target = Path.Combine(dir, Path.GetFileNameWithoutExtension(target) + "-" + Guid.NewGuid().ToString("N")[..8] + ".bem");
-            await InstallWithAssetsAsync(p, temp, target, old, installRoot, token);
-            // An update can land under a different readable name (renamed or
-            // re-versioned package), so the previous file is removed by identity
-            // instead of relying on an in-place overwrite.
-            if (old != null && !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)) RemoveInstalledPackage(old);
-            Load(); await SaveAsync();
+            await InstallWithAssetsAsync(p, temp, target, old, installRoot, token, notices: importNotices);
+            if (old?.FormatMajor == 2 && old.File.Equals(p.File, StringComparison.OrdinalIgnoreCase))
+                BemPrefabCache.Remove(old.File, old.Id);
+            Load();
+            _notices.AddRange(importNotices);
+            if (old?.Enabled == true || p.Enabled) await EnsurePrefabCachesAsync(retryFailures: false);
         }
         finally { if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp); }
     }
 
     public async Task RemoveAsync(BemPackage package)
     {
-        RequireGameClosed();
-        RemoveInstalledPackage(package); Packages.Remove(package); _settings.Remove("Mod." + package.Id); await SaveAsync();
+        if (!Packages.Contains(package)) throw new InvalidOperationException("Model list changed. Refresh and try again.");
+        await Task.Run(() => BemRuntimeSettings.Locked(() =>
+        {
+            string section = "Mod." + package.Id;
+            var latest = CurrentSettingsFor(section);
+            latest.Remove(section);
+            WriteStackOrder(latest, Packages.Where(p => p != package));
+            Retire(latest, package);
+            BemRuntimeSettings.Write(SettingsPath, latest);
+            return true;
+        }));
+        Load();
+        if (package.CanStack && package.Enabled) await EnsurePrefabCachesAsync(retryFailures: false);
     }
 
     public async Task SetEnabledAsync(BemPackage package, bool enabled)

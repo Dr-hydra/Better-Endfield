@@ -43,11 +43,15 @@ std::string ConfigValue(std::string_view config, std::string_view key) {
 }
 std::string SharedRegistryText(std::string_view config,const std::vector<std::filesystem::path>& packages,
     std::string_view appearance={}) {
+    const auto probe=ConfigValue(config,"probe_level");
     std::string result="[CustomModel]\nstandalone_lod=false\nskip_validation="+
         std::string(ConfigValue(config,"skip_validation")=="1"?"true":"false")+
         "\nhot_switch="+(ConfigValue(config,"hot_switch")=="1"?"true":"false")+
         "\nforce_apply="+(ConfigValue(config,"force_apply")=="1"?"true":"false")+
-        "\nfast_loading="+(ConfigValue(config,"fast_loading")=="1"?"true":"false")+
+        "\nfast_loading="+(ConfigValue(config,"fast_loading")=="0"?"false":"true")+
+        "\nprobe_level="+(probe=="1" || probe=="2" || probe=="3"?probe:"0")+
+        "\nauto_stack="+(ConfigValue(config,"auto_stack")=="0"?"false":"true")+
+        "\nstack_order="+ConfigValue(config,"stack_order")+
         "\nclone_support="+(ConfigValue(config,"clone_support")=="1"?"true":"false")+
         "\nrelease_retired_resources="+(ConfigValue(config,"release_retired_resources")=="1"?"true":"false")+"\n";
     const auto appearances=ConfigStrings(ConfigValue(config,"appearances"));
@@ -444,22 +448,27 @@ ModuleResult CustomModelModule::Start(Il2CppRuntime& runtime) {
     appearance_ = ConfigValue(config, "appearance");
     const auto configured_appearances=ConfigStrings(ConfigValue(config,"appearances"));
     if (!configured_appearances.empty()) appearance_=configured_appearances.front();
-    const bool empty_hot_switch=package_paths_.empty() && ConfigValue(config,"hot_switch")=="1" && ConfigValue(config,"replace")=="1";
-    if (resource_name_.empty() || (package_paths_.empty() && !empty_hot_switch)) return {false, "custom model config needs resource and package"};
+    const auto probe=ConfigValue(config,"probe_level");
+    const bool idle=package_paths_.empty() && ConfigValue(config,"replace")=="1" &&
+        (ConfigValue(config,"hot_switch")=="1" || probe=="1" || probe=="2" || probe=="3");
+    if (resource_name_.empty() || (package_paths_.empty() && !idle)) return {false, "custom model config needs resource and package"};
+    const bool sharedReplacement=ConfigValue(config,"replace")=="1";
     std::string error;
     BemPackageInfo info;
-    if (!empty_hot_switch) {
-        if (!ReadBemPackageInfo(package_path_, info, error,ConfigValue(config,"skip_validation")=="1")) return {false, "BEM metadata rejected: " + error};
+    // The shared registry reads each package independently, including its
+    // own default choices. A broken first path cannot block later models or a
+    // probe-only session. The detached mesh diagnostic still needs a target.
+    if (!idle && (!sharedReplacement || ConfigValue(config,"capture")=="1")) {
+        if (!ReadBemPackageInfo(package_path_, info, error,ConfigValue(config,"skip_validation")=="1",BemLoadMode::Runtime)) return {false, "BEM metadata rejected: " + error};
         world_resource_=info.world_resource; ui_resource_=info.ui_resource;
     }
     detached_probe_=ConfigValue(config,"mesh_probe")=="1";
     LogInfo(Id(), ("BEM target world="+world_resource_+" ui="+ui_resource_).c_str());
-    if (info.minor) {
+    if (info.UsesOptions()) {
         const auto configured_options=ConfigStrings(ConfigValue(config,"options"));
         appearance_=configured_options.empty()?ConfigValue(config,"options"):configured_options.front();
         if(appearance_.empty()) appearance_=info.default_options;
     } else if (appearance_.empty()) appearance_ = info.default_appearance;
-    const bool sharedReplacement=ConfigValue(config,"replace")=="1";
     if (!sharedReplacement) {
         const auto parameters=ConfigStrings(ConfigValue(config,"parameters"));
         if (!LoadBem(package_path_, package_, error, appearance_,nullptr,ConfigValue(config,"skip_validation")=="1",false,

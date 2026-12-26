@@ -23,6 +23,14 @@ struct ComponentIdentity {
     const char* receiver_path = "";
     bool static_mesh = false;
 };
+// Authored distribution identity (BEM section 15). An absent label is a current
+// package, never a request to infer an old version from the mesh or filename.
+struct PackageBaseline {
+    std::string_view windows,android;
+    int hotfix = -1;
+    constexpr bool Known() const { return !windows.empty() && !android.empty() && hotfix>=0; }
+    constexpr bool operator==(const PackageBaseline&) const = default;
+};
 struct CharacterAdapter {
     const char* id;
     const char* world_resource;
@@ -34,6 +42,14 @@ struct CharacterAdapter {
     const char* asset_path = "";
     uint32_t receiver_lod = 0;
     bool explicit_resource = false;
+    PackageBaseline baseline{};
+    bool bem2 = false;
+};
+struct PrefabOverlay {
+    std::string package_id;
+    std::filesystem::path package;
+    std::string plan;
+    bool events_only=false;
 };
 struct EnabledMod {
     const CharacterAdapter* adapter = nullptr;
@@ -46,10 +62,22 @@ struct EnabledMod {
     std::string drivers;
     std::string resource_id;
     std::string package_id; // Conflict/reload identity independent of owner ID.
+    std::string section;
+    std::string prefab_plan_json;
+    bool can_stack=false, attachment=false, events_only=false;
+    std::vector<PrefabOverlay> overlays;
+    bool prepared_world=false, prepared_ui=false;
+    bool PreparedFor(std::string_view resource) const {
+        return adapter && ((prepared_world && resource==adapter->world_resource) ||
+            (prepared_ui && resource==adapter->ui_resource));
+    }
+    std::filesystem::file_time_type prefab_stamp{};
+    std::filesystem::path prefab_cache; // current.json, adjacent to the installed BEM unless overridden.
 };
 struct OwnedCharacterAdapter {
     std::string id, world, ui;
     std::string resource_id, asset_path;
+    std::string baseline_windows,baseline_android;
     std::vector<std::string> names;
     std::vector<std::string> receiver_paths;
     std::vector<ComponentIdentity> components;
@@ -59,13 +87,17 @@ struct ModRegistry {
     bool standalone_lod = false;
     bool skip_validation = false;
     bool hot_switch = false;
+    bool auto_stack = true;
     bool force_apply = false; // Experimental runtime force apply, latched at game startup.
     bool clone_support = false; // Experimental, latched at game startup.
     bool release_retired_resources = false; // Experimental delayed cleanup, latched at startup.
     // Payload move/release parsing; verified byte-identical, always on.
     bool loading_optimization = true;
     // Optional: fewer render-thread syncs while uploading (faster, higher peak).
-    bool fast_loading = false;
+    bool fast_loading = true;
+    int probe_level=0;
+    std::string probe_hotkey="CTRL+SHIFT+F9";
+    std::vector<std::string> rejected_sections;
     std::vector<EnabledMod> enabled;
     std::vector<std::string> diagnostics;
     std::vector<std::shared_ptr<OwnedCharacterAdapter>> owned_adapters;

@@ -57,22 +57,39 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_i
         Utf input(env,src);
         using namespace BetterEndfieldNext::CustomModel;
         BemPackageInfo info; std::string error;
-        if(!ReadBemPackageInfo(input.data,info,error,skip_validation)) throw std::runtime_error(error);
+        if(!ReadBemPackageInfo(input.data,info,error,skip_validation,BemLoadMode::Runtime)) throw std::runtime_error(error);
         auto selections=info.appearances;
-        if(info.minor) selections.push_back(info.default_options);
-        for(const auto& appearance:selections) {
+        if(info.UsesOptions()) selections.push_back(info.default_options);
+        const auto resources=AndroidInstallResources(info);
+        bool usable=false;
+        for(const auto& appearance:selections) for(const auto& resource:resources) {
             BemPocData parsed;
-            if(!LoadBem(input.data,parsed,error,appearance,nullptr,skip_validation)) throw std::runtime_error(error);
+            bool omitted=false;
+            if(!LoadBem(input.data,parsed,error,appearance,nullptr,skip_validation,true,{},UINT64_MAX,true,
+                        resource,BemLoadMode::Runtime,&omitted)) {
+                if(omitted) continue;
+                throw std::runtime_error(error);
+            }
+            usable=true;
         }
+        if(!usable && !info.HasPrefabPlan()) throw std::runtime_error(error.empty()?"No usable Android resource":error);
         BemJson report={{"package_id",info.package_id},{"character_id",info.character_id},{"name",info.name},
             {"author",info.author},{"version",info.version},
             {"target_kind",info.target_kind},{"target_id",info.target_id},{"resource_keys",info.resource_keys},
-            {"bytes",std::filesystem::file_size(input.data)},{"bem_minor",info.minor}};
+            {"bytes",std::filesystem::file_size(input.data)},{"bem_major",info.major},{"bem_minor",info.minor}};
+        if(info.major>=2) {
+            report["prefab_extension"]=info.IsPrefabOverlay();
+            report["events_only"]=info.events_only;
+            report["global_scope"]=info.HasGlobalScope();
+            report["prefab_bundle"]=info.HasPrefabBundle();
+            report["can_stack"]=info.target_kind=="character" && !info.HasPrefabBundle() &&
+                (info.IsPrefabOverlay() || !info.component_names.empty());
+        }
         // Section 15. Absent for packages built before the field existed.
         if(!info.baseline_windows.empty())
             report["game_baseline"]={{"windows-x64",info.baseline_windows},
                 {"android-arm64",info.baseline_android},{"hotfix",info.baseline_hotfix}};
-        if(info.minor) {report["default_options"]=info.default_options;
+        if(info.UsesOptions()) {report["default_options"]=info.default_options;
             report["option_groups"]=BemJson::parse(info.option_groups_json);
             report["selection_constraints"]=BemJson::parse(info.selection_constraints_json);}
         else {report["default_appearance"]=info.default_appearance;report["appearances"]=info.appearances;}
@@ -82,7 +99,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_i
         if (!info.manifest_json.empty()) {
             try {
                 auto manifest = BemJson::parse(info.manifest_json);
-                if (!info.minor && manifest.contains("appearances")) {
+                if (!info.UsesOptions() && manifest.contains("appearances")) {
                     auto names = BemJson::object();
                     for (const auto& appearance : manifest.at("appearances")) {
                         if (appearance.contains("id") && appearance.at("id").is_string()
@@ -121,9 +138,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_m
         Utf input(env,src);
         using namespace BetterEndfieldNext::CustomModel;
         BemPackageInfo info; std::string error;
-        if(!ReadBemManagementInfo(input.data,info,error)) throw std::runtime_error(error);
+        if(!ReadBemManagementInfo(input.data,info,error,false,BemLoadMode::Runtime)) throw std::runtime_error(error);
         BemJson report={{"package_id",info.package_id},{"name",info.name},{"revision",info.revision},
-            {"bem_minor",info.minor},{"bytes",std::filesystem::file_size(input.data)}};
+            {"bem_major",info.major},{"bem_minor",info.minor},{"bytes",std::filesystem::file_size(input.data)}};
         if(!info.baseline_windows.empty())
             report["game_baseline"]={{"windows-x64",info.baseline_windows},
                 {"android-arm64",info.baseline_android},{"hotfix",info.baseline_hotfix}};
@@ -164,7 +181,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_i
         return env->NewStringUTF("written");
     } catch(const std::exception& error) {env->ThrowNew(env->FindClass("java/io/IOException"),error.what());return nullptr;}
 }
-extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_convertNative(JNIEnv* env,jclass owner,jstring src,jstring dst,jstring rules,jboolean astc) {    if(busy.exchange(true)) {env->ThrowNew(env->FindClass("java/io/IOException"),"Another conversion is running");return nullptr;}
+extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_convertNativeWithOptions(
+    JNIEnv* env,jclass owner,jstring src,jstring dst,jstring rules,jboolean astc,jlong supported,jboolean skip_validation) {
+    if(busy.exchange(true)) {env->ThrowNew(env->FindClass("java/io/IOException"),"Another conversion is running");return nullptr;}
     struct Guard {~Guard(){busy=false;}} guard; cancelled=false;
     try {
         Utf input(env,src),output(env,dst),mapping(env,rules);
@@ -178,6 +197,10 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_c
         bool ok=BetterEndfieldNext::CustomModel::RewriteBemTextures(input.data,output.data,
             [&](const auto& manifest,auto& texture,auto& bytes) {
                 ++textureIndex;
+                // Auto conversion can be triggered by one unsupported surface
+                // in a package whose other textures already work on this GPU.
+                const auto format=texture.at("format").template get<unsigned>();
+                if(format<64 && (uint64_t(supported)&(uint64_t{1}<<format))) return;
                 auto name=texture.at("original_name").template get<std::string>();
                 auto progress=[&](unsigned mip,unsigned mips,float percent) {
                     auto label=env->NewStringUTF(name.c_str());
@@ -186,7 +209,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_c
                     env->DeleteLocalRef(label);
                 };
                 betterendfieldnext::ConvertInstalledTexture(workers,manifest,texture,bytes,table,astc,checkpoint,progress);
-            },checkpoint,report,error);
+            },checkpoint,report,error,skip_validation,BetterEndfieldNext::CustomModel::BemLoadMode::Runtime);
         if(!ok) throw std::runtime_error(error);
         return env->NewStringUTF(report.c_str());
     } catch(const std::exception& error) {env->ThrowNew(env->FindClass("java/io/IOException"),error.what());return nullptr;}

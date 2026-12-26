@@ -23,8 +23,7 @@ Commands
 ``dds-mipdrop``    drop the top mip of every slice into a new file
 ``donor-find``     list same-name donors, grouped by size, conflicts included
 ``donor-copy``     copy one donor only when size or sha256 is supplied
-``override-set``   write BEM 1.5 material overrides with full validation
-``root-offset``    write a BEM 1.5 root offset within the 0.2 m limit
+``override-set``   merge named material overrides on one BEM 1.5/1.6 draw
 ``ini-audit``      classify duplicate sections by the loader's own rule
 ``ini-normalize``  write a duplicate-free copy with an unchanged projection
 ``texture-normalize`` resolve conditional texture overrides to one selection
@@ -35,7 +34,7 @@ Commands
 ``skin-convert``   rewrite a merged-skeleton skin stream to a mesh-local palette
 ``texture-audit``  classify texture overrides; find duplicate hashes and slots
 ``catalog-gap``    diff a package's entry hashes against the character catalogs
-``deformation-audit`` validate body parameters and decode every delta payload
+``deformation-audit`` check sliders, sparse deltas and legacy offset declarations
 ``option-audit``   enumerate option states; prove rules and the 256-draw ceiling
 ``ib-groups``      group meshes by index bytes; find shared topology and drift
 ``shape-params``   write a BEM 1.3 slider spec from a source mod's ShapeKey data
@@ -49,6 +48,7 @@ reason.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -58,7 +58,7 @@ import shutil
 import struct
 import sys
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 MIB = 1024 * 1024
@@ -471,18 +471,25 @@ def copy_donor(
 
 PROP_RE = re.compile(r"^_[a-zA-Z0-9_]{1,95}$")
 KEYWORD_RE = re.compile(r"^[A-Z0-9_]{2,96}$")
-BONE_PATH_RE = re.compile(r"^[A-Za-z0-9_ /-]{1,256}$")
 LIMITS = dict(floats=32, colors=16, vectors=8, keywords=16)
-ROOT_OFFSET_MAX = 0.2
+
+
+def _unique_fields(pairs: list) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON field: {key!r}")
+        result[key] = value
+    return result
 
 
 def load_project(path: Path | str) -> Tuple[Dict[str, Any], bool]:
     path = Path(path)
     _require(path.is_file(), "PROJECT_NOT_FOUND", f"project not found: {path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
     is_project = isinstance(data, dict) and "manifest" in data and "payload_files" in data
     manifest = data["manifest"] if is_project else data
-    _require(isinstance(manifest, dict) and "meshes" in manifest, "PROJECT_NO_MESHES",
+    _require(isinstance(manifest, dict) and isinstance(manifest.get("meshes"), list), "PROJECT_NO_MESHES",
              "no meshes array in this manifest")
     return data, is_project
 
@@ -490,7 +497,7 @@ def load_project(path: Path | str) -> Tuple[Dict[str, Any], bool]:
 def _check_name(name: str, kind: str) -> None:
     _require(isinstance(name, str) and 2 <= len(name) <= 96, "OVERRIDE_BAD_NAME",
              f"{kind} name must be 2..96 characters: {name!r}")
-    _require(PROP_RE.match(name) is not None, "OVERRIDE_BAD_NAME",
+    _require(PROP_RE.fullmatch(name) is not None, "OVERRIDE_BAD_NAME",
              f"{kind} name must match ^_[a-zA-Z0-9_]{{1,95}}$: {name}")
 
 
@@ -511,8 +518,9 @@ def _check_rgba(name: str, value: Any, high: float, label: str) -> List[float]:
         _require(isinstance(channel, (int, float)) and not isinstance(channel, bool)
                  and math.isfinite(channel), "OVERRIDE_BAD_VALUE",
                  f"{name} channels must be finite numbers")
-        _require(-high <= channel <= high, "OVERRIDE_OUT_OF_RANGE",
-                 f"{label} channel {channel} is outside [0, {high}]")
+        low = 0 if label == "color" else -high
+        _require(low <= channel <= high, "OVERRIDE_OUT_OF_RANGE",
+                 f"{label} channel {channel} is outside [{low}, {high}]")
         out.append(float(channel))
     return out
 
@@ -537,74 +545,56 @@ def apply_overrides(
     _require(0 <= draw_index < len(draws), "OVERRIDE_NO_DRAW",
              f"draw {draw_index} out of range (0..{len(draws) - 1})")
     draw = draws[draw_index]
-    overrides = draw.setdefault("material_overrides", {})
-
-    if floats:
-        _require(len(floats) <= LIMITS["floats"], "OVERRIDE_TOO_MANY",
-                 f"at most {LIMITS['floats']} float overrides per draw")
-        target = overrides.setdefault("floats", {})
-        for name, value in floats.items():
-            _check_name(name, "float property")
-            target[name] = _check_float(name, value)
-
-    if colors:
-        _require(len(colors) <= LIMITS["colors"], "OVERRIDE_TOO_MANY",
-                 f"at most {LIMITS['colors']} color overrides per draw")
-        target = overrides.setdefault("colors", {})
-        for name, value in colors.items():
-            _check_name(name, "color property")
-            target[name] = _check_rgba(name, value, 8.0, "color")
-
-    if vectors:
-        _require(len(vectors) <= LIMITS["vectors"], "OVERRIDE_TOO_MANY",
-                 f"at most {LIMITS['vectors']} vector overrides per draw")
-        target = overrides.setdefault("vectors", {})
-        for name, value in vectors.items():
-            _check_name(name, "vector property")
-            target[name] = _check_rgba(name, value, 65536.0, "vector")
+    # Stage the merge. A later invalid property must not change a caller's
+    # manifest, discard render state or silently cross a per-draw limit.
+    overrides = copy.deepcopy(draw.get("material_overrides", {}))
+    bindings = draw.get("material_parameter_bindings", {})
+    _require(isinstance(overrides, dict) and isinstance(bindings, dict),
+             "OVERRIDE_BAD_VALUE", "existing overrides and bindings must be objects")
+    for kind, changes in (("floats", floats), ("colors", colors), ("vectors", vectors)):
+        if changes is None:
+            continue
+        target = overrides.setdefault(kind, {})
+        _require(isinstance(changes, dict) and isinstance(target, dict),
+                 "OVERRIDE_BAD_VALUE", f"{kind} must be an object")
+        for name, value in changes.items():
+            _check_name(name, kind)
+            for other in ("floats", "colors", "vectors"):
+                if other != kind:
+                    _require(name not in overrides.get(other, {}) and name not in bindings.get(other, {}),
+                             "OVERRIDE_PROPERTY_CONFLICT", f"{name} already belongs to {other}")
+            if kind == "floats":
+                target[name] = _check_float(name, value)
+            elif kind == "colors":
+                target[name] = _check_rgba(name, value, 8.0, "color")
+            else:
+                target[name] = _check_rgba(name, value, 65536.0, "vector")
+        _require(len(target) <= LIMITS[kind], "OVERRIDE_TOO_MANY",
+                 f"at most {LIMITS[kind]} {kind} per draw after merging")
 
     for key, words in (("enable_keywords", enable_keywords),
                        ("disable_keywords", disable_keywords)):
         if not words:
             continue
-        words = list(words)
-        _require(len(words) <= LIMITS["keywords"], "OVERRIDE_TOO_MANY",
-                 f"at most {LIMITS['keywords']} keywords in {key}")
         bucket = overrides.setdefault(key, [])
+        opposite = "disable_keywords" if key == "enable_keywords" else "enable_keywords"
+        _require(isinstance(bucket, list), "OVERRIDE_BAD_KEYWORD", f"{key} must be an array")
         for word in words:
-            _require(isinstance(word, str) and KEYWORD_RE.match(word) is not None,
+            _require(isinstance(word, str) and KEYWORD_RE.fullmatch(word) is not None,
                      "OVERRIDE_BAD_KEYWORD",
                      f"keyword must match ^[A-Z0-9_]{{2,96}}$: {word!r}")
+            _require(word not in overrides.get(opposite, []), "OVERRIDE_KEYWORD_CONFLICT",
+                     f"{word} is already in {opposite}")
             if word not in bucket:
                 bucket.append(word)
+        _require(len(bucket) <= LIMITS["keywords"], "OVERRIDE_TOO_MANY",
+                 f"at most {LIMITS['keywords']} keywords in {key} after merging")
 
     capabilities = manifest.setdefault("required_capabilities", [])
     if "material-overrides-v1" not in capabilities:
         capabilities.append("material-overrides-v1")
+    draw["material_overrides"] = overrides
     return overrides
-
-
-def apply_root_offset(
-    data: Dict[str, Any],
-    is_project: bool,
-    translation: Tuple[float, float, float],
-    bone: str = "Bip001",
-) -> Dict[str, Any]:
-    """Write a validated root offset. Magnitude is limited to 0.2 m."""
-    _require(BONE_PATH_RE.match(bone) is not None and ".." not in bone and "//" not in bone,
-             "ROOT_OFFSET_BAD_BONE", f"invalid bone path: {bone!r}")
-    values = [float(value) for value in translation]
-    _require(all(math.isfinite(value) for value in values), "ROOT_OFFSET_BAD_VALUE",
-             "translation must be finite numbers")
-    magnitude = math.sqrt(sum(value * value for value in values))
-    _require(magnitude <= ROOT_OFFSET_MAX, "ROOT_OFFSET_TOO_LARGE",
-             f"translation length {magnitude:.3f} m exceeds the {ROOT_OFFSET_MAX} m limit")
-    manifest = data["manifest"] if is_project else data
-    capabilities = manifest.setdefault("required_capabilities", [])
-    if "root-offset-v1" not in capabilities:
-        capabilities.append("root-offset-v1")
-    manifest["root_offset"] = {"path": bone, "translation": values}
-    return manifest["root_offset"]
 
 
 # ---------------------------------------------------------------------------
@@ -1222,6 +1212,17 @@ SEM_BLENDINDICES = 13
 MAX_PALETTE = 256
 
 
+def _project_relative(root: Path, name: str) -> Path:
+    """Apply the packer's project-relative path rules before reading or copying."""
+    _require(isinstance(name, str) and name and ":" not in name and "\0" not in name,
+             "PAYLOAD_PATH_ESCAPE", f"invalid project path: {name!r}")
+    rel = PurePosixPath(name.replace("\\", "/"))
+    _require(rel.parts and not rel.is_absolute() and ".." not in rel.parts
+             and (root / rel).resolve().is_relative_to(root.resolve()),
+             "PAYLOAD_PATH_ESCAPE", f"path escapes the project: {name}")
+    return Path(rel)
+
+
 def load_payloads(project_path: Path | str, data: Dict[str, Any],
                   is_project: bool) -> List[bytes]:
     """Read every payload file of an unpacked project."""
@@ -1231,13 +1232,11 @@ def load_payloads(project_path: Path | str, data: Dict[str, Any],
              detail={"hint": "a packed .bem stores payloads compressed"})
     project_path = Path(project_path)
     root = project_path.parent
-    files = data.get("payload_files") or []
-    _require(bool(files), "PROJECT_NO_PAYLOADS", "payload_files is empty")
+    files = data.get("payload_files")
+    _require(isinstance(files, list), "PROJECT_NO_PAYLOADS", "payload_files must be an array")
     payloads: List[bytes] = []
     for relative in files:
-        candidate = (root / relative).resolve()
-        _require(candidate.is_relative_to(root.resolve()), "PAYLOAD_PATH_ESCAPE",
-                 f"payload path escapes the project: {relative}")
+        candidate = root / _project_relative(root, relative)
         _require(candidate.is_file(), "PAYLOAD_MISSING", f"payload file is missing: {relative}")
         payloads.append(candidate.read_bytes())
     return payloads
@@ -1250,6 +1249,8 @@ def _mesh_skin_layout(mesh: Dict[str, Any]) -> Dict[str, Any]:
     indices = next((a for a in attributes if a[0] == SEM_BLENDINDICES), None)
     _require(indices is not None, "SKIN_NO_INDICES",
              "mesh has no BLENDINDICES attribute; is it a static mesh?")
+    _require(_skin_layout_name(mesh) != "unknown", "SKIN_UNKNOWN_LAYOUT",
+             "unsupported or overlapping skin attributes; cannot infer bone index encoding")
     streams = mesh.get("streams") or []
     skin_stream = indices[3]
     _require(0 <= skin_stream < len(streams), "SKIN_BAD_STREAM",
@@ -1303,20 +1304,67 @@ def _read_indices(raw: bytes, base: int, layout: Dict[str, Any]) -> List[int]:
                   f"unsupported index element width: {width} bytes")
 
 
+def _binding_sizes(manifest: dict, mesh_index: int, payloads: List[bytes]) -> Dict[str, int]:
+    """Resolve every resource a replacement can reach, including inactive options."""
+    target = manifest.get("target", {})
+    if not target.get("skeletons"):
+        return {}
+    components = {c["id"]: c for c in target["components"]}
+    receivers = {rule["target"] for rule in manifest.get("component_rules", [])
+                 for candidate in rule.get("candidates", [])
+                 if candidate.get("operation") == "replace" and candidate.get("mesh") == mesh_index}
+    sizes = {}
+    for receiver in sorted(receivers):
+        component = components.get(receiver, {})
+        paths, spaces = component.get("bone_paths", {}), component.get("bind_space", {})
+        expected = ({component["resource"]} if "resource" in component else
+                    {target.get("world_resource"), target.get("ui_resource")})
+        _require(paths and set(paths) == set(spaces) == expected, "SKIN_BINDING_MISMATCH",
+                 f"component {receiver}: resource palettes and bind spaces disagree")
+        for resource, palette in paths.items():
+            binding = spaces[resource]
+            _require(resource in target["skeletons"] and isinstance(palette, list) and palette
+                     and len(set(palette)) == len(palette)
+                     and binding.get("mode") == "package"
+                     and binding.get("encoding") == "matrix4x4-f32-colmajor"
+                     and binding.get("count") == len(palette)
+                     and len(payloads[binding["poses"]]) == 64 * len(palette),
+                     "SKIN_BINDING_MISMATCH", f"component {receiver}: invalid bind space for {resource}")
+            sizes[f"{receiver}:{resource}"] = len(palette)
+    return sizes
+
+
+def _skin_palette(manifest: dict, index: int, payloads: List[bytes]) -> Tuple[int, dict]:
+    mesh = manifest["meshes"][index]
+    if _skin_layout_name(mesh) in SKIN_MERGED_LAYOUTS:
+        # The source indices are global, not indices into the local placeholder.
+        table = _load_bone_table(manifest, None)
+        return len(table), {}
+    bindings = _binding_sizes(manifest, index, payloads)
+    # BEM 1.6 package palettes can grow beyond the original donor table.
+    # A shared mesh still needs a valid slot on every receiving resource.
+    return min(bindings.values(), default=len(mesh.get("bones", []))), bindings
+
+
 def audit_skin(project_path: Path | str, mesh_index: Optional[int] = None) -> Dict[str, Any]:
     """Measure palette, weight sums and out-of-palette indices. Writes nothing."""
     data, is_project = load_project(project_path)
     manifest = data["manifest"] if is_project else data
     payloads = load_payloads(project_path, data, is_project)
+    _check_payloads(manifest, len(payloads))
     meshes = manifest["meshes"]
     targets = range(len(meshes)) if mesh_index is None else [mesh_index]
     _require(all(0 <= index < len(meshes) for index in targets), "MESH_INDEX_OUT_OF_RANGE",
              f"mesh index must be 0..{len(meshes) - 1}")
 
     reports: List[Dict[str, Any]] = []
+    skipped = []
     for index in targets:
         mesh = meshes[index]
-        palette = len(mesh.get("bones") or [])
+        if mesh.get("renderer_kind") == "static":
+            skipped.append(index)
+            continue
+        palette, bindings = _skin_palette(manifest, index, payloads)
         layout = _mesh_skin_layout(mesh)
         raw = payloads[mesh["streams"][layout["stream"]]["payload"]]
         stride = layout["stride"]
@@ -1326,6 +1374,7 @@ def audit_skin(project_path: Path | str, mesh_index: Optional[int] = None) -> Di
                  f"expected {vertex_count} x {stride}")
 
         zero_weight, bad_sum, over_nonzero, over_zero = [], [], [], []
+        invalid_weights = 0
         max_index = 0
         for vertex in range(vertex_count):
             base = vertex * stride
@@ -1333,11 +1382,13 @@ def audit_skin(project_path: Path | str, mesh_index: Optional[int] = None) -> Di
             indices = _read_indices(raw, base, layout)
             if weights is None:
                 weights = [1.0, 0.0, 0.0, 0.0]
+            if not all(math.isfinite(w) and w >= 0 for w in weights):
+                invalid_weights += 1
+                continue
             total = sum(weights)
             if total == 0.0:
                 zero_weight.append(vertex)
-                continue
-            if layout["weights"] is not None and layout["weights"]["bytes"] == 2:
+            elif layout["weights"] is not None and layout["weights"]["bytes"] == 2:
                 if abs(total * 65535.0 - 65535.0) > 655:
                     bad_sum.append({"vertex": vertex, "sum": round(total * 65535.0)})
             elif abs(total - 1.0) > 0.01:
@@ -1357,7 +1408,10 @@ def audit_skin(project_path: Path | str, mesh_index: Optional[int] = None) -> Di
             "mesh": index,
             "vertex_count": vertex_count,
             "palette_size": palette,
-            "palette_over_limit": palette > MAX_PALETTE,
+            "mesh_palette_size": len(mesh.get("bones", [])),
+            "binding_palette_sizes": bindings,
+            "palette_over_limit": max([len(mesh.get("bones", [])), *bindings.values()]) > MAX_PALETTE,
+            "invalid_weight_vertices": invalid_weights,
             "skin_stride": stride,
             "weights_present": layout["weights"] is not None,
             "weight_element_bytes": None if layout["weights"] is None else layout["weights"]["bytes"],
@@ -1373,17 +1427,20 @@ def audit_skin(project_path: Path | str, mesh_index: Optional[int] = None) -> Di
         })
 
     blocking = [row["mesh"] for row in reports
-                if row["out_of_palette_with_nonzero_weight"] or row["palette_over_limit"]]
+                if row["out_of_palette_with_nonzero_weight"] or row["palette_over_limit"]
+                or row["invalid_weight_vertices"] or row["weight_sum_violations"]
+                or row["all_zero_weight_vertices"] or not row["palette_size"]]
     fixable = [row["mesh"] for row in reports
-               if row["out_of_palette_with_zero_weight"] or row["weight_sum_violations"]]
+               if row["out_of_palette_with_zero_weight"] or row["all_zero_weight_vertices"]]
     return {
-        "ok": not blocking,
+        "ok": not blocking and not fixable,
         "project": str(project_path),
         "meshes": reports,
+        "skipped_static_meshes": skipped,
         "blocking_meshes": blocking,
         "fixable_meshes": fixable,
-        "note": ("an index above the palette with a non-zero weight cannot be repaired "
-                 "by zeroing; it needs a wider palette or a re-map"),
+        "note": ("skin-fix only clears unused indices. Entirely unweighted vertices need "
+                 "an explicit first-bone policy. Other invalid weights need source correction."),
         "evidence": "exact",
     }
 
@@ -1399,29 +1456,39 @@ def fix_skin(
     manifest = data["manifest"] if is_project else data
     payloads = load_payloads(project_path, data, is_project)
     output_dir = Path(output_dir)
-    _require(Path(project_path).resolve() != output_dir.resolve(), "PROJECT_WOULD_OVERWRITE",
-             "output directory must differ from the input project directory")
+    _check_payloads(manifest, len(payloads))
     _require(zero_weight_policy in ("keep", "first"), "SKIN_BAD_POLICY",
              "zero_weight_policy must be 'keep' or 'first'")
 
     meshes = manifest["meshes"]
     targets = range(len(meshes)) if mesh_index is None else [mesh_index]
+    _require(all(0 <= index < len(meshes) for index in targets), "MESH_INDEX_OUT_OF_RANGE",
+             f"mesh index must be 0..{len(meshes) - 1}")
     changed: List[Dict[str, Any]] = []
     new_payloads = list(payloads)
+    rewritten = {}
 
     for index in targets:
         mesh = meshes[index]
-        palette = len(mesh.get("bones") or [])
+        if mesh.get("renderer_kind") == "static":
+            continue
+        palette, _ = _skin_palette(manifest, index, payloads)
+        _require(palette > 0, "SKIN_NO_BONE_TABLE", f"mesh {index}: no usable palette")
         layout = _mesh_skin_layout(mesh)
-        payload_id = mesh["streams"][layout["stream"]]["payload"]
-        raw = bytearray(new_payloads[payload_id])
+        stream = mesh["streams"][layout["stream"]]
+        payload_id = stream["payload"]
+        raw = bytearray(payloads[payload_id])
         stride = layout["stride"]
         vertex_count = int(mesh["vertex_count"])
+        _require(len(raw) == vertex_count * stride, "SKIN_STREAM_SIZE",
+                 f"mesh {index}: skin stream length differs from vertex_count x stride")
 
         zeroed, fixed_vertices, refused_vertices = 0, [], []
         for vertex in range(vertex_count):
             base = vertex * stride
             weights = _read_weights(raw, base, layout) or [1.0, 0.0, 0.0, 0.0]
+            _require(all(math.isfinite(w) and w >= 0 for w in weights), "SKIN_BAD_WEIGHTS",
+                     f"mesh {index}: vertex {vertex} has negative or non-finite weights")
             indices = _read_indices(raw, base, layout)
             total = sum(weights)
             if total == 0.0 and zero_weight_policy == "first":
@@ -1452,7 +1519,13 @@ def fix_skin(
                  f"{palette}-bone palette; zeroing them would move geometry",
                  detail={"mesh": index, "examples": refused_vertices[:10]})
         if zeroed or fixed_vertices:
-            new_payloads[payload_id] = bytes(raw)
+            # An unrelated draw, texture, or another mesh with a wider palette
+            # can still reference the original bytes. Never mutate a shared id.
+            key = (payload_id, bytes(raw))
+            if key not in rewritten:
+                rewritten[key] = len(new_payloads)
+                new_payloads.append(key[1])
+            stream["payload"] = rewritten[key]
             changed.append({"mesh": index, "payload": payload_id,
                             "zeroed_indices": zeroed,
                             "zero_weight_vertices_fixed": len(fixed_vertices)})
@@ -1470,8 +1543,12 @@ def fix_skin(
             "note": "no vertex needed a change; the input project is still the right one",
         }
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    written = _write_project(output_dir, data, is_project, new_payloads)
+    manifest, new_payloads, _ = prune_payloads(manifest, new_payloads)
+    for row in changed:
+        repaired = manifest["meshes"][row["mesh"]]
+        row["payload"] = repaired["streams"][_mesh_skin_layout(repaired)["stream"]]["payload"]
+    written = _write_project(project_path, output_dir / "project.json",
+                             dict(data, manifest=manifest), new_payloads)
     return {
         "ok": True,
         "output": str(output_dir),
@@ -1495,42 +1572,127 @@ def _write_index(raw: bytearray, base: int, layout: Dict[str, Any], slot: int, v
         struct.pack_into("<I", raw, offset, value)
 
 
-def _write_project(output_dir: Path, data: Dict[str, Any], is_project: bool,
-                   payloads: List[bytes]) -> Path:
-    """Write payloads plus a manifest, atomically per file."""
-    payload_dir = output_dir / "payloads"
-    payload_dir.mkdir(parents=True, exist_ok=True)
-    names: List[str] = []
-    for index, raw in enumerate(payloads):
-        name = f"payloads/{index:04d}.bin"
-        target = output_dir / name
-        temporary = target.with_name(target.name + ".tmp")
-        temporary.write_bytes(raw)
-        os.replace(temporary, target)
-        names.append(name)
-    manifest = data["manifest"] if is_project else data
-    document = {"manifest": manifest, "payload_files": names} if is_project else manifest
-    project = output_dir / "project.json"
-    _write_json(document, project)
+def _write_project(project_path: Path | str, project: Path, data: Dict[str, Any],
+                   payloads: Optional[List[bytes]] = None) -> Path:
+    """Publish a new JSON last. Never overwrite an existing asset, stream or project."""
+    root, dest = Path(project_path).parent.resolve(), project.parent.resolve()
+    wrapped = "manifest" in data and "payload_files" in data
+    copying = wrapped and root != dest
+    _require(payloads is None or copying, "PROJECT_WOULD_OVERWRITE",
+             "rewriting payloads requires a separate output project directory")
+    files: Dict[Path, Path | bytes] = {}
+
+    def add(relative: Path, content: Path | bytes) -> None:
+        target = dest / relative
+        _require(target.resolve().is_relative_to(dest) and not target.exists()
+                 and not target.is_symlink(), "PROJECT_WOULD_OVERWRITE",
+                 f"choose a new output path; cannot write {target}")
+        _require(target not in files or files[target] == content, "PROJECT_ASSET_COLLISION",
+                 f"two project files would occupy {relative}")
+        files[target] = content
+
+    if wrapped:
+        for field in ("preview", "ui"):
+            if field not in data:
+                continue
+            relative = _project_relative(root, data[field])
+            source = root / relative
+            _require(not project.resolve().is_relative_to(source.resolve()),
+                     "PROJECT_WOULD_OVERWRITE", f"output is inside {field}: {source}")
+            if not copying:
+                continue
+            if field == "preview":
+                _require(source.is_file(), "PROJECT_ASSET_MISSING", f"missing preview: {source}")
+                add(relative, source)
+            else:
+                _require(source.is_dir(), "PROJECT_ASSET_MISSING", f"missing UI directory: {source}")
+                _require(not (dest / relative).exists(), "PROJECT_WOULD_OVERWRITE",
+                         f"cannot merge unrelated files into the UI directory: {dest / relative}")
+                for child in source.rglob("*"):
+                    _require(not child.is_symlink() and not getattr(child, "is_junction", lambda: False)()
+                             and child.resolve().is_relative_to(source.resolve()),
+                             "PAYLOAD_PATH_ESCAPE", f"UI contains a link outside its tree: {child}")
+                    if child.is_file():
+                        add(child.relative_to(root), child)
+        if payloads is not None:
+            # A custom asset directory may itself be named "payloads". Do not
+            # accidentally publish generated model buffers as part of its UI.
+            prefix = "payloads"
+            if "ui" in data and _project_relative(root, data["ui"]) == Path(prefix):
+                prefix = "model_payloads"
+            names = [f"{prefix}/{index:04d}.bin" for index in range(len(payloads))]
+            for name, raw in zip(names, payloads):
+                add(Path(name), raw)
+            data = dict(data, payload_files=names)
+        elif copying:
+            for name in data["payload_files"]:
+                relative = _project_relative(root, name)
+                _require((root / relative).is_file(), "PAYLOAD_MISSING", f"missing payload: {name}")
+                add(relative, root / relative)
+
+    add(Path(project.name), json.dumps(data, ensure_ascii=False, indent=2,
+                                       allow_nan=False).encode("utf-8"))
+    created = []
+    try:
+        for path, content in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as out:
+                created.append(path)
+                if isinstance(content, Path):
+                    with content.open("rb") as source_file:
+                        shutil.copyfileobj(source_file, out)
+                else:
+                    out.write(content)
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise
     return project
 
 
-PAYLOAD_KEYS = ("payload", "indices")
-PACKAGE_ASSETS = ("preview", "ui")
+def _payload_slots(manifest: Dict[str, Any]) -> Iterable[Tuple[dict, str]]:
+    """Mirror bem_assets.model_refs, plus embedded assets and legacy repair inputs."""
+    for mesh in manifest.get("meshes", []):
+        for stream in mesh.get("streams", []):
+            yield stream, "payload"
+        if "indices" in mesh:  # BEM 1.0
+            yield mesh, "indices"
+        for draw in mesh.get("draws", []):
+            if "indices" in draw:
+                yield draw, "indices"
+    for key in ("textures", "audio"):
+        for item in manifest.get(key, []):
+            if "payload" in item:
+                yield item, "payload"
+    for key in ("mesh_deformations", "deformations"):
+        for channel in manifest.get(key, []):
+            for frame in channel.get("frames", []):
+                if "payload" in frame:
+                    yield frame, "payload"
+    for driver in manifest.get("drivers", []):
+        if "payload" in driver.get("sound", {}):
+            yield driver["sound"], "payload"
+    target = manifest.get("target", {})
+    for skeleton in target.get("skeletons", {}).values():
+        for key in ("source_payload", "target_payload"):
+            yield skeleton.get("rest_poses", {}), key
+    for component in target.get("components", []):
+        for binding in component.get("bind_space", {}).values():
+            yield binding, "poses"
+    for key in ("preview", "ui"):
+        if key in manifest:
+            yield manifest, key
 
 
-def _payload_refs(node: Any, path: str, found: Dict[int, List[str]]) -> None:
-    """Collect every manifest integer that names a payload file."""
-    if isinstance(node, dict):
-        for key, value in node.items():
-            child = f"{path}.{key}"
-            if (key in PAYLOAD_KEYS or (path == "manifest" and key in PACKAGE_ASSETS)) and isinstance(value, int) and not isinstance(value, bool):
-                found.setdefault(value, []).append(child)
-            else:
-                _payload_refs(value, child, found)
-    elif isinstance(node, list):
-        for position, value in enumerate(node):
-            _payload_refs(value, f"{path}[{position}]", found)
+def _check_payloads(manifest: Dict[str, Any], size: int) -> set:
+    """Check the original graph *before* appending buffers can mask a dangling id."""
+    found = set()
+    for holder, key in _payload_slots(manifest):
+        index = holder.get(key)
+        _require(type(index) is int and 0 <= index < size, "PAYLOAD_REF_OUT_OF_RANGE",
+                 f"{key}={index!r} does not name a payload in 0..{size - 1}")
+        found.add(index)
+    return found
 
 
 def prune_payloads(manifest: Dict[str, Any],
@@ -1538,27 +1700,18 @@ def prune_payloads(manifest: Dict[str, Any],
     """Drop payload files nothing references and renumber the rest.
 
     Compaction adds a new vertex buffer; without this step the old one stays in
-    the package and the file gets *bigger*. The reference scan walks the whole
-    manifest rather than a hand-written field list, so a payload referenced from
-    an unusual place (an animation frame, an audio clip, the preview image) is
-    never dropped by mistake.
+    the package and the file gets *bigger*. Collect and rewrite with one slot
+    iterator. Bone and component indices must never be renumbered as payloads.
     """
-    found: Dict[int, List[str]] = {}
-    _payload_refs(manifest, "manifest", found)
-    stray = sorted(index for index in found if not 0 <= index < len(payloads))
-    _require(not stray, "PAYLOAD_REF_OUT_OF_RANGE",
-             f"manifest references payload ids that do not exist: {stray[:10]}")
+    found = _check_payloads(manifest, len(payloads))
     keep = sorted(found)
     remap = {old: new for new, old in enumerate(keep)}
 
-    def rewrite(node: Any) -> Any:
-        if isinstance(node, dict):
-            return {key: (remap[value] if (key in PAYLOAD_KEYS or (node is manifest and key in PACKAGE_ASSETS)) and isinstance(value, int)
-                          and not isinstance(value, bool) else rewrite(value))
-                    for key, value in node.items()}
-        if isinstance(node, list):
-            return [rewrite(value) for value in node]
-        return node
+    result = copy.deepcopy(manifest)
+    # Snapshot old ids first, so aliased dictionaries are never rewritten twice.
+    slots = [(holder, key, holder[key]) for holder, key in _payload_slots(result)]
+    for holder, key, old in slots:
+        holder[key] = remap[old]
 
     report = {
         "payloads_before": len(payloads),
@@ -1567,7 +1720,7 @@ def prune_payloads(manifest: Dict[str, Any],
         "dropped_bytes": sum(len(payloads[index])
                              for index in range(len(payloads)) if index not in found),
     }
-    return rewrite(manifest), [payloads[index] for index in keep], report
+    return result, [payloads[index] for index in keep], report
 
 
 def _stream_group(meshes: List[Dict[str, Any]], mesh_index: int) -> List[int]:
@@ -1582,12 +1735,88 @@ def _stream_group(meshes: List[Dict[str, Any]], mesh_index: int) -> List[int]:
             if tuple(stream["payload"] for stream in mesh["streams"]) == signature]
 
 
+def _mesh_indices(mesh: dict, payloads: List[bytes], member: int) -> Iterable[List[int]]:
+    """Decode all draw alternatives, or the one partitioned BEM 1.0 index buffer."""
+    width = mesh["index_size"]
+    _require(width in (2, 4), "INDEX_WIDTH", f"mesh {member}: expected 16- or 32-bit indices")
+    code = "H" if width == 2 else "I"
+    if "indices" in mesh:
+        end = 0
+        for draw in mesh["draws"]:
+            _require("indices" not in draw and draw.get("start") == end and draw["count"] > 0
+                     and draw["count"] % 3 == 0, "INDEX_PARTITION",
+                     f"mesh {member}: legacy draws must partition one index payload")
+            end += draw["count"]
+        _require(end == mesh["index_count"], "INDEX_PARTITION",
+                 f"mesh {member}: draw ranges disagree with index_count")
+        sources = [(mesh["indices"], end)]
+    else:
+        sources = [(draw["indices"], draw["count"]) for draw in mesh["draws"]]
+    for index, count in sources:
+        raw = payloads[index]
+        _require(type(count) is int and len(raw) == count * width, "INDEX_PAYLOAD_SIZE",
+                 f"mesh {member}: index payload is {len(raw)} bytes, expected {count} x {width}")
+        _require(count % 3 == 0, "INDEX_NOT_TRIANGLES",
+                 f"mesh {member}: a draw count of {count} is not a multiple of 3")
+        values = list(struct.unpack(f"<{count}{code}", raw))
+        _require(all(value < mesh["vertex_count"] for value in values), "INDEX_OUT_OF_RANGE",
+                 f"mesh {member}: a draw index exceeds vertex_count")
+        yield values
+
+
+def _compact_deformations(manifest: dict, payloads: List[bytes], group: List[int],
+                          remap: Dict[int, int], old_count: int) -> Dict[str, int]:
+    """Use the same vertex mapping for sparse deltas, leaving unrelated aliases intact."""
+    def invalid(code: str, where: str, message: str) -> None:
+        raise Refused(code, f"{where}: {message}")
+
+    cache: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    frames = dropped = 0
+    for field in ("mesh_deformations", "deformations"):
+        for index, channel in enumerate(manifest.get(field, [])):
+            mesh = channel.get("mesh")
+            _require(type(mesh) is int and 0 <= mesh < len(manifest["meshes"]),
+                     "DEFORM_CHANNEL_TARGET", f"{field}[{index}] has no unambiguous mesh")
+            if mesh not in group:
+                continue
+            for position, frame in enumerate(channel["frames"]):
+                where = f"{field}[{index}].frames[{position}]"
+                if frame.get("neutral") is True and "payload" not in frame:
+                    continue
+                count = frame.get("count")
+                _require(frame.get("encoding") == DEFORM_ENCODING and "payload" in frame
+                         and type(count) is int and 0 <= count <= old_count,
+                         "DEFORM_FRAME_FIELDS", f"{where}: unsupported sparse delta descriptor")
+                key = (frame["payload"], count)
+                if key not in cache:
+                    raw = payloads[frame["payload"]]
+                    _deform_payload(raw, count, old_count, where, invalid)
+                    offset = 4 + struct.unpack_from("<I", raw)[0]
+                    body = bytearray()
+                    for start in range(offset, len(raw), DEFORM_RECORD.size):
+                        vertex = struct.unpack_from("<I", raw, start)[0]
+                        if vertex in remap:
+                            body += struct.pack("<I", remap[vertex])
+                            body += raw[start + 4:start + DEFORM_RECORD.size]
+                    kept = len(body) // DEFORM_RECORD.size
+                    header = json.dumps(dict(count=kept, encoding=DEFORM_ENCODING),
+                                        separators=(",", ":")).encode("utf-8")
+                    packed = struct.pack("<I", len(header)) + header + body
+                    _deform_payload(packed, kept, len(remap), where, invalid)
+                    cache[key] = (len(payloads), kept)
+                    payloads.append(packed)
+                frame["payload"], frame["count"] = cache[key]
+                frames += 1
+                dropped += count - frame["count"]
+    return {"remapped_frames": frames, "unreferenced_deltas": dropped}
+
+
 def vertex_compact(
     project_path: Path | str,
     output_dir: Path,
     mesh_index: int,
 ) -> Dict[str, Any]:
-    """Keep only referenced vertices, remap indices to u32, rewrite the mesh.
+    """Keep only referenced vertices and remap indices in their original layout.
 
     The rewrite is verified before anything is written: for every draw and every
     index, the vertex *row bytes* of the new mesh must equal the row bytes the
@@ -1602,25 +1831,13 @@ def vertex_compact(
     _require(0 <= mesh_index < len(meshes), "MESH_INDEX_OUT_OF_RANGE",
              f"mesh index must be 0..{len(meshes) - 1}")
     mesh = meshes[mesh_index]
-    _require("indices" not in mesh, "VERTEX_COMPACT_NEEDS_DRAW_INDICES",
-             "this mesh stores one index payload for the whole grid (BEM 1.0 layout); "
-             "compaction only applies once every draw carries its own index payload")
-    _require(int(mesh["index_size"]) == 4, "VERTEX_COMPACT_NEEDS_U32",
-             "vertex compaction rewrites indices to u32; the mesh must already declare "
-             "index_size 4 so the draw byte count stays meaningful")
-
+    _check_payloads(manifest, len(payloads))
     group = _stream_group(meshes, mesh_index)
-    for member in group:
-        _require("indices" not in meshes[member], "VERTEX_COMPACT_NEEDS_DRAW_INDICES",
-                 f"mesh {member} shares this vertex buffer but still uses the BEM 1.0 "
-                 "single-payload layout, so the group cannot be rewritten together")
-        _require(int(meshes[member]["index_size"]) == 4, "VERTEX_COMPACT_NEEDS_U32",
-                 f"mesh {member} shares this vertex buffer but declares index_size "
-                 f"{meshes[member]['index_size']}")
-
     source_count = int(mesh["vertex_count"])
     _require(source_count > 0, "VERTEX_COMPACT_EMPTY_MESH", "mesh declares no vertices")
     widths = [int(stream["stride"]) for stream in mesh["streams"]]
+    _require(widths and all(width > 0 for width in widths), "STREAM_SIZE",
+             f"mesh {mesh_index}: missing streams or invalid stride")
     for position, stream in enumerate(mesh["streams"]):
         _require(len(payloads[stream["payload"]]) == source_count * widths[position],
                  "STREAM_SIZE",
@@ -1628,30 +1845,17 @@ def vertex_compact(
                  f"{len(payloads[stream['payload']])} bytes, expected "
                  f"{source_count} x {widths[position]}")
 
-    used: List[int] = []
-    seen = set()
+    used = set()
     draw_indices: Dict[int, List[List[int]]] = {}
     for member in group:
         _require(int(meshes[member]["vertex_count"]) == source_count, "STREAM_GROUP_MISMATCH",
                  f"mesh {member} shares the buffer of mesh {mesh_index} but declares "
                  f"{meshes[member]['vertex_count']} vertices, not {source_count}")
-        rows: List[List[int]] = []
-        for draw in meshes[member]["draws"]:
-            raw = payloads[draw["indices"]]
-            count = int(draw["count"])
-            _require(len(raw) == count * 4, "INDEX_PAYLOAD_SIZE",
-                     f"mesh {member}: a draw payload is {len(raw)} bytes, "
-                     f"expected {count} x 4")
-            _require(count % 3 == 0, "INDEX_NOT_TRIANGLES",
-                     f"mesh {member}: a draw count of {count} is not a multiple of 3")
-            values = list(struct.unpack_from(f"<{count}I", raw, 0))
-            _require(all(value < source_count for value in values), "INDEX_OUT_OF_RANGE",
-                     f"mesh {member}: a draw index exceeds vertex_count")
-            rows.append(values)
-            for value in values:
-                if value not in seen:
-                    seen.add(value)
-                    used.append(value)
+        _require([stream["stride"] for stream in meshes[member]["streams"]] == widths,
+                 "STREAM_GROUP_MISMATCH", f"mesh {member} has different shared stream strides")
+        rows = list(_mesh_indices(meshes[member], payloads, member))
+        for values in rows:
+            used.update(values)
         draw_indices[member] = rows
 
     _require(bool(used), "VERTEX_COMPACT_NO_DRAWS",
@@ -1691,11 +1895,14 @@ def vertex_compact(
                              f"{new} with different bytes in stream {stream_position}")
 
     draw_cache: Dict[bytes, int] = {}
-    new_manifest = json.loads(json.dumps(manifest))
+    new_manifest = copy.deepcopy(manifest)
+    deformation_report = _compact_deformations(new_manifest, new_payloads, group, remap, source_count)
+    original_indices = set()
     for member in group:
         member_new_ids: List[int] = []
+        code = "H" if meshes[member]["index_size"] == 2 else "I"
         for values in draw_indices[member]:
-            packed = struct.pack(f"<{len(values)}I", *[remap[value] for value in values])
+            packed = struct.pack(f"<{len(values)}{code}", *[remap[value] for value in values])
             if packed not in draw_cache:
                 new_payloads.append(packed)
                 draw_cache[packed] = len(new_payloads) - 1
@@ -1704,25 +1911,23 @@ def vertex_compact(
         replacement["vertex_count"] = len(used)
         replacement["streams"] = [dict(stream, payload=new_stream_ids[position])
                                   for position, stream in enumerate(meshes[member]["streams"])]
-        replacement["draws"] = [dict(draw, indices=member_new_ids[position])
-                                for position, draw in enumerate(meshes[member]["draws"])]
-        replacement["draws"] = [dict(draw, start=0) if "start" in draw else draw
-                                for draw in replacement["draws"]]
+        if "indices" in replacement:
+            original_indices.add(replacement["indices"])
+            replacement["indices"] = member_new_ids[0]
+        else:
+            original_indices.update(draw["indices"] for draw in replacement["draws"])
+            replacement["draws"] = [dict(draw, indices=member_new_ids[position])
+                                    for position, draw in enumerate(meshes[member]["draws"])]
         new_manifest["meshes"][member] = replacement
 
     new_manifest, new_payloads, pruned = prune_payloads(new_manifest, new_payloads)
 
-    index_before = sum(len(payloads[payload_id]) for payload_id in
-                       {draw["indices"] for member in group for draw in meshes[member]["draws"]})
+    index_before = sum(len(payloads[index]) for index in original_indices)
     index_after = sum(len(payload) for payload in draw_cache)
 
-    document = ({"manifest": new_manifest, "payload_files": []} if is_project
-                else new_manifest)
     output_dir = Path(output_dir)
-    _require(Path(project_path).resolve() != output_dir.resolve(), "PROJECT_WOULD_OVERWRITE",
-             "output directory must differ from the input project directory")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    project = _write_project(output_dir, document, is_project, new_payloads)
+    project = _write_project(project_path, output_dir / "project.json",
+                             dict(data, manifest=new_manifest), new_payloads)
 
     return {
         "ok": True,
@@ -1733,7 +1938,8 @@ def vertex_compact(
         "source_vertices": source_count,
         "used_vertices": len(used),
         "dropped_vertices": dropped,
-        "draws": sum(len(draw_indices[member]) for member in group),
+        "draws": sum(len(meshes[member]["draws"]) for member in group),
+        "deformations": deformation_report,
         "distinct_draw_payloads": len(draw_cache),
         "vertex_bytes_before": sum(widths) * source_count,
         "vertex_bytes_after": sum(widths) * len(used),
@@ -1745,8 +1951,8 @@ def vertex_compact(
         "evidence": "exact",
         "note": ("every draw and every vertex row was compared byte for byte before the "
                  "write, so the drawn surface is identical; only unreferenced vertices "
-                 "are gone. Draws are rewritten to start at 0 because each now owns its "
-                 "index payload. Meshes sharing the buffer were compacted together and "
+                 "are gone. Index widths, draw ranges and matching sparse deltas are "
+                 "preserved. Meshes sharing the buffer were compacted together and "
                  "the orphaned payloads were dropped."),
     }
 
@@ -1810,7 +2016,16 @@ def _tools_root() -> Optional[Path]:
     do not exist. Every caller must degrade to a named refusal rather than
     guess, which is why this returns ``None`` instead of raising.
     """
-    for parent in Path(__file__).resolve().parents:
+    roots = []
+    if configured := os.environ.get("BEM_REPO"):
+        roots.extend((Path(configured), Path(configured) / "tools/CustomModel"))
+    if loaded := getattr(sys.modules.get("component_auto"), "__file__", None):
+        roots.append(Path(loaded).resolve().parent)
+    if (Path(__file__).resolve().parents[1] / ".bem-cli.local").is_file():
+        from bem_workspace import local_cli
+        if pin := local_cli():
+            roots.append(pin.parent)
+    for parent in [*roots, *Path(__file__).resolve().parents]:
         if (parent / "component_auto.py").is_file():
             return parent
     return None
@@ -2056,7 +2271,7 @@ def entry_normalize(
         # Case 1: the entry shape is right, the dispatcher only lacks template
         # statements. The mod predates the template, so upgrading it is a
         # faithful rewrite.
-        if diagnosis["shape_ok"] and diagnosis["missing"]:
+        if diagnosis["shape_ok"] and diagnosis["missing"] and not diagnosis["extra"]:
             dispatcher = diagnosis["dispatcher"]
             assert isinstance(dispatcher, str)
             replacements[dispatcher] = ("\n".join(ENTRY_PROGRAM)
@@ -2287,32 +2502,30 @@ SKIN_MERGED_LAYOUTS = {"merged8", "merged16"}
 
 
 def _skin_layout_name(mesh: Dict[str, Any]) -> str:
-    """``native12`` / ``native32`` / ``merged8`` / ``merged16`` / ``static`` / ``unknown``."""
-    attributes = mesh.get("attributes") or []
-    indices = next((a for a in attributes if a[0] == SEM_BLENDINDICES), None)
-    weights = next((a for a in attributes if a[0] == SEM_BLENDWEIGHTS), None)
-    if indices is None:
+    """Match exact attribute formats. Equal byte widths need not mean equal values."""
+    attrs = mesh.get("attributes", [])
+    if not all(isinstance(a, list) and len(a) == 5 for a in attrs):
+        return "unknown"
+    skin = [a for a in attrs if a[0] in (SEM_BLENDWEIGHTS, SEM_BLENDINDICES)]
+    if not skin:
         return "static"
-    stream = int(indices[3])
-    streams = mesh.get("streams") or []
-    if not 0 <= stream < len(streams):
+    streams = mesh.get("streams", [])
+    if len(streams) != 3 or [a for a in attrs if a[3] == 2] != skin:
         return "unknown"
-    stride = int(streams[stream]["stride"])
-    if weights is None:
-        # Stride 8 with no weight attribute is the rigid merged form: four
-        # UINT16 global bone ids, weight 1 on the first slot.
-        if (stride == 8 and int(indices[1]) == 4
-                and int(indices[4]) == 0 and int(indices[2]) == 4):
+    stride = streams[2]["stride"]
+    signatures = {
+        4: [[13, 6, 4, 2, 0]],
+        12: [[12, 4, 4, 2, 0], [13, 6, 4, 2, 8]],
+        32: [[12, 0, 4, 2, 0], [13, 10, 4, 2, 16]],
+    }
+    if skin == signatures.get(stride):
+        return f"native{stride}"
+    # EFMI intermediates use either UNorm16 or UInt16 for global ids.
+    if skin[-1][1] in (4, 8):
+        if stride == 8 and skin == [[13, skin[-1][1], 4, 2, 0]]:
             return "merged8"
-        return "unknown"
-    pair = (int(weights[4]), ATTR_BYTES[weights[1]],
-            int(indices[4]), ATTR_BYTES[indices[1]])
-    for native_stride, spec in SKIN_NATIVE.items():
-        if pair == (spec["weights"][0], spec["weights"][1],
-                    spec["indices"][0], spec["indices"][1]):
-            return f"native{native_stride}"
-    if pair == (0, 2, 8, 2):
-        return "merged16"
+        if stride == 16 and skin == [[12, 4, 4, 2, 0], [13, skin[-1][1], 4, 2, 8]]:
+            return "merged16"
     return "unknown"
 
 
@@ -2333,10 +2546,10 @@ def _bone_table_from_target(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
     return table
 
 
-def _load_bone_table(project_path: Path | str, manifest: Dict[str, Any],
+def _load_bone_table(manifest: Dict[str, Any],
                      palette_path: Optional[Path]) -> List[Dict[str, Any]]:
     if palette_path is not None:
-        raw = json.loads(Path(palette_path).read_text(encoding="utf-8"))
+        raw = json.loads(Path(palette_path).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
         _require(isinstance(raw, list), "SKIN_BAD_PALETTE",
                  "the palette file must be a JSON array of bone records")
         table = []
@@ -2344,9 +2557,11 @@ def _load_bone_table(project_path: Path | str, manifest: Dict[str, Any],
             _require(isinstance(row, dict) and "name" in row, "SKIN_BAD_PALETTE",
                      f"palette entry {position} needs at least a 'name'",
                      detail={"entry": row})
-            table.append({"component": int(row.get("component", 0)),
-                          "index": int(row.get("index", position)),
-                          "name": str(row["name"])})
+            component, index = row.get("component", 0), row.get("index", position)
+            _require(type(component) is int and component >= 0 and type(index) is int and index >= 0
+                     and isinstance(row["name"], str) and row["name"], "SKIN_BAD_PALETTE",
+                     f"invalid bone identity at palette entry {position}")
+            table.append({"component": component, "index": index, "name": row["name"]})
         _require(bool(table), "SKIN_BAD_PALETTE", "the palette file is empty")
         return table
     table = _bone_table_from_target(manifest)
@@ -2394,6 +2609,7 @@ def skin_convert(
     _require(0 <= mesh_index < len(meshes), "MESH_INDEX_OUT_OF_RANGE",
              f"mesh index must be 0..{len(meshes) - 1}")
 
+    _check_payloads(manifest, len(payloads))
     group = _skin_group(meshes, mesh_index)
     kinds = {member: _skin_layout_name(meshes[member]) for member in group}
     native = [member for member, kind in kinds.items() if kind.startswith("native")]
@@ -2405,6 +2621,10 @@ def skin_convert(
     _require(not unknown, "SKIN_UNKNOWN_LAYOUT",
              f"mesh(es) {unknown} have a skin layout this tool does not recognise",
              detail={"layouts": {str(k): v for k, v in kinds.items()}})
+    _require(len(set(kinds.values())) == 1, "SKIN_GROUP_MISMATCH",
+             "shared skin payload has incompatible declarations")
+    _require(target_stride != 32 or all("indices" not in meshes[i] for i in group),
+             "SKIN_BAD_STRIDE", "BEM 1.0 cannot store 32-byte skin rows; use stride 12")
 
     mesh = meshes[mesh_index]
     layout = _mesh_skin_layout(mesh)
@@ -2413,7 +2633,7 @@ def skin_convert(
     source_payload = mesh["streams"][stream_position]["payload"]
     source = payloads[source_payload]
     source_kind = SKIN_MERGED[source_stride]
-    table = _load_bone_table(project_path, manifest, palette_path)
+    table = _load_bone_table(manifest, palette_path)
 
     # Every vertex a draw can reach, across the whole sharing group.
     vertex_counts = {int(meshes[member]["vertex_count"]) for member in group}
@@ -2426,21 +2646,32 @@ def skin_convert(
     used: List[int] = []
     seen = set()
     for member in group:
-        for draw in meshes[member]["draws"]:
-            raw = payloads[draw["indices"]]
-            count = int(draw["count"])
-            _require(len(raw) == count * 4, "INDEX_PAYLOAD_SIZE",
-                     f"mesh {member}: draw payload is {len(raw)} bytes for {count} indices")
-            for value in struct.unpack_from(f"<{count}I", raw, 0):
-                _require(value < vertex_count, "INDEX_OUT_OF_RANGE",
-                         f"mesh {member}: a draw index exceeds vertex_count")
+        for values in _mesh_indices(meshes[member], payloads, member):
+            for value in values:
                 if value not in seen:
                     seen.add(value)
                     used.append(value)
     _require(bool(used), "SKIN_NO_DRAWS", "every draw in the group is empty")
 
-    # Translate global bone ids into a mesh-local palette, in first-use order.
+    # BEM 1.6 bind poses are indexed by palette slot. Reordering the local
+    # palette would silently change the meaning of every resource's matrices.
+    def identity(bone: dict) -> tuple:
+        return bone["component"], bone["index"], bone["name"]
+
     palette: List[Dict[str, Any]] = []
+    fixed = bool(manifest.get("target", {}).get("skeletons"))
+    allowed = {identity(bone) for bone in _bone_table_from_target(manifest)}
+    if fixed:
+        palette = list(mesh.get("bones", []))
+        slots = {identity(bone): i for i, bone in enumerate(palette)}
+        _require(palette and len(slots) == len(palette) and slots.keys() <= allowed,
+                 "SKIN_BINDING_MISMATCH", "BEM 1.6 needs an unambiguous existing local palette")
+        for member in group:
+            sizes = _binding_sizes(manifest, member, payloads)
+            _require(sizes and all(size == len(palette) for size in sizes.values())
+                     and meshes[member].get("bones") == palette, "SKIN_BINDING_MISMATCH",
+                     f"mesh {member}: cannot prove a shared ordering for package bind poses")
+
     local: Dict[int, int] = {}
     plan: Dict[int, List[Tuple[int, int]]] = {}
     for vertex in used:
@@ -2451,6 +2682,8 @@ def skin_convert(
         else:
             weights = (65535, 0, 0, 0)
             bones = struct.unpack_from("<4H", source, base)
+        _require(abs(sum(weights) - 65535) <= 655, "SKIN_BAD_WEIGHTS",
+                 f"vertex {vertex}: weights do not sum to one; correct them before conversion")
         pairs = []
         for weight, bone in zip(weights, bones):
             if weight == 0:
@@ -2461,8 +2694,16 @@ def skin_convert(
                      f"{len(table)} entries",
                      detail={"vertex": vertex, "bone": bone, "table_size": len(table)})
             if bone not in local:
-                local[bone] = len(palette)
-                palette.append(table[bone])
+                key = identity(table[bone])
+                _require(not allowed or key in allowed, "SKIN_BAD_PALETTE",
+                         f"global bone {bone} disagrees with target component/index/name")
+                if fixed:
+                    _require(key in slots, "SKIN_BINDING_MISMATCH",
+                             f"global bone {bone} has no matching BEM 1.6 binding slot")
+                    local[bone] = slots[key]
+                else:
+                    local[bone] = len(palette)
+                    palette.append(table[bone])
             pairs.append((weight, local[bone]))
         plan[vertex] = pairs
     _require(len(palette) <= MAX_PALETTE, "SKIN_PALETTE_OVERFLOW",
@@ -2472,12 +2713,28 @@ def skin_convert(
                               "extra bones"})
 
     spec = SKIN_NATIVE[target_stride]
+    # Keep unused rows whenever the selected palette can still represent
+    # them. The packer checks every row, including unreachable source LODs.
+    unused_slots = dict(local)
+    if fixed:
+        unused_slots.update((i, slots[identity(bone)]) for i, bone in enumerate(table)
+                            if identity(bone) in slots)
+    initialized = 0
     converted = bytearray(vertex_count * target_stride)
     weight_offset, weight_bytes = spec["weights"]
     index_offset, index_bytes = spec["indices"]
-    for vertex in used:
+    for vertex in range(vertex_count):
         base = vertex * target_stride
-        pairs = plan[vertex]
+        pairs = plan.get(vertex)
+        if pairs is None:
+            src = vertex * source_stride
+            weights = struct.unpack_from("<4H", source, src) if source_kind == "weighted" else (65535, 0, 0, 0)
+            bones = struct.unpack_from("<4H", source, src + (8 if source_kind == "weighted" else 0))
+            if abs(sum(weights) - 65535) <= 655 and all(not w or b in unused_slots for w, b in zip(weights, bones)):
+                pairs = [(w, unused_slots[b] if w else 0) for w, b in zip(weights, bones)]
+            else:
+                pairs = [(65535, 0), (0, 0), (0, 0), (0, 0)]
+                initialized += 1
         if weight_bytes == 2:
             struct.pack_into("<4H", converted, base + weight_offset,
                              *[weight for weight, _ in pairs])
@@ -2511,10 +2768,10 @@ def skin_convert(
                      f"{after_weights[slot]}")
             if before[slot][0] == 0:
                 continue
-            name = palette[after_bones[slot]]["name"]
-            _require(name == palette[before[slot][1]]["name"], "SKIN_BONE_CHANGED",
-                     f"vertex {vertex} slot {slot}: bone {palette[before[slot][1]]['name']} "
-                     f"became {name}")
+            original_offset = vertex * source_stride + (8 if source_kind == "weighted" else 0)
+            original_id = struct.unpack_from("<H", source, original_offset + 2 * slot)[0]
+            _require(identity(palette[after_bones[slot]]) == identity(table[original_id]),
+                     "SKIN_BONE_CHANGED", f"vertex {vertex} slot {slot}: bone identity changed")
 
     new_payloads = list(payloads)
     new_payloads.append(bytes(converted))
@@ -2539,13 +2796,9 @@ def skin_convert(
         new_manifest["meshes"][member] = replacement
 
     new_manifest, new_payloads, pruned = prune_payloads(new_manifest, new_payloads)
-    document = ({"manifest": new_manifest, "payload_files": []} if is_project
-                else new_manifest)
     output_dir = Path(output_dir)
-    _require(Path(project_path).resolve() != output_dir.resolve(), "PROJECT_WOULD_OVERWRITE",
-             "output directory must differ from the input project directory")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    project = _write_project(output_dir, document, is_project, new_payloads)
+    project = _write_project(project_path, output_dir / "project.json",
+                             dict(data, manifest=new_manifest), new_payloads)
 
     return {
         "ok": True,
@@ -2559,15 +2812,17 @@ def skin_convert(
         "target_stride": target_stride,
         "vertices": vertex_count,
         "referenced_vertices": len(used),
+        "unreferenced_rows_initialized": initialized,
+        "preserved_binding_order": fixed,
         "palette_size": len(palette),
         "palette_bones": [bone["name"] for bone in palette],
         "global_bones_used": len(local),
         "payload_pruning": pruned,
         "weights_verified": True,
         "evidence": "exact",
-        "note": ("every referenced vertex kept its exact weight and bone name; only the "
-                 "encoding changed, and the global bone ids were translated into a "
-                 "mesh-local palette"),
+        "note": ("Every referenced vertex kept its weights and bone identities. "
+                 "Unreferenced rows outside the converted palette or with invalid "
+                 "weights were initialized to slot 0 and counted separately."),
     }
 
 
@@ -3007,7 +3262,6 @@ def catalog_gap(ini_path: Path | str, catalog_dir: Path | str | None = None) -> 
 DEFORM_ENCODING = "sparse-position-f32"
 DEFORM_RECORD = struct.Struct("<I3f")
 MAX_DEFORM_PARAMETERS, MAX_DEFORM_CHANNELS, MAX_DEFORM_FRAMES = 64, 4096, 64
-DEFORM_CAPABILITIES = {"body-parameters", "mesh-position-deltas"}
 CONDITION_DEPTH = 16
 CONDITION_FANOUT = 32
 
@@ -3072,8 +3326,8 @@ def _deform_payload(payload: bytes, count: int, vertex_count: int,
         bad("DEFORM_PAYLOAD_HEADER", where, f"长度头 J={size} 越界（payload {len(payload)} 字节）")
         return {"bytes": len(payload), "records": 0}
     try:
-        header = json.loads(payload[4:4 + size].decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        header = json.loads(payload[4:4 + size].decode("utf-8"), object_pairs_hook=_unique_fields)
+    except (UnicodeDecodeError, ValueError) as error:
         bad("DEFORM_PAYLOAD_HEADER", where, f"长度头不是合法 JSON: {error}")
         return {"bytes": len(payload), "records": 0}
     if not isinstance(header, dict) or set(header) != {"count", "encoding"}:
@@ -3089,6 +3343,7 @@ def _deform_payload(payload: bytes, count: int, vertex_count: int,
     if len(payload) != expected:
         bad("DEFORM_PAYLOAD_SIZE", where,
             f"payload 长度 {len(payload)} != 4+{size}+16x{count} = {expected}")
+        return {"bytes": len(payload), "records": 0}
 
     seen, nonfinite = set(), 0
     body = payload[4 + size:4 + size + count * DEFORM_RECORD.size]
@@ -3105,33 +3360,124 @@ def _deform_payload(payload: bytes, count: int, vertex_count: int,
     return {"bytes": len(payload), "records": len(seen)}
 
 
+def _audit_morph_positions(mesh: dict, payloads: List[bytes], where: str,
+                           bad: Callable[..., None]) -> None:
+    """Check the Float32 XYZ base once per mesh, including neutral frames."""
+    positions = [a for a in mesh.get("attributes", []) if isinstance(a, list) and a and a[0] == 0]
+    if len(positions) != 1 or len(positions[0]) != 5 or positions[0][1:3] != [0, 3]:
+        bad("DEFORM_POSITION_ATTRIBUTE", where, "形变网格需要唯一的 Float32 XYZ 位置属性")
+        return
+    stream_index, offset = positions[0][3:]
+    streams = mesh.get("streams", [])
+    if type(stream_index) is not int or not 0 <= stream_index < len(streams):
+        bad("DEFORM_POSITION_ATTRIBUTE", where, "位置属性引用了不存在的顶点流")
+        return
+    stream = streams[stream_index]
+    stride, index, count = stream.get("stride"), stream.get("payload"), mesh.get("vertex_count")
+    if (any(type(n) is not int for n in (stride, index, count, offset)) or count <= 0
+            or offset < 0 or offset + 12 > stride or not 0 <= index < len(payloads)
+            or len(payloads[index]) != count * stride):
+        bad("DEFORM_POSITION_ATTRIBUTE", where, "位置属性的偏移、步长、顶点数或载荷长度不匹配")
+        return
+    for vertex in range(count):
+        xyz = struct.unpack_from("<3f", payloads[index], vertex * stride + offset)
+        if not all(math.isfinite(value) for value in xyz):
+            bad("DEFORM_POSITION_NONFINITE", where, f"基础网格顶点 {vertex} 的坐标不是有限值")
+            return
+
+
+def _audit_material_bindings(draw: dict, parameters: dict, where: str,
+                             bad: Callable[..., None]) -> int:
+    """Match bem_v15.validate_material_parameters, including BEM 1.6 draws."""
+    bindings = draw["material_parameter_bindings"]
+    static = draw.get("material_overrides", {})
+    if not isinstance(bindings, dict) or not bindings or not isinstance(static, dict):
+        bad("MATERIAL_BINDING_FIELDS", where, "材质参数绑定必须是非空对象，静态覆盖必须是对象")
+        return 0
+    properties = set()
+    for kind, entries in bindings.items():
+        if (kind not in ("floats", "colors") or not isinstance(entries, dict)
+                or not 0 < len(entries) <= LIMITS[kind]):
+            bad("MATERIAL_BINDING_FIELDS", where, f"无效的材质参数组 {kind!r} 或属性数量越界")
+            continue
+        for prop, binding in entries.items():
+            field = f"{where}.{kind}.{prop}"
+            if not PROP_RE.fullmatch(prop) or prop in properties:
+                bad("MATERIAL_BINDING_PROPERTY", field, "属性名不合法或重复绑定")
+            properties.add(prop)
+            if any(other != kind and (not isinstance(static.get(other, {}), dict)
+                                      or prop in static[other])
+                   for other in ("floats", "colors", "vectors") if other in static):
+                bad("MATERIAL_BINDING_PROPERTY", field, "属性类型与静态覆盖冲突")
+            if not isinstance(binding, dict) or set(binding) != {"parameter", "range"}:
+                bad("MATERIAL_BINDING_FIELDS", field, "绑定必须包含 parameter 和 range 两项")
+                continue
+            pid = binding["parameter"]
+            if not isinstance(pid, str) or pid not in parameters:
+                bad("MATERIAL_BINDING_PARAMETER", field, f"未声明参数 {pid!r}")
+            endpoints = binding["range"]
+            if not isinstance(endpoints, list) or len(endpoints) != 2:
+                bad("MATERIAL_BINDING_RANGE", field, "range 必须包含两个端点")
+                continue
+            try:
+                for value in endpoints:
+                    if kind == "colors":
+                        _check_rgba(prop, value, 8.0, "color")
+                    else:
+                        _check_float(prop, value)
+            except Refused as error:
+                bad("MATERIAL_BINDING_RANGE", field, str(error))
+    return len(properties)
+
+
 def deformation_audit(project_path: Path | str,
                       minor: Optional[int] = None) -> Dict[str, Any]:
-    """Validate body parameters, deformation channels and their delta payloads."""
+    """Validate sliders, material bindings, deformation channels and sparse deltas."""
     data, is_project = load_project(project_path)
     manifest = data["manifest"] if is_project else data
-    payloads = load_payloads(project_path, data, is_project)
+    legacy = [key for key in ("root_offset", "visual_root_offset") if key in manifest]
+    if "root-offset-v1" in manifest.get("required_capabilities", []):
+        legacy.append("root-offset-v1")
+    diagnostics = ({"legacy_offsets": legacy,
+                    "legacy_note": "旧偏移仅供识别。新项目请按 BEM 1.6 的实际骨骼或道具位置重新配置。"}
+                   if legacy else {})
 
-    parameters = manifest.get("parameters") or []
-    channels = manifest.get("mesh_deformations") or []
-    if not parameters and not channels:
-        return {"ok": True, "applicable": False, "project": str(project_path),
-                "parameters": 0, "channels": 0, "findings": [],
+    parameters = manifest.get("parameters", [])
+    channels = manifest.get("mesh_deformations", [])
+    material_draws = [(draw, f"meshes[{i}].draws[{j}].material_parameter_bindings")
+                      for i, mesh in enumerate(manifest["meshes"])
+                      for j, draw in enumerate(mesh.get("draws", []))
+                      if "material_parameter_bindings" in draw]
+    if parameters == [] and channels == [] and not material_draws:
+        return {**diagnostics, "ok": True, "applicable": False, "project": str(project_path),
+                "parameters": 0, "channels": 0, "material_bindings": 0, "findings": [],
                 "evidence": "exact",
-                "note": "包里没有 parameters/mesh_deformations，无需审计"}
+                "note": "包里没有滑条、材质绑定或网格形变，无需审计"}
 
+    payloads = load_payloads(project_path, data, is_project) if channels else []
     findings: List[Dict[str, Any]] = []
 
     def bad(code: str, where: str, message: str) -> None:
         findings.append({"code": code, "where": where, "message": message})
 
     header_minor = minor if minor is not None else data.get("minor") if is_project else None
-    if header_minor is not None and header_minor not in (3, 4, 5):
+    version = data.get("format_version", manifest.get("format_version"))
+    if header_minor is None and isinstance(version, str) and re.fullmatch(r"1\.[0-9]+", version):
+        header_minor = int(version[2:])
+    first_minor = 5 if material_draws else 3
+    if header_minor is not None and header_minor not in range(first_minor, 7):
         bad("DEFORM_VERSION", "header",
-            f"header minor={header_minor}，形态参数需要 1.3 或更高")
+            f"header minor={header_minor}，当前参数或绑定需要 BEM 1.{first_minor} 至 1.6")
 
     capabilities = set(manifest.get("required_capabilities") or [])
-    for capability in sorted(DEFORM_CAPABILITIES):
+    required = set()
+    if parameters or material_draws:
+        required.add("body-parameters")
+    if channels:
+        required.add("mesh-position-deltas")
+    if material_draws:
+        required.add("material-parameter-bindings-v1")
+    for capability in sorted(required):
         if capability not in capabilities:
             bad("DEFORM_CAPABILITY", "required_capabilities",
                 f"缺少能力声明 {capability}")
@@ -3169,8 +3515,8 @@ def deformation_audit(project_path: Path | str,
             bad("DEFORM_PARAMETER_FIELDS", where, f"缺少字段 {sorted(missing)}")
             continue
         pid = parameter["id"]
-        if not isinstance(pid, str) or not pid:
-            bad("DEFORM_PARAMETER_FIELDS", where, "id 必须是非空字符串")
+        if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", pid):
+            bad("DEFORM_PARAMETER_FIELDS", where, "id 必须为 1..96 位稳定标识，以字母或数字开头")
             continue
         if pid in declared:
             bad("DEFORM_PARAMETER_DUPLICATE", where, f"参数 id {pid!r} 重复")
@@ -3202,6 +3548,9 @@ def deformation_audit(project_path: Path | str,
             _condition_groups(parameter["available_when"], groups, where, bad, "DEFORM")
         declared[pid] = parameter
 
+    binding_count = sum(_audit_material_bindings(draw, declared, where, bad)
+                        for draw, where in material_draws)
+
     # -- channels -----------------------------------------------------------
     meshes = manifest.get("meshes") or []
     if not isinstance(channels, list):
@@ -3211,6 +3560,7 @@ def deformation_audit(project_path: Path | str,
         bad("DEFORM_CHANNEL_COUNT", "mesh_deformations",
             f"{len(channels)} 个通道，上限 {MAX_DEFORM_CHANNELS}")
     seen_pairs: set = set()
+    checked_positions = set()
     for index, channel in enumerate(channels):
         where = f"mesh_deformations[{index}]"
         if not isinstance(channel, dict) or set(channel) != {"mesh", "parameter", "frames"}:
@@ -3222,20 +3572,19 @@ def deformation_audit(project_path: Path | str,
         if type(mid) is not int or not 0 <= mid < len(meshes):
             bad("DEFORM_CHANNEL_TARGET", where, f"mesh={mid!r} 不是 0..{len(meshes) - 1} 的网格下标")
             continue
-        parameter = declared.get(pid)
+        parameter = declared.get(pid) if isinstance(pid, str) else None
         if parameter is None:
             bad("DEFORM_CHANNEL_TARGET", where, f"parameter={pid!r} 未在 parameters 中声明")
             continue
+        if any(type(parameter[k]) is not int for k in ("min", "max", "neutral", "step")):
+            continue  # The parameter finding above already explains the invalid ticks.
         if (mid, pid) in seen_pairs:
             bad("DEFORM_CHANNEL_DUPLICATE", where, f"(mesh {mid}, {pid!r}) 通道重复")
         seen_pairs.add((mid, pid))
         mesh = meshes[mid]
-        attributes = mesh.get("attributes") or []
-        position = [item for item in attributes if item[0] == 0]
-        if len(position) != 1 or list(position[0][1:3]) != [0, 3]:
-            bad("DEFORM_POSITION_ATTRIBUTE", where,
-                f"mesh {mid} 的 semantic 0 属性不是唯一的 Float32 XYZ"
-                f"（实际 {[list(item) for item in position]}）")
+        if mid not in checked_positions:
+            _audit_morph_positions(mesh, payloads, f"meshes[{mid}]", bad)
+            checked_positions.add(mid)
 
         frames = channel["frames"]
         if not isinstance(frames, list) or not 2 <= len(frames) <= MAX_DEFORM_FRAMES:
@@ -3281,8 +3630,8 @@ def deformation_audit(project_path: Path | str,
                 bad("DEFORM_PAYLOAD_INDEX", frame_where,
                     f"payload={payload_index!r} 不是 0..{len(payloads) - 1} 的载荷下标")
                 continue
-            vertex_count = int(mesh.get("vertex_count") or 0)
-            if type(count) is not int or not 0 <= count <= vertex_count:
+            vertex_count = mesh.get("vertex_count")
+            if type(count) is not int or type(vertex_count) is not int or not 0 <= count <= vertex_count:
                 bad("DEFORM_PAYLOAD_INDEX", frame_where,
                     f"count={count!r} 需在 0..{vertex_count}（网格顶点数）")
                 continue
@@ -3302,15 +3651,16 @@ def deformation_audit(project_path: Path | str,
         "ok": not findings,
         "applicable": True,
         "project": str(project_path),
+        **diagnostics,
         "header_minor": header_minor,
         "parameters": len(parameters),
         "channels": len(channels),
-        "payloads": len(payloads),
+        "material_bindings": binding_count,
+        "payloads": len(data.get("payload_files", [])),
         "findings": findings,
         "codes": sorted({item["code"] for item in findings}),
         "evidence": "exact",
-        "note": ("逐项复现 bem_v13.validate_manifest 的规则并解出每个增量载荷；"
-                 "本命令只报告不写入"),
+        "note": "检查形态参数、材质滑条及增量载荷。此审计只读，完整打包仍需按对应版本校验。",
     }
 
 
@@ -4238,13 +4588,6 @@ def build_parser() -> argparse.ArgumentParser:
     override.add_argument("--enable-keywords", nargs="*")
     override.add_argument("--disable-keywords", nargs="*")
 
-    root = sub.add_parser("root-offset", help="write a validated root offset")
-    root.add_argument("project", type=Path)
-    root.add_argument("-o", "--output", type=Path, required=True)
-    root.add_argument("--bone", default="Bip001")
-    root.add_argument("--translation", default="0,0.04,0",
-                      help="three comma-separated metres, e.g. 0,0.04,0")
-
     ini_audit = sub.add_parser(
         "ini-audit", help="report duplicate sections and the rule governing each")
     ini_audit.add_argument("ini", type=Path)
@@ -4323,9 +4666,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     deform = sub.add_parser(
         "deformation-audit",
-        help="validate parameters/mesh_deformations and decode delta payloads")
+        help="validate material/mesh sliders, decode delta payloads and identify legacy offsets")
     deform.add_argument("project", type=Path)
-    deform.add_argument("--minor", type=int, choices=[3, 4, 5], default=None,
+    deform.add_argument("--minor", type=int, choices=[3, 4, 5, 6], default=None,
                         help="header minor when the project file does not record it")
 
     option = sub.add_parser(
@@ -4377,25 +4720,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             _require(args.project.resolve() != args.output.resolve(), "PROJECT_WOULD_OVERWRITE",
                      "output must differ from the input project")
             data, is_project = load_project(args.project)
-            floats = json.loads(args.floats) if args.floats else None
-            colors = json.loads(args.colors) if args.colors else None
-            vectors = json.loads(args.vectors) if args.vectors else None
+            floats = json.loads(args.floats, object_pairs_hook=_unique_fields) if args.floats else None
+            colors = json.loads(args.colors, object_pairs_hook=_unique_fields) if args.colors else None
+            vectors = json.loads(args.vectors, object_pairs_hook=_unique_fields) if args.vectors else None
             result = apply_overrides(data, is_project, args.mesh, args.draw, floats,
                                      colors, vectors, args.enable_keywords,
                                      args.disable_keywords)
-            _write_json(data, args.output)
+            _write_project(args.project, args.output, data)
             _emit(dict(ok=True, output=str(args.output), material_overrides=result,
-                       evidence="exact"))
-        elif args.command == "root-offset":
-            _require(args.project.resolve() != args.output.resolve(), "PROJECT_WOULD_OVERWRITE",
-                     "output must differ from the input project")
-            data, is_project = load_project(args.project)
-            parts = [float(value) for value in args.translation.split(",")]
-            _require(len(parts) == 3, "ROOT_OFFSET_BAD_VALUE",
-                     "--translation needs three comma-separated numbers")
-            result = apply_root_offset(data, is_project, tuple(parts), args.bone)
-            _write_json(data, args.output)
-            _emit(dict(ok=True, output=str(args.output), root_offset=result,
                        evidence="exact"))
         elif args.command == "ini-audit":
             _emit(audit_ini(args.ini, include_prefixed=not args.globals_only))
@@ -4442,7 +4774,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Refused as refused:
         _emit(refused.as_dict())
         return 2
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, struct.error) as error:
         _emit(dict(ok=False, refused="IO_OR_PARSE", message=str(error)))
         return 1
 

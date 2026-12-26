@@ -1,5 +1,7 @@
 # BEM 自定义详情页规范与 JavaScript SDK 参考
 
+> **动手前请完整读到文末「阅读完毕」。** 页面能够打开只是第一步。请同时核对资源权限、控件可用性、请求失败与重新打开页面时的状态恢复。AI 辅助开发时，请按顺序分段续读到最后的发布清单，再编写页面或修改工程。
+
 | 项目 | 适用范围 |
 | --- | --- |
 | 平台 | Better Endfield Next 的 WPF 管理器、Android 管理器和 Windows 游戏悬浮窗 |
@@ -10,6 +12,18 @@
 自定义详情页是随模型包分发的可选网页。创作者可使用 HTML、CSS 和 JavaScript 编排控件、呈现模型选项，并通过 SDK 修改当前模型包的配置。页面导航、模型包启用开关和标准详情入口由宿主提供。只有 Windows 游戏悬浮窗提供当前运行会话的动态驱动器。
 
 本规范定义网页的安装布局、资源访问范围和 SDK 接口。SDK 版本与 BEM 容器版本独立。封面和网页均为全版本可选资源，无需增加 `required_capabilities` 条目。选项、参数和约束仍以模型包内的定义为准。
+
+### 按开发步骤查阅
+
+| 开发任务 | 需要确认的内容 |
+| --- | --- |
+| [把面板放进模型包](#1-文件组织与分发) | 工程中的路径、二进制包里的资源编号与 ZIP 里的文件名 |
+| [让页面离线加载](#2-页面加载与资源访问) | 入口文件、相对路径、允许的资源类型和页面销毁时机 |
+| [显示可用选项](#3-sdk-数据模型) | 控件定义、已保存值、当前可选值三者的区别 |
+| [读取和写入配置](#4-接口参考) | 获取初始状态、订阅、联动提交和动效控制 |
+| [处理频繁输入](#5-请求调度与交互) | 合并滑条请求、控制消息大小和超时 |
+| [定位失败原因](#6-错误处理) | 恢复界面状态，决定何时重试 |
+| [准备发布](#7-发布前检查) | 核对成品资源和标准详情页的行为 |
 
 ## 1. 文件组织与分发
 
@@ -22,25 +36,33 @@
 | `preview` | 字符串，可选 | 单张 PNG 封面文件的路径，文件大小不超过 8 MiB |
 | `ui` | 字符串，可选 | 网页资源目录的路径，该目录的根级须包含非空的 `index.html` |
 
-工程目录和相对路径由创作者指定。打包器将网页目录的内容写入包内，保留子目录层级。入口页引用的样式、脚本、字体及图像应全部置于网页目录内。网页目录中的文件随包公开分发，请排除开发凭据、构建缓存及不参与发布的源文件。
+工程资源放在工程目录内，使用相对路径。打包器将网页目录的内容写入包内，保留子目录层级。入口页引用的样式、脚本、字体及图像应全部置于网页目录内。网页目录中的文件随包公开分发，请排除开发凭据、构建缓存及不参与发布的源文件。
 
 ### 1.2 封装与校验
 
-二进制 BEM 使用清单顶层的整数载荷 ID 引用封面和网页归档。打包器自动分配并维护这些 ID。工程中的路径字符串不得直接写入二进制清单。
+封面和网页属于整个包。单套外观或单个选项上不能声明 `preview`。以下三种写法使用不同的数据类型。
 
-```bash
-python tools/CustomModel/bem_tool.py pack project/project.json -o model.bem
-python tools/CustomModel/bem_tool.py validate model.bem
+| 位置 | 封面 | 自定义详情页 |
+| --- | --- | --- |
+| 可编辑工程或转换配方顶层 | `preview` 为 PNG 路径字符串 | `ui` 为目录路径字符串 |
+| 二进制包清单顶层 | `preview` 为整数载荷 ID | `ui` 为网页归档的整数载荷 ID |
+| 单模型 ZIP 根目录 | `preview.png` | `ui/index.html` 及其依赖 |
+
+二进制载荷 ID 由打包器管理，`0` 是有效 ID。在原生 ZIP 清单中省略这两个字段。以下命令从 Windows 工具包根目录运行。从仓库根目录操作时，可将 `.\BetterEndfieldNext.BemConverter.exe` 替换为 `python tools/CustomModel/bem_tool.py`。
+
+```powershell
+.\BetterEndfieldNext.BemConverter.exe pack project/project.json -o model.bem
+.\BetterEndfieldNext.BemConverter.exe validate model.bem
 ```
 
 也可在 `pack` 命令中通过 `--preview` 和 `--ui` 分别指定资源路径。命令行路径相对于当前工作目录解析，优先于对应的工程路径。
 
-```bash
-python tools/CustomModel/bem_tool.py pack project/project.json -o model.bem --preview cover.png --ui panel/
-python tools/CustomModel/bem_tool.py pack-zip model.bem -o model.zip
+```powershell
+.\BetterEndfieldNext.BemConverter.exe pack project/project.json -o model.bem --preview cover.png --ui panel/
+.\BetterEndfieldNext.BemConverter.exe pack-zip model.bem -o model.zip
 ```
 
-原生 ZIP 容器直接使用根目录下的 `preview.png` 和 `ui/index.html`。转换工具自动将二进制包中的资源转换为该布局。两种容器的字段、引用规则与容量限制见 [BEM 格式规范](BEM_FORMAT_SPEC.md) 第 3.1 节。
+`pack-zip` 会自动转换展示资源的布局。两种容器的引用规则与容量限制见 [BEM 格式规范](BEM_FORMAT_SPEC.md) 第 3.1 节。
 
 ### 1.3 分发、安装与更新
 
@@ -54,8 +76,8 @@ Windows 模型管理服务在导入时按最终安装文件名提取资源。WPF
 
 检查二进制包内的资源时，可将其提取到尚不存在的目录。该命令仅提取封面与网页，不展开模型网格和贴图。
 
-```bash
-python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
+```powershell
+.\BetterEndfieldNext.BemConverter.exe extract-assets model.bem -o review/
 ```
 
 ## 2. 页面加载与资源访问
@@ -181,6 +203,13 @@ interface ModelPatch {
 
 ## 4. 接口参考
 
+建议按以下顺序接入。
+
+1. 页面加载后检查 `window.bem?.version`，读取 `getInfo()` 和 `getSchema()`。
+2. 用 `onChange` 订阅状态，再调用 `getState()` 获取初始快照。按同一份快照更新选项、参数和可用性。
+3. 用户提交时，单个字段调用相应写入方法，多个关联字段用一次 `apply`。失败时重新读取状态并显示可恢复的错误。
+4. 离开页面时取消订阅。下次打开重新执行初始化。
+
 所有公开成员均位于 `window.bem`。`bem.version` 为只读数字。下表中的方法签名省略 `bem.` 前缀。读取接口返回当前页面所持有的最新快照副本，直接修改返回对象不会写入配置。
 
 ### 4.1 查询与订阅
@@ -267,3 +296,5 @@ WPF 和 Android 管理器只编辑已保存的模型配置。两者的 `getDrive
 - 逐项确认上游选项变化后，下游选项组、候选项和参数的可用性与标准页一致。检查隐藏控件重新出现时能否恢复保存值。
 - 验证批量修改的成功与拒绝路径，确认失败后页面显示与已保存状态一致。
 - 对包含动态驱动器的模型，分别验证驱动器列表为空、播放、暂停、结束及停止时的交互行为。
+
+**阅读完毕**

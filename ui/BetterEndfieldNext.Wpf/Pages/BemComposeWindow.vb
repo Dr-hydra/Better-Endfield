@@ -294,8 +294,10 @@ Friend Class BemComposeWindow
 
     Private Function SupportedPackages() As IEnumerable(Of JsonElement)
         Return DesktopRpc.Items(Library, "packages").Where(Function(item)
+            Dim formatMajor = DesktopRpc.Field(item, "formatMajor")
             Dim formatMinor = DesktopRpc.Field(item, "formatMinor")
             Return DesktopRpc.Field(item, "supportsCurrentPlatform").ValueKind = JsonValueKind.True AndAlso
+                   (formatMajor.ValueKind = JsonValueKind.Undefined OrElse formatMajor.GetInt32() = 1) AndAlso
                    formatMinor.ValueKind = JsonValueKind.Number AndAlso formatMinor.GetInt32() <= 5 AndAlso
                    DesktopRpc.Items(item, "parameters").Count() = 0 AndAlso
                    DesktopRpc.Items(item, "drivers").Count() = 0
@@ -346,7 +348,8 @@ Friend Class BemComposeWindow
                     DesktopRpc.ValueText(item, "targetKind") = "weapon")
         End Function)
             Dim label = DesktopRpc.ValueText(package, "name") & " · " & DesktopRpc.ValueText(package, "version") &
-                        " · BEM 1." & DesktopRpc.ValueText(package, "formatMinor")
+                        " · BEM " & If(DesktopRpc.Field(package, "formatMajor").ValueKind = JsonValueKind.Number,
+                                       DesktopRpc.ValueText(package, "formatMajor"), "1") & "." & DesktopRpc.ValueText(package, "formatMinor")
             If DesktopRpc.ValueText(package, "targetKind") = "weapon" Then label &= " · " & TrSource("武器（整体，可选）")
             Dim box As New MyCheckBox With {.Text = label, .Margin = New Thickness(0, 4, 0, 0)}
             Dim id = DesktopRpc.ValueText(package, "id")

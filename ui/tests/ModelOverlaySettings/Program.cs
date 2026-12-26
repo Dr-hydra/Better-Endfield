@@ -16,18 +16,21 @@ static class Program
         ["Unknown"] = new(StringComparer.Ordinal) { ["author"] = "中文作者" }
     };
 
-    private static void MetadataFixture(string path, string id, string character)
+    private static void MetadataFixture(string path, string id, string character,
+        Dictionary<string, object>? gameBaseline = null)
     {
         byte[] metadata = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = 1, package_id = id, name = "Test " + id, author = "Synthetic", version = "1.0",
+            game_baseline = gameBaseline,
             target = new
             {
                 platform = "windows-x64", character_id = character,
                 world_resource = character + ".world", ui_resource = character + ".ui"
             },
             default_appearance_id = "a", appearances = new[] { new { id = "a", name = "A" }, new { id = "b", name = "B" } }
-        });
+        }, new System.Text.Json.JsonSerializerOptions
+        { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
         using var writer = new BinaryWriter(File.Create(path));
         writer.Write(new byte[] { 66, 69, 77, 0, 80, 75, 71, 0 }); writer.Write((ushort)1); writer.Write((ushort)0);
         writer.Write(40u); writer.Write((ulong)(40 + metadata.Length)); writer.Write((ulong)metadata.Length);
@@ -116,9 +119,217 @@ static class Program
         Expect(!HotkeyService.TryNormalize("CTRL", out _), "Modifier-only key was accepted.");
 
         ConfigurationService.SettingsDirectory = Path.Combine(root, "profile");
-        // The game may well be running while these checks execute; the guarded
-        // operations themselves are what this fixture is about.
         BemPackageService.GameRunningProbe = () => false;
+        {
+            string profile = ConfigurationService.SettingsDirectory;
+            ConfigurationService.SettingsDirectory = Path.Combine(root, "live-profile");
+            try
+            {
+                BemPackageService.GameRunningProbe = () => true;
+                var live = new BemPackageService();
+                // These metadata-only fixtures do not contain a converter payload.
+                live.Load();
+                Expect(!live.SplitUpload && live.FastLoading && !live.HotSwitch && live.ProbeLevel == 0 &&
+                    live.ProbeHotkey == "CTRL+SHIFT+F9", "Unexpected model runtime defaults.");
+                live.SkipValidation = true;
+                live.HotSwitch = true;
+                live.SplitUpload = true;
+                live.ProbeLevel = 2;
+                live.ProbeHotkey = "ctrl+shift+F10";
+                await live.SaveAsync();
+                live.Load();
+                Expect(live.SplitUpload && !live.FastLoading && live.HotSwitch && live.ProbeLevel == 2 &&
+                    live.ProbeHotkey == "CTRL+SHIFT+F10", "Model upload or probe preferences were lost.");
+                string source = Path.Combine(root, "live.bem");
+                string runtimePath = Path.Combine(live.Root, "runtime.ini");
+                var versions = new Dictionary<string, object>
+                    { ["windows-x64"] = "1.6.3", ["android-arm64"] = "1.6.4", ["hotfix"] = "0" };
+                MetadataFixture(source, "live", "character.live", versions);
+                Expect(BemPackageService.ReadMetadata(source).GameBaseline is { Hotfix: 0, Windows: "1.6.3", Android: "1.6.4" },
+                    "Complete game baseline was dropped.");
+                versions["extra"] = 1;
+                MetadataFixture(source, "live", "character.live", versions);
+                Expect(BemPackageService.ReadMetadata(source).GameBaseline is null, "Malformed game baseline was used.");
+                MetadataFixture(source, "live", "character.live");
+                await live.ImportAsync(source, root);
+                var first = live.Packages.Single();
+                first.SelectedAppearance = "b";
+                await live.SetEnabledAsync(first, true);
+                BemPackageService.SetCover(first, "RIFF0000WEBP"u8.ToArray());
+                var stale = new BemPackageService(); stale.Load();
+                string current;
+                using (var held = File.OpenRead(first.File))
+                {
+                    await live.ImportAsync(source, root);
+                    var replacement = live.Packages.Single();
+                    current = replacement.File;
+                    Expect(current != first.File && held.Length > 0 && File.Exists(first.File), "Live update overwrote the reader's file.");
+                    Expect(replacement.Enabled && replacement.SelectedAppearance == "b" &&
+                        File.Exists(Path.Combine(BemPackageService.PanelDirectory(current), "thumbnail.webp")),
+                        "Live update lost selection or local cover.");
+                    try { await stale.SaveAsync(); throw new Exception("Stale edit reverted the new generation."); }
+                    catch (InvalidOperationException) { }
+                    Expect(BemRuntimeSettings.Read(runtimePath)["Mod.live"]["package"] == "packages/" + Path.GetFileName(current),
+                        "A stale edit published the wrong generation.");
+                    using (var reading = File.OpenRead(current)) await live.RemoveAsync(replacement);
+                    live.Load();
+                    Expect(live.Packages.Count == 0 && !BemRuntimeSettings.Read(runtimePath).ContainsKey("Mod.live"),
+                        "Removed package reappeared from a resident file.");
+                    BemPackageService.GameRunningProbe = () => false;
+                    live.Load();
+                    Expect(File.Exists(first.File) && !File.Exists(current), "The collector did not respect open readers.");
+                }
+                live.Load();
+                Expect(!File.Exists(first.File) && !Directory.Exists(BemPackageService.PanelDirectory(first.File)) &&
+                    !BemRuntimeSettings.Read(runtimePath).ContainsKey(BemRuntimeSettings.RetiredSection),
+                    "Released files or their retirement records survived a refresh.");
+            }
+            finally { ConfigurationService.SettingsDirectory = profile; BemPackageService.GameRunningProbe = () => false; }
+        }
+        if (Environment.GetEnvironmentVariable("BEM_TEST_V2_FIXTURES") is { Length: > 0 } v2)
+        {
+            var fixedModel = BemPackageService.ReadMetadata(Path.Combine(v2, "fixed.2.bem"));
+            var combo = BemPackageService.ReadMetadata(Path.Combine(v2, "combo.2.bem"));
+            var attachment = BemPackageService.ReadMetadata(Path.Combine(v2, "plan.bem"));
+            Expect(new[] {fixedModel,combo,attachment}.All(p => p.FormatMajor == 2 && p.FormatMinor == 0 &&
+                p.SupportsCurrentPlatform), "A 2.0 model was misclassified.");
+            Expect(!fixedModel.IsComposable && fixedModel.Appearances.Count > 0 && combo.IsComposable &&
+                combo.OptionGroups.Count > 0, "A 2.0 selection layout was lost.");
+            Expect(!attachment.IsComposable && attachment.Appearances.Count == 0 && attachment.OptionGroups.Count == 0,
+                "A plan-only model gained a fake appearance.");
+        }
+        if (Environment.GetEnvironmentVariable("BEM_TEST_PREFAB_PACKAGE") is { Length: > 0 } prefab)
+        {
+            // Optional integration with a local 2.0 package, its extracted snapshot and the actual compiler.
+            string profile = ConfigurationService.SettingsDirectory;
+            ConfigurationService.SettingsDirectory = Path.Combine(root, "prefab-profile");
+            string? python = Environment.GetEnvironmentVariable("BE_BEM_PREFAB_PYTHON");
+            string? tools = Environment.GetEnvironmentVariable("BE_BEM_PREFAB_TOOLS");
+            try
+            {
+                var service2 = new BemPackageService();
+                service2.UseInstallRoot(Path.Combine(root, "prefab-app"));
+                string file = Path.Combine(service2.PackageDirectory, "装配 测试.bem");
+                File.Copy(prefab, file);
+                service2.Load();
+                var model = service2.Packages.Single();
+                string cache = file + ".prefab", pointer = Path.Combine(cache, "current.json");
+                string Generation() => Path.Combine(cache, System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+                    File.ReadAllText(pointer))!["generation"]);
+                await service2.EnsurePrefabCachesAsync();
+                Expect(model.PreparePrefab && !Directory.Exists(cache), "An inactive package started the prefab compiler.");
+                if (model.HasPrefabPhysics)
+                {
+                    Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", Path.Combine(root, "missing-tools"));
+                    await service2.SetEnabledAsync(model, true);
+                    await service2.EnsurePrefabCachesAsync();
+                    Expect(model.Enabled && !Directory.Exists(cache) && service2.Notices.Count(n => n.Contains("物理缓存")) == 1,
+                        "Missing optional tools blocked activation or did not produce a single physics notice.");
+                    Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", tools);
+                }
+                await service2.SetEnabledAsync(model, true);
+                Expect(File.Exists(pointer), "No compact cache. " + string.Join(" ", service2.Notices));
+                string firstGen = Generation();
+                if (model.HasPrefabPhysics)
+                {
+                    Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", Path.Combine(root, "missing-tools"));
+                    await service2.EnsurePrefabCachesAsync();
+                    Expect(!service2.Notices.Any(n => n.Contains("物理缓存")), "An available physics cache still triggered a warning.");
+                    Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", tools);
+                    // The report can be refreshed independently by a local compiler. Keep its
+                    // successful roots usable and offer a retry without starting one on every edit.
+                    string reportPath = Path.Combine(firstGen, "report.json");
+                    var report = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(reportPath))!;
+                    report["root_issues"] = System.Text.Json.Nodes.JsonNode.Parse(
+                        """[{"resource":"missing_ui","reason":"unavailable snapshot root"}]""");
+                    File.WriteAllText(reportPath, report.ToJsonString());
+                    await service2.EnsurePrefabCachesAsync(retryFailures: false);
+                    Expect(model.Enabled && service2.Notices.Count(n => n.Contains("missing_ui")) == 1,
+                        "Partial assembly was not reported or disabled the package.");
+                    await service2.SaveAsync();
+                    await service2.EnsurePrefabCachesAsync(retryFailures: false);
+                    Expect(Generation() == firstGen && service2.Notices.Any(n => n.Contains("missing_ui")),
+                        "An unrelated edit repeatedly rebuilt the partial cache.");
+                    await service2.EnsurePrefabCachesAsync();
+                    Expect(Generation() != firstGen && !service2.Notices.Any(n => n.Contains("missing_ui")),
+                        "Explicit refresh did not repair the partial cache or clear its warning.");
+                    firstGen = Generation();
+                }
+                await service2.SaveAsync();
+                Expect(Generation() == firstGen && File.Exists(Path.Combine(firstGen, "index.json")), "Unchanged selection built a new cache.");
+                string invalid = Path.Combine(root, "invalid-python.exe");
+                File.WriteAllText(invalid, "Unusable optional tool");
+                Environment.SetEnvironmentVariable("BE_BEM_PREFAB_PYTHON", invalid);
+                await service2.SetEnabledAsync(model, true);
+                service2.Load();
+                model = service2.Packages.Single();
+                Expect(model.Enabled && service2.Notices.Any(n => n.Contains("Prefab")) && Generation() == firstGen,
+                    "A failed tool damaged the previous cache, rolled back activation or went unreported.");
+                Environment.SetEnvironmentVariable("BE_BEM_PREFAB_PYTHON", python);
+                await service2.EnsurePrefabCachesAsync();
+                Expect(Generation() == firstGen && !service2.Notices.Any(n => n.Contains("Prefab")),
+                    "A successful cache hit failed to clear the previous warning.");
+                if (model.Appearances.Count > 1)
+                {
+                    model.SelectedAppearance = model.Appearances.First(a => a.Id != model.SelectedAppearance).Id;
+                    await service2.SaveAsync();
+                    Expect(Generation() != firstGen && !service2.Notices.Any(n => n.Contains("Prefab")),
+                        "A new appearance did not update the active generation. " + string.Join(" ", service2.Notices));
+                }
+                if (Environment.GetEnvironmentVariable("BEM_TEST_PREFAB_OVERLAYS") is { Length: > 0 } extras)
+                {
+                    // Two compatible add-ons, one for each original root. The primary model owns the cache.
+                    foreach (string path in Directory.EnumerateFiles(extras, "*.bem"))
+                        File.Copy(path, Path.Combine(service2.PackageDirectory, Path.GetFileName(path)));
+                    service2.Load();
+                    model = service2.Packages.Single(p => p.File == file);
+                    var layers = service2.LibraryOrder.Where(p => p.IsAttachment).ToArray();
+                    var ids = layers.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+                    await service2.SetSelectionEnabledAsync(ids, true, new HashSet<string>());
+                    System.Text.Json.JsonElement Index(string owner)
+                    {
+                        string root = owner + ".prefab";
+                        string generation = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+                            File.ReadAllText(Path.Combine(root, "current.json")))!["generation"];
+                        return System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
+                            File.ReadAllText(Path.Combine(root, generation, "index.json")));
+                    }
+                    Expect(model.Enabled && layers.Length == 2 && layers.All(p => !Directory.Exists(p.File + ".prefab")) &&
+                        Index(file).GetProperty("overlays").EnumerateArray().Select(p => p.GetProperty("package_id").GetString())
+                            .SequenceEqual(layers.Select(p => p.Id)), "The enabled main model did not receive the ordered add-ons.");
+                    await service2.SetEnabledAsync(model, false);
+                    var firstLayer = Index(layers[0].File);
+                    Expect(firstLayer.GetProperty("entries").GetArrayLength() == 2 &&
+                        firstLayer.GetProperty("overlays")[0].GetProperty("package_id").GetString() == layers[1].Id,
+                        "Stacking two stand-alone add-ons lost a root.");
+                    service2.AutoStack = false;
+                    await service2.SaveAsync();
+                    Expect(layers.All(p => p.Enabled) && layers[1].StackPaused &&
+                        Index(layers[0].File).GetProperty("entries").GetArrayLength() == 1,
+                        "Paused stacking did not retain just the primary add-on's root.");
+                }
+                // Appearance and layer changes can evict the initial generation.
+                Expect(Directory.EnumerateDirectories(cache, "gen-*").Count() is >= 1 and <= 2,
+                    "A selection change left obsolete compact generations behind.");
+                string unknown = Path.Combine(Generation(), "overlay", "manual.ab");
+                File.WriteAllText(unknown, "personal");
+                BemPackageService.GameRunningProbe = () => true;
+                await service2.RemoveAsync(model);
+                Expect(File.Exists(file) && File.Exists(pointer), "An in-use cache was collected too early.");
+                BemPackageService.GameRunningProbe = () => false;
+                service2.Load();
+                Expect(!File.Exists(file) && !File.Exists(pointer) && File.Exists(unknown) &&
+                    Directory.EnumerateFiles(cache, "*", SearchOption.AllDirectories).Single() == unknown,
+                    "Cache collection left generated files or removed unrelated content.");
+            }
+            finally
+            {
+                ConfigurationService.SettingsDirectory = profile;
+                BemPackageService.GameRunningProbe = () => false;
+                Environment.SetEnvironmentVariable("BE_BEM_PREFAB_PYTHON", python);
+                Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", tools);
+            }
+        }
         if (Environment.GetEnvironmentVariable("BEM_TEST_ASSET_FIXTURES") is { Length: > 0 } fixtures)
         {
             string profile = ConfigurationService.SettingsDirectory;
@@ -142,10 +353,23 @@ static class Program
                 imports.Load();
                 Expect(await imports.NormalizePackageFileNamesAsync() == 1 &&
                     File.Exists(Path.Combine(dir,"ui","index.html")), "Readable-name migration lost the panel");
-                using var zip = await imports.PrepareBundleAsync(Path.Combine(fixtures,"model.zip"),fixtures);
-                await imports.ImportAsync(zip.Packages.Single().File, fixtures);
-                Expect(File.Exists(Path.Combine(dir,"ui","index.html")), "ZIP update lost the custom panel");
+                imports.HotSwitch = true;
+                await imports.SetEnabledAsync(imports.Packages.Single(), true);
+                BemPackageService.GameRunningProbe = () => true;
+                using (var lease = File.OpenRead(imports.Packages.Single().File))
+                using (var zip = await imports.PrepareBundleAsync(Path.Combine(fixtures,"model.zip"),fixtures))
+                {
+                    await imports.ImportAsync(zip.Packages.Single().File, fixtures);
+                    var current = imports.Packages.Single();
+                    Expect(!imports.SkipValidation && current.Enabled && current.File != lease.Name &&
+                        File.Exists(Path.Combine(BemPackageService.PanelDirectory(current.File),"ui","index.html")),
+                        "Validated live ZIP update lost its generation or custom panel");
+                }
+                BemPackageService.GameRunningProbe = () => false;
+                imports.Load();
+                Expect(!Directory.Exists(dir), "Retired ZIP update left its old panel");
                 await imports.ImportAsync(Path.Combine(fixtures,"plain.bem"), fixtures);
+                dir = BemPackageService.PanelDirectory(imports.Packages.Single().File);
                 Expect(File.Exists(Path.Combine(dir, "thumbnail.webp")) && !File.Exists(Path.Combine(dir, "preview.png")) &&
                     !Directory.Exists(Path.Combine(dir, "ui")), "Local cover or stale assets mishandled on update");
                 await imports.ImportAsync(Path.Combine(fixtures,"model.bem"), fixtures);
