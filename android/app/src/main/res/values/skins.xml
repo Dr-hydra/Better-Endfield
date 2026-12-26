@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <attr name="bemAppBackground" format="color" />
+    <attr name="bemSurface" format="color" />
+    <attr name="bemSurfaceHigh" format="color" />
+    <attr name="bemSurfaceRow" format="color" />
+    <attr name="bemSurfaceBorder" format="color" />
+    <attr name="bemSurfaceBorderSoft" format="color" />
+    <attr name="bemAccent" format="color" />
+    <attr name="bemAccentDark" format="color" />
+    <attr name="bemAccentSoft" format="color" />
+    <attr name="bemAccentInk" format="color" />
+    <attr name="bemTextPrimary" format="color" />
+    <attr name="bemTextSecondary" format="color" />
+    <attr name="bemTextMuted" format="color" />
+    <attr name="bemInputBackground" format="color" />
+    <attr name="bemIconBackground" format="color" />
+    <attr name="bemSliderTrack" format="color" />
+    <attr name="bemSwitchThumbOff" format="color" />
+    <attr name="bemSwitchTrackOn" format="color" />
+    <attr name="bemSwitchTrackOff" format="color" />
+    <attr name="bemSignal" format="color" />
+    <attr name="bemAction" format="color" />
+    <attr name="bemActionPressed" format="color" />
+    <attr name="bemActionInk" format="color" />
+    <attr name="bemCardRadius" format="dimension" />
+    <attr name="bemFieldRadius" format="dimension" />
+
+    <style name="LauncherLight" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">?attr/bemAppBackground</item>
+        <item name="android:colorAccent">?attr/bemAccent</item>
+        <item name="android:navigationBarColor">?attr/bemAppBackground</item>
+        <item name="android:statusBarColor">?attr/bemAppBackground</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowAnimationStyle">@style/BemWindowAnimation</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="LauncherOriginal" parent="LauncherLight">
+    </style>
+
+    <style name="AppTheme" parent="LauncherOriginal">
+        <item name="bemAppBackground">@color/app_background</item>
+        <item name="bemSurface">@color/surface</item>
+        <item name="bemSurfaceHigh">@color/surface_high</item>
+        <item name="bemSurfaceRow">@color/surface_row</item>
+        <item name="bemSurfaceBorder">@color/surface_border</item>
+        <item name="bemSurfaceBorderSoft">@color/surface_border_soft</item>
+        <item name="bemAccent">@color/accent</item>
+        <item name="bemAccentDark">@color/accent_dark</item>
+        <item name="bemAccentSoft">@color/accent_soft</item>
+        <item name="bemAccentInk">@color/accent_ink</item>
+        <item name="bemTextPrimary">@color/text_primary</item>
+        <item name="bemTextSecondary">@color/text_secondary</item>
+        <item name="bemTextMuted">@color/text_muted</item>
+        <item name="bemInputBackground">@color/input_background</item>
+        <item name="bemIconBackground">@color/icon_background</item>
+        <item name="bemSliderTrack">@color/slider_track</item>
+        <item name="bemSwitchThumbOff">@color/switch_thumb_off</item>
+        <item name="bemSwitchTrackOn">@color/switch_track_on</item>
+        <item name="bemSwitchTrackOff">@color/switch_track_off</item>
+        <item name="bemSignal">@color/accent</item>
+        <item name="bemAction">@color/accent</item>
+        <item name="bemActionPressed">@color/accent_dark</item>
+        <item name="bemActionInk">@color/accent_ink</item>
+        <item name="bemCardRadius">20dp</item>
+        <item name="bemFieldRadius">13dp</item>
+    </style>
+
+    <style name="SkinBlueArchive" parent="LauncherLight">
+        <item name="bemAppBackground">#DFEFFA</item>
+        <item name="bemSurface">#FFFFFF</item>
+        <item name="bemSurfaceHigh">#F4FAFF</item>
+        <item name="bemSurfaceRow">#F0F8FE</item>
+        <item name="bemSurfaceBorder">#B2CDE1</item>
+        <item name="bemSurfaceBorderSoft">#D2E3F2</item>
+        <item name="bemAccent">#00658A</item>
+        <item name="bemAccentDark">#005777</item>
+        <item name="bemAccentSoft">#2B53CEFF</item>
+        <item name="bemAccentInk">#FFFFFF</item>
+        <item name="bemTextPrimary">#253C58</item>
+        <item name="bemTextSecondary">#41617E</item>
+        <item name="bemTextMuted">#536F88</item>
+        <item name="bemInputBackground">#ECF5FF</item>
+        <item name="bemIconBackground">#D4F2FF</item>
+        <item name="bemSliderTrack">#B8CDDE</item>
+        <item name="bemSwitchThumbOff">#FFFFFF</item>
+        <item name="bemSwitchTrackOn">#8280DDFD</item>
+        <item name="bemSwitchTrackOff">#C4D6E5</item>
+        <item name="bemSignal">#72DAFF</item>
+        <item name="bemAction">#72DAFF</item>
+        <item name="bemActionPressed">#4DCBF7</item>
+        <item name="bemActionInk">#203D5D</item>
+        <item name="bemCardRadius">9dp</item>
+        <item name="bemFieldRadius">5dp</item>
+        <item name="android:alertDialogTheme">@style/SkinBlueArchiveDialog</item>
+    </style>
+
+    <style name="SkinBlueArchiveDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#00658A</item>
+        <item name="android:textColorPrimary">#253C58</item>
+        <item name="android:textColorSecondary">#41617E</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+    </style>
+
+    <style name="SkinEndfield" parent="LauncherLight">
+        <item name="bemAppBackground">#F4F4F2</item>
+        <item name="bemSurface">#FBFBFA</item>
+        <item name="bemSurfaceHigh">#FFFFFF</item>
+        <item name="bemSurfaceRow">#F2F2EF</item>
+        <item name="bemSurfaceBorder">#C4C4BF</item>
+        <item name="bemSurfaceBorderSoft">#DCDDD6</item>
+        <item name="bemAccent">#212321</item>
+        <item name="bemAccentDark">#0D0E0E</item>
+        <item name="bemAccentSoft">#22B1B000</item>
+        <item name="bemAccentInk">#FFFFFF</item>
+        <item name="bemTextPrimary">#171817</item>
+        <item name="bemTextSecondary">#444640</item>
+        <item name="bemTextMuted">#61635E</item>
+        <item name="bemInputBackground">#F1F2EE</item>
+        <item name="bemIconBackground">#E9E9E4</item>
+        <item name="bemSliderTrack">#B1B4AC</item>
+        <item name="bemSwitchThumbOff">#FFFFFF</item>
+        <item name="bemSwitchTrackOn">#73212221</item>
+        <item name="bemSwitchTrackOff">#C0C2BE</item>
+        <item name="bemSignal">#FFFA00</item>
+        <item name="bemAction">#FFFA00</item>
+        <item name="bemActionPressed">#E6E300</item>
+        <item name="bemActionInk">#171817</item>
+        <item name="bemCardRadius">0dp</item>
+        <item name="bemFieldRadius">0dp</item>
+        <item name="android:alertDialogTheme">@style/SkinEndfieldDialog</item>
+    </style>
+
+    <style name="SkinEndfieldDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#212321</item>
+        <item name="android:textColorPrimary">#171817</item>
+        <item name="android:textColorSecondary">#444640</item>
+        <item name="android:colorBackground">#FBFBFA</item>
+    </style>
+
+    <style name="SkinRhine" parent="LauncherLight">
+        <item name="bemAppBackground">#E9E6E1</item>
+        <item name="bemSurface">#F9F8F5</item>
+        <item name="bemSurfaceHigh">#FFFFFD</item>
+        <item name="bemSurfaceRow">#F2F0EB</item>
+        <item name="bemSurfaceBorder">#BEBEB3</item>
+        <item name="bemSurfaceBorderSoft">#D6D5CD</item>
+        <item name="bemAccent">#365547</item>
+        <item name="bemAccentDark">#223F35</item>
+        <item name="bemAccentSoft">#237DA064</item>
+        <item name="bemAccentInk">#FFFFFF</item>
+        <item name="bemTextPrimary">#20332F</item>
+        <item name="bemTextSecondary">#445851</item>
+        <item name="bemTextMuted">#5B685F</item>
+        <item name="bemInputBackground">#F1F0EB</item>
+        <item name="bemIconBackground">#E9ECE0</item>
+        <item name="bemSliderTrack">#B4BFB3</item>
+        <item name="bemSwitchThumbOff">#FFFFFF</item>
+        <item name="bemSwitchTrackOn">#6A517D53</item>
+        <item name="bemSwitchTrackOff">#BEC9BC</item>
+        <item name="bemSignal">#BFE14B</item>
+        <item name="bemAction">#BFE14B</item>
+        <item name="bemActionPressed">#ADD035</item>
+        <item name="bemActionInk">#20332F</item>
+        <item name="bemCardRadius">0dp</item>
+        <item name="bemFieldRadius">1dp</item>
+        <item name="android:alertDialogTheme">@style/SkinRhineDialog</item>
+    </style>
+
+    <style name="SkinRhineDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#365547</item>
+        <item name="android:textColorPrimary">#20332F</item>
+        <item name="android:textColorSecondary">#445851</item>
+        <item name="android:colorBackground">#F9F8F5</item>
+    </style>
+
+</resources>

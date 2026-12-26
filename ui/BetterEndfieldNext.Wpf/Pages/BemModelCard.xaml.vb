@@ -6,6 +6,7 @@ Partial Public Class BemModelCard
     Friend ReadOnly Package As JsonElement
     Friend ReadOnly Id As String
     Friend ReadOnly SearchTerms As String
+    Friend ReadOnly HasAuthorPage As Boolean
 
     Friend Sub New(item As JsonElement, targetName As String)
         InitializeComponent()
@@ -15,6 +16,11 @@ Partial Public Class BemModelCard
         Target.Text = targetName
         SearchTerms = String.Join(" ", ModelName.Text, targetName, DesktopRpc.ValueText(item, "author"),
                                   DesktopRpc.ValueText(item, "character"), Id)
+        HasAuthorPage = DesktopRpc.ValueText(item, "authorStamp").Length > 0
+        If HasAuthorPage Then
+            AuthorCaption.Text = TrSource("作者页面")
+            AuthorBadge.Visibility = Visibility.Visible
+        End If
         OpenDetails.ToolTip = ModelName.Text & " · " & targetName
         Automation.AutomationProperties.SetName(OpenDetails, ModelName.Text)
         EnableModel.Text = ""

@@ -2,14 +2,14 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/accent_dark" />
-            <corners android:radius="13dp" />
+            <solid android:color="?attr/bemActionPressed" />
+            <corners android:radius="?attr/bemFieldRadius" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="@color/accent" />
-            <corners android:radius="13dp" />
+            <solid android:color="?attr/bemAction" />
+            <corners android:radius="?attr/bemFieldRadius" />
         </shape>
     </item>
 </selector>

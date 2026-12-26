@@ -20,7 +20,7 @@ final class SectionCard extends LinearLayout {
         titleView.setText(title);
         titleView.setTextSize(19);
         titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        titleView.setTextColor(context.getColor(R.color.text_primary));
+        titleView.setTextColor(AppTheme.color(context, R.color.text_primary));
         LayoutParams titleParams = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         addView(titleView, titleParams);
 
@@ -47,7 +47,7 @@ final class SectionCard extends LinearLayout {
         view.setTextSize(11);
         view.setLetterSpacing(0.06f);
         view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        view.setTextColor(getContext().getColor(R.color.text_muted));
+        view.setTextColor(AppTheme.color(getContext(), R.color.text_muted));
         LayoutParams params = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(body.getChildCount() > 0 ? 16 : 0);
         params.bottomMargin = dp(2);

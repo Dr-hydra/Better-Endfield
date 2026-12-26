@@ -147,7 +147,7 @@ python tools/CustomModel/bem_tool.py validate model.bem
 python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
 ```
 
-The command-line paths override project paths. Distribute the resulting `.bem` file. Windows imports the assets under the installed filename. The optional `extract-assets` command writes only the presentation files to a new directory. See [section 3.1 of the format specification](BEM_FORMAT_SPEC.en.md) and the [Web UI SDK reference (Chinese)](BEM_WEB_UI.md).
+The command-line paths override project paths. Distribute the resulting `.bem` file. Windows extracts assets under the installed filename. Android keeps them with the installation record. Both managers and the Windows in-game overlay can open the custom panel. The optional `extract-assets` command writes only the presentation files to a new directory. See [section 3.1 of the format specification](BEM_FORMAT_SPEC.en.md) and the [Web UI SDK reference (Chinese)](BEM_WEB_UI.md).
 
 
 ## Choosing a format version

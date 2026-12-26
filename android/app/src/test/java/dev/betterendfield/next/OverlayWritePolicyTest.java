@@ -83,7 +83,40 @@ public final class OverlayWritePolicyTest {
         JSONObject legacy = new JSONObject().put("generation", A).put("character_id", "legacy").put("bem_minor", 0)
                 .put("appearances", new JSONArray().put("default").put("alt")).put("selected_appearance", "default");
         check("alt".equals(apply(new JSONArray().put(legacy), A, "appearance", "alt").getJSONObject(0).getString("selected_appearance")), "legacy appearance");
+        checkAuthorPage(legacy);
         System.out.println("PASS overlay write boundary: scoped token, channel/work-profile UID, revision, types, generation, exclusive selection and field retention");
+    }
+    // The manager translates SDK v1 into ordinary installer edits. Reuse the
+    // same hidden slider and transaction fixtures as the native detail page.
+    private static void checkAuthorPage(JSONObject legacy) throws Exception {
+        JSONObject entry = fixture(A, "demo", false).put("name", "Model")
+                .put("default_options", "body:on").put("default_parameters", "shape:400")
+                .put("selected_options", "body:off");
+        JSONObject state = BemWebModel.snapshot(entry, new JSONObject(), "Appearance").getJSONObject("state");
+        check(state.getJSONArray("availableParameters").length() == 0
+                && state.getJSONObject("parameters").getInt("shape") == 400, "hidden slider lost");
+        JSONObject patch = new JSONObject().put("parameters", new JSONObject().put("shape", 650));
+        rejected(() -> BemWebModel.change(entry, "apply", patch));
+        patch.put("options", new JSONObject().put("body", "on"));
+        JSONObject edit = BemWebModel.change(entry, "apply", patch);
+        JSONObject saved = OverlayWritePolicy.apply(new JSONArray().put(entry), new JSONArray().put(edit)).getJSONObject(0);
+        check("body:on".equals(saved.getString("selected_options"))
+                && "shape:650".equals(saved.getString("selected_parameters"))
+                && !saved.getBoolean("enabled"), "batch did not use final combination");
+        patch.getJSONObject("parameters").put("shape", 651);
+        rejected(() -> BemWebModel.change(entry, "apply", patch));
+        rejected(() -> BemWebModel.change(entry, "apply", new JSONObject().put("enabled", true)));
+        rejected(() -> BemWebModel.change(entry, "apply", new JSONObject().put("generation", B)));
+        rejected(() -> BemWebModel.change(entry, "apply", new JSONObject()
+                .put("options", new JSONObject().put("body", "unknown"))));
+        JSONObject reset = BemWebModel.change(saved, "reset", new JSONObject());
+        check("shape:400".equals(reset.getString("parameters")) && !reset.has("enabled"), "reset changed scope");
+        legacy.put("default_appearance", "default").put("name", "Legacy");
+        JSONObject snapshot = BemWebModel.snapshot(legacy, new JSONObject(), "Appearance");
+        check(snapshot.getJSONObject("state").getJSONObject("options").getString("appearance").equals("default"),
+                "legacy snapshot");
+        check("alt".equals(BemWebModel.change(legacy, "apply", new JSONObject().put("options",
+                new JSONObject().put("appearance", "alt"))).getString("appearance")), "legacy change");
     }
     private static JSONObject fixture(String generation, String character, boolean enabled) throws Exception {
         return new JSONObject().put("generation", generation).put("character_id", character).put("enabled", enabled).put("bem_minor", 3)

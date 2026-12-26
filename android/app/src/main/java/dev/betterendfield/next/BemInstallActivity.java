@@ -1,9 +1,10 @@
 package dev.betterendfield.next;
 
-import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.widget.ScrollView;
+
+import androidx.activity.OnBackPressedCallback;
 
 /** External BEM file entry; shares the main tab's package management content. */
 public final class BemInstallActivity extends ModuleActivity {
@@ -19,6 +20,11 @@ public final class BemInstallActivity extends ModuleActivity {
             return insets;
         });
         page=new BemInstallPage(this,findViewById(R.id.bem_content),state,this::finish);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (!page.onBackPressed()) finish();
+            }
+        });
         if(state==null) page.receiveImport(getIntent());
     }
 
@@ -35,7 +41,7 @@ public final class BemInstallActivity extends ModuleActivity {
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        page.onActivityResult(request,result,data);
+        if (!BemWebActivity.handleResult(page, request, result, data)) page.onActivityResult(request,result,data);
     }
 
     @Override protected void onResume(){super.onResume();page.resume();}

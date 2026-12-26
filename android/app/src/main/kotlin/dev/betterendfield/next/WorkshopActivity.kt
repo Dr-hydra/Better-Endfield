@@ -54,7 +54,6 @@ internal class WorkshopActivity : ModuleActivity() {
         title = Text.of("创意工坊")
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.app_background))
             setOnApplyWindowInsetsListener { v, insets ->
                 val bars = WindowInsetsCompat.toWindowInsetsCompat(insets, v)
                     .getInsets(WindowInsetsCompat.Type.systemBars() or
@@ -80,7 +79,7 @@ internal class WorkshopActivity : ModuleActivity() {
             addView(TextView(context).apply {
                 text = Text.of("工坊加载失败，请重试或用系统浏览器打开。")
                 gravity = android.view.Gravity.CENTER
-                setTextColor(getColor(R.color.text_primary))
+                setTextColor(AppTheme.color(context, R.color.text_primary))
             })
             addView(Button(context).apply {
                 text = Text.of("重试加载")

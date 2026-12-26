@@ -51,6 +51,9 @@ final class BemInstaller {
     static native String inspectNativeWithOptions(String input, boolean skipValidation) throws IOException;
     static String inspectNative(String input) throws IOException { return inspectNativeWithOptions(input, false); }
     static native void cancelNative();
+    static native void extractAssetNative(String source, String destination, long offset,
+            long stored, long decoded) throws IOException;
+    static void enqueueAssetCheck(Runnable task) { worker.execute(task); }
     static native String metadataNative(String input) throws IOException;
     static native String baselineForRevisionNative(String revision) throws IOException;
     static native String insertBaselineNative(String input, String output, String windows, String android, int hotfix) throws IOException;
@@ -296,7 +299,6 @@ final class BemInstaller {
                 item.report.put("normal_repaired",true);
                 item.report.put("gpu_texture",gpu.describe());
                 item.report.put("bytes",bemFile.length());
-                writeReport(item);
             } else {
                 File repaired=new File(item.item.directory,"installed.bem.repaired");
                 try {
@@ -312,20 +314,31 @@ final class BemInstaller {
                     if(repaired.exists()) repaired.delete();
                 }
                 item.report.put("gpu_texture",gpu.describe());
-                writeReport(item);
             }
         }
+        publishPrepared(app, item.item.directory, item.report, null);
+    }
+
+    // Import and texture conversion publish their model and its manager-only assets
+    // together. A cancelled replacement must never remove the prior generation.
+    private static void publishPrepared(Context app, File stage, JSONObject report, String previousGeneration) throws Exception {
         File root=new File(app.getFilesDir(),"bem-installed");
-        String generation=item.report.getString("generation");
+        String generation=report.getString("generation");
         File installed=new File(root,generation);boolean moved=false,committed=false;
         try {
-            checkpoint();installedIndex(index(app),item.report,null);
-            if(!item.item.directory.renameTo(installed)) throw new IOException(Text.of("安装结果发布失败"));
+            checkpoint();
+            JSONArray before = index(app);
+            installedIndex(before, report, previousGeneration);
+            BemPackageAssets.extract(new File(stage, "installed.bem"), stage, report, BemInstaller::checkpoint);
+            BemPackageAssets.inheritCover(app, before, report, previousGeneration, stage);
+            writeReport(stage, report);
+            checkpoint();
+            if(!stage.renameTo(installed)) throw new IOException(Text.of("安装结果发布失败"));
             moved=true;checkpoint();
-            FrameworkSettings.publishBem(new File(installed,"installed.bem"),item.report.getString("remote"));
+            FrameworkSettings.publishBem(new File(installed,"installed.bem"),report.getString("remote"));
             checkpoint();
             synchronized(BemInstaller.class) {
-                checkpoint();JSONArray previous=index(app),next=installedIndex(previous,item.report,null);
+                checkpoint();JSONArray previous=index(app),next=installedIndex(previous,report,previousGeneration);
                 commitIndex(app,previous.toString(),next,Text.of("安装索引保存失败"));committed=true;
             }
             if(!FrameworkSettings.open(app).getBoolean(KEEP_LOCAL_COPIES,true)) new File(installed,"installed.bem").delete();
@@ -334,7 +347,7 @@ final class BemInstaller {
                 // If a failed rollback left a durable reference, keep its payload for recovery.
                 boolean referenced=true;
                 try {referenced=referencedGenerations(app).contains(generation);} catch(Exception ignored) {}
-                if(!referenced) {FrameworkSettings.removeBem(item.report.getString("remote"));deleteOwned(installed);}
+                if(!referenced) {FrameworkSettings.removeBem(report.getString("remote"));deleteOwned(installed);}
             }
         }
     }
@@ -342,9 +355,9 @@ final class BemInstaller {
         if(error instanceof SecurityException) return Text.of("读取授权已失效，请重新选择文件或从文件管理器打开。");
         String message=error.getMessage();return message==null || message.isEmpty()?error.getClass().getSimpleName():message;
     }
-    private static void writeReport(PreparedPackage item) {
-        try(FileOutputStream out=new FileOutputStream(new File(item.item.directory,"report.json"))) {
-            out.write(item.report.toString(2).getBytes(StandardCharsets.UTF_8));
+    private static void writeReport(File directory, JSONObject report) {
+        try(FileOutputStream out=new FileOutputStream(new File(directory,"report.json"))) {
+            out.write(report.toString(2).getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         } catch(Throwable ignored) {}
     }
@@ -456,30 +469,15 @@ final class BemInstaller {
                     }
                 }
                 result.put("gpu_texture",gpu.describe());
-                checkpoint();
-                try(FileOutputStream out=new FileOutputStream(new File(stage,"report.json"))) {out.write(result.toString(2).getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
                 String generation=UUID.randomUUID().toString();
-                File installed=new File(root,generation);
-                if(!stage.renameTo(installed)) throw new IOException(Text.of("安装结果发布失败"));
-                stage=installed;
                 result.put("generation",generation).put("remote","bem-"+generation+".bem").put("enabled",true);
-                // Validate all preserved selections before publishing a payload.
-                installedIndex(index(app),result,previousGeneration);
                 progressPercent=-1;
-                if(!FrameworkSettings.isConnected()) status=Text.of("正在等待框架服务连接…");
-                FrameworkSettings.awaitConnection();
-                checkpoint();status=Text.of("正在发布给游戏…");
-                FrameworkSettings.publishBem(new File(installed,"installed.bem"),result.getString("remote"));
-                checkpoint();
-                synchronized(BemInstaller.class) {
-                    checkpoint();
-                    JSONArray previous=index(app),next=installedIndex(previous,result,previousGeneration);
-                    commitIndex(app,previous.toString(),next,Text.of("安装索引保存失败"));
-                }
-                // The game reads its private copy, so a replaced conversion source is unreachable.
+                awaitPublishing();
+                status=Text.of("正在发布给游戏…");
+                publishPrepared(app,stage,result,previousGeneration);
+                stage=null;
                 if(converting) discardGeneration(root,previousGeneration);
-                if(!FrameworkSettings.open(app).getBoolean(KEEP_LOCAL_COPIES,true)) new File(installed,"installed.bem").delete();
-                stage=null;status=((converting||autoConvert)?Text.of("已转换："):Text.of("已原样导入："))+result.getString("name")+Text.of("。重启游戏后生效。");
+                status=((converting||autoConvert)?Text.of("已转换："):Text.of("已原样导入："))+result.getString("name")+Text.of("。重启游戏后生效。");
             } catch(Throwable error) {
                 String reason=error instanceof SecurityException
                         ?Text.of("没有读取权限或临时授权已失效，请从文件管理器重新打开，或使用应用内文件选择器。")
@@ -512,6 +510,10 @@ final class BemInstaller {
         JSONArray entries=BemOptions.exclusive(previous),next=new JSONArray();
         JSONObject result=new JSONObject(report.toString());
         JSONObject latest=previousGeneration==null?null:findEntry(entries,previousGeneration);
+        // Keep library state attached to the same install across a texture conversion.
+        // Separate installs may intentionally share a package_id.
+        result.put("library_id", latest == null ? result.getString("generation")
+                : latest.optString("library_id", previousGeneration));
         if(previousGeneration!=null && latest==null) throw new IOException(Text.of("模型包已被替换，原配置保持不变"));
         String target=BemOptions.targetKey(result);BemOptions.resourceKeys(result);BemOptions.requireAndroid(result);
         for(int i=0;i<entries.length();++i) {
@@ -704,7 +706,11 @@ final class BemInstaller {
         byte[] buffer=new byte[65536];long size=0;int count;
         while((count=in.read(buffer))!=-1) {checkpoint();size+=count;if(size>limit) throw new IOException(Text.of("文件超过大小限制"));out.write(buffer,0,count);}
     }
-    private static void deleteOwned(File file) {File[] children=file.listFiles();if(children!=null) for(File child:children) deleteOwned(child);file.delete();}
+    static void deleteOwned(File file) {
+        File[] children = java.nio.file.Files.isSymbolicLink(file.toPath()) ? null : file.listFiles();
+        if (children != null) for (File child : children) deleteOwned(child);
+        file.delete();
+    }
     static synchronized void select(Context app,String generation,String appearance,boolean enabled) throws Exception {
         saveAll(app,new JSONArray().put(new JSONObject().put("generation",generation).put("appearance",appearance).put("enabled",enabled)));
     }

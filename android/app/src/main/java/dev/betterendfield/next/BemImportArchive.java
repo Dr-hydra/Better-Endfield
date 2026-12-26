@@ -89,7 +89,7 @@ final class BemImportArchive {
     static Bundle unpack(File archive, File stage, BemImportStream.Checkpoint checkpoint,
             Progress progress, long totalLimit, int packageLimit) throws IOException {
         if (totalLimit < 8 || packageLimit < 1) throw new IllegalArgumentException("Invalid ZIP limits");
-        checkpoint.check(); int expectedEntries = checkDirectory(archive);
+        checkpoint.check(); int expectedEntries = checkDirectory(archive, MAX_ENTRIES);
         // A single model package has no .bem member at all; detect it before the bundle scan
         // so one archive shape never has to be guessed from its extension.
         try (ZipFile probe = openZip(archive)) {
@@ -105,7 +105,7 @@ final class BemImportArchive {
                 try { members.put(checkedName(entry.getName()), entry); }
                 catch (IOException error) { invalidMember = error; }
             }
-            String[] found = locateManifest(members);
+            String[] found = locateManifest(members.keySet());
             if (found[0] != null) {
                 if (invalidMember != null) throw invalidMember;
                 Bundle single = new Bundle(true);
@@ -156,16 +156,16 @@ final class BemImportArchive {
         return bundle;
     }
     /** Root manifest.json, or the manifest inside the single wrapper folder the format allows. */
-    private static String[] locateManifest(Map<String, ZipEntry> members) {
-        if (members.containsKey("manifest.json")) return new String[] {"manifest.json", ""};
+    static String[] locateManifest(Set<String> members) {
+        if (members.contains("manifest.json")) return new String[] {"manifest.json", ""};
         Set<String> tops = new HashSet<>();
-        for (String name : members.keySet()) {
+        for (String name : members) {
             int slash = name.indexOf('/');
             tops.add(slash < 0 ? "" : name.substring(0, slash));
         }
         if (tops.size() == 1) {
             String top = tops.iterator().next();
-            if (!top.isEmpty() && members.containsKey(top + "/manifest.json"))
+            if (!top.isEmpty() && members.contains(top + "/manifest.json"))
                 return new String[] {top + "/manifest.json", top + "/"};
         }
         return new String[] {null, ""};
@@ -328,7 +328,7 @@ final class BemImportArchive {
         if (!directory.mkdir()) throw new IOException(Text.of("无法创建模型包临时目录。"));
         return new Item(name, directory);
     }
-    private static String checkedName(String raw) throws IOException {
+    static String checkedName(String raw) throws IOException {
         String name = raw.replace('\\', '/');
         if (name.isEmpty() || name.length() > 1024 || name.startsWith("/") || name.contains(":"))
             throw new IOException(Text.of("ZIP 条目路径不合法。"));
@@ -358,7 +358,7 @@ final class BemImportArchive {
 
     // Bound the directory count before ZipFile allocates all central entries.
     // ZIP64 is needed for large collections even when their entry count is small.
-    private static int checkDirectory(File archive) throws IOException {
+    static int checkDirectory(File archive, int entryLimit) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(archive, "r")) {
             long length = file.length();
             if (length < 22 || length > MAX_ZIP_BYTES) throw new IOException(Text.of("ZIP 长度不合法。"));
@@ -387,7 +387,7 @@ final class BemImportArchive {
                 diskCount = u64(record, 24); count = u64(record, 32); size = u64(record, 40); offset = u64(record, 48);
                 directoryEnd = recordOffset;
             }
-            if (count < 0 || count > MAX_ENTRIES || diskCount != count)
+            if (count < 0 || count > entryLimit || diskCount != count)
                 throw new IOException(Text.of("ZIP 文件数超过 4096 或目录不合法。"));
             if (offset < 0 || size < 0 || offset > directoryEnd || size > directoryEnd - offset)
                 throw new IOException(Text.of("ZIP 目录长度不合法。"));

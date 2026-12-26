@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -350,7 +351,7 @@ final class VoiceReplacementPackageService {
         List<Replacement> payloads = replacements.stream()
                 .distinct()
                 .sorted(Comparator.comparing(Replacement::voiceId, String.CASE_INSENSITIVE_ORDER))
-                .toList();
+                .collect(Collectors.toList());
         Map<Replacement, Long> offsets = new HashMap<>();
         Map<Replacement, Long> sizes = new HashMap<>();
         long cursor = HEADER_SIZE + (long) ENTRY_SIZE * routes.size();
@@ -442,7 +443,8 @@ final class VoiceReplacementPackageService {
     private static byte[] readAsset(Context context, String name) throws IOException {
         try (InputStream input = GameResourceStore.openCore(context, name);
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            input.transferTo(output);
+            byte[] buffer = new byte[8192];
+            for (int count; (count = input.read(buffer)) != -1;) output.write(buffer, 0, count);
             return output.toByteArray();
         }
     }

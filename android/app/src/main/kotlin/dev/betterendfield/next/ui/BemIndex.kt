@@ -1,6 +1,5 @@
 package dev.betterendfield.next.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -57,10 +57,9 @@ private fun IndexSection(
     groupLabels: Map<String, String>,
     items: List<BemIndexItem>,
 ) {
-    val palette = LocalBemPalette.current
-    Column(Modifier.fillMaxWidth().background(palette.bg)) {
+    Column(Modifier.fillMaxWidth()) {
         PageHeader(title)
-        Column(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp)) {
             val grouped = LinkedHashMap<String, MutableList<BemIndexItem>>()
             for (item in items) grouped.getOrPut(item.group) { mutableListOf() }.add(item)
             // Fixed group order from the activity, so the directory does not reshuffle
@@ -72,12 +71,16 @@ private fun IndexSection(
             // numbers its entries rather than restarting inside every section.
             var number = 1
             order.forEachIndexed { groupIndex, key ->
-                if (groupIndex > 0) Spacer(Modifier.height(18.dp))
-                GroupLabel(groupLabels[key] ?: key)
-                grouped.getValue(key).forEachIndexed { index, item ->
-                    if (index > 0) BemDivider()
-                    IndexRow(number, item)
-                    number += 1
+                if (groupIndex > 0) Spacer(Modifier.height(12.dp))
+                val group = grouped.getValue(key)
+                val first = number
+                number += group.size
+                BemCard {
+                    GroupLabel(groupLabels[key] ?: key)
+                    group.forEachIndexed { index, item ->
+                        if (index > 0) BemDivider()
+                        IndexRow(first + index, item)
+                    }
                 }
             }
         }
@@ -91,7 +94,7 @@ private fun IndexRow(number: Int, item: BemIndexItem) {
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable { item.open.run() }
+            .clickable(role = Role.Button) { item.open.run() }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -99,10 +102,12 @@ private fun IndexRow(number: Int, item: BemIndexItem) {
         // page, only type, rules and the state tag.
         Txt(
             if (number < 10) "0$number" else number.toString(),
-            palette.text3,
+            if (item.on) palette.accent else palette.text3,
             12,
-            mono = true,
-            modifier = Modifier.width(30.dp),
+            mono = !palette.technical,
+            display = palette.technical,
+            weight = FontWeight.Bold,
+            modifier = Modifier.width(31.dp),
         )
         Spacer(Modifier.width(6.dp))
         Txt(item.name, palette.text, 16, weight = FontWeight.Medium, modifier = Modifier.weight(1f))

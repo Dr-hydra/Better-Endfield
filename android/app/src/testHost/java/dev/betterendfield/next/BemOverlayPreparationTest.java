@@ -102,7 +102,7 @@ public final class BemOverlayPreparationTest {
         }
         String expected = "resource=auto;replace=1;lod_pipeline=1;lod_npc=1;packages=" + String.join(",", paths)
                 + ";appearances=" + String.join(",", appearances) + ";options=" + options + ";parameters=" + parameters
-                + ";skip_validation=1;hot_switch=1;fast_loading=1;clone_support=0";
+                + ";skip_validation=1;hot_switch=1;fast_loading=1;clone_support=0;release_retired_resources=0;force_apply=0";
         check(expected.equals(actual), "BEM 1.4 runtime configuration differs: " + actual);
     }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }

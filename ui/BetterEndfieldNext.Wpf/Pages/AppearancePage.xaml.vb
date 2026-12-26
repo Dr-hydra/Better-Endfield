@@ -49,7 +49,7 @@ Partial Public Class AppearancePage
     End Function
 
     Friend Sub ShowSection(section As String)
-        If section = "packages" Then ShowDetail(Nothing)
+        ShowDetail(Nothing)
         SectionPackages.Visibility = If(section = "packages", Visibility.Visible, Visibility.Collapsed)
         SectionSettings.Visibility = If(section = "model-settings", Visibility.Visible, Visibility.Collapsed)
         SectionSources.Visibility = If(section = "sources", Visibility.Visible, Visibility.Collapsed)

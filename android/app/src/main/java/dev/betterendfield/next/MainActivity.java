@@ -135,15 +135,23 @@ public final class MainActivity extends ModuleActivity {
     private BemInstallPage bemPage;
     private android.widget.HorizontalScrollView navigationScroll;
     private boolean resumed;
+    private ThemeIntro intro;
+    private boolean launcherEntry;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        Intent entry = getIntent();
+        launcherEntry = savedInstanceState == null && !entry.hasExtra(EXTRA_PAGE)
+                && (entry.getAction() == null || Intent.ACTION_MAIN.equals(entry.getAction()));
+        if (launcherEntry) AppTheme.beginLaunch(this);
         super.onCreate(savedInstanceState);
         // Registered explicitly so the behaviour is the same on the legacy and
         // the predictive back paths: a sub page returns to the overview, and the
         // overview lets the activity finish.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
+                if (intro != null && intro.skip()) return;
+                if (currentPage == CUSTOM_MODEL_PAGE && bemPage != null && bemPage.onBackPressed()) return;
                 if (currentPage != HOME_PAGE) {
                     goTo(HOME_PAGE);
                     return;
@@ -179,6 +187,14 @@ public final class MainActivity extends ModuleActivity {
         applyPage();
         if (savedInstanceState == null) {
             checkUpdateOnStartup();
+        }
+    }
+
+    @Override protected void onPostCreate(Bundle state) {
+        super.onPostCreate(state);
+        if (launcherEntry && AppTheme.introEnabled(this)) {
+            intro = new ThemeIntro(this);
+            intro.play(AppTheme.skin(this), AppTheme.baIntro(this), false);
         }
     }
 
@@ -288,7 +304,8 @@ public final class MainActivity extends ModuleActivity {
             }catch(Exception error){runOnUiThread(()->Toast.makeText(this,Text.of("资源包导入失败：")+error.getMessage(),Toast.LENGTH_LONG).show());}finally{DistributionUpdater.busy.set(false);}},"resource-import").start();
             return;
         }
-        if (bemPage != null) bemPage.onActivityResult(request, result, data);
+        if (bemPage != null && !BemWebActivity.handleResult(bemPage, request, result, data))
+            bemPage.onActivityResult(request, result, data);
     }
 
     private void flushModelEdits() {
@@ -407,7 +424,7 @@ public final class MainActivity extends ModuleActivity {
         // the strings and the navigation.
         ComposeView overview = new ComposeView(this);
         BemHome.bind(overview, getString(R.string.home_title), enabled.size(),
-                getString(R.string.home_count_unit), getString(R.string.home_none),
+                getResources().getQuantityString(R.plurals.home_count_unit, enabled.size()), getString(R.string.home_none),
                 groupLabels, items, entry);
         page.addView(overview, new LinearLayout.LayoutParams(-1, -2));
     }
@@ -1241,7 +1258,7 @@ public final class MainActivity extends ModuleActivity {
         button.setMinimumHeight(dp(56));
         button.setPadding(dp(16), dp(12), dp(16), dp(12));
         button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
-        button.setTextColor(getColor(R.color.text_primary));
+        button.setTextColor(AppTheme.color(this, R.color.text_primary));
         button.setBackgroundResource(R.drawable.bg_ghost_button);
         return button;
     }
@@ -1269,9 +1286,7 @@ public final class MainActivity extends ModuleActivity {
         content.removeView(navigation);
         ((ViewGroup) scroll.getParent()).removeView(scroll);
         LinearLayout shell = new LinearLayout(this);
-        shell.setBackgroundColor(getColor(R.color.app_background));
-        boolean wide = getResources().getConfiguration().screenWidthDp >= 720
-                && getResources().getConfiguration().fontScale < 1.5f;
+        boolean wide = AppTheme.hasRail(this);
         shell.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         ComposeView tabs = new ComposeView(this);
         BemTabs.bind(tabs, tabsState, wide);
@@ -1279,14 +1294,23 @@ public final class MainActivity extends ModuleActivity {
             LinearLayout rail = new LinearLayout(this);
             rail.setOrientation(LinearLayout.VERTICAL);
             rail.setPadding(dp(12), dp(16), dp(12), dp(12));
-            TextView title = new TextView(this);
-            title.setText(R.string.app_name);
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-            title.setTextColor(getColor(R.color.text_primary));
-            title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            title.setPadding(dp(8), dp(8), dp(8), dp(16));
-            rail.addView(title);
-            rail.addView(tabs, new LinearLayout.LayoutParams(-2, -2));
+            if (AppTheme.skin(this) == UiSkin.BA) {
+                android.widget.ImageView mark = new android.widget.ImageView(this);
+                mark.setImageResource(R.drawable.ba_wordmark);
+                mark.setContentDescription(getString(R.string.app_name));
+                mark.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                mark.setPadding(dp(4), 0, dp(4), dp(8));
+                rail.addView(mark, new LinearLayout.LayoutParams(-1, dp(59)));
+            } else {
+                TextView title = new TextView(this);
+                title.setText(R.string.app_name);
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                title.setTextColor(AppTheme.color(this, R.color.text_primary));
+                title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                title.setPadding(dp(8), dp(8), dp(8), dp(16));
+                rail.addView(title);
+            }
+            rail.addView(tabs, new LinearLayout.LayoutParams(-1, 0, 1f));
             shell.addView(rail, new LinearLayout.LayoutParams(dp(240), -1));
             shell.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
         } else {

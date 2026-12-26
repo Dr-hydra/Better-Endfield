@@ -64,7 +64,7 @@ final class AboutPage {
 
     AboutPage(Activity activity, ComposeView view) {
         this.activity = activity;
-        BemSettings.bind(view, Text.of("关于"), Text.of("‹"), () -> {}, state, false);
+        BemSettings.bind(view, Text.of("关于"), "", () -> {}, state, false);
         render();
     }
 
@@ -92,23 +92,9 @@ final class AboutPage {
                         .show()));
 
         rows.add(new BemCaption("appearance_caption", Text.of("外观")));
-        String[] appearanceValues = {AppTheme.SYSTEM, AppTheme.DARK, AppTheme.LIGHT};
-        String[] appearanceLabels = {Text.of("跟随系统"), Text.of("深色"), Text.of("浅色")};
-        String selectedAppearance = AppTheme.selected(activity);
-        int appearanceIndex = Math.max(0, Arrays.asList(appearanceValues)
-                .indexOf(selectedAppearance));
-        rows.add(new BemChoice("appearance", Text.of("界面外观"),
-                appearanceLabels[appearanceIndex],
-                () -> new AlertDialog.Builder(activity)
-                        .setTitle(Text.of("界面外观"))
-                        .setSingleChoiceItems(appearanceLabels, appearanceIndex, (dialog, which) -> {
-                            dialog.dismiss();
-                            if (appearanceValues[which].equals(selectedAppearance)) return;
-                            AppTheme.select(activity, appearanceValues[which]);
-                            activity.recreate();
-                        })
-                        .setNegativeButton(Text.of("取消"), null)
-                        .show()));
+        rows.add(new BemChoice("personalization", activity.getString(R.string.personalization),
+                activity.getString(AppTheme.skin(activity).label),
+                () -> activity.startActivity(new Intent(activity, PersonalizationActivity.class))));
 
         android.content.SharedPreferences prefs = FrameworkSettings.open(activity);
         rows.add(new BemCaption("updates_caption", Text.of("软件更新")));

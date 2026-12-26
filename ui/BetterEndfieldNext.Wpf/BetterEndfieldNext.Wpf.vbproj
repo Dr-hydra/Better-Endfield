@@ -96,6 +96,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 与安卓版管理器及游戏内悬浮窗共用的离线作者页协议。 -->
+    <EmbeddedResource Include="..\..\resources\bem-panel\manager.html" LogicalName="BetterEndfieldNext.BemPanel.manager.html" />
+    <EmbeddedResource Include="..\..\native\modules\custom_model\overlay\bem-sdk.js" LogicalName="BetterEndfieldNext.BemPanel.bem-sdk.js" />
     <!-- BEM 预览器的本地 web 资源，与 Android 共用。 -->
     <EmbeddedResource Include="..\..\resources\bem-preview\*" Exclude="..\..\resources\bem-preview\*.zip">
       <LogicalName>BetterEndfieldNext.BemPreview.%(Filename)%(Extension)</LogicalName>

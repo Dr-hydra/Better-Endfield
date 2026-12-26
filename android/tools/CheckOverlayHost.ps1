@@ -18,11 +18,13 @@ New-Item -ItemType Directory -Force -Path $overlayOutput | Out-Null
 $overlayClasspath = @($overlayOutput, $JsonJar, $MainClasses, $ServiceJar, $AndroidJar) -join ';'
 $overlaySources = @(
     (Join-Path $overlayAndroid 'app/src/testHost/java/android/content/Context.java'),
+    (Join-Path $overlayHostTests 'AppLanguage.java'),
     (Join-Path $overlayMain 'OverlayWritePolicy.java'),
     (Join-Path $overlayMain 'OverlayModelCatalogState.java'),
     (Join-Path $overlayMain 'OverlayReconnectPolicy.java'),
     (Join-Path $overlayMain 'BemOptions.java'),
     (Join-Path $overlayMain 'BemParameters.java'),
+    (Join-Path $overlayMain 'BemWebModel.java'),
     (Join-Path $overlayMain 'BemHotSwitchUpdate.java'),
     (Join-Path $overlayTests 'OverlayWritePolicyTest.java'),
     (Join-Path $overlayHostTests 'ModuleSettingsFovTest.java'),

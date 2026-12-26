@@ -45,13 +45,13 @@ final class ValueSlider extends LinearLayout {
         title.setText(label);
         title.setTextSize(13);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setTextColor(context.getColor(R.color.text_secondary));
+        title.setTextColor(AppTheme.color(context, R.color.text_secondary));
         heading.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         value = new TextView(context);
         value.setTextSize(13);
         value.setTypeface(Typeface.MONOSPACE);
-        value.setTextColor(context.getColor(R.color.accent));
+        value.setTextColor(AppTheme.color(context, R.color.accent));
         value.setBackgroundResource(R.drawable.bg_chip);
         value.setPadding(dp(9), dp(3), dp(9), dp(3));
         heading.addView(value);
@@ -117,12 +117,12 @@ final class ValueSlider extends LinearLayout {
     private android.graphics.drawable.Drawable track(Context context) {
         android.graphics.drawable.GradientDrawable background =
                 new android.graphics.drawable.GradientDrawable();
-        background.setColor(context.getColor(R.color.slider_track));
+        background.setColor(AppTheme.color(context, R.color.slider_track));
         background.setCornerRadius(dp(3));
 
         android.graphics.drawable.GradientDrawable filled =
                 new android.graphics.drawable.GradientDrawable();
-        filled.setColor(context.getColor(R.color.accent));
+        filled.setColor(AppTheme.color(context, R.color.accent));
         filled.setCornerRadius(dp(3));
 
         android.graphics.drawable.LayerDrawable layers =
@@ -147,8 +147,8 @@ final class ValueSlider extends LinearLayout {
         android.graphics.drawable.GradientDrawable shape =
                 new android.graphics.drawable.GradientDrawable();
         shape.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        shape.setColor(context.getColor(R.color.accent));
-        shape.setStroke(dp(3), context.getColor(R.color.surface_row));
+        shape.setColor(AppTheme.color(context, R.color.accent));
+        shape.setStroke(dp(3), AppTheme.color(context, R.color.surface_row));
         shape.setSize(dp(22), dp(22));
         return shape;
     }

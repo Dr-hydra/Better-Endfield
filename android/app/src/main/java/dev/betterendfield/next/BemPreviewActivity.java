@@ -123,7 +123,10 @@ public final class BemPreviewActivity extends ModuleActivity {
             });
             root.addView(web,new LinearLayout.LayoutParams(-1,0,1));
             String language=getResources().getConfiguration().getLocales().get(0).getLanguage();
-            web.loadUrl("https://"+HOST+"/index.html?lang="+(language.equals("zh")?"zh":"en")+(composition==null?"":"&mode=composition"));
+            UiSkin skin = AppTheme.skin(this);
+            String theme = skin == UiSkin.DEFAULT ? (AppTheme.isDark(this) ? "" : "wpf") : skin.key;
+            web.loadUrl("https://"+HOST+"/index.html?lang="+(language.equals("zh")?"zh":"en")
+                    + "&theme=" + theme + (composition==null?"":"&mode=composition"));
         } catch(Exception exception) {error(Text.of("无法打开预览：")+exception.getMessage());}
     }
     private static WebResourceResponse denied() {

@@ -1,13 +1,16 @@
 package dev.betterendfield.next.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,27 +21,42 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 
 /**
  * Rows the Java side hands over. The activity keeps owning the settings and the
@@ -221,27 +239,51 @@ private fun SettingsSection(
     state: BemSettingsState,
     insets: Boolean,
 ) {
-    val palette = LocalBemPalette.current
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(palette.bg)
-            .then(if (insets) Modifier.systemBarsPadding() else Modifier),
-    ) {
+    // The main shell and external BEM importer already own a native ScrollView.
+    // Only fullscreen pages get a second, bounded column below the fixed header.
+    Column(if (insets) Modifier.fillMaxSize().systemBarsPadding() else Modifier.fillMaxWidth()) {
         PageHeader(title, back, onBack)
-        Column(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-        ) {
-            Spacer(Modifier.height(4.dp))
-            state.current.forEachIndexed { index, row ->
-                if (index > 0) BemDivider()
-                RowContent(row)
+        val scroll = if (insets) Modifier.weight(1f).verticalScroll(rememberScrollState()) else Modifier
+        Column(Modifier.fillMaxWidth().then(scroll).padding(horizontal = 12.dp)) {
+            SettingsCards(state.current)
+            Spacer(Modifier.height(if (insets) 28.dp else 8.dp))
+        }
+    }
+}
+
+/** Group by the section markers supplied by Java, keeping the exact order of the controls. */
+@Composable
+internal fun SettingsCards(rows: List<BemRow>) {
+    var next = 0
+    while (next < rows.size) {
+        var gap = 11
+        // A BEM package can start with both a gap and a rule. Draw one break.
+        while (next < rows.size) {
+            val marker = rows[next]
+            when {
+                marker is BemGap -> gap = marker.height
+                marker is BemRule && marker.strong -> Unit
+                else -> break
             }
-            Spacer(Modifier.height(28.dp))
+            next++
+        }
+        if (next == rows.size) break
+        val start = next++
+        while (next < rows.size) {
+            val marker = rows[next]
+            if (marker is BemCaption || marker is BemGap || marker is BemRule && marker.strong) break
+            next++
+        }
+        val end = next
+        if (start > 0) Spacer(Modifier.height(gap.dp))
+        key(rows[start].id) {
+            BemCard {
+                for (i in start until end) {
+                    val row = rows[i]
+                    if (i > start && rows[i - 1] !is BemCaption && row !is BemRule) BemDivider()
+                    key(row.id) { RowContent(row) }
+                }
+            }
         }
     }
 }
@@ -304,12 +346,12 @@ private fun PanelSection(
 ) {
     val palette = LocalBemPalette.current
     Column(
-        Modifier
-            .fillMaxWidth()
-            .background(palette.bg),
+        Modifier.fillMaxWidth().clip(palette.cardShape).background(palette.surface)
+            .border(1.dp, palette.border, palette.cardShape),
     ) {
-        PageHeader(title, trailing = close, onTrailing = onClose)
-        Column(Modifier.padding(horizontal = 16.dp)) {
+        PageHeader(title, trailing = close, onTrailing = onClose, panel = true)
+        Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * .65f).dp)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             state.current.forEachIndexed { index, row ->
                 if (index > 0) BemDivider()
                 RowContent(row)
@@ -322,7 +364,7 @@ private fun PanelSection(
 @Composable
 private fun ToggleRow(row: BemToggle) {
     val palette = LocalBemPalette.current
-    SettingRow(Modifier.alpha(if (row.available) 1f else 0.38f)) {
+    SettingRow(Modifier.alpha(if (row.available) 1f else .52f)) {
         Txt(
             row.title,
             palette.text,
@@ -332,7 +374,9 @@ private fun ToggleRow(row: BemToggle) {
         )
         SquareSwitch(
             checked = row.checked,
-            onToggle = { if (row.available) row.onChanged.onChanged(!row.checked) },
+            onToggle = { row.onChanged.onChanged(!row.checked) },
+            enabled = row.available,
+            label = row.title,
         )
     }
 }
@@ -343,17 +387,23 @@ private fun SliderRow(row: BemSlider) {
     Column(
         Modifier
             .fillMaxWidth()
-            .alpha(if (row.available) 1f else 0.38f)
+            .alpha(if (row.available) 1f else .52f)
             .padding(vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Txt(row.title, palette.text, 15, modifier = Modifier.weight(1f))
-            Txt(row.valueText, palette.accent, 14, mono = true)
+            Spacer(Modifier.width(6.dp))
+            Txt(row.valueText, palette.accent, 14, mono = true, modifier = Modifier
+                .background(palette.field, palette.controlShape)
+                .border(1.dp, palette.border, palette.controlShape)
+                .padding(horizontal = 9.dp, vertical = 4.dp))
         }
         Spacer(Modifier.height(6.dp))
         ThinSlider(
             value = row.fraction,
-            onChange = { if (row.available) row.onChanged.onChanged(it) },
+            onChange = { row.onChanged.onChanged(it) },
+            enabled = row.available,
+            label = row.title,
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -373,44 +423,60 @@ private fun ActionRow(row: BemAction) {
 
 @Composable
 private fun ActionsRow(row: BemActions) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        row.items.forEachIndexed { index, item ->
-            if (index > 0) Spacer(Modifier.width(8.dp))
-            ActionButton(
-                text = item.text,
-                primary = item.primary,
-                modifier = Modifier.weight(1f),
-                onClick = { item.onClick.run() },
-            )
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        val available = maxWidth.value / LocalDensity.current.fontScale
+        val columns = when {
+            available < 236f -> 1
+            available < 328f && row.items.size > 2 -> 2
+            available < 428f && row.items.size > 3 -> 2
+            else -> row.items.size.coerceAtLeast(1)
+        }
+        Column {
+            row.items.chunked(columns).forEachIndexed { line, actions ->
+                if (line > 0) Spacer(Modifier.height(7.dp))
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    actions.forEachIndexed { index, item ->
+                        if (index > 0) Spacer(Modifier.width(7.dp))
+                        ActionButton(
+                            text = item.text, primary = item.primary,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            onClick = { item.onClick.run() },
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun CaptionRow(row: BemCaption) {
-    Box(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp)) {
-        Txt(row.text, LocalBemPalette.current.text3, 11, mono = true)
-    }
+    GroupLabel(row.text)
 }
 
 @Composable
 private fun ChoiceRow(row: BemChoice) {
-    val palette = LocalBemPalette.current
+    val p = LocalBemPalette.current
     Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clickable { row.onClick.run() }
-            .padding(vertical = 10.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .clickable(role = Role.Button) { row.onClick.run() }.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Txt(row.title, palette.text, 15, maxLines = 1,
-            modifier = Modifier.weight(1f).padding(end = 12.dp))
-        // A long option name must not squeeze the label into a vertical column.
-        Txt(row.value, palette.accent, 14, mono = true, maxLines = 1,
-            modifier = Modifier.widthIn(max = 190.dp))
-        Spacer(Modifier.width(8.dp))
-        Txt("›", palette.text3, 20)
+        Txt(row.title, p.text, 15, modifier = Modifier.weight(1f).padding(end = 8.dp))
+        Box(Modifier.weight(1.1f), contentAlignment = Alignment.CenterEnd) {
+            Row(
+                Modifier.clip(p.controlShape).background(p.field).border(1.dp, p.border, p.controlShape),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Txt(row.value, p.accent, 14, maxLines = 2,
+                    modifier = Modifier.weight(1f, fill = false).padding(horizontal = 8.dp, vertical = 6.dp))
+                Box(
+                    Modifier.background(if (p.isBa) p.signal.copy(alpha = .42f) else p.borderSoft)
+                        .width(25.dp).height(34.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Txt("›", p.text, 18) }
+            }
+        }
     }
 }
 
@@ -423,58 +489,50 @@ private fun TextRow(row: BemText) {
 
 @Composable
 private fun PickRow(row: BemPick) {
-    val palette = LocalBemPalette.current
+    val p = LocalBemPalette.current
     Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .alpha(if (row.available) 1f else 0.38f)
-            .padding(vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .alpha(if (row.available) 1f else .52f).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier
-                .size(18.dp)
-                .border(1.dp, if (row.checked) palette.accent else palette.border)
-                .background(if (row.checked) palette.accent else Color.Transparent)
-                .clickable(enabled = row.available) { row.onChecked.onChanged(!row.checked) },
-            contentAlignment = Alignment.Center,
+            Modifier.size(37.dp, 42.dp).semantics { contentDescription = row.title }
+                .toggleable(row.checked, enabled = row.available, role = Role.Checkbox) {
+                    row.onChecked.onChanged(it)
+                },
+            contentAlignment = Alignment.CenterStart,
         ) {
-            if (row.checked) Box(Modifier.size(8.dp).background(palette.accentInk))
+            Box(
+                Modifier.size(22.dp).background(if (row.checked) p.signal else p.field, p.controlShape)
+                    .border(1.dp, if (row.checked) p.accent else p.border, p.controlShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (row.checked) Txt("✓", p.signalInk, 14, weight = FontWeight.Bold)
+            }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Txt(row.title, palette.text, 15, maxLines = 1)
-            if (row.value.isNotEmpty()) Txt(row.value, palette.text2, 12, mono = true)
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Txt(row.title, p.text, 15, maxLines = 2)
+            if (row.value.isNotEmpty()) Txt(row.value, p.text2, 12, mono = true)
         }
-        Box(
-            Modifier
-                .border(1.dp, palette.border)
-                .clickable(enabled = row.available) { row.onAction.run() }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            Txt(row.action, palette.text2, 13)
+        ActionButton(row.action, false, Modifier.widthIn(min = 62.dp, max = 120.dp), row.available) {
+            row.onAction.run()
         }
     }
 }
 
 @Composable
 private fun EntryRow(row: BemEntry) {
-    val palette = LocalBemPalette.current
+    val p = LocalBemPalette.current
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Txt(row.title, palette.text, 15, modifier = Modifier.weight(1f).padding(end = 12.dp))
-        Txt(row.value, palette.accent, 14, mono = true)
-        Spacer(Modifier.width(12.dp))
-        Box(
-            Modifier
-                .border(1.dp, palette.border)
-                .clickable { row.onAction.run() }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            Txt(row.action, palette.text2, 13)
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Txt(row.title, p.text, 15)
+            if (row.value.isNotEmpty()) Txt(row.value, p.accent, 13, mono = true)
+        }
+        ActionButton(row.action, false, Modifier.widthIn(min = 62.dp, max = 120.dp)) {
+            row.onAction.run()
         }
     }
 }
@@ -504,9 +562,17 @@ private fun BrandRow(row: BemBrand) {
 
 @Composable
 private fun InputRow(row: BemInput) {
-    val palette = LocalBemPalette.current
+    val p = LocalBemPalette.current
+    var focused by remember { mutableStateOf(false) }
+    val invalid = row.error.isNotEmpty()
+    val errorInk = if (p.bg == BemDark.bg) Color(0xFFFF9F91) else Color(0xFF9F332D)
+    val stroke = when {
+        invalid -> errorInk
+        focused -> p.accent
+        else -> p.border
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        Txt(row.title, palette.text2, 12)
+        Txt(row.title, p.text2, 12)
         Spacer(Modifier.height(6.dp))
         BasicTextField(
             value = row.field.text,
@@ -515,40 +581,54 @@ private fun InputRow(row: BemInput) {
                 row.onChange.onChanged(it)
             },
             singleLine = true,
-            textStyle = TextStyle(color = palette.text, fontSize = 15.sp),
-            cursorBrush = SolidColor(palette.accent),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, if (row.error.isEmpty()) palette.border else palette.accent)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+            textStyle = TextStyle(color = p.text, fontSize = 15.sp),
+            cursorBrush = SolidColor(p.accent),
+            modifier = Modifier.fillMaxWidth()
+                .semantics {
+                    contentDescription = row.title
+                    if (invalid) error(row.error)
+                }
+                .onFocusChanged { focused = it.isFocused }
+                .clip(p.controlShape)
+                .background(if (focused) p.surface else p.field)
+                .border(if (focused) 2.dp else 1.dp, stroke, p.controlShape)
+                .drawBehind {
+                    if (p.isBa || p.technical) {
+                        drawRect(if (invalid) errorInk else if (focused) p.signal else p.border,
+                            Offset(0f, 7.dp.toPx()), Size(4.dp.toPx(), size.height - 14.dp.toPx()))
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 11.dp),
         )
-        if (row.error.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Txt(row.error, palette.accent, 12)
+        if (invalid) {
+            Spacer(Modifier.height(4.dp))
+            Txt(row.error, errorInk, 12)
         }
     }
 }
 
 @Composable
 private fun SwatchRow(row: BemSwatches) {
-    val palette = LocalBemPalette.current
+    val p = LocalBemPalette.current
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        Txt(row.title, palette.text2, 12)
-        Spacer(Modifier.height(8.dp))
+        Txt(row.title, p.text2, 12)
+        Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth()) {
             row.colors.forEach { color ->
+                val checked = color.equals(row.selected, ignoreCase = true)
+                val shape = if (p.isBa || p.isRhine) CircleShape else p.controlShape
                 Box(
-                    Modifier
-                        .size(40.dp)
-                        .background(Color(android.graphics.Color.parseColor(color)))
-                        .then(
-                            if (color.equals(row.selected, ignoreCase = true))
-                                Modifier.border(2.dp, palette.text)
-                            else Modifier.border(1.dp, palette.borderSoft)
-                        )
-                        .clickable { row.onPick.onChanged(color) },
-                )
-                Spacer(Modifier.width(10.dp))
+                    Modifier.weight(1f).height(44.dp).semantics { contentDescription = color }
+                        .selectable(checked, role = Role.RadioButton) { row.onPick.onChanged(color) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.padding(2.dp).size(38.dp)
+                            .border(if (checked) 2.dp else 1.dp, if (checked) p.text else p.border, shape)
+                            .padding(if (checked) 4.dp else 1.dp)
+                            .background(Color(android.graphics.Color.parseColor(color)), shape),
+                    )
+                }
             }
         }
     }
@@ -556,8 +636,10 @@ private fun SwatchRow(row: BemSwatches) {
 
 @Composable
 private fun NativeRow(row: BemNative) {
-    AndroidView(
-        factory = { row.view },
-        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-    )
+    key(row.view) {
+        AndroidView(
+            factory = { row.view },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        )
+    }
 }

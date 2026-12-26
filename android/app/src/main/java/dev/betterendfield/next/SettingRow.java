@@ -34,7 +34,7 @@ final class SettingRow extends LinearLayout {
         title.setText(titleText);
         title.setTextSize(15);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setTextColor(context.getColor(R.color.text_primary));
+        title.setTextColor(AppTheme.color(context, R.color.text_primary));
         heading.addView(title);
 
         text.addView(heading);
@@ -92,7 +92,7 @@ final class SettingRow extends LinearLayout {
     }
 
     private void refreshEnabledLook() {
-        title.setTextColor(getContext().getColor(
+        title.setTextColor(AppTheme.color(getContext(),
                 toggle.isChecked() ? R.color.text_primary : R.color.text_secondary));
     }
 

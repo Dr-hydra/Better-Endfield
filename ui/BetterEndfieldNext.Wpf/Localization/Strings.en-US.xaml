@@ -732,6 +732,10 @@
     <sys:String x:Key="Loc.Source.上传封面">Set cover</sys:String>
     <sys:String x:Key="Loc.Source.恢复封面">Reset cover</sys:String>
     <sys:String x:Key="Loc.Source.模型选项">Model options</sys:String>
+    <sys:String x:Key="Loc.Source.作者页面">Creator page</sys:String>
+    <sys:String x:Key="Loc.Source.标准详情">Standard details</sys:String>
+    <sys:String x:Key="Loc.Source.正在打开作者页面…">Opening creator page…</sys:String>
+    <sys:String x:Key="Loc.Source.作者页面不可用，已切换到标准详情。">Creator page unavailable. Showing standard details.</sys:String>
     <sys:String x:Key="Loc.Source.模型加载">Model loading</sys:String>
     <sys:String x:Key="Loc.Source.模型悬浮窗">Model overlay</sys:String>
     <sys:String x:Key="Loc.Source.实验功能">Experimental</sys:String>

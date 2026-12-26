@@ -2,7 +2,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:BetterEndfieldNext.Wpf" PanScroll="PanBack">
     <local:MyScrollViewer x:Name="PanBack" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
+        <StackPanel x:Name="AppearanceBody" Margin="{DynamicResource UiPageMargin}" Grid.IsSharedSizeScope="True">
             <StackPanel x:Name="SectionPackages">
                 <StackPanel x:Name="LibraryView">
                     <DockPanel Margin="0,0,0,8" LastChildFill="False">
@@ -34,11 +34,14 @@
                     <WrapPanel x:Name="Packages" Margin="-5,2,-5,0"/>
                 </StackPanel>
                 <StackPanel x:Name="DetailView" Visibility="Collapsed">
-                    <DockPanel Margin="0,0,0,8">
+                    <DockPanel x:Name="DetailHeader" Margin="0,0,0,8">
                         <Button x:Name="BackButton" Content="返回列表" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
+                        <Button x:Name="AuthorButton" DockPanel.Dock="Right" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="8,0,0,8" Visibility="Collapsed"/>
+                        <local:MyCheckBox x:Name="AuthorToggle" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,8" Visibility="Collapsed"/>
                         <ContentControl x:Name="DetailTitle" Focusable="False" HorizontalAlignment="Left" Template="{DynamicResource UiPageHeading}"/>
                     </DockPanel>
-                    <Border CornerRadius="{DynamicResource UiCardRadius}" Background="{DynamicResource ColorBrushCardBackground}" Padding="16" Margin="0,0,0,14">
+                    <Border x:Name="AuthorHost" Visibility="Collapsed" Background="{DynamicResource UiHistorySurface}"/>
+                    <Border x:Name="DetailInfo" CornerRadius="{DynamicResource UiCardRadius}" Background="{DynamicResource ColorBrushCardBackground}" Padding="16" Margin="0,0,0,14">
                         <DockPanel>
                             <Grid Width="162" Height="144" Margin="0,0,20,0" Background="{DynamicResource UiHistorySurface}">
                                 <Image x:Name="DetailCover" Stretch="Uniform"/>

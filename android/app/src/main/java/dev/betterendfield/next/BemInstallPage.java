@@ -8,32 +8,24 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Toast;
-
-import androidx.compose.ui.platform.ComposeView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 import dev.betterendfield.next.ui.BemAction;
 import dev.betterendfield.next.ui.BemActionItem;
 import dev.betterendfield.next.ui.BemActions;
 import dev.betterendfield.next.ui.BemCaption;
 import dev.betterendfield.next.ui.BemChoice;
-import dev.betterendfield.next.ui.BemGap;
-import dev.betterendfield.next.ui.BemRule;
 import dev.betterendfield.next.ui.BemRow;
-import dev.betterendfield.next.ui.BemSettings;
 import dev.betterendfield.next.ui.BemSettingsState;
 import dev.betterendfield.next.ui.BemSlider;
 import dev.betterendfield.next.ui.BemText;
@@ -44,24 +36,18 @@ final class BemInstallPage {
     private static final int PICK = 101;
     private static final String STATE_PENDING_URI = "bem.pending_uri";
     private static final String STATE_INCOMING_NOTICE = "bem.incoming_notice";
-    private static final String STATE_CHARACTER = "bem.character_filter";
 
     private final Activity activity;
     private final BemSettingsState state = new BemSettingsState();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Set<String> expanded = new HashSet<>();
+    private final BemLibraryView library;
     private final Map<String, LinkedHashMap<String, Integer>> parameterDrafts = new HashMap<>();
-    private final List<String> characterIds = new ArrayList<>();
-    private final List<String> characterLabels = new ArrayList<>();
 
     private boolean active;
     private Uri pendingImport;
     private String incomingNotice = "";
-    private String selectedCharacter = "";
-    private boolean hasEnabledPackages;
-    private JSONObject characterNames = new JSONObject();
+    private JSONObject characterNames;
     private String signature = "";
-    private int renderVersion;
     private android.app.AlertDialog bundleDialog;
     private BemInstaller.PendingBundle reviewedBundle;
 
@@ -80,19 +66,8 @@ final class BemInstallPage {
 
     BemInstallPage(Activity activity, View root, Bundle state, Runnable onBack) {
         this.activity = activity;
-        if (root instanceof ViewGroup group) {
-            group.removeAllViews();
-            ComposeView view = new ComposeView(activity);
-            // Both hosts already pad for the system bars, so the page must not.
-            BemSettings.bind(view, activity.getString(R.string.custom_model_page),
-                    Text.of("‹"), onBack, this.state, false);
-            group.addView(view, new ViewGroup.LayoutParams(-1, -2));
-        }
-        loadCharacterNames();
+        library = new BemLibraryView(activity, root, this, this.state, state, onBack, this::render);
         if (state != null) {
-            selectedCharacter = state.getString(STATE_CHARACTER, "");
-            ArrayList<String> restored = state.getStringArrayList("bem.expanded");
-            if (restored != null) expanded.addAll(restored);
             // A rotation/recreated task must not replay an already accepted Intent.
             // Only an explicitly pending (busy) request is restored for manual retry.
             String pending = state.getString(STATE_PENDING_URI);
@@ -102,11 +77,13 @@ final class BemInstallPage {
             }
             String notice = state.getString(STATE_INCOMING_NOTICE);
             if (notice != null) incomingNotice = notice;
+            // A result can return to a recreated host before onResume.
+            render();
         }
-        render();
     }
 
     private void loadCharacterNames() {
+        characterNames = new JSONObject();
         try (java.io.InputStream input = GameResourceStore.openCore(activity, "model/character-names.json");
                 java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
@@ -140,8 +117,8 @@ final class BemInstallPage {
                 .append(settings.getBoolean(BemInstaller.RELEASE_RETIRED_RESOURCES, false))
                 .append(settings.getBoolean(BemInstaller.FAST_LOADING, false))
                 .append(settings.getBoolean(BemInstaller.KEEP_LOCAL_COPIES, true))
-                .append('').append(selectedCharacter)
-                .append('').append(expanded)
+                .append(settings.getBoolean(BemInstaller.FORCE_APPLY, false))
+                .append('\u0001').append(library.revision())
                 .append('').append(parameterDrafts)
                 .append('').append(pendingImport)
                 .append('').append(incomingNotice);
@@ -149,7 +126,6 @@ final class BemInstallPage {
     }
 
     private void render() {
-        renderVersion++;
         List<BemRow> rows = new ArrayList<>();
         boolean busy = BemInstaller.busy;
 
@@ -166,11 +142,16 @@ final class BemInstallPage {
             rows.add(new BemAction("cancel", activity.getString(R.string.bem_cancel), false,
                     () -> BemInstaller.cancel()));
         }
-        rows.add(new BemAction("import", activity.getString(R.string.bem_import), !busy, () ->
-                activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .setType("*/*")
-                        .putExtra(Intent.EXTRA_TITLE, Text.of("选择 BEM 或 ZIP"))
-                        .addCategory(Intent.CATEGORY_OPENABLE), PICK)));
+        if (library.isBrowsing()) {
+            rows.add(new BemActions("library_actions", List.of(
+                    new BemActionItem(activity.getString(R.string.bem_import), !busy, () ->
+                            activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                    .setType("*/*")
+                                    .putExtra(Intent.EXTRA_TITLE, Text.of("选择 BEM 或 ZIP"))
+                                    .addCategory(Intent.CATEGORY_OPENABLE), PICK)),
+                    new BemActionItem(activity.getString(R.string.library_compose), false,
+                            () -> BemComposeActivity.open(activity)))));
+        }
 
         if (!incomingNotice.isEmpty()) {
             rows.add(new BemCaption("incoming_caption", Text.of("收到的文件")));
@@ -190,55 +171,59 @@ final class BemInstallPage {
             rows.add(new BemActions("incoming_actions", incoming));
         }
 
-        // The experimental switches stay together in one area.
-        rows.add(new BemCaption("experiment_caption", Text.of("实验功能")));
-        experimentRow(rows, "hot_switch", BemInstaller.HOT_SWITCH,
-                activity.getString(R.string.bem_hot_switch), busy);
-        experimentRow(rows, "clone_support", BemInstaller.CLONE_SUPPORT,
-                activity.getString(R.string.bem_clone_support), busy);
-        experimentRow(rows, "release_retired", BemInstaller.RELEASE_RETIRED_RESOURCES,
-                activity.getString(R.string.bem_release_retired_resources), busy);
-        experimentRow(rows, "fast_loading", BemInstaller.FAST_LOADING,
-                activity.getString(R.string.bem_fast_loading), busy);
-        experimentRow(rows, "skip_validation", BemInstaller.SKIP_VALIDATION,
-                activity.getString(R.string.bem_skip_validation), busy);
-        experimentRow(rows, "force_apply", BemInstaller.FORCE_APPLY,
-                activity.getString(R.string.bem_force_apply), busy);
+        if (library.getSection() == BemLibraryView.SETTINGS) {
+            // The experimental switches stay together in one area.
+            rows.add(new BemCaption("experiment_caption", activity.getString(R.string.library_experimental)));
+            experimentRow(rows, "hot_switch", BemInstaller.HOT_SWITCH,
+                    activity.getString(R.string.bem_hot_switch), busy);
+            experimentRow(rows, "clone_support", BemInstaller.CLONE_SUPPORT,
+                    activity.getString(R.string.bem_clone_support), busy);
+            experimentRow(rows, "release_retired", BemInstaller.RELEASE_RETIRED_RESOURCES,
+                    activity.getString(R.string.bem_release_retired_resources), busy);
+            experimentRow(rows, "fast_loading", BemInstaller.FAST_LOADING,
+                    activity.getString(R.string.bem_fast_loading), busy);
+            experimentRow(rows, "skip_validation", BemInstaller.SKIP_VALIDATION,
+                    activity.getString(R.string.bem_skip_validation), busy);
+            experimentRow(rows, "force_apply", BemInstaller.FORCE_APPLY,
+                    activity.getString(R.string.bem_force_apply), busy);
 
-        android.content.SharedPreferences settings = FrameworkSettings.open(activity);
-        rows.add(new BemCaption("storage_caption", activity.getString(R.string.bem_storage)));
-        rows.add(new BemToggle("keep_local_copies",
-                activity.getString(R.string.bem_keep_local_copies),
-                settings.getBoolean(BemInstaller.KEEP_LOCAL_COPIES, true), !busy,
-                checked -> saveKeepLocalCopies(checked)));
-        rows.add(new BemActions("storage_actions", List.of(
-                new BemActionItem(activity.getString(R.string.bem_clean_unused), false, () -> {
-                    if (BemInstaller.cleanUnused(activity)) render();
-                }),
-                // A file rewrite, so it asks first; the preview is the only place the
-                // user sees what will be written before it lands in the package.
-                new BemActionItem(activity.getString(R.string.bem_backfill_baseline), false,
-                        () -> new android.app.AlertDialog.Builder(activity)
-                                .setTitle(R.string.bem_backfill_baseline)
-                                .setMessage(Text.of("将为缺少版本信息的模型包补记创建时的游戏版本，不会修改模型内容。来源版本无法识别的包会跳过。"))
-                                .setNegativeButton(Text.of("取消"), null)
-                                .setPositiveButton(Text.of("补全"), (dialog, which) -> {
-                                    if (BemInstaller.backfillAllBaselines(activity)) render();
-                                }).show()))));
-
-        rows.add(new BemCaption("sources_caption", activity.getString(R.string.bem_models_title)));
-        rows.add(new BemActions("community_sources", List.of(
-                new BemActionItem(Text.of("创意工坊"), true,
-                        () -> activity.startActivity(new Intent(activity, WorkshopActivity.class))),
-                new BemActionItem(Text.of("Discord 社区"), false,
-                        () -> openModelSource("https://discord.gg/F49akXaxy8")))));
-        rows.add(new BemActions("workshop_mirrors", List.of(
-                new BemActionItem(activity.getString(R.string.bem_models_quark), false,
-                        () -> openModelSource("https://pan.quark.cn/s/d82e4708775b")),
-                new BemActionItem(activity.getString(R.string.bem_models_baidu), false,
-                        () -> openModelSource("https://pan.baidu.com/s/5BIgtMD1TUbSR9WyOBckhww")))));
-
-        packageRows(rows, busy);
+            android.content.SharedPreferences settings = FrameworkSettings.open(activity);
+            rows.add(new BemCaption("storage_caption", activity.getString(R.string.bem_storage)));
+            rows.add(new BemToggle("keep_local_copies",
+                    activity.getString(R.string.bem_keep_local_copies),
+                    settings.getBoolean(BemInstaller.KEEP_LOCAL_COPIES, true), !busy,
+                    checked -> saveKeepLocalCopies(checked)));
+            rows.add(new BemActions("storage_actions", List.of(
+                    new BemActionItem(activity.getString(R.string.bem_clean_unused), false, () -> {
+                        if (BemInstaller.cleanUnused(activity)) render();
+                    }),
+                    // A file rewrite, so it asks first; the preview is the only place the
+                    // user sees what will be written before it lands in the package.
+                    new BemActionItem(activity.getString(R.string.bem_backfill_baseline), false,
+                            () -> new android.app.AlertDialog.Builder(activity)
+                                    .setTitle(R.string.bem_backfill_baseline)
+                                    .setMessage(Text.of("将为缺少版本信息的模型包补记创建时的游戏版本，不会修改模型内容。来源版本无法识别的包会跳过。"))
+                                    .setNegativeButton(Text.of("取消"), null)
+                                    .setPositiveButton(Text.of("补全"), (dialog, which) -> {
+                                        if (BemInstaller.backfillAllBaselines(activity)) render();
+                                    }).show()))));
+            rows.add(new BemAction("repair_normals", Text.of("修复所有法线"), false,
+                    () -> BemInstaller.repairAllInstalledNormals(activity)));
+        } else if (library.getSection() == BemLibraryView.SOURCES) {
+            rows.add(new BemCaption("sources_caption", activity.getString(R.string.bem_models_title)));
+            rows.add(new BemActions("community_sources", List.of(
+                    new BemActionItem(Text.of("创意工坊"), true,
+                            () -> activity.startActivity(new Intent(activity, WorkshopActivity.class))),
+                    new BemActionItem(Text.of("Discord 社区"), false,
+                            () -> openModelSource("https://discord.gg/F49akXaxy8")))));
+            rows.add(new BemActions("workshop_mirrors", List.of(
+                    new BemActionItem(activity.getString(R.string.bem_models_quark), false,
+                            () -> openModelSource("https://pan.quark.cn/s/d82e4708775b")),
+                    new BemActionItem(activity.getString(R.string.bem_models_baidu), false,
+                            () -> openModelSource("https://pan.baidu.com/s/5BIgtMD1TUbSR9WyOBckhww")))));
+        } else {
+            packageRows(rows, busy);
+        }
 
         state.submit(rows);
     }
@@ -269,132 +254,81 @@ final class BemInstallPage {
     }
 
     private void packageRows(List<BemRow> rows, boolean busy) {
-        rows.add(new BemCaption("packages_caption", Text.of("模型包")));
-        JSONArray list;
         try {
-            list = BemInstaller.index(activity);
-        } catch (Exception error) {
-            hasEnabledPackages = false;
-            String message = Text.of("安装列表读取失败：") + error.getMessage();
-            if (!busy) BemInstaller.status = message;
-            rows.add(new BemText("index_error", message));
-            return;
-        }
-        try {
-            updateCharacterFilter(list);
-        } catch (Exception error) {
-            hasEnabledPackages = false;
-            rows.add(new BemText("filter_error", Text.of("安装列表读取失败：") + error.getMessage()));
-            return;
-        }
-        rows.add(new BemChoice("character_filter",
-                activity.getString(R.string.bem_filter_character),
-                characterFilterLabel(), this::pickCharacterFilter));
-        rows.add(new BemActions("package_tools", List.of(
-                new BemActionItem(activity.getString(R.string.bem_disable_all), false, () -> {
-                    try {
-                        BemInstaller.disableAll(activity);
-                        BemInstaller.status = activity.getString(R.string.bem_all_disabled);
-                        Toast.makeText(activity, R.string.bem_all_disabled, Toast.LENGTH_SHORT).show();
-                    } catch (Exception error) { saveError(error); }
-                    render();
-                }),
-                new BemActionItem(Text.of("外观组合"), false,
-                        () -> BemComposeActivity.open(activity)),
-                new BemActionItem(Text.of("修复所有法线"), false,
-                        () -> BemInstaller.repairAllInstalledNormals(activity)))));
-
-        if (list.length() == 0) {
-            rows.add(new BemText("empty", Text.of("暂无模型包")));
-            return;
-        }
-        for (int i = 0; i < list.length(); ++i) {
-            try {
-                packageRows(rows, list.getJSONObject(i), busy);
-            } catch (Exception error) {
-                rows.add(new BemText("entry_error", Text.of("安装列表读取失败：") + error.getMessage()));
-            }
-        }
-    }
-
-    private void packageRows(List<BemRow> rows, JSONObject entry, boolean busy) throws Exception {
-        String generation = entry.getString("generation");
-        String name = entry.getString("name");
-        String targetKey = BemOptions.targetKey(entry);
-        if (!selectedCharacter.isEmpty() && !selectedCharacter.equals(targetKey)) return;
-        String textureMode = entry.optString("texture_mode");
-        boolean isAstc = entry.optBoolean("astc_converted", false) || "astc".equals(textureMode);
-        boolean isRgba32 = "rgba32".equals(textureMode);
-
-        // A strong rule plus a gap starts a new block, so each package reads as
-        // its own group instead of one continuous list.
-        rows.add(new BemGap("gap:" + generation, 18));
-        rows.add(new BemRule("rule:" + generation, true));
-        // The package name is the row title, not a caption: it is the thing the
-        // user is looking for, so it gets the primary text size and colour.
-        rows.add(new BemToggle("enable:" + generation,
-                (BemOptions.targetKind(entry).equals("weapon") ? Text.of("武器 · ") : "") + name,
-                entry.optBoolean("enabled", true), !busy, checked -> {
-                    try {
-                        saveChange(new JSONObject().put("generation", generation)
-                                .put("enabled", checked));
-                    } catch (Exception error) { saveError(error); }
-                }));
-
-        boolean open = expanded.contains(generation);
-        int minor = entry.optInt("bem_minor", 0);
-        // The disclosure shares the action row: a package block spends one row on
-        // its buttons, not two.
-        rows.add(new BemActions("package_actions:" + generation, List.of(
-                new BemActionItem(open ? Text.of("收起 ▴") : Text.of("选项 ▾"), false, () -> {
-                    if (!expanded.add(generation)) expanded.remove(generation);
-                    render();
-                }),
-                new BemActionItem(Text.of("预览"), false,
-                        () -> BemPreviewActivity.open(activity, generation)),
-                new BemActionItem(isAstc ? Text.of("已转码")
-                        : isRgba32 ? Text.of("已转码") : Text.of("转 ASTC"), false,
-                        () -> new android.app.AlertDialog.Builder(activity)
-                                .setTitle(Text.of("将「") + name + Text.of("」转为 ASTC？"))
-                                .setMessage(Text.of("将扫描模型包内所有纹理并重编码为移动端原生 ASTC 格式；设备不支持 ASTC 时改为 RGBA32（自动补全法线 Z 轴并启用流压缩）。用于解决部分机型贴图黑屏、粉屏或显存过大问题。"))
-                                .setNegativeButton(Text.of("取消"), null)
-                                .setPositiveButton(Text.of("开始转换"),
-                                        (dialog, which) -> BemInstaller.convertToAstc(activity, generation))
-                                .show()),
-                new BemActionItem(Text.of("移除"), false,
-                        () -> new android.app.AlertDialog.Builder(activity)
-                                .setTitle(Text.of("移除「") + name + Text.of("」？"))
-                                .setMessage(Text.of("将删除此模型包的安装文件和配置。下载目录中的原始 BEM 文件会保留，可重新导入。游戏内已加载的模型需重启游戏后恢复。"))
-                                .setNegativeButton(Text.of("取消"), null)
-                                .setPositiveButton(Text.of("移除"), (dialog, which) -> {
-                                    try { BemInstaller.remove(activity, generation); }
-                                    catch (Exception error) { saveError(error); }
-                                }).show()))));
-        if (open) {
+            JSONArray list = BemInstaller.index(activity);
+            if (characterNames == null) loadCharacterNames();
+            JSONObject entry = library.update(list, characterNames, busy, active);
+            if (entry == null) return;
+            String generation = entry.getString("generation");
+            String name = entry.getString("name");
+            String textureMode = entry.optString("texture_mode");
+            boolean converted = entry.optBoolean("astc_converted", false)
+                    || "astc".equals(textureMode) || "rgba32".equals(textureMode);
+            rows.add(new BemActions("package_actions:" + generation, List.of(
+                    new BemActionItem(Text.of("预览"), true,
+                            () -> BemPreviewActivity.open(activity, generation)),
+                    new BemActionItem(activity.getString(converted
+                            ? R.string.library_converted : R.string.library_convert), false,
+                            () -> new android.app.AlertDialog.Builder(activity)
+                                    .setTitle(activity.getString(R.string.library_convert_title, name))
+                                    .setMessage(R.string.library_convert_info)
+                                    .setNegativeButton(android.R.string.cancel, null)
+                                    .setPositiveButton(R.string.library_convert_apply, (dialog, which) ->
+                                            BemInstaller.convertToAstc(activity, generation))
+                                    .show()),
+                    new BemActionItem(Text.of("移除"), false, () -> confirmRemove(generation, name)))));
+            int minor = entry.optInt("bem_minor", 0);
             if (minor >= 1) {
                 optionRows(rows, entry, generation, busy);
                 if (minor >= 3) parameterRows(rows, entry, generation, busy);
             } else {
                 appearanceRow(rows, entry, generation, busy);
             }
+        } catch (Exception error) {
+            rows.add(new BemText("index_error", Text.of("安装列表读取失败：") + error.getMessage()));
         }
+    }
+
+    void confirmRemove(String generation, String name) {
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle(activity.getString(R.string.library_remove_title, name))
+                .setMessage(R.string.library_remove_note)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(Text.of("移除"), (dialog, which) -> {
+                    try {
+                        BemInstaller.remove(activity, generation);
+                        parameterDrafts.remove(generation);
+                        library.removed(generation);
+                        render();
+                    } catch (Exception error) { saveError(error); }
+                }).show();
+    }
+
+    boolean onBackPressed() { return library.onBackPressed(); }
+    void showDetails(String generation) {
+        parameterDrafts.remove(generation);
+        library.showDetails(generation);
     }
 
     private void appearanceRow(List<BemRow> rows, JSONObject entry, String generation, boolean busy)
             throws Exception {
         JSONArray apps = entry.getJSONArray("appearances");
         String[] choices = new String[apps.length()];
+        String[] labels = new String[apps.length()];
+        JSONObject names = library.getCurrent().getAppearanceNames();
         String active = entry.optString("selected_appearance", entry.getString("default_appearance"));
         int selected = 0;
         for (int j = 0; j < choices.length; ++j) {
             choices[j] = apps.getString(j);
+            labels[j] = names == null ? choices[j] : names.optString(choices[j], choices[j]);
+            if (labels[j].isBlank()) labels[j] = choices[j];
             if (active.equals(choices[j])) selected = j;
         }
         final int current = selected;
-        rows.add(new BemChoice("appearance:" + generation, Text.of("启动外观"), choices[current],
+        rows.add(new BemChoice("appearance:" + generation, Text.of("启动外观"), labels[current],
                 () -> new android.app.AlertDialog.Builder(activity)
                         .setTitle(Text.of("启动外观"))
-                        .setSingleChoiceItems(choices, current, (dialog, which) -> {
+                        .setSingleChoiceItems(labels, current, (dialog, which) -> {
                             dialog.dismiss();
                             if (choices[which].equals(active)) return;
                             try {
@@ -462,7 +396,6 @@ final class BemInstallPage {
             }
         }
         final LinkedHashMap<String, Integer> values = saved;
-        parameterDrafts.put(generation, values);
         Map<String, String> options = BemOptions.parse(entry,
                 entry.optString("selected_options", entry.getString("default_options")));
 
@@ -478,6 +411,7 @@ final class BemInstallPage {
                     String.format(Locale.ROOT, "%.3f", current / 1000.0),
                     (current - min) / (float) (max - min), !busy, fraction -> {
                         values.put(id, min + Math.round((max - min) * fraction / step) * step);
+                        parameterDrafts.put(generation, values);
                         render();
                     }));
             rows.add(new BemText("parameter_range:" + generation + ":" + id,
@@ -498,8 +432,9 @@ final class BemInstallPage {
                         saveError(error);
                     }
                 }),
-                new BemActionItem(Text.of("作者默认值"), false, () -> {
+                new BemActionItem(activity.getString(R.string.library_restore), false, () -> {
                     try {
+                        parameterDrafts.put(generation, values);
                         for (int i = 0; i < parameters.length(); ++i) {
                             JSONObject parameter = parameters.getJSONObject(i);
                             values.put(parameter.getString("id"),
@@ -508,54 +443,6 @@ final class BemInstallPage {
                         render();
                     } catch (Exception error) { saveError(error); }
                 }))));
-    }
-
-    private void updateCharacterFilter(JSONArray list) throws Exception {
-        Set<String> installed = new java.util.TreeSet<>();
-        hasEnabledPackages = false;
-        for (int i = 0; i < list.length(); ++i) {
-            JSONObject entry = list.getJSONObject(i);
-            installed.add(BemOptions.targetKey(entry));
-            hasEnabledPackages |= entry.optBoolean("enabled", true);
-        }
-        if (!installed.contains(selectedCharacter)) selectedCharacter = "";
-        List<String> next = new ArrayList<>();
-        next.add("");
-        next.addAll(installed);
-        if (!next.equals(characterIds)) {
-            characterIds.clear();
-            characterIds.addAll(next);
-            characterLabels.clear();
-            characterLabels.add(activity.getString(R.string.bem_all_characters));
-            for (int i = 1; i < characterIds.size(); ++i) {
-                String key = characterIds.get(i);
-                String id = key.substring(key.indexOf(':') + 1);
-                characterLabels.add(key.startsWith("character:")
-                        ? characterNames.optString(id, id) : BemOptions.targetLabel(key));
-            }
-        }
-    }
-
-    private String characterFilterLabel() {
-        int position = characterIds.indexOf(selectedCharacter);
-        if (position < 0 || position >= characterLabels.size()) {
-            return activity.getString(R.string.bem_all_characters);
-        }
-        return characterLabels.get(position);
-    }
-
-    private void pickCharacterFilter() {
-        if (characterIds.size() <= 1) return;
-        new android.app.AlertDialog.Builder(activity)
-                .setTitle(activity.getString(R.string.bem_filter_character))
-                .setSingleChoiceItems(characterLabels.toArray(new String[0]),
-                        characterIds.indexOf(selectedCharacter), (dialog, which) -> {
-                            dialog.dismiss();
-                            selectedCharacter = characterIds.get(which);
-                            render();
-                        })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
     }
 
     private void openModelSource(String url) {
@@ -573,8 +460,7 @@ final class BemInstallPage {
     }
 
     void saveState(Bundle state) {
-        state.putString(STATE_CHARACTER, selectedCharacter);
-        state.putStringArrayList("bem.expanded", new ArrayList<>(expanded));
+        library.saveState(state);
         if (pendingImport != null) state.putString(STATE_PENDING_URI, pendingImport.toString());
         if (!incomingNotice.isEmpty()) state.putString(STATE_INCOMING_NOTICE, incomingNotice);
     }
@@ -583,6 +469,7 @@ final class BemInstallPage {
         try {
             Uri uri = BemImportRequest.fromIntent(intent);
             if (uri != null) {
+                library.browse();
                 pendingImport = uri;
                 startPendingImport();
             }
@@ -618,7 +505,7 @@ final class BemInstallPage {
     }
 
     boolean onActivityResult(int request, int result, Intent data) {
-        if (request != PICK) return false;
+        if (request != PICK) return library.coverResult(request, result, data);
         if (result == Activity.RESULT_OK && data != null) {
             // Reuse the same validation for the in-app picker. Only URI-bearing
             // fields are forwarded, never arbitrary paths or filenames.
@@ -629,12 +516,18 @@ final class BemInstallPage {
         return true;
     }
 
-    void resume() { active = true; handler.removeCallbacks(refresh); handler.post(refresh); }
+    void resume() {
+        active = true;
+        library.resume();
+        signature = "";
+        handler.removeCallbacks(refresh);
+        handler.post(refresh);
+    }
     void pause() { active = false; handler.removeCallbacks(refresh); }
 
     void close() {
         pause();
-        renderVersion++;
+        library.close();
         if (bundleDialog != null) bundleDialog.dismiss();
         bundleDialog = null;
         reviewedBundle = null;
@@ -704,7 +597,12 @@ final class BemInstallPage {
     }
 
     private void saveChange(JSONObject change) throws Exception {
-        BemInstaller.saveAll(activity, new JSONArray().put(change));
+        if (change.has("parameters")) parameterDrafts.remove(change.getString("generation"));
+        saveChanges(new JSONArray().put(change));
+    }
+
+    void saveChanges(JSONArray changes) throws Exception {
+        BemInstaller.saveAll(activity, changes);
         BemInstaller.status = FrameworkSettings.open(activity)
                 .getBoolean(BemInstaller.HOT_SWITCH, false)
                 ? Text.of("设置已保存；已启用实验热切换的游戏将在下次切换配队或重新打开详情时更新。首次开启需重启游戏。")
@@ -712,7 +610,7 @@ final class BemInstallPage {
         render();
     }
 
-    private void saveError(Exception error) {
+    void saveError(Exception error) {
         String message = Text.of("设置未保存：") + error.getMessage();
         // Replace every row with the actual committed snapshot, including
         // switches of other packages that an enable operation would disable.

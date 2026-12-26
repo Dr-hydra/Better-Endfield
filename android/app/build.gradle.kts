@@ -163,7 +163,7 @@ android {
         // The sustained-dash bone-pose banks are copied out to the game's files
         // directory once and then skipped on a size match. Storing them
         // uncompressed is what makes the asset's reported length the real one.
-        noCompress += "bin"
+        noCompress += listOf("bin", "wav", "webp")
     }
 
     compileOptions {
@@ -189,6 +189,27 @@ val prepareAndroidResourceAssets by tasks.registering(Sync::class) {
     // Optional preview geometry/textures are still downloaded separately.
     from(bundledAndroidCoreArchive) { into("bundled-resources"); rename { "core.zip" } }
     from(rootProject.file("../resources/bem-preview")) { exclude("*.zip"); into("bem-preview") }
+    from(rootProject.file("../resources/bem-panel")) { include("manager.html"); into("bem-panel") }
+    from(rootProject.file("../native/modules/custom_model/overlay")) { include("bem-sdk.js"); into("bem-panel") }
+    // Released Android cores do not include portraits or weapon icons.
+    from(rootProject.file("../web/mod-center/shared/targets.json")) { into("icons") }
+    from(rootProject.file("../native/modules/combat_stats/assets/avatars")) { include("*.png"); into("icons/avatars") }
+    from(rootProject.file("../web/public/icons/items")) { include("wpn_*.png"); into("icons/items") }
+    // One set of theme artwork for the desktop and Android apps.
+    val desktop = rootProject.file("../ui/BetterEndfieldNext.Wpf")
+    from(desktop.resolve("Images/Backgrounds")) {
+        include("default.webp", "ba.png", "endfield.webp", "rhine.png")
+        into("theme/backgrounds")
+    }
+    from(desktop.resolve("Resources/Startup")) {
+        include("Arona.webp", "Arona.wav", "Plana.webp", "Plana.wav")
+        into("theme/startup")
+    }
+    from(desktop.resolve("Resources")) {
+        include("Saira-ExpandedBold.ttf", "Saira-OFL.txt")
+        rename("Saira-ExpandedBold.ttf", "saira.ttf")
+        into("theme")
+    }
     into(generatedAssets)
 }
 

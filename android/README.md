@@ -45,10 +45,21 @@ Files are copied to private storage and published through the framework. Up to f
 `motion2`–`motion4` and optional `face2`–`face4`. Camera paths save to the game's
 private `betterendfieldnext/camera-path.becam`.
 
-Third-party BEM packages are managed directly in the main navigation tab,
-including import, per-character exclusive activation and expandable component
-options. The Get models section opens the Workshop, the Discord community,
-and the public Workshop folders on Quark Drive and Baidu Drive.
+Open **Third-party models** from Home or Enhancements. The library supports
+search, target filters, favorites, named groups, and per-model cover images.
+Enabling a group lets you choose between conflicting models. The manager
+asks before switching off other conflicting packages. Storage and experimental
+controls are under Settings. Get models links to the Workshop, the Discord
+community and the public folders on Quark Drive and Baidu Drive.
+
+Cards use a local cover, then the package preview, then character or weapon
+artwork. The APK includes fallback icons for Android cores without artwork.
+If the model includes an author page, tapping its card opens it in an isolated
+system WebView. The card menu and the page header both offer standard details.
+Both editors update the same installation. The [BEM Web SDK](../docs/custom_model/BEM_WEB_UI.md)
+exposes the current model's options and parameters. Playback remains a
+runtime operation. Author pages are never loaded in the Android game process.
+
 The header's support button offers WeChat appreciation, Afdian and PayPal.
 
 The Creative Workshop opens https://endfield.03250799.xyz/endfield/ in a
@@ -285,15 +296,29 @@ than pretending on an older one.
 
 ## Android settings UI
 
-The settings screen separates Model Replacement, Third-party Models,
-Character Voice, Enhancements, About/diagnostics and Workshop. The Third-party Modules runtime is retained with its navigation entry hidden.
-Phone navigation scrolls horizontally to keep each item readable; large screens
-retain a side rail. A module's complete web UI opens in a separate Activity,
-using bundled offline HTML/CSS/JS rather than a small embedded management card.
-It uses a dependency-free native Android dark card layout with the desktop
-amber accent, a segmented page switcher, and the existing desktop
-`Assets/shared/gilberta.png` artwork as both the launcher icon and settings
-header mark.
+The manager uses Compose and native Android views. Phones use a bottom
+navigation bar. Wider layouts use a side rail when text size permits.
+**About → Appearance → Personalization** (关于 → 外观 → 个性化) selects
+Original, Blue Archive, Endfield or Rhine Lab. Original retains the existing
+system, light and dark choices. Only the manager reads these settings. The
+in-game overlay keeps its own palette.
+
+A fresh launcher entry draws from the selected themes by default. Each
+theme appears once per round, and consecutive rounds avoid repeating the
+last theme when possible. Turn off shuffle to keep the selected theme.
+Opening a BEM file, returning from the document picker or rotating the
+device leaves the selection intact. Startup animations can be previewed,
+skipped with a tap or Back, or disabled. Blue Archive offers Arona, Plana
+and a random choice.
+
+The background library copies selected documents into app-private storage.
+Assign each image to one or more themes, pick a fixed image or enable
+background shuffle for a particular theme. Removing an entry leaves the
+source file untouched. A plain background option hides the illustration.
+Opacity and clarity apply to all themes. The APK build imports the desktop
+backgrounds, startup clips, sounds and Saira font directly from the WPF
+project, without duplicating those files in the Android source tree.
+
 The model page reads the generated Android `character-presets.json` and
 `character-names.json` resources; the app exposes 33 replacement models and
 4,262 final actions, plus final-action looping, model scale, and the desktop

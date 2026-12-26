@@ -5,10 +5,13 @@ This is not an Android UI, native codec or APK execution test. Requires JDK 17+
 and org.json (--json-jar, otherwise downloaded into the temporary build folder).
 """
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import urllib.request
+
+from check_java import archive_classpath
 
 
 def main():
@@ -25,6 +28,7 @@ interface Editor {Editor putString(String key,String value);boolean commit();}}'
         'android/content/Context.java': '''package android.content;
 public abstract class Context {public static final int MODE_PRIVATE=0;
 public abstract java.io.File getFilesDir();public abstract Context getApplicationContext();
+public java.io.File getCacheDir(){throw new UnsupportedOperationException();}
 public abstract SharedPreferences getSharedPreferences(String name,int mode);
 public ContentResolver getContentResolver(){throw new UnsupportedOperationException();}
 public android.content.res.AssetManager getAssets(){throw new UnsupportedOperationException();}}''',
@@ -33,11 +37,34 @@ public class ContentResolver {public java.io.InputStream openInputStream(android
         'android/content/res/AssetManager.java': '''package android.content.res;
 public class AssetManager {public java.io.InputStream open(String name){throw new UnsupportedOperationException();}}''',
         'android/net/Uri.java': 'package android.net; public class Uri {public java.io.File source;public Uri(){}public Uri(java.io.File file){source=file;}}',
+        # Only the Android picker and binder are unavailable to host tests.
+        # Asset parsing, streaming, path checks and staging use production code.
+        'android/graphics/Bitmap.java': '''package android.graphics;
+public abstract class Bitmap {public enum CompressFormat {WEBP,WEBP_LOSSY}
+public abstract boolean compress(CompressFormat format,int quality,java.io.OutputStream stream);
+public abstract void recycle();}''',
+        'android/graphics/ImageDecoder.java': '''package android.graphics;
+public abstract class ImageDecoder {
+public static final int ALLOCATOR_SOFTWARE=1;
+public interface Info {Info getSize();int getWidth();int getHeight();}
+public interface Listener {void onHeaderDecoded(ImageDecoder decoder,Info info,Object source);}
+public abstract void setAllocator(int allocator);public abstract void setTargetSize(int width,int height);
+public static Object createSource(android.content.ContentResolver c,android.net.Uri uri){throw new UnsupportedOperationException();}
+public static Bitmap decodeBitmap(Object source,Listener callback){throw new UnsupportedOperationException();}}''',
+        'android/os/Build.java': 'package android.os; public class Build {public static class VERSION {public static int SDK_INT=29;}}',
+        'android/os/Looper.java': 'package android.os; public class Looper {public static Looper getMainLooper(){return null;}}',
+        'android/os/Handler.java': '''package android.os;
+public class Handler {public Handler(Looper l){} public boolean post(Runnable task){task.run();return true;}}''',
+        'android/os/ParcelFileDescriptor.java': '''package android.os;
+public abstract class ParcelFileDescriptor implements java.io.Closeable {
+public abstract int getFd();
+public static ParcelFileDescriptor dup(java.io.FileDescriptor fd) throws java.io.IOException {throw new java.io.IOException();}}''',
         'android/os/SystemClock.java': '''package android.os;
 public class SystemClock {public static long elapsedRealtime(){return System.nanoTime()/1000000;}}''',
         'android/util/Log.java': '''package android.util;
 public class Log {
 public static int e(String tag,String message,Throwable error){error.printStackTrace();return 0;}
+public static int w(String tag,String message,Throwable failure){return 0;}
 public static int i(String tag,String message){return 0;}}''',
         'android/util/AtomicFile.java': '''package android.util;
 public class AtomicFile {
@@ -88,7 +115,7 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
             urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)
         if not jar.is_file():
             parser.error('org.json jar does not exist')
-        sources = [java / f'{name}.java' for name in ('BemInstaller', 'BemComposeSession', 'BemOptions', 'BemParameters', 'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate', 'OverlayWritePolicy')]
+        sources = [java / f'{name}.java' for name in ('BemInstaller', 'BemPackageAssets', 'BemWebModel', 'BemComposeSession', 'BemOptions', 'BemParameters', 'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate', 'OverlayWritePolicy')]
         sources.append(Path(__file__).with_name('BemImportArchiveTest.java'))
         sources.append(Path(__file__).with_name('BemPackageStateTest.java'))
         sources.append(root / 'android/app/src/test/java/dev/betterendfield/next/BemHotSwitchUpdateTest.java')
@@ -99,13 +126,14 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
             file.write_text(text, encoding='utf-8')
             sources.append(file)
         classes = build / 'classes'
-        subprocess.run(['javac', '--release', '17', '-encoding', 'UTF-8', '-cp', str(jar.resolve()), '-d', str(classes), *map(str, sources)], check=True)
-        import os
-        subprocess.run(['java', '-cp', os.pathsep.join((str(classes), str(jar.resolve()))), 'dev.betterendfield.next.BemImportArchiveTest'], check=True)
+        deps = os.pathsep.join((str(jar.resolve()), archive_classpath(build)))
+        runtime = os.pathsep.join((str(classes), deps))
+        subprocess.run(['javac', '--release', '17', '-encoding', 'UTF-8', '-cp', deps, '-d', str(classes), *map(str, sources)], check=True)
+        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemImportArchiveTest'], check=True)
         fixture_args = [] if args.bem_fixture is None else [str(args.bem_fixture.resolve())]
-        subprocess.run(['java', '-cp', os.pathsep.join((str(classes), str(jar.resolve()))), 'dev.betterendfield.next.BemPackageStateTest', *fixture_args], check=True)
-        subprocess.run(['java', '-cp', os.pathsep.join((str(classes), str(jar.resolve()))), 'dev.betterendfield.next.BemHotSwitchUpdateTest'], check=True)
-        subprocess.run(['java', '-cp', os.pathsep.join((str(classes), str(jar.resolve()))), 'dev.betterendfield.next.OverlayWritePolicyTest'], check=True)
+        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemPackageStateTest', *fixture_args], check=True)
+        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemHotSwitchUpdateTest'], check=True)
+        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.OverlayWritePolicyTest'], check=True)
 
 
 if __name__ == '__main__':

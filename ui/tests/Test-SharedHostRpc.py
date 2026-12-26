@@ -88,6 +88,56 @@ def check_desktop_settings(client, root):
     assert not catalog.exists() and not client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
 
 
+def check_author_panel(client, install):
+    # Reuse the converter's valid 1.3 package with a dependent group and slider.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/CustomModel"))
+    from test_bem_v13 import fixture
+    from bem_assets import encode_ui
+    model = fixture()
+    model.m["package_id"] = "fixture.author"
+    model.m["option_groups"].append(dict(id="extra", name="Extra", default="off",
+                                         choices=[dict(id="off", name="Off"), dict(id="on", name="On")]))
+    model.m["selection_constraints"] = [{"not": {"all": [{"eq": ["outfit", "b"]}, {"eq": ["extra", "on"]}]}}]
+    model.m["parameters"][0].update(step=10, available_when={"eq": ["outfit", "b"]})
+    entry = b"<title>Fixture</title>"
+    model.m["ui"] = model.payload(encode_ui({"index.html": entry}))
+    source = install / "models" / "Renamed model.bem"
+    model.write(source)
+    sys.path.pop(0)
+    folder = source.parent / "assets" / source.stem
+    (folder / "ui").mkdir(parents=True)
+    (folder / ".bem-owner").write_text(model.m["package_id"])
+    page = folder / "ui" / "index.html"
+    page.write_bytes(entry)
+
+    package = next(p for p in client.call("model.listPackages")["packages"] if p["id"] == model.m["package_id"])
+    session = dict(id=package["id"], stamp=package["authorStamp"])
+    def apply(**patch):
+        return client.call("model.authorApply", **session, operation="apply", args=patch)
+    initial = client.call("model.authorState", **session)["snapshot"]
+    assert set(initial["info"]) == {"name", "author", "version", "targetId"}
+    assert initial["state"]["availableGroups"] == ["outfit", "extra"] and initial["state"]["availableParameters"] == []
+    assert initial["state"]["availableChoices"]["part"] == []
+    for invalid in ({"parameters": {"body": 10}}, {"options": {"outfit": "b"}, "parameters": {"body": 13}},
+                    {"options": {"outfit": "b", "extra": "on"}}, {"options": {"outfit": "b"}, "enabled": True}):
+        try:
+            apply(**invalid)
+        except AssertionError as error:
+            method, message = error.args[0]
+            assert method == "model.authorApply" and "error" in message
+        else:
+            raise AssertionError("Invalid web patch accepted")
+        assert client.call("model.authorState", **session)["snapshot"] == initial
+    state = apply(options={"part": "off", "outfit": "b"}, parameters={"body": 650})["snapshot"]["state"]
+    assert state["availableParameters"] == ["body"] and state["parameters"]["body"] == 650
+    assert state["availableChoices"]["extra"] == ["off"]
+    hidden = apply(options={"outfit": "a"})["snapshot"]["state"]
+    assert hidden["options"]["part"] == "off" and hidden["parameters"]["body"] == 650
+    assert client.call("model.authorApply", **session, operation="reset", args={})["snapshot"] == initial
+    page.write_bytes(entry + b" ")
+    assert apply(options={"outfit": "b"}) == {"stale": True}
+
+
 def check_display_files(client, root):
     game = root / "game"
     game.mkdir()
@@ -304,6 +354,7 @@ def main():
                 desktop.call("model.disableAll")
                 assert not desktop.call("model.listPackages")["packages"][0]["enabled"]
 
+            check_author_panel(desktop, install)
             steam = root / "Steam"
             (steam / "steamapps").mkdir(parents=True)
             (steam / "steam.exe").touch()
@@ -388,7 +439,7 @@ def main():
             assert desktop.call("system.ping")["pong"]
             desktop.call("system.shutdown")
             assert process.wait(timeout=8) == 0
-            print("Two concurrent clients, config events and slot isolation, combat and gacha storage, Steam metadata, display files, runtime paths, XInput mode locking and desktop queries passed.")
+            print("Two concurrent clients, config events and slot isolation, combat and gacha storage, BEM author panels, Steam metadata, display files, runtime paths, XInput mode locking and desktop queries passed.")
         finally:
             for client in clients:
                 client.pipe.close()

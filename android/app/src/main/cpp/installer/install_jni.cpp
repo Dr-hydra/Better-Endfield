@@ -2,12 +2,53 @@
 #include "bem_baseline_table.generated.h"
 #include <jni.h>
 #include <atomic>
+#include <fstream>
 #include <stdexcept>
 namespace { std::atomic_bool cancelled{false},busy{false};
 struct Utf {JNIEnv* env;jstring value;const char* data;Utf(JNIEnv* e,jstring v):env(e),value(v),data(e->GetStringUTFChars(v,nullptr)) {if(!data) throw std::runtime_error("Cannot read JNI string");}~Utf(){env->ReleaseStringUTFChars(value,data);}};
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_betterendfield_next_BemInstaller_cancelNative(JNIEnv*,jclass) {
     cancelled=true;betterendfieldnext::CancelTextureCompression();
+}
+// The BEM decoder already verifies the Zstd frame and streams its decoded
+// bytes. Keep the optional UI archive out of both Java and native byte arrays.
+extern "C" JNIEXPORT void JNICALL Java_dev_betterendfield_next_BemInstaller_extractAssetNative(
+    JNIEnv* env, jclass, jstring src, jstring dst, jlong offset, jlong stored, jlong decoded) {
+    if (busy.exchange(true)) {
+        env->ThrowNew(env->FindClass("java/io/IOException"), "Another operation is running");
+        return;
+    }
+    struct Guard { ~Guard() { busy = false; } } guard;
+    cancelled = false;
+    try {
+        using namespace BetterEndfieldNext::CustomModel;
+        constexpr auto max_size = 512LL * 1024 * 1024;
+        if (offset < 40 || stored < 1 || stored > max_size || decoded < 1 || decoded > max_size)
+            throw std::runtime_error("Invalid BEM asset extent");
+        Utf input(env, src), output(env, dst);
+        BemPayloadSource source;
+        source.path = input.data;
+        source.file_size = std::filesystem::file_size(source.path);
+        source.write_time = std::filesystem::last_write_time(source.path).time_since_epoch().count();
+        BemTexture block;
+        block.payload_id = 0;
+        block.payload_codec = 1;
+        block.payload_offset = static_cast<uint64_t>(offset);
+        block.payload_stored = static_cast<uint64_t>(stored);
+        block.info.data_size = static_cast<uint32_t>(decoded);
+        std::ofstream out(output.data, std::ios::binary | std::ios::trunc);
+        if (!out) throw std::runtime_error("Cannot open the asset output");
+        std::string error;
+        if (!VisitBemTexturePayload(source, block, [&](std::span<const uint8_t> bytes) {
+                if (cancelled.load()) throw std::runtime_error("Operation cancelled");
+                out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                if (!out) throw std::runtime_error("Cannot write the asset output");
+            }, error, 27)) throw std::runtime_error(error);
+        out.close();
+        if (!out) throw std::runtime_error("Cannot finish the asset output");
+    } catch (const std::exception& error) {
+        env->ThrowNew(env->FindClass("java/io/IOException"), error.what());
+    }
 }
 // Import validates every appearance but leaves the selected package byte-for-byte intact.
 extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_inspectNativeWithOptions(JNIEnv* env,jclass,jstring src,jboolean skip_validation) {
@@ -23,6 +64,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_i
             if(!LoadBem(input.data,parsed,error,appearance,nullptr,skip_validation)) throw std::runtime_error(error);
         }
         BemJson report={{"package_id",info.package_id},{"character_id",info.character_id},{"name",info.name},
+            {"author",info.author},{"version",info.version},
             {"target_kind",info.target_kind},{"target_id",info.target_id},{"resource_keys",info.resource_keys},
             {"bytes",std::filesystem::file_size(input.data)},{"bem_minor",info.minor}};
         // Section 15. Absent for packages built before the field existed.
@@ -39,6 +81,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_i
         if (!info.manifest_json.empty()) {
             try {
                 auto manifest = BemJson::parse(info.manifest_json);
+                if (!info.minor && manifest.contains("appearances")) {
+                    auto names = BemJson::object();
+                    for (const auto& appearance : manifest.at("appearances")) {
+                        if (appearance.contains("id") && appearance.at("id").is_string()
+                                && appearance.contains("name") && appearance.at("name").is_string())
+                            names[appearance.at("id").get<std::string>()] = appearance.at("name");
+                    }
+                    report["appearance_names"] = std::move(names);
+                }
                 if (manifest.contains("drivers") && manifest["drivers"].is_array()) {
                     report["drivers"] = manifest["drivers"];
                 }
@@ -56,7 +107,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_i
                 }
             } catch (...) {}
         }
-        auto encoded=report.dump();
+        // Escape supplementary Unicode characters for JNI's modified UTF-8.
+        auto encoded=report.dump(-1, ' ', true);
         return env->NewStringUTF(encoded.c_str());
     } catch(const std::exception& error) {env->ThrowNew(env->FindClass("java/io/IOException"),error.what());return nullptr;}
 }

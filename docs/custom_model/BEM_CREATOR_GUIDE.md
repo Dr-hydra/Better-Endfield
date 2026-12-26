@@ -5,7 +5,7 @@ BEM（`.bem`）是 Better Endfield Next 的模型替换包。1.0–1.3 包对应
 | 文档 | 内容 |
 | --- | --- |
 | 本文 | 工具、制作流程、导入测试、分发、常见问题 |
-| [自定义详情页规范与 JavaScript SDK 参考](BEM_WEB_UI.md) | Windows 悬浮窗网页资源、配置接口、可用性与动态驱动器 |
+| [自定义详情页规范与 JavaScript SDK 参考](BEM_WEB_UI.md) | 管理器和 Windows 悬浮窗的网页资源、配置接口与可用性 |
 | [格式规范](BEM_FORMAT_SPEC.md) | 1.0–1.3 的文件结构、字段、上限 |
 | [BEM 1.4 扩展](BEM_V1_4_SPEC.md) | 多资源目标、武器、静态网格和平台声明 |
 | [BEM 1.6 格式规范](BEM_V1_6_SPEC.md) | 完整骨架、动画映射、bindpose、原生道具偏移和运行时契约 |
@@ -148,7 +148,7 @@ python tools/CustomModel/bem_tool.py validate model.bem
 python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
 ```
 
-命令行路径优先于工程路径。发布时只需交付生成的 `.bem` 文件，Windows 导入服务按实际安装文件名提取资源。`extract-assets` 仅用于将展示资源提取到新目录进行检查。详见 [格式规范第 3.1 节](BEM_FORMAT_SPEC.md) 与 [自定义详情页规范及 SDK 参考](BEM_WEB_UI.md)。
+命令行路径优先于工程路径。发布时只需交付生成的 `.bem` 文件，Windows 按实际安装文件名提取资源，Android 按安装记录提取资源。两端管理器和 Windows 游戏悬浮窗均可打开作者页面。`extract-assets` 仅用于将展示资源提取到新目录进行检查。详见 [格式规范第 3.1 节](BEM_FORMAT_SPEC.md) 与 [自定义详情页规范及 SDK 参考](BEM_WEB_UI.md)。
 
 
 ## 选择格式版本

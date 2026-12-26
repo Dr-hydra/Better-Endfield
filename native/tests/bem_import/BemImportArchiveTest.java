@@ -69,6 +69,29 @@ final class BemImportArchiveTest {
             var panel=read(withPanel,stage(root));
             check(panel.packages.size()==1 && Arrays.equals(withPanel,Files.readAllBytes(panel.packages.get(0).file.toPath())),
                 "Named ZIP presentation resources must survive staging");
+            var page=panel.packages.get(0);
+            BemPackageAssets.extract(page.file,page.directory,new org.json.JSONObject(),CONTINUE);
+            check(!new File(page.directory,"assets/preview.png").exists() &&
+                    Files.readString(new File(page.directory,"assets/ui/index.html").toPath()).equals("<main/>"),
+                    "A broken named cover must not hide a valid page");
+
+            byte[] png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+            byte[] unsafePage=zip(Map.of("index.html","<main/>".getBytes("UTF-8"),"../outside.js",first));
+            byte[] manifest=(base+",\"preview\":0,\"ui\":1}").getBytes("UTF-8");
+            int start=40+manifest.length+64;
+            ByteBuffer binary=ByteBuffer.allocate(start+png.length+unsafePage.length).order(ByteOrder.LITTLE_ENDIAN);
+            binary.put(first,0,8).putShort((short)1).putShort((short)0).putInt(40).putLong(binary.capacity())
+                    .putLong(manifest.length).putInt(2).putInt(0).put(manifest)
+                    .putLong(0).putLong(start).putLong(png.length).putLong(png.length)
+                    .putLong(0).putLong(start+png.length).putLong(unsafePage.length).putLong(unsafePage.length)
+                    .put(png).put(unsafePage);
+            var model=read(binary.array(),stage(root)).packages.get(0);
+            BemPackageAssets.extract(model.file,model.directory,new org.json.JSONObject(),CONTINUE);
+            File assets=new File(model.directory,"assets");
+            check(Arrays.equals(png,Files.readAllBytes(new File(assets,"preview.png").toPath())),
+                    "Binary payload zero is a valid cover");
+            check(!new File(assets,"ui").exists() && !new File(assets,"ui.pending").exists() &&
+                    !new File(assets,"outside.js").exists(),"Unsafe page escaped staging or left a partial UI");
             for(String field:List.of("\"preview\":0","\"ui\":0","\"appearances\":[{\"preview\":0}]",
                 "\"option_groups\":[{\"choices\":[{\"preview\":0}]}]")){
                 byte[] invalid=zip(Map.of("manifest.json",(base+","+field+"}").getBytes("UTF-8"),"payloads/0000.bin",first));

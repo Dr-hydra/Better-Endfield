@@ -153,7 +153,14 @@ Partial Public Class AppearancePage
         PanBack.ScrollToTop()
     End Sub
 
+    Private AuthorView As BemAuthorView
+    Private PreferStandard As Boolean
+
     Private Sub ShowDetail(card As BemModelCard)
+        If card Is Nothing OrElse card.Id <> SelectedCard?.Id Then
+            PreferStandard = False
+            CloseAuthor()
+        End If
         SelectedCard = card
         LibraryView.Visibility = If(card Is Nothing, Visibility.Visible, Visibility.Collapsed)
         DetailView.Visibility = If(card Is Nothing, Visibility.Collapsed, Visibility.Visible)
@@ -172,16 +179,79 @@ Partial Public Class AppearancePage
         Dim options = If(item.GetProperty("isComposable").GetBoolean(), BuildOptionsPanel(item, card.Id),
                          BuildAppearancePanel(item, card.Id))
         If options IsNot Nothing Then OptionsPanel.Children.Add(options)
-        OptionsCard.Visibility = If(options Is Nothing, Visibility.Collapsed, Visibility.Visible)
+        ShowDetailMode(card)
     End Sub
+
+    Private Sub ShowDetailMode(card As BemModelCard)
+        Dim custom = card.HasAuthorPage AndAlso Not PreferStandard
+        AuthorButton.Visibility = If(card.HasAuthorPage, Visibility.Visible, Visibility.Collapsed)
+        AuthorButton.Content = TrSource(If(custom, "标准详情", "作者页面"))
+        DetailInfo.Visibility = If(custom, Visibility.Collapsed, Visibility.Visible)
+        OptionsCard.Visibility = If(custom OrElse OptionsPanel.Children.Count = 0, Visibility.Collapsed, Visibility.Visible)
+        AuthorHost.Visibility = If(custom, Visibility.Visible, Visibility.Collapsed)
+        AuthorToggle.Visibility = AuthorHost.Visibility
+        If Not custom Then
+            CloseAuthor()
+            Return
+        End If
+
+        AuthorToggle.Text = TrSource("启用模型")
+        AuthorToggle.SetChecked(card.EnableModel.Checked, False)
+        ResizeAuthor()
+        Dim page = TryCast(AuthorHost.Child, BemAuthorView)
+        If page Is Nothing Then
+            page = New BemAuthorView(Backend)
+            AddHandler page.Unavailable, Async Sub()
+                If AuthorView IsNot page Then Return
+                Hint(TrSource("作者页面不可用，已切换到标准详情。"))
+                Await SwitchToStandardAsync()
+            End Sub
+            AuthorHost.Child = page
+        End If
+        AuthorView = page
+        page.Bind(card)
+    End Sub
+
+    Private Sub ResizeAuthor() Handles PanBack.SizeChanged, DetailHeader.SizeChanged
+        If AuthorHost Is Nothing OrElse AuthorHost.Visibility <> Visibility.Visible Then Return
+        Dim margin = AppearanceBody.Margin
+        AuthorHost.Height = Math.Max(280, PanBack.ActualHeight - margin.Top - margin.Bottom -
+                                         DetailHeader.ActualHeight - DetailHeader.Margin.Bottom - 1)
+    End Sub
+
+    Private Sub CloseAuthor() Handles Me.Unloaded
+        If AuthorView Is Nothing Then Return
+        AuthorView.Suspend()
+        AuthorView = Nothing
+    End Sub
+
+    Private Async Sub ChangeDetailMode() Handles AuthorButton.Click
+        If SelectedCard Is Nothing Then Return
+        If AuthorView IsNot Nothing Then
+            Await SwitchToStandardAsync()
+        Else
+            PreferStandard = False
+            ShowDetailMode(SelectedCard)
+            PanBack.ScrollToTop()
+        End If
+    End Sub
+
+    Private Async Function SwitchToStandardAsync() As Task
+        PreferStandard = True
+        ShowDetailMode(SelectedCard)
+        PanBack.ScrollToTop()
+        ' The web editor saves directly. Rebuild the native controls from disk
+        ' when switching back, without remounting the iframe on each edit.
+        Await Backend.RunAsync(AddressOf LoadAsync, OptionsPanel)
+    End Function
 
     Private Sub ReturnToList() Handles BackButton.Click
         ShowDetail(Nothing)
         PanBack.ScrollToVerticalOffset(SavedOffset)
     End Sub
 
-    Private Async Sub ToggleDetail(sender As Object, user As Boolean) Handles DetailToggle.Change
-        If user Then Await ToggleModelAsync(SelectedCard, DetailToggle)
+    Private Async Sub ToggleDetail(sender As Object, user As Boolean) Handles DetailToggle.Change, AuthorToggle.Change
+        If user Then Await ToggleModelAsync(SelectedCard, DirectCast(sender, MyCheckBox))
     End Sub
 
     Private Function ToggleFavoriteAsync(card As BemModelCard, control As UIElement) As Task

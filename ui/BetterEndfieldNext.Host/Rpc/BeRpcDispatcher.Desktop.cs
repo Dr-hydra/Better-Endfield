@@ -289,6 +289,8 @@ public sealed partial class BeRpcDispatcher
                 Directory.CreateDirectory(CombatDirectory);
                 return DesktopResult(new { path = CombatDirectory });
             case "model.listPackages":
+            case "model.authorState":
+            case "model.authorApply":
             case "model.setFavorite":
             case "model.editGroup":
             case "model.setCover":
@@ -719,6 +721,9 @@ public sealed partial class BeRpcDispatcher
             service.Load();
             switch (method)
             {
+                case "model.authorState":
+                case "model.authorApply":
+                    return await AuthorPanelAsync(service, method, parameters);
                 case "model.listPackages":
                     if (installRoot != null)
                         await service.EnsurePanelAssetsAsync(installRoot, ct);
@@ -741,6 +746,7 @@ public sealed partial class BeRpcDispatcher
                             package.TargetKey,
                             targetName = package.TargetKind == "weapon" ? PresetOptions.WeaponNames.GetValueOrDefault(package.Character) : null,
                             assetDirectory = BemPackageService.PanelDirectory(package.File),
+                            authorStamp = AuthorStamp(package),
                             favorite = collection.Favorites.Contains(package.Id),
                             conflicts = service.Packages.Where(p => p != package && p.ConflictsWith(package)).Select(p => p.Id),
                             package.FormatMinor,

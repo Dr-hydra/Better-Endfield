@@ -147,7 +147,7 @@ python tools/CustomModel/bem_tool.py validate model.bem
 python tools/CustomModel/bem_tool.py extract-assets model.bem -o review/
 ```
 
-命令行路径优先于工程路径。发布时只需交付生成的 `.bem` 文件，Windows 导入服务按实际安装文件名提取资源。`extract-assets` 仅用于将展示资源提取到新目录进行检查。详见 [格式规范第 3.1 节](BEM_FORMAT_SPEC.md) 与 [自定义详情页规范及 SDK 参考](BEM_WEB_UI.md)。
+命令行路径优先于工程路径。发布时只需交付生成的 `.bem` 文件，Windows 按实际安装文件名提取资源，Android 按安装记录提取资源。两端管理器和 Windows 游戏悬浮窗均可打开作者页面。`extract-assets` 仅用于将展示资源提取到新目录进行检查。详见 [格式规范第 3.1 节](BEM_FORMAT_SPEC.md) 与 [自定义详情页规范及 SDK 参考](BEM_WEB_UI.md)。
 
 
 ## 选择格式版本

@@ -30,6 +30,11 @@
                     <TextBlock x:Name="Fallback" FontSize="30" Foreground="{DynamicResource ColorBrush3}" FontWeight="Bold"
                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     <Image x:Name="Cover" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform"/>
+                    <Border x:Name="AuthorBadge" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="5"
+                            Background="{DynamicResource UiHistorySurface}" CornerRadius="{DynamicResource UiCardRadius}"
+                            Padding="7,3" Visibility="Collapsed">
+                        <TextBlock x:Name="AuthorCaption" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ColorBrush2}"/>
+                    </Border>
                 </Grid>
             </Border>
             <TextBlock x:Name="ModelName" Grid.Row="1" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ColorBrush1}"

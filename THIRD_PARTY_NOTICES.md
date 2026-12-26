@@ -4,10 +4,17 @@
 
 Copyright 2020 The Saira Project Authors (https://github.com/Omnibus-Type/Saira).
 
-The WPF Endfield theme uses a static Latin subset of Saira (width 125, weight 700).
+The WPF and Android Endfield themes use a static Latin subset of Saira (width 125, weight 700).
 The font and the design reference came from [endfield-ui](https://github.com/hhikr/endfield-ui-skill).
 The SIL Open Font License 1.1 is included in [Saira-OFL.txt](ui/BetterEndfieldNext.Wpf/Resources/Saira-OFL.txt)
-and distributed with the Windows build in `docs/Saira-OFL.txt`.
+and distributed in `docs/Saira-OFL.txt` on Windows and `assets/theme/Saira-OFL.txt` on Android.
+
+## Blue Archive theme wordmark
+
+The Android theme uses a Better Endfield Next wordmark made with the offline
+[bluearchive-logo](https://github.com/nulla2011/bluearchive-logo) generator.
+Copyright (c) 2023 nulla. Its [MIT license](android/app/src/main/assets/theme/bluearchive-logo-LICENSE.txt)
+is included in the APK.
 
 ## SkiaSharp 4.159.0
 

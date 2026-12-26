@@ -121,6 +121,8 @@ public final class BemPackageStateTest {
         String unchanged=previous.toString();
         JSONArray next=BemInstaller.installedIndex(previous,imported,null);
         check(next.length()==4,"Import discarded an installed package");
+        check(find(next,imported.getString("generation")).getString("library_id").equals(imported.getString("generation")),
+                "A separate install must have its own library identity");
         check(previous.toString().equals(unchanged),"Merge mutated input before commit");
         check(!find(next,first.getString("generation")).getBoolean("enabled"),"Import did not disable old active package");
         check(find(next,inactive.getString("generation")).toString().equals(inactive.toString()),"Import changed inactive sibling selection");
@@ -129,6 +131,8 @@ public final class BemPackageStateTest {
         JSONObject converted=entry("same",true);
         JSONArray conversion=BemInstaller.installedIndex(previous,converted,inactive.getString("generation"));
         check(conversion.length()==3,"Conversion changed number of installed packages");
+        check(find(conversion,converted.getString("generation")).getString("library_id").equals(inactive.getString("generation")),
+                "Conversion detached the legacy package from its library state");
         check(find(conversion,inactive.getString("generation"))==null,"Conversion retained replaced generation in index");
         check(!find(conversion,converted.getString("generation")).getBoolean("enabled"),"Conversion enabled an inactive target");
         check(find(conversion,first.getString("generation")).getBoolean("enabled"),"Inactive conversion disabled active sibling");

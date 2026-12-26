@@ -6,5 +6,5 @@
     android:paddingStart="12dp"
     android:paddingEnd="12dp"
     android:singleLine="true"
-    android:textColor="@color/text_primary"
+    android:textColor="?attr/bemTextPrimary"
     android:textSize="14sp" />
