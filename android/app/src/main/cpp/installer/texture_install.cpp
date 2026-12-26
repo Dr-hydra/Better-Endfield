@@ -1,8 +1,10 @@
 #include "texture_install.h"
+#include "texture_workers.h"
 #include "astcenc.h"
 #define BCDEC_IMPLEMENTATION
 #include "bcdec.h"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -15,14 +17,14 @@ using J=BetterEndfieldNext::CustomModel::BemJson;
 namespace {
 std::mutex activeMutex;
 astcenc_context* activeContext=nullptr;
-thread_local const std::function<void(float)>* activeProgress=nullptr;
-void reportProgress(float percent) {if(activeProgress) (*activeProgress)(percent);}
 struct CompressionScope {
-    CompressionScope(astcenc_context* context,const std::function<void(float)>& progress) {
-        std::lock_guard<std::mutex> lock(activeMutex);activeContext=context;activeProgress=&progress;
+    explicit CompressionScope(astcenc_context* context) {
+        std::lock_guard lock(activeMutex);
+        activeContext=context;
     }
     ~CompressionScope() {
-        std::lock_guard<std::mutex> lock(activeMutex);activeContext=nullptr;activeProgress=nullptr;
+        std::lock_guard lock(activeMutex);
+        activeContext=nullptr;
     }
 };
 void require(bool value,const char* message) {if(!value) throw std::runtime_error(message);}
@@ -37,13 +39,22 @@ size_t mipSize(int format,unsigned w,unsigned h) {
     default:throw std::runtime_error("Unsupported source texture format");
     }
 }
-std::vector<uint8_t> decode(const uint8_t* source,int format,unsigned w,unsigned h,const std::function<void()>& checkpoint) {
-    std::vector<uint8_t> pixels(size_t(w)*h*4,255);
-    if(format==4) {std::memcpy(pixels.data(),source,pixels.size());return pixels;}
-    if(format==63) {for(size_t i=0;i<size_t(w)*h;++i) {pixels[i*4]=source[i];pixels[i*4+1]=pixels[i*4+2]=0;}return pixels;}
+size_t chainSize(int format,unsigned w,unsigned h,unsigned levels) {
+    size_t size=0;
+    for(unsigned m=0;m<levels;++m) size+=mipSize(format,std::max(w>>m,1u),std::max(h>>m,1u));
+    return size;
+}
+
+void decodeRows(const uint8_t* source,int format,unsigned w,unsigned h,uint8_t* pixels) {
+    if(format==4) {std::memcpy(pixels,source,size_t(w)*h*4);return;}
+    if(format==63) {
+        for(size_t i=0;i<size_t(w)*h;++i) {
+            pixels[i*4]=source[i];pixels[i*4+1]=pixels[i*4+2]=0;pixels[i*4+3]=255;
+        }
+        return;
+    }
     unsigned step=(format==10||format==26)?8:16;
     for(unsigned y=0;y<h;y+=4) {
-        checkpoint();
         for(unsigned x=0;x<w;x+=4,source+=step) {
             alignas(16) uint8_t block[64]{};
             switch(format) {
@@ -55,8 +66,8 @@ std::vector<uint8_t> decode(const uint8_t* source,int format,unsigned w,unsigned
             default:throw std::runtime_error("Cannot decode this source format");
             }
             for(unsigned by=0;by<4 && y+by<h;++by) for(unsigned bx=0;bx<4 && x+bx<w;++bx) {
-                auto* p=pixels.data()+(size_t(y+by)*w+x+bx)*4;unsigned i=by*4+bx;
-                if(format==26) {p[0]=block[i];p[1]=p[2]=0;}
+                auto* p=pixels+(size_t(y+by)*w+x+bx)*4;unsigned i=by*4+bx;
+                if(format==26) {p[0]=block[i];p[1]=p[2]=0;p[3]=255;}
                 else if(format==27) {
                     float x_val = block[i*2] * (2.0f / 255.0f) - 1.0f;
                     float y_val = block[i*2+1] * (2.0f / 255.0f) - 1.0f;
@@ -70,33 +81,142 @@ std::vector<uint8_t> decode(const uint8_t* source,int format,unsigned w,unsigned
             }
         }
     }
-    return pixels;
 }
-std::vector<uint8_t> decodeScaled(const uint8_t* source,int format,unsigned w,unsigned h,unsigned factor,
-    const std::function<void()>& checkpoint) {
-    if(factor==1) return decode(source,format,w,h,checkpoint);
-    const unsigned ow=std::max(w/factor,1u),oh=std::max(h/factor,1u),band=std::max(factor,4u);
-    std::vector<uint8_t> out(size_t(ow)*oh*4);
-    for(unsigned y=0;y<h;y+=band) {
-        const unsigned rows=std::min(band,h-y);
-        const auto pixels=decode(source+mipSize(format,w,y),format,w,rows,checkpoint);
-        for(unsigned oy=y/factor;oy<oh && oy*factor<y+rows;++oy) for(unsigned ox=0;ox<ow;++ox) {
-            unsigned sum[4]{},count=0;
-            for(unsigned dy=0;dy<factor;++dy) {
-                const unsigned sy=oy*factor+dy; if(sy<y || sy>=y+rows) continue;
-                for(unsigned dx=0;dx<factor;++dx) {
-                    const unsigned sx=ox*factor+dx; if(sx>=w) continue;
-                    const auto* p=pixels.data()+(size_t(sy-y)*w+sx)*4;
-                    for(unsigned c=0;c<4;++c) sum[c]+=p[c];
-                    ++count;
+
+enum class NormalMode { None, MissingZ, Reconstruct };
+
+// Work in BC block rows aligned to the downsampling factor. Each task owns
+// its output rows, including the final partial row of an odd-sized mip.
+void decodeMip(TextureWorkers& workers,const uint8_t* source,int format,unsigned w,unsigned h,
+    unsigned factor,NormalMode normal,uint8_t* output,const std::function<void()>& checkpoint) {
+    const unsigned ow=std::max(w/factor,1u),oh=std::max(h/factor,1u);
+    const unsigned alignment=std::max(factor,4u);
+    const unsigned band=alignment*std::max(1u,16384u/(w*alignment));
+    const unsigned bands=(h+band-1)/band;
+    std::atomic<unsigned> next{0};
+    workers.run(std::max(1u,bands/4),[&](unsigned) {
+        std::vector<uint8_t> scratch;
+        for(;;) {
+            const unsigned y=next.fetch_add(band,std::memory_order_relaxed);
+            if(y>=h || y/factor>=oh) break;
+            checkpoint();
+            const unsigned rows=std::min(band,h-y);
+            const auto* input=source+mipSize(format,w,y);
+            auto* dest=output+size_t(y/factor)*ow*4;
+            const unsigned outRows=std::min(oh-y/factor,(rows+factor-1)/factor);
+            if(factor==1) {
+                decodeRows(input,format,w,rows,dest);
+            } else {
+                scratch.resize(size_t(w)*rows*4);
+                decodeRows(input,format,w,rows,scratch.data());
+                for(unsigned oy=0;oy<outRows;++oy) for(unsigned ox=0;ox<ow;++ox) {
+                    unsigned sum[4]{},count=0;
+                    for(unsigned sy=oy*factor;sy<std::min(rows,(oy+1)*factor);++sy) {
+                        for(unsigned sx=ox*factor;sx<std::min(w,(ox+1)*factor);++sx) {
+                            const auto* p=scratch.data()+(size_t(sy)*w+sx)*4;
+                            for(unsigned c=0;c<4;++c) sum[c]+=p[c];
+                            ++count;
+                        }
+                    }
+                    auto* q=dest+(size_t(oy)*ow+ox)*4;
+                    for(unsigned c=0;c<4;++c) q[c]=uint8_t((sum[c]+count/2)/count);
                 }
             }
-            auto* q=out.data()+(size_t(oy)*ow+ox)*4;
-            for(unsigned c=0;c<4;++c) q[c]=uint8_t((sum[c]+count/2)/count);
+            // BC5 already reconstructs Z during decoding, before any scaling.
+            if(normal==NormalMode::None || (format==27 && factor==1)) continue;
+            for(size_t i=0;i<size_t(ow)*outRows*4;i+=4) {
+                if(normal==NormalMode::MissingZ && dest[i+2]>5) continue;
+                float x=dest[i]*(2.0f/255)-1,yValue=dest[i+1]*(2.0f/255)-1;
+                dest[i+2]=uint8_t(std::lround((std::sqrt(std::max(0.0f,1-x*x-yValue*yValue))+1)*127.5f));
+                dest[i+3]=255;
+            }
+        }
+    });
+}
+
+using Progress = std::function<void(unsigned,unsigned,float)>;
+
+struct AstcEncoder {
+    std::unique_ptr<astcenc_context,decltype(&astcenc_context_free)> context{nullptr,astcenc_context_free};
+    unsigned block=0,threads=1;
+
+    AstcEncoder(TextureWorkers& workers,int target,unsigned w,unsigned h) {
+        if(target==4) return; // RGBA32 is decoded directly into the result.
+        block=target==50?6:4;
+        astcenc_config config{};
+        check(astcenc_config_init(block==6?ASTCENC_PRF_LDR_SRGB:ASTCENC_PRF_LDR,
+            block,block,1,ASTCENC_PRE_FAST,0,&config));
+        threads=workers.prepare(threadCount(w,h));
+        astcenc_context* raw=nullptr;
+        auto status=astcenc_context_alloc(&config,threads,&raw);
+        if(status==ASTCENC_ERR_OUT_OF_MEM && threads>1) {
+            threads=1;
+            status=astcenc_context_alloc(&config,threads,&raw);
+        }
+        check(status);
+        context.reset(raw);
+    }
+
+    unsigned threadCount(unsigned w,unsigned h) const {
+        // astcenc distributes 16 blocks at a time. Keep several batches per
+        // worker and let the small tail mips run on the installer thread.
+        return std::max(1u,((w+block-1)/block)*((h+block-1)/block)/128);
+    }
+
+    void compress(TextureWorkers& workers,uint8_t* rgba,unsigned w,unsigned h,uint8_t* dest,
+        const std::function<void()>& checkpoint,const Progress& progress,unsigned mip,unsigned levels) {
+        const astcenc_swizzle swizzle{ASTCENC_SWZ_R,ASTCENC_SWZ_G,ASTCENC_SWZ_B,ASTCENC_SWZ_A};
+        const unsigned columns=(w+block-1)/block,rows=(h+block-1)/block;
+        const unsigned count=std::min(threads,threadCount(w,h));
+        // Block-aligned strips give the JNI caller progress between jobs.
+        // astcenc's own callbacks could run on any of the helper threads.
+        const unsigned strip=std::max((rows+99)/100,(128*count+columns-1)/columns);
+        for(unsigned row=0;row<rows;row+=strip) {
+            const unsigned end=std::min(rows,row+strip);
+            void* slice=rgba+size_t(row)*block*w*4;
+            astcenc_image image{w,std::min(h,end*block)-row*block,1,ASTCENC_TYPE_U8,&slice};
+            {
+                CompressionScope scope(context.get());
+                checkpoint();
+                workers.run(count,[&](unsigned index) {
+                    check(astcenc_compress_image(context.get(),&image,&swizzle,
+                        dest+size_t(row)*columns*16,size_t(end-row)*columns*16,index));
+                });
+            }
+            checkpoint();
+            check(astcenc_compress_reset(context.get()));
+            if(progress && end<rows) progress(mip,levels,100.0f*end/rows);
         }
     }
-    return out;
+};
+
+std::vector<uint8_t> convertMips(TextureWorkers& workers,const uint8_t* source,int format,int target,
+    unsigned w,unsigned h,unsigned levels,unsigned factor,NormalMode normal,
+    const std::function<void()>& checkpoint,const Progress& progress) {
+    const unsigned width=std::max(1u,w/factor),height=std::max(1u,h/factor);
+    AstcEncoder encoder(workers,target,width,height);
+    std::vector<uint8_t> output;
+    output.reserve(chainSize(target,width,height,levels));
+    std::vector<uint8_t> rgba;
+    for(unsigned m=0;m<levels;++m) {
+        checkpoint();
+        const unsigned sw=std::max(w>>m,1u),sh=std::max(h>>m,1u);
+        const unsigned lw=std::max(width>>m,1u),lh=std::max(height>>m,1u);
+        if(progress) progress(m+1,levels,0);
+        const auto offset=output.size();
+        output.resize(offset+mipSize(target,lw,lh));
+        auto* dest=output.data()+offset;
+        if(encoder.context) rgba.resize(size_t(lw)*lh*4);
+        decodeMip(workers,source,format,sw,sh,factor,normal,encoder.context?rgba.data():dest,checkpoint);
+        if(encoder.context) encoder.compress(workers,rgba.data(),lw,lh,dest,checkpoint,progress,m+1,levels);
+        source+=mipSize(format,sw,sh);
+        checkpoint();
+        if(progress) progress(m+1,levels,100);
+    }
+    checkpoint();
+    return output;
 }
+
 constexpr size_t kInstalledTextureLimit=64ull*1024*1024;
 constexpr unsigned kInstalledTextureSize=8192;
 
@@ -144,13 +264,13 @@ void CancelTextureCompression() {
     if(activeContext) astcenc_compress_cancel(activeContext);
 }
 
-void ConvertInstalledTexture(const J& manifest,J& texture,std::vector<uint8_t>& bytes,const J& rules,bool astc,
+void ConvertInstalledTexture(TextureWorkers& workers,const J& manifest,J& texture,std::vector<uint8_t>& bytes,const J& rules,bool astc,
     const std::function<void()>& checkpoint,
     const std::function<void(unsigned, unsigned, float)>& progress) {
     const auto w=texture.at("width").get<unsigned>(), h=texture.at("height").get<unsigned>(), mips=texture.at("mips").get<unsigned>();
     int format=texture.at("format").get<int>(); bool srgb=texture.at("srgb").get<bool>();
     require(w && h && w<=32768 && h<=32768 && mips && mips<=16,"Invalid texture dimensions");
-    size_t size=0;for(unsigned m=0;m<mips;++m) size+=mipSize(format,std::max(w>>m,1u),std::max(h>>m,1u));
+    const auto size=chainSize(format,w,h,mips);
     require(size==bytes.size(),"Texture mip byte count mismatch");
     const bool installable=w<=kInstalledTextureSize && h<=kInstalledTextureSize && size<=kInstalledTextureLimit;
     if(format>=48 && format<=50) {
@@ -177,65 +297,19 @@ void ConvertInstalledTexture(const J& manifest,J& texture,std::vector<uint8_t>& 
         require(!normal,"Single-channel normal unsupported");
         require(installable,"R8 texture exceeds the Android 8192/64 MiB install limit");return;
     }
-    unsigned block=srgb?6:4;
-    auto converted=[&](unsigned tw,unsigned th,unsigned levels) {
-        size_t total=0;
-        for(unsigned m=0;m<levels;++m) {
-            const auto lw=std::max(tw>>m,1u),lh=std::max(th>>m,1u);
-            total+=astc?size_t((lw+block-1)/block)*((lh+block-1)/block)*16:size_t(lw)*lh*4;
-        }
-        return total;
-    };
+    const int targetFormat=astc?(srgb?50:48):4;
     unsigned skip=0;
     auto levelsAfter=[&](unsigned s) {return s<mips?mips-s:1u;};
     while(std::max(std::max(w>>skip,1u),std::max(h>>skip,1u))>kInstalledTextureSize ||
-          converted(std::max(w>>skip,1u),std::max(h>>skip,1u),levelsAfter(skip))>kInstalledTextureLimit) {
+          chainSize(targetFormat,std::max(w>>skip,1u),std::max(h>>skip,1u),levelsAfter(skip))>kInstalledTextureLimit) {
         require(++skip<16,"Texture cannot be reduced to the Android install limit");
     }
     const unsigned base=std::min(skip,mips-1),factor=1u<<(skip-base),levels=levelsAfter(skip);
-    astcenc_config config{};
-    std::unique_ptr<astcenc_context,decltype(&astcenc_context_free)> context(nullptr,astcenc_context_free);
-    if(astc) {
-        check(astcenc_config_init(srgb?ASTCENC_PRF_LDR_SRGB:ASTCENC_PRF_LDR,block,block,1,ASTCENC_PRE_FAST,0,&config));
-        config.progress_callback=reportProgress;
-        astcenc_context* raw=nullptr;check(astcenc_context_alloc(&config,1,&raw));context.reset(raw);
-    }
-    std::vector<uint8_t> output;size_t pos=0;
-    for(unsigned m=0;m<base;++m) pos+=mipSize(format,std::max(w>>m,1u),std::max(h>>m,1u));
-    for(unsigned m=0;m<levels;++m) {
-        checkpoint();const unsigned level=base+m;
-        const auto sw=std::max(w>>level,1u),sh=std::max(h>>level,1u);
-        const unsigned scale=m?1u:factor;
-        const auto lw=std::max(sw/scale,1u),lh=std::max(sh/scale,1u);
-        if(progress) progress(m+1,levels,0);
-        auto rgba=decodeScaled(bytes.data()+pos,format,sw,sh,scale,checkpoint);pos+=mipSize(format,sw,sh);
-        if(normal) {
-            for(size_t i=0;i<rgba.size();i+=4) {
-                if(encoding=="xy-unorm" || rgba[i+2]<=5) {
-                    float x=rgba[i]*(2.0f/255)-1,y=rgba[i+1]*(2.0f/255)-1;
-                    rgba[i+2]=uint8_t(std::lround((std::sqrt(std::max(0.0f,1-x*x-y*y))+1)*127.5f));
-                    rgba[i+3]=255;
-                }
-            }
-        }
-        size_t count=astc?size_t((lw+block-1)/block)*((lh+block-1)/block)*16:rgba.size();
-        require(output.size()+count<=kInstalledTextureLimit,"Converted texture exceeds 64 MiB; use ASTC or a smaller texture");
-        auto offset=output.size();output.resize(offset+count);
-        if(astc) {
-            void* slice=rgba.data();astcenc_image image{lw,lh,1,ASTCENC_TYPE_U8,&slice};
-            const astcenc_swizzle swizzle{ASTCENC_SWZ_R,ASTCENC_SWZ_G,ASTCENC_SWZ_B,ASTCENC_SWZ_A};
-            const std::function<void(float)> report=[&](float percent) {if(progress) progress(m+1,levels,percent);};
-            {
-                CompressionScope scope(context.get(),report);
-                checkpoint();
-                check(astcenc_compress_image(context.get(),&image,&swizzle,output.data()+offset,count,0));
-                checkpoint();
-            }
-            check(astcenc_compress_reset(context.get()));
-        } else std::memcpy(output.data()+offset,rgba.data(),count);
-        if(progress) progress(m+1,levels,100);
-    }
-    checkpoint();bytes=std::move(output);texture["format"]=astc?(block==6?50:48):4;
+    const auto normalMode=!normal?NormalMode::None:
+        (encoding=="xy-unorm"?NormalMode::Reconstruct:NormalMode::MissingZ);
+    bytes=convertMips(workers,bytes.data()+chainSize(format,w,h,base),format,targetFormat,
+        std::max(w>>base,1u),std::max(h>>base,1u),levels,factor,normalMode,checkpoint,progress);
+    texture["format"]=targetFormat;
     if(skip) {
         texture["width"]=std::max(w>>skip,1u);texture["height"]=std::max(h>>skip,1u);texture["mips"]=levels;
         texture["android_install_mip_skip"]=skip;
@@ -243,7 +317,7 @@ void ConvertInstalledTexture(const J& manifest,J& texture,std::vector<uint8_t>& 
     if(normal) {texture["semantic"]="normal";texture["normal_encoding"]="xyz-unorm";}
 }
 
-bool RepairNormalTexture(const J& manifest,J& texture,std::vector<uint8_t>& bytes,bool astc,
+bool RepairNormalTexture(TextureWorkers& workers,const J& manifest,J& texture,std::vector<uint8_t>& bytes,bool astc,
     const std::function<void()>& checkpoint,
     const std::function<void(unsigned, unsigned, float)>& progress) {
     const auto w=texture.at("width").get<unsigned>(), h=texture.at("height").get<unsigned>(), mips=texture.at("mips").get<unsigned>();
@@ -256,46 +330,11 @@ bool RepairNormalTexture(const J& manifest,J& texture,std::vector<uint8_t>& byte
         return false; // Already repaired
     }
     require(w && h && w<=32768 && h<=32768 && mips && mips<=16,"Invalid texture dimensions");
-    size_t size=0;for(unsigned m=0;m<mips;++m) size+=mipSize(format,std::max(w>>m,1u),std::max(h>>m,1u));
+    const auto size=chainSize(format,w,h,mips);
     require(size==bytes.size(),"Texture mip byte count mismatch");
 
-    unsigned block=4; // Linear normal map always 4x4
-    astcenc_config config{};
-    std::unique_ptr<astcenc_context,decltype(&astcenc_context_free)> context(nullptr,astcenc_context_free);
-    if(astc) {
-        check(astcenc_config_init(ASTCENC_PRF_LDR,block,block,1,ASTCENC_PRE_FAST,0,&config));
-        config.progress_callback=reportProgress;
-        astcenc_context* raw=nullptr;check(astcenc_context_alloc(&config,1,&raw));context.reset(raw);
-    }
-    std::vector<uint8_t> output;size_t pos=0;
-    for(unsigned m=0;m<mips;++m) {
-        checkpoint();
-        const auto sw=std::max(w>>m,1u),sh=std::max(h>>m,1u);
-        if(progress) progress(m+1,mips,0);
-        auto rgba=decode(bytes.data()+pos,format,sw,sh,checkpoint);pos+=mipSize(format,sw,sh);
-        // Ensure Z channel is mathematically reconstructed
-        for(size_t i=0;i<rgba.size();i+=4) {
-            float x=rgba[i]*(2.0f/255)-1,y=rgba[i+1]*(2.0f/255)-1;
-            rgba[i+2]=uint8_t(std::lround((std::sqrt(std::max(0.0f,1-x*x-y*y))+1)*127.5f));
-            rgba[i+3]=255;
-        }
-        size_t count=astc?size_t((sw+block-1)/block)*((sh+block-1)/block)*16:rgba.size();
-        auto offset=output.size();output.resize(offset+count);
-        if(astc) {
-            void* slice=rgba.data();astcenc_image image{sw,sh,1,ASTCENC_TYPE_U8,&slice};
-            const astcenc_swizzle swizzle{ASTCENC_SWZ_R,ASTCENC_SWZ_G,ASTCENC_SWZ_B,ASTCENC_SWZ_A};
-            const std::function<void(float)> report=[&](float percent) {if(progress) progress(m+1,mips,percent);};
-            {
-                CompressionScope scope(context.get(),report);
-                checkpoint();
-                check(astcenc_compress_image(context.get(),&image,&swizzle,output.data()+offset,count,0));
-                checkpoint();
-            }
-            check(astcenc_compress_reset(context.get()));
-        } else std::memcpy(output.data()+offset,rgba.data(),count);
-        if(progress) progress(m+1,mips,100);
-    }
-    checkpoint();bytes=std::move(output);
+    bytes=convertMips(workers,bytes.data(),format,astc?48:4,w,h,mips,1,
+        NormalMode::Reconstruct,checkpoint,progress);
     texture["format"]=astc?48:4;
     texture["semantic"]="normal";
     texture["normal_encoding"]="xyz-unorm";

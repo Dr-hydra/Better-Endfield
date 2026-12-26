@@ -1,4 +1,5 @@
 #include "texture_install.h"
+#include "texture_workers.h"
 #include "bem_baseline_table.generated.h"
 #include <jni.h>
 #include <atomic>
@@ -173,6 +174,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_c
         if(!progressMethod) return nullptr;
         unsigned textureIndex=0;
         std::string report,error;
+        betterendfieldnext::TextureWorkers workers;
         bool ok=BetterEndfieldNext::CustomModel::RewriteBemTextures(input.data,output.data,
             [&](const auto& manifest,auto& texture,auto& bytes) {
                 ++textureIndex;
@@ -183,7 +185,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_c
                     env->CallStaticVoidMethod(owner,progressMethod,label,jint(textureIndex),jint(manifest.at("textures").size()),jint(mip),jint(mips),jfloat(percent));
                     env->DeleteLocalRef(label);
                 };
-                betterendfieldnext::ConvertInstalledTexture(manifest,texture,bytes,table,astc,checkpoint,progress);
+                betterendfieldnext::ConvertInstalledTexture(workers,manifest,texture,bytes,table,astc,checkpoint,progress);
             },checkpoint,report,error);
         if(!ok) throw std::runtime_error(error);
         return env->NewStringUTF(report.c_str());
@@ -199,6 +201,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_r
         if(!progressMethod) return nullptr;
         unsigned textureIndex=0,repairedCount=0;
         std::string report,error;
+        betterendfieldnext::TextureWorkers workers;
         bool ok=BetterEndfieldNext::CustomModel::RewriteBemTextures(input.data,output.data,
             [&](const auto& manifest,auto& texture,auto& bytes) {
                 ++textureIndex;
@@ -209,7 +212,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_r
                     env->CallStaticVoidMethod(owner,progressMethod,label,jint(textureIndex),jint(manifest.at("textures").size()),jint(mip),jint(mips),jfloat(percent));
                     env->DeleteLocalRef(label);
                 };
-                if(betterendfieldnext::RepairNormalTexture(manifest,texture,bytes,astc,checkpoint,progress)) {
+                if(betterendfieldnext::RepairNormalTexture(workers,manifest,texture,bytes,astc,checkpoint,progress)) {
                     ++repairedCount;
                 }
             },checkpoint,report,error);
