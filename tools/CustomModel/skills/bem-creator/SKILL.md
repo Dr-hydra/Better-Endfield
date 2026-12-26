@@ -237,7 +237,7 @@ than produced by a supported path.
 **Where the toolchain lives.** The terminal launcher, CLI, catalogs, profiles and skills are published
 as `BEM-Tools-<version>-win-x64.zip`, with a separate CLI-only
 `BEM-Tools-<version>-android-arm64.tar.gz` for Android hosts, on the GitHub releases page of
-`https://github.com/Dr-hydra/Better-Endfield` (release `v4.4.2` carries BEM Tools 1.7.5). Those are
+`https://github.com/Dr-hydra/Better-Endfield` (release `v4.4.3` carries BEM Tools 1.7.5). Those are
 the only supported downloads; do not invent a mirror.
 
 The **native-asset dump path is partly in the repository and partly not**, and the split matters:
