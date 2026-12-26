@@ -76,8 +76,15 @@
     <string name="model_enable">启用登录角色模型替换</string>
     <string name="model_basic_section">角色与动作</string>
     <string name="model_theme_section">登录界面主题</string>
-    <string name="model_character">替换角色</string>
-    <string name="model_action">最终循环动作</string>
+    <string name="model_original_male">原版 · 男管理员</string>
+    <string name="model_original_female">原版 · 女管理员</string>
+    <string name="model_original_unset">原版 · 未选择性别</string>
+    <string name="model_character">角色模型</string>
+    <string name="model_action">最后动作</string>
+    <string name="model_action_search">搜索动作或资源名</string>
+    <string name="model_action_empty">没有匹配的动作</string>
+    <string name="model_clip_show">显示资源名</string>
+    <string name="model_clip_hide">隐藏资源名</string>
     <string name="model_final_loop">原生循环</string>
     <string name="model_force_loop">强制循环</string>
     <string name="model_crossfade">交叉混合</string>

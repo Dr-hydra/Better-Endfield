@@ -58,7 +58,11 @@ set_target_properties(BetterEndfieldNext.Host PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/runtime"
 )
 
-add_library(BetterEndfieldNext.Model SHARED modules/model/module.cpp)
+add_library(BetterEndfieldNext.Model SHARED
+    modules/model/module.cpp
+    modules/model/title_screen_preference.cpp
+)
+target_link_libraries(BetterEndfieldNext.Model PRIVATE advapi32)
 better_endfield_target_defaults(BetterEndfieldNext.Model)
 set_target_properties(BetterEndfieldNext.Model PROPERTIES
     OUTPUT_NAME "BetterEndfieldNext.Model"
@@ -456,6 +460,7 @@ set_target_properties(BetterEndfieldNext.BuffProbe PROPERTIES
 
 add_library(BetterEndfieldNext.OfficialLauncher STATIC
     loaders/shared/official_launcher.cpp
+    modules/model/title_screen_preference.cpp
 )
 better_endfield_target_defaults(BetterEndfieldNext.OfficialLauncher)
 target_link_libraries(BetterEndfieldNext.OfficialLauncher PUBLIC wintrust crypt32 shell32 advapi32 user32)

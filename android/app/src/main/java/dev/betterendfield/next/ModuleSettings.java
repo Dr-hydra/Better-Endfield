@@ -12,6 +12,7 @@ final class ModuleSettings {
     private static final String VOICE_REPLACEMENT_PACKS = "voice_replacement_packs";
     private static final String MODEL_ENABLED = "model_replacement_enabled";
     private static final String MODEL_RUNTIME_ENABLED = "model_runtime_enabled";
+    private static final String ORIGINAL_TITLE_GENDER = "original_title_gender";
     private static final String MODEL_CHARACTER = "model_character";
     private static final String MODEL_ACTION = "model_action";
     private static final String MODEL_FINAL_LOOP = "model_final_loop";
@@ -921,6 +922,16 @@ final class ModuleSettings {
         return preferences(context).getBoolean(MODEL_ENABLED, false);
     }
 
+    static int getOriginalTitleGender(Context context) {
+        return preferences(context).getInt(ORIGINAL_TITLE_GENDER, TitleScreenPreference.CUSTOM);
+    }
+
+    static int activeTitleGender(SharedPreferences settings) {
+        return settings.getBoolean(MODEL_ENABLED, false)
+                ? settings.getInt(ORIGINAL_TITLE_GENDER, TitleScreenPreference.CUSTOM)
+                : TitleScreenPreference.CUSTOM;
+    }
+
     static String getModelCharacter(Context context) {
         return preferences(context).getString(MODEL_CHARACTER, "chr_0013_aglina");
     }
@@ -968,6 +979,7 @@ final class ModuleSettings {
     static void setModelSettings(
             Context context,
             boolean enabled,
+            int originalGender,
             String character,
             String action,
             boolean finalLoop,
@@ -983,7 +995,8 @@ final class ModuleSettings {
         preferences(context)
                 .edit()
                 .putBoolean(MODEL_ENABLED, enabled)
-                .putBoolean(MODEL_RUNTIME_ENABLED, enabled)
+                .putBoolean(MODEL_RUNTIME_ENABLED, enabled && originalGender == TitleScreenPreference.CUSTOM)
+                .putInt(ORIGINAL_TITLE_GENDER, originalGender)
                 .putString(MODEL_CHARACTER, character)
                 .putString(MODEL_ACTION, action)
                 .putBoolean(MODEL_FINAL_LOOP, finalLoop)

@@ -1,4 +1,5 @@
 #include "../loaders/shared/official_launcher.h"
+#include "../modules/model/title_screen_preference.h"
 #include <shellapi.h>
 
 #include <fstream>
@@ -11,6 +12,108 @@ void Check(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
     ++checks;
 }
+void CheckTitleScreen(const std::filesystem::path& root, const std::filesystem::path& game) {
+    using BetterEndfieldNext::Model::TitleScreenPreference;
+    const auto sandbox = L"Software\\BetterEndfieldTitleTest-" + std::to_wstring(GetCurrentProcessId());
+    HKEY user = nullptr;
+    DWORD disposition = 0;
+    Check(RegCreateKeyExW(HKEY_CURRENT_USER, sandbox.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
+        nullptr, &user, &disposition) == ERROR_SUCCESS && disposition == REG_CREATED_NEW_KEY, "Test registry setup failed.");
+    struct Cleanup {
+        HKEY key;
+        const std::wstring& name;
+        ~Cleanup() { RegCloseKey(key); RegDeleteTreeW(HKEY_CURRENT_USER, name.c_str()); }
+    } cleanup{user, sandbox};
+
+    const auto folder = root / L"Endfield_Data";
+    std::filesystem::create_directories(folder);
+    { std::ofstream info(folder / L"app.info"); info << "Hypergryph\nEndfield"; }
+    Check(SetEnvironmentVariableW(L"BE_HUD_SETTINGS_ROOT", root.c_str()), "Settings sandbox failed.");
+    const auto set = [&](const wchar_t* key, const wchar_t* value) {
+        Check(WritePrivateProfileStringW(L"betterendfieldnext.model", key, value,
+            (root / L"BetterEndfieldNext.ini").c_str()), "Cannot write test setting.");
+    };
+    const auto path = L"Software\\HyperGryph\\Endfield";
+    const auto name = L"character_gender_h2796340060";
+    const auto read = [&] {
+        DWORD value = 0, bytes = sizeof(value);
+        return RegGetValueW(user, path, name, RRF_RT_REG_DWORD, nullptr, &value, &bytes)
+            == ERROR_SUCCESS ? static_cast<int>(value) : -1;
+    };
+    const auto save = [&](DWORD gender) {
+        Check(RegSetKeyValueW(user, path, name, REG_DWORD, &gender, sizeof(gender)) == ERROR_SUCCESS,
+            "Cannot simulate a game preference.");
+    };
+    set(L"original_title_enabled", L"true");
+    set(L"original_title_gender", L"2");
+    { TitleScreenPreference session(game, user); Check(read() == 2, "Female selection missing."); }
+    Check(read() == -1, "A previously absent setting was not removed.");
+    save(1);
+    set(L"original_title_gender", L"0");
+    { TitleScreenPreference session(game, user); Check(read() == 0, "Unselected was mistaken for disabled."); }
+    Check(read() == 1, "Original title screen not restored.");
+    save(2);
+    set(L"original_title_gender", L"1");
+    { TitleScreenPreference session(game, user); Check(read() == 1, "Male selection missing."); save(0); }
+    Check(read() == 0, "Login write was reverted.");
+    // A different channel can have a different company AND product name.
+    { std::ofstream info(folder / L"app.info"); info << "\xEF\xBB\xBF" "Studio East\nEndfield 海外服"; }
+    {
+        TitleScreenPreference session(game, user);
+        DWORD other = 0, length = sizeof(other);
+        Check(RegGetValueW(user, L"Software\\Studio East\\Endfield 海外服", name, RRF_RT_REG_DWORD,
+            nullptr, &other, &length) == ERROR_SUCCESS && other == 1 && read() == 0,
+            "Distinct channel preferences were not isolated.");
+    }
+    { std::ofstream info(folder / L"app.info"); info << "Hypergryph\nEndfield"; }
+    set(L"original_title_enabled", L"false");
+    { TitleScreenPreference session(game, user); Check(read() == 0, "Disabled selection changed preferences."); }
+
+    // External launchers bypass both helpers. The model module runs once per
+    // process and must survive a login rewrite or an abrupt process exit.
+    const auto startup = [&] {
+        TitleScreenPreference::ApplyAtStartup(game, root / L"BetterEndfieldNext.ini", user);
+    };
+    save(1);
+    set(L"original_title_enabled", L"true");
+    set(L"original_title_gender", L"0");
+    startup();
+    Check(read() == 0, "Runtime-only launch skipped the unset selection.");
+    startup();
+    set(L"original_title_gender", L"2");
+    startup();
+    Check(read() == 2, "Runtime-only switch did not apply.");
+    set(L"original_title_enabled", L"false");
+    startup();
+    Check(read() == 1, "Changing stock screens lost the original value.");
+    set(L"original_title_enabled", L"true");
+    startup();
+    save(0);
+    startup();
+    Check(read() == 2, "Login rewrite was not handled on the next launch.");
+    set(L"original_title_enabled", L"false");
+    startup();
+    Check(read() == 0, "The most recent login was not preserved.");
+    set(L"original_title_enabled", L"true");
+    { TitleScreenPreference session(game, user); startup(); Check(read() == 2, "Double application failed."); }
+    Check(read() == 0, "Runtime startup prevented launcher cleanup.");
+    startup();
+    save(1);
+    set(L"original_title_enabled", L"false");
+    startup();
+    Check(read() == 1, "A disabled runtime overwrote a new login.");
+    set(L"original_title_enabled", L"true");
+    set(L"original_title_gender", L"3");
+    startup();
+    Check(read() == 1, "An invalid selection changed the game.");
+    set(L"original_title_gender", L"2");
+    { std::ofstream info(folder / L"app.info"); info << "Another\\Company\nEndfield"; }
+    startup();
+    DWORD ignored = 0, length = sizeof(ignored);
+    Check(RegGetValueW(user, L"Software\\Another\\Company\\Endfield", name, RRF_RT_REG_DWORD,
+        nullptr, &ignored, &length) == ERROR_FILE_NOT_FOUND, "app.info crossed registry components.");
+}
+
 bool Parse(std::vector<std::wstring> arguments, bool injection,
     better_endfield::launch::Options& options) {
     std::vector<wchar_t*> pointers;
@@ -43,6 +146,7 @@ int wmain(int argc, wchar_t* argv[]) {
         const auto game = root / L"Endfield.exe";
         if (std::filesystem::exists(game)) throw std::runtime_error("Use an empty fixture directory.");
         { std::ofstream file(game); file << "Inert test fixture; never executable."; }
+        CheckTitleScreen(root, game);
         const std::vector<std::wstring> values{L"", L"with spaces", L"中文", L"quote\"value", L"C:\\trailing \\", L"\\\\server\\share\\", L"two\\\\\"quotes"};
         std::wstring command = L"dummy.exe";
         for (const auto& value : values) command += L" " + QuoteArgument(value);

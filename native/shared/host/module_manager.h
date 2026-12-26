@@ -20,7 +20,8 @@ public:
     ModuleManager(HostRuntime& runtime, Logger& logger, SettingsStore& settings);
     ~ModuleManager();
 
-    bool LoadAll();
+    enum class Phase { Startup, Runtime };
+    void LoadAll(Phase phase = Phase::Runtime);
     bool HasPendingModules() const;
     size_t LoadedCount() const;
     void ReloadConfigurations();
@@ -41,7 +42,7 @@ private:
         Disabled,
     };
 
-    LoadResult LoadManifest(const std::filesystem::path& manifest_path);
+    LoadResult LoadManifest(const std::filesystem::path& manifest_path, Phase phase);
     bool DependenciesReady(const std::filesystem::path& manifest_path,
         const std::string& module_id);
     bool IsLoaded(const std::string& module_id) const;

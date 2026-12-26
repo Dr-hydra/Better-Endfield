@@ -197,6 +197,9 @@ val prepareAndroidResourceAssets by tasks.registering(Sync::class) {
     from(rootProject.file("../web/public/icons/items")) { include("wpn_*.png"); into("icons/items") }
     // One set of theme artwork for the desktop and Android apps.
     val desktop = rootProject.file("../ui/BetterEndfieldNext.Wpf")
+    // UI translations are shared with WPF, independent of the installed core version.
+    from(desktop.resolve("Localization/ActionTerms.tsv")) { into("model") }
+    from(rootProject.file("../ui/BetterEndfieldNext.Core/Assets/model/character-names-en.json")) { into("model") }
     from(desktop.resolve("Images/Backgrounds")) {
         include("default.webp", "ba.png", "endfield.webp", "rhine.png")
         into("theme/backgrounds")

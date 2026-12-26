@@ -60,6 +60,21 @@ def check_desktop_settings(client, root):
     assert mod["modelReplacementEnabled"] and not mod["musicDiagnostics"]
     assert mod["modelPath"] == preset["model"]["path"] and mod["finalPath"] == action["path"]
     assert mod["finalLoop"] == mod["finalNativeLoop"] == action["nativeLoop"]
+    # The stock screens use a launch preference, leaving the custom preset intact.
+    ini = root / "profile/BetterEndfieldNext.ini"
+    for gender in (1, 2, 0):
+        client.call("config.patch", key="mod.OriginalTitleGender", value=gender)
+        stock = client.call("config.get")["mod"]
+        assert stock["modelReplacementEnabled"] and stock["originalTitleGender"] == gender
+        assert (stock["character"], stock["finalAction"]) == (preset["id"], action["id"])
+        model = ini.read_text(encoding="utf-16").split("[betterendfieldnext.model]")[1].split("[")[0].splitlines()
+        assert {"enabled=false", "model_replacement_enabled=false", "original_title_enabled=true"} <= set(model)
+    client.call("config.patch", key="mod.ModelReplacementEnabled", value=False)
+    assert "original_title_enabled=false" in ini.read_text(encoding="utf-16")
+    assert client.call("config.get")["mod"]["originalTitleGender"] == 0
+    client.call("actions.selectPreset", characterId=preset["id"], actionId=action["id"], enableReplacement=True)
+    assert client.call("config.get")["mod"]["originalTitleGender"] == -1
+    assert "model_replacement_enabled=true" in ini.read_text(encoding="utf-16")
     for enabled in (True, False):
         client.call("model.setSetting", key="forceApply", value=enabled)
         assert client.call("model.listPackages")["settings"]["forceApply"] == enabled

@@ -36,6 +36,14 @@ public final class XposedEntry extends XposedModule {
             OverlaySettingsClient.initialize(()->getRemotePreferences("module_settings"));
             ModuleConfigurations configs = ModuleConfigurations.read(settings);
             hook(Application.class.getDeclaredMethod("attach", Context.class)).intercept(chain -> {
+                // The application may start Unity from attachBaseContext. Apply the
+                // title selection before delegating, not in the first-frame worker.
+                Context context = (Context) chain.getArg(0);
+                try {
+                    TitleScreenPreference.apply(context, ModuleSettings.activeTitleGender(settings));
+                } catch (RuntimeException error) {
+                    report("Could not apply title screen preference: " + error);
+                }
                 Object result = chain.proceed();
                 try {
                     GameOverlay.install((Application) chain.getThisObject(), param.getClassLoader(),
@@ -53,7 +61,6 @@ public final class XposedEntry extends XposedModule {
                             });
                     Application application=(Application) chain.getThisObject();
                     installPcMouseCapture(application);
-                    Context context=(Context) chain.getArg(0);
                     new Thread(() -> {
                         String initialIndex=settings.getString(BemInstaller.INDEX,"[]");
                         boolean skipValidation=settings.getBoolean(BemInstaller.SKIP_VALIDATION,false);

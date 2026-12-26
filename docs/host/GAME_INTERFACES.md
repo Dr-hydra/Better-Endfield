@@ -4,7 +4,10 @@
 
 ## Host 与模块
 
-Host 导出模块发现所需的 `BetterEndfieldNext_GetModuleApiV1`。模块清单使用 `modules/*.module.ini`，包含模块 ID、DLL、ABI、契约组及 `requires` 程序集列表。Host 等待所需 IL2CPP 程序集注册后，按清单文件名的稳定顺序加载 DLL，先调用 `initialize`，再推送对应配置；依赖未就绪会在 90 秒窗口内重试，ABI 或契约拒绝则不重复加载。模块配置节中的 `enabled=false` 会在本次进程启动时跳过该 DLL；已经加载的模块仍会收到后续配置变更并可停用自身行为，但从关闭改为开启需要下一次注入。
+模块导出 `BetterEndfieldNext_GetModuleApiV1`。清单 `modules/*.module.ini` 包含模块 ID、DLL、ABI、契约组及 `requires` 程序集列表。
+
+- 启动阶段仅处理清单中显式声明 `startup=true` 并启用的模块。Host 校验清单和模块 ABI 后，同步调用可选导出 `BetterEndfieldNext_ModuleStartupV1(const wchar_t* settings_file)`，记录返回的静态字符串并释放这次加载的 DLL。该入口只能做同步的本地配置工作，不调用 IL2CPP，不安装钩子，不保留后台任务。它与常规功能的开关独立，以便在用户关闭功能后的下次启动恢复偏好。
+- 常规阶段等待所需 IL2CPP 程序集注册后，按清单文件名顺序加载模块，先调用 `initialize`，再推送对应配置。依赖未就绪会在 90 秒窗口内重试，ABI 或契约拒绝则不重复加载。配置节中的 `enabled=false` 跳过常规初始化。已加载的模块仍会收到后续配置变更并可停用自身行为，从关闭改为开启需要下次加载。
 
 Host 是唯一的 HookBroker 所有者，负责 MinHook 初始化、目标冲突检查、启用、禁用和移除。运行中只停用模块行为，不卸载 DLL；模块卸载在游戏进程结束后完成。
 
@@ -21,6 +24,18 @@ Host 使用 `GameAssembly.dll` 的 IL2CPP 导出解析：
 每个模块提供程序集、命名空间、类型、方法或字段描述符。Host 工作线程在使用元数据前附加到 IL2CPP 域，退出时解除附加。
 
 ## 开屏模块
+
+### 原版角色选择
+
+原版开屏使用 Unity 的 `character_gender` 本地偏好，取值为 1 男、2 女、0 未选择。管理器用 -1 表示自定义角色，关闭替换保留上次选择。游戏可能在登录时更新缓存，所以每次启动都在 Unity 读取偏好前应用选择。登录场景的原演员可能早于模型模块创建，不能依赖模型克隆回调修改该值。
+
+- Windows 开屏模型模块声明 `startup=true`。Host 启动时先同步调用模块的 `BetterEndfieldNext_ModuleStartupV1`，再等待 IL2CPP 和各模块依赖。这个入口只处理本地偏好，可在自定义模型和 Logo 均关闭时工作。登录后的写回留到下次启动处理。
+- 使用 XInput 时，从外部启动器进入也会执行该入口。模块按实际游戏程序旁的 `Endfield_Data/app.info` 区分发行方和产品名，恢复记录单独存放在当前用户的 `Software\BetterEndfieldNext\TitleScreen` 下。关闭替换或切回自定义后，下次启动仅恢复仍由模块写入的值。管理器、快捷方式和 Steam 集成另在游戏启动前复用同一处理，退出时可以提前恢复。
+- Android 在当前作用域内的目标应用进入 `Application.attach` 时处理。根据当前包名访问 `<包名>.v2.playerprefs`，恢复记录按应用隔离。关闭替换或切回自定义角色后，在下一次启动时检查并恢复未被登录改写的缓存。
+
+原版模式不启用自定义模型加载，保留最近一次自定义角色、动作及参数。Logo 和色带主题仍独立控制。
+
+### 自定义模型与主题
 
 `BetterEndfieldNext.Model.dll` 在同一登录场景生命周期中提供模型替换、Logo 与登录色带主题。各能力组独立解析、独立安装 Hook；任一视觉契约缺失只停用对应功能。
 

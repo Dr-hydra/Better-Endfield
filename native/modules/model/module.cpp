@@ -4,6 +4,7 @@
 
 #if defined(_WIN32)
 #include <Windows.h>
+#include "title_screen_preference.h"
 #else
 #include <chrono>
 #ifndef __fastcall
@@ -5142,3 +5143,18 @@ const BE_ModuleApiV1 kApi{
 BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
     return &BetterEndfieldNext::Model::kApi;
 }
+
+#if defined(_WIN32)
+// PlayerPrefs is read before the login animator and its actor exist. Resolve
+// the channel from the running client, not the manager's selected game path.
+BE_EXPORT const char* BE_CALL BetterEndfieldNext_ModuleStartupV1(const wchar_t* settings_file) {
+    try {
+        std::array<wchar_t, 32768> game{};
+        const DWORD length = GetModuleFileNameW(nullptr, game.data(), static_cast<DWORD>(game.size()));
+        if (!settings_file || !length || length >= game.size()) return "[title] client path unavailable";
+        return BetterEndfieldNext::Model::TitleScreenPreference::ApplyAtStartup(game.data(), settings_file);
+    } catch (...) {
+        return "[title] client path unavailable";
+    }
+}
+#endif

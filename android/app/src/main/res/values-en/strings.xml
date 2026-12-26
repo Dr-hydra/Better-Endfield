@@ -76,8 +76,15 @@
     <string name="model_enable">Enable login character model replacement</string>
     <string name="model_basic_section">Character &amp; action sequence</string>
     <string name="model_theme_section">Login screen theme</string>
-    <string name="model_character">Character model</string>
-    <string name="model_action">Final loop action</string>
+    <string name="model_original_male">Original · Male Endministrator</string>
+    <string name="model_original_female">Original · Female Endministrator</string>
+    <string name="model_original_unset">Original · No gender selected</string>
+    <string name="model_character">Character Model</string>
+    <string name="model_action">Final Action</string>
+    <string name="model_action_search">Search actions or resource names</string>
+    <string name="model_action_empty">No matching actions</string>
+    <string name="model_clip_show">Show resource name</string>
+    <string name="model_clip_hide">Hide resource name</string>
     <string name="model_final_loop">Native loop</string>
     <string name="model_force_loop">Force loop</string>
     <string name="model_crossfade">Crossfade</string>

@@ -18,6 +18,9 @@ Partial Public Class FeatureModelPage
     Private ReadOnly NoResults As New TextBlock With {
         .Text = Tr("Model.NoResults"), .Margin = New Thickness(10, 2, 10, 8), .Visibility = Visibility.Collapsed}
     Private Loading As Boolean
+    ' WPF converts SelectedValue to each candidate Tag type. Use string IDs throughout.
+    Private Shared ReadOnly OriginalIds As String() = {"original:unset", "original:male", "original:female"}
+    Private LastCustomId As String
 
     Friend Sub New(backend As DesktopRpc)
         Me.Backend = backend
@@ -92,8 +95,15 @@ Partial Public Class FeatureModelPage
 
             Dim logo = DesktopRpc.ValueText(modSection, "logoThemeColor")
             LogoColor.SetColor(If(String.IsNullOrWhiteSpace(logo), "FFC928", logo))
-            BuildCharacterCombo(DesktopRpc.ValueText(modSection, "character"))
-            BuildActionCombo(DesktopRpc.ValueText(modSection, "finalAction"))
+            LastCustomId = DesktopRpc.ValueText(modSection, "character")
+            Dim original = DesktopRpc.Field(modSection, "originalTitleGender")
+            BuildCharacterCombo(LastCustomId, If(original.ValueKind = JsonValueKind.Number, original.GetInt32(), -1))
+            UpdateModelLayout()
+            If SelectedOriginalGender() < 0 Then
+                BuildActionCombo(DesktopRpc.ValueText(modSection, "finalAction"))
+            Else
+                ActionCombo.Items.Clear()
+            End If
         Finally
             Loading = False
         End Try
@@ -153,17 +163,36 @@ Partial Public Class FeatureModelPage
         e.Handled = True
     End Sub
 
-    Private Sub BuildCharacterCombo(currentId As String)
+    Private Sub BuildCharacterCombo(currentId As String, originalGender As Integer)
         CharacterCombo.Items.Clear()
+        CharacterCombo.Items.Add(Choice(Tr("Model.OriginalMale"), OriginalIds(1)))
+        CharacterCombo.Items.Add(Choice(Tr("Model.OriginalFemale"), OriginalIds(2)))
+        CharacterCombo.Items.Add(Choice(Tr("Model.OriginalUnset"), OriginalIds(0)))
         For Each character In Characters
             Dim id = DesktopRpc.ValueText(character, "id")
             CharacterCombo.Items.Add(Choice(LocalizedCharacterName(id, DesktopRpc.ValueText(character, "displayName")), id))
         Next
-        Dim match = CharacterCombo.Items.Cast(Of MyComboBoxItem)().FirstOrDefault(
-            Function(item) Equals(item.Tag, currentId))
-        If CharacterCombo.Items.Count > 0 Then
-            CharacterCombo.SelectedValue = If(match IsNot Nothing, match.Tag, DirectCast(CharacterCombo.Items(0), MyComboBoxItem).Tag)
+        If originalGender >= 0 AndAlso originalGender <= 2 Then
+            CharacterCombo.SelectedValue = OriginalIds(originalGender)
+        Else
+            CharacterCombo.SelectedValue = currentId
+            If CharacterCombo.SelectedIndex < 0 AndAlso Characters.Count > 0 Then
+                CharacterCombo.SelectedValue = DesktopRpc.ValueText(Characters(0), "id")
+            End If
         End If
+    End Sub
+
+    Private Function SelectedOriginalGender() As Integer
+        Return Array.IndexOf(OriginalIds, TryCast(CharacterCombo.SelectedValue, String))
+    End Function
+
+    Private Sub UpdateModelLayout()
+        Dim original = SelectedOriginalGender() >= 0
+        CustomControls.Visibility = If(original, Visibility.Collapsed, Visibility.Visible)
+        ActionField.Visibility = CustomControls.Visibility
+        Grid.SetColumnSpan(CharacterField, If(original, 2, 1))
+        CharacterField.Margin = New Thickness(0, 0, If(original, 0, 12), 0)
+        CharacterCombo.ToolTip = If(original, Tr("Model.OriginalHint"), Nothing)
     End Sub
 
     ''' <summary>动作列表跟随所选角色；优先保留原选择，否则用该角色的默认动作。</summary>
@@ -210,7 +239,20 @@ Partial Public Class FeatureModelPage
     End Function
 
     Private Async Function OnCharacterChangedAsync() As Task
-        If Loading Then Return
+        If Loading OrElse CharacterCombo.SelectedValue Is Nothing Then Return
+        Dim gender = SelectedOriginalGender()
+        Dim restore = gender < 0 AndAlso CustomControls.Visibility = Visibility.Collapsed AndAlso
+                      Equals(CharacterCombo.SelectedValue, LastCustomId)
+        UpdateModelLayout()
+        If gender >= 0 OrElse restore Then
+            Dim saved As Boolean = False
+            Await Backend.RunAsync(Async Function()
+                Await Backend.PatchAsync("mod.OriginalTitleGender", gender)
+                saved = True
+            End Function, Me)
+            If restore OrElse Not saved Then Await ReloadSafelyAsync()
+            Return
+        End If
         '换角色后动作列表要重建；沿用新角色的默认动作。
         Dim character = SelectedCharacter()
         Dim defaultId = If(character.ValueKind = JsonValueKind.Object,
@@ -227,12 +269,13 @@ Partial Public Class FeatureModelPage
     ''' <summary>换动作时把循环开关复位成该动作的原生设定（对齐 WinUI3 的 <c>FinalActionComboBox_SelectionChanged</c>）。</summary>
     Private Async Function OnActionChangedAsync() As Task
         ActionCombo.ToolTip = TryCast(ActionCombo.SelectedItem, MyComboBoxItem)?.ToolTip
-        If Loading Then Return
+        If Loading OrElse SelectedOriginalGender() >= 0 Then Return
         Dim action = SelectedAction()
         If action.ValueKind <> JsonValueKind.Object Then Return
         Dim saved As Boolean = False
         Await Backend.RunAsync(Async Function()
             Await SelectPresetAsync(False)
+            LastCustomId = TryCast(CharacterCombo.SelectedValue, String)
             saved = True
             FinalLoopToggle.SetChecked(DesktopRpc.Field(action, "nativeLoop").ValueKind = JsonValueKind.True, False)
             ForceLoopToggle.SetChecked(False, False)
@@ -254,7 +297,8 @@ Partial Public Class FeatureModelPage
         Dim desired = box.Checked
         Await Backend.RunAsync(Async Function()
             Try
-                If key = "mod.ModelReplacementEnabled" AndAlso desired AndAlso ActionCombo.SelectedValue IsNot Nothing Then
+                If key = "mod.ModelReplacementEnabled" AndAlso desired AndAlso
+                    SelectedOriginalGender() < 0 AndAlso ActionCombo.SelectedValue IsNot Nothing Then
                     Await SelectPresetAsync(True)
                 Else
                     Await Backend.PatchAsync(key, desired)

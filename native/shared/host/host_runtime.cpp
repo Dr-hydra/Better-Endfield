@@ -92,6 +92,9 @@ void HostRuntime::Run() {
     logger_->Write("host", "BetterEndfieldNext.Host starting.");
     logger_->Write("host",
         "Process-lifetime mode active; detach cleanup is intentionally skipped.");
+    modules_ = std::make_unique<ModuleManager>(*this, *logger_, *settings_);
+    modules_->LoadAll(ModuleManager::Phase::Startup);
+
     hooks_ = std::make_unique<HookBroker>(*logger_);
     if (!hooks_->Initialize()) {
         logger_->Write("host", "Hook broker unavailable; native modules disabled.");
@@ -129,7 +132,6 @@ void HostRuntime::Run() {
     }
 
 
-    modules_ = std::make_unique<ModuleManager>(*this, *logger_, *settings_);
     const auto module_deadline = std::chrono::steady_clock::now() + kRuntimeWait;
     do {
         modules_->LoadAll();

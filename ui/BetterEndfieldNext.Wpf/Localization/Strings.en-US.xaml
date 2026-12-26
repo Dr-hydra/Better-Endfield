@@ -151,6 +151,11 @@
     <sys:String x:Key="Loc.Sidebar.Motion">Motion &amp; Import</sys:String>
     <sys:String x:Key="Loc.Color.Logo">Choose logo and ribbon color</sys:String>
     <sys:String x:Key="Loc.Color.HexHint">Six-digit hex color, e.g. #FFC928</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalMale">Original · Male Endministrator</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalFemale">Original · Female Endministrator</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalUnset">Original · No gender selected</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalHint">Applies to the title screen on the next launch. External launchers are supported with XInput installed.</sys:String>
+    <sys:String x:Key="Loc.Source.开屏角色选项无效。">Invalid title screen selection.</sys:String>
     <sys:String x:Key="Loc.Model.Search">Search actions or resource names</sys:String>
     <sys:String x:Key="Loc.Model.NoResults">No matching actions</sys:String>
     <sys:String x:Key="Loc.Source.开屏">Title Screen</sys:String>

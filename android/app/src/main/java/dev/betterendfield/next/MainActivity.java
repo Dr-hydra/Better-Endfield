@@ -107,6 +107,8 @@ public final class MainActivity extends ModuleActivity {
 
     private ModelPresetIndex modelIndex;
     private BemSettingsState modelState;
+    private static final int[] ORIGINAL_GENDERS = {1, 2, 0};
+    private int originalGender = TitleScreenPreference.CUSTOM;
     private String modelCharacterId = "";
     private String modelActionId = "";
     private boolean modelEnabled;
@@ -180,8 +182,8 @@ public final class MainActivity extends ModuleActivity {
         bemPage = new BemInstallPage(this, bemContent, savedInstanceState,
                 () -> goTo(ENHANCEMENT_PAGE));
         setupPageNavigation();
-        setupHomePage();
         setupModelPage();
+        setupHomePage();
         setupVoicePage();
         setupEnhancementPage();
         setupAboutPage();
@@ -499,33 +501,24 @@ public final class MainActivity extends ModuleActivity {
         }
     }
 
-    private String modelSummary() {
-        String character = ModuleSettings.getModelCharacter(this);
-        String action = ModuleSettings.getModelAction(this);
-        try {
-            if (modelIndex != null) {
-                ModelPresetIndex.Character selected = modelIndex.findCharacter(character);
-                if (selected != null) character = selected.displayName();
-                String actionName = actionDisplayName(character, action);
-                if (actionName != null) action = actionName;
-            }
-        } catch (RuntimeException ignored) {
-            // A malformed index must not break the overview.
-        }
-        if (character == null || character.isEmpty()) return "";
-        if (action == null || action.isEmpty()) return character;
-        return getString(R.string.home_model_summary, character, action);
+    private String originalTitleName(int gender) {
+        return switch (gender) {
+            case 1 -> getString(R.string.model_original_male);
+            case 2 -> getString(R.string.model_original_female);
+            case 0 -> getString(R.string.model_original_unset);
+            default -> "";
+        };
     }
 
-    private String actionDisplayName(String characterName, String actionId) {
-        if (modelIndex == null || actionId == null || actionId.isEmpty()) return null;
-        for (ModelPresetIndex.Character character : modelIndex.characters()) {
-            if (!character.displayName().equals(characterName)) continue;
-            for (ModelPresetIndex.Action action : character.actions()) {
-                if (action.id().equalsIgnoreCase(actionId)) return action.displayName();
-            }
-        }
-        return null;
+    private String modelSummary() {
+        String original = originalTitleName(ModuleSettings.getOriginalTitleGender(this));
+        if (!original.isEmpty()) return original;
+        if (modelIndex == null) return "";
+        ModelPresetIndex.Character character = modelIndex.findCharacter(ModuleSettings.getModelCharacter(this));
+        if (character == null) return "";
+        ModelPresetIndex.Action action = character.findAction(ModuleSettings.getModelAction(this));
+        if (action == null) return character.displayName();
+        return getString(R.string.home_model_summary, character.displayName(), action.name().title());
     }
 
     private String interfaceState() {
@@ -641,6 +634,9 @@ public final class MainActivity extends ModuleActivity {
 
     private void loadModelSettings() {
         initializingModel = true;
+        originalGender = ModuleSettings.getOriginalTitleGender(this);
+        modelCharacterId = ModuleSettings.getModelCharacter(this);
+        modelActionId = ModuleSettings.getModelAction(this);
         modelEnabled = ModuleSettings.isModelEnabled(this);
         modelFinalLoop = ModuleSettings.isModelFinalLoop(this);
         modelForceLoop = ModuleSettings.isModelForceLoop(this);
@@ -657,15 +653,10 @@ public final class MainActivity extends ModuleActivity {
         modelColorError = "";
         if (modelIndex != null) {
             modelCharacterId = modelIndex.characters()
-                    .get(findCharacterPosition(ModuleSettings.getModelCharacter(this))).id();
-            String wanted = ModuleSettings.getModelAction(this);
+                    .get(findCharacterPosition(modelCharacterId)).id();
             ModelPresetIndex.Character character = selectedCharacter();
-            modelActionId = character == null ? "" : character.defaultActionId();
-            if (character != null) {
-                for (ModelPresetIndex.Action action : character.actions()) {
-                    if (action.id().equalsIgnoreCase(wanted)) modelActionId = action.id();
-                }
-            }
+            ModelPresetIndex.Action action = character.findAction(modelActionId);
+            modelActionId = action == null ? character.defaultActionId() : action.id();
         }
         initializingModel = false;
     }
@@ -673,13 +664,10 @@ public final class MainActivity extends ModuleActivity {
     private void renderModelPage() {
         if (modelState == null) return;
         List<BemRow> rows = new ArrayList<>();
-        if (modelIndex == null) {
-            rows.add(new BemText("model_error",
-                    modelLoadError == null ? getString(R.string.model_table_failed, "") : modelLoadError));
-            modelState.submit(rows);
-            return;
-        }
-        boolean ready = modelIndex != null;
+        boolean original = originalGender != TitleScreenPreference.CUSTOM;
+        boolean ready = modelIndex != null || original;
+        if (!ready) rows.add(new BemText("model_error",
+                modelLoadError == null ? getString(R.string.model_table_failed, "") : modelLoadError));
 
         rows.add(new BemToggle("model_enabled", getString(R.string.model_enable), modelEnabled, ready,
                 checked -> {
@@ -688,38 +676,9 @@ public final class MainActivity extends ModuleActivity {
                 }));
         ModelPresetIndex.Character character = selectedCharacter();
         rows.add(new BemChoice("model_character", getString(R.string.model_character),
-                character == null ? "" : character.displayName(), this::pickModelCharacter));
-        ModelPresetIndex.Action action = selectedAction();
-        rows.add(new BemChoice("model_action", getString(R.string.model_action),
-                action == null ? "" : action.displayName(), this::pickModelAction));
-        rows.add(new BemToggle("model_final_loop", getString(R.string.model_final_loop),
-                modelFinalLoop, ready, checked -> {
-                    modelFinalLoop = checked;
-                    if (!checked && modelCrossfade) modelCrossfade = false;
-                    saveModelSettings();
-                }));
-        rows.add(new BemToggle("model_force_loop", getString(R.string.model_force_loop),
-                modelForceLoop, ready, checked -> {
-                    modelForceLoop = checked;
-                    saveModelSettings();
-                }));
-        rows.add(new BemToggle("model_crossfade", getString(R.string.model_crossfade),
-                modelCrossfade, ready, checked -> {
-                    modelCrossfade = checked;
-                    if (checked) modelFinalLoop = true;
-                    saveModelSettings();
-                }));
-
-        rows.add(new BemCaption("loop_caption", Text.of("\u5faa\u73af\u4e0e\u7f29\u653e")));
-        rows.add(new BemInput("model_loop_start", getString(R.string.model_loop_start),
-                modelLoopStartField, modelLoopError, value -> scheduleModelSave()));
-        rows.add(new BemInput("model_loop_end", getString(R.string.model_loop_end),
-                modelLoopEndField, modelLoopError, value -> scheduleModelSave()));
-        rows.add(new BemInput("model_crossfade_duration",
-                getString(R.string.model_crossfade_duration), modelCrossfadeField, modelLoopError,
-                value -> scheduleModelSave()));
-        rows.add(new BemInput("model_scale", getString(R.string.model_scale), modelScaleField,
-                modelScaleError, value -> scheduleModelSave()));
+                original ? originalTitleName(originalGender) : character == null ? "" : character.displayName(),
+                this::pickModelCharacter, true));
+        if (!original && modelIndex != null) addModelMotionRows(rows);
 
         rows.add(new BemCaption("theme_caption", getString(R.string.model_theme_section)));
         rows.add(new BemToggle("logo_enabled", getString(R.string.logo_enable), logoEnabled, ready,
@@ -747,6 +706,40 @@ public final class MainActivity extends ModuleActivity {
         modelState.submit(rows);
     }
 
+    private void addModelMotionRows(List<BemRow> rows) {
+        ModelPresetIndex.Action action = selectedAction();
+        rows.add(new BemChoice("model_action", getString(R.string.model_action),
+                action == null ? "" : action.name().title(), this::pickModelAction, true));
+        rows.add(new BemToggle("model_final_loop", getString(R.string.model_final_loop),
+                modelFinalLoop, true, checked -> {
+                    modelFinalLoop = checked;
+                    if (!checked && modelCrossfade) modelCrossfade = false;
+                    saveModelSettings();
+                }));
+        rows.add(new BemToggle("model_force_loop", getString(R.string.model_force_loop),
+                modelForceLoop, true, checked -> {
+                    modelForceLoop = checked;
+                    saveModelSettings();
+                }));
+        rows.add(new BemToggle("model_crossfade", getString(R.string.model_crossfade),
+                modelCrossfade, true, checked -> {
+                    modelCrossfade = checked;
+                    if (checked) modelFinalLoop = true;
+                    saveModelSettings();
+                }));
+
+        rows.add(new BemCaption("loop_caption", Text.of("\u5faa\u73af\u4e0e\u7f29\u653e")));
+        rows.add(new BemInput("model_loop_start", getString(R.string.model_loop_start),
+                modelLoopStartField, modelLoopError, value -> scheduleModelSave()));
+        rows.add(new BemInput("model_loop_end", getString(R.string.model_loop_end),
+                modelLoopEndField, modelLoopError, value -> scheduleModelSave()));
+        rows.add(new BemInput("model_crossfade_duration",
+                getString(R.string.model_crossfade_duration), modelCrossfadeField, modelLoopError,
+                value -> scheduleModelSave()));
+        rows.add(new BemInput("model_scale", getString(R.string.model_scale), modelScaleField,
+                modelScaleError, value -> scheduleModelSave()));
+    }
+
     private void scheduleModelSave() {
         if (initializingModel) return;
         pendingModelSave = true;
@@ -755,46 +748,48 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void pickModelCharacter() {
-        if (modelIndex == null) return;
-        List<ModelPresetIndex.Character> characters = modelIndex.characters();
-        String[] names = new String[characters.size()];
-        int selected = 0;
-        for (int index = 0; index < names.length; ++index) {
-            names[index] = characters.get(index).displayName();
-            if (characters.get(index).id().equalsIgnoreCase(modelCharacterId)) selected = index;
+        List<ModelPresetIndex.Character> characters = modelIndex == null ? List.of() : modelIndex.characters();
+        int offset = ORIGINAL_GENDERS.length;
+        List<ModelActionNames.Label> names = new ArrayList<>(offset + characters.size());
+        int selected = -1;
+        for (int gender : ORIGINAL_GENDERS) {
+            if (originalGender == gender) selected = names.size();
+            names.add(new ModelActionNames.Label(originalTitleName(gender)));
         }
-        new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.model_character))
-                .setSingleChoiceItems(names, selected, (dialog, which) -> {
-                    dialog.dismiss();
-                    modelCharacterId = characters.get(which).id();
-                    ModelPresetIndex.Character character = selectedCharacter();
-                    modelActionId = character == null ? "" : character.defaultActionId();
-                    saveModelSettings();
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+        for (ModelPresetIndex.Character character : characters) {
+            if (originalGender == TitleScreenPreference.CUSTOM
+                    && character.id().equalsIgnoreCase(modelCharacterId)) selected = names.size();
+            names.add(new ModelActionNames.Label(character.displayName()));
+        }
+        ModelPicker.show(this, R.string.model_character, names, selected, false, which -> {
+            if (which < offset) {
+                originalGender = ORIGINAL_GENDERS[which];
+            } else {
+                originalGender = TitleScreenPreference.CUSTOM;
+                ModelPresetIndex.Character character = characters.get(which - offset);
+                if (!character.id().equalsIgnoreCase(modelCharacterId)) {
+                    modelCharacterId = character.id();
+                    modelActionId = character.defaultActionId();
+                }
+            }
+            saveModelSettings();
+        });
     }
 
     private void pickModelAction() {
         ModelPresetIndex.Character character = selectedCharacter();
         if (character == null) return;
         List<ModelPresetIndex.Action> actions = character.actions();
-        String[] names = new String[actions.size()];
-        int selected = 0;
-        for (int index = 0; index < names.length; ++index) {
-            names[index] = actions.get(index).displayName();
-            if (actions.get(index).id().equalsIgnoreCase(modelActionId)) selected = index;
+        List<ModelActionNames.Label> names = new ArrayList<>(actions.size());
+        int selected = -1;
+        for (ModelPresetIndex.Action action : actions) {
+            if (action.id().equalsIgnoreCase(modelActionId)) selected = names.size();
+            names.add(action.name());
         }
-        new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.model_action))
-                .setSingleChoiceItems(names, selected, (dialog, which) -> {
-                    dialog.dismiss();
-                    modelActionId = actions.get(which).id();
-                    saveModelSettings();
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+        ModelPicker.show(this, R.string.model_action, names, selected, true, which -> {
+            modelActionId = actions.get(which).id();
+            saveModelSettings();
+        });
     }
 
     private int findCharacterPosition(String id) {
@@ -809,29 +804,24 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private ModelPresetIndex.Character selectedCharacter() {
-        if (modelIndex == null) return null;
-        for (ModelPresetIndex.Character character : modelIndex.characters()) {
-            if (character.id().equalsIgnoreCase(modelCharacterId)) return character;
-        }
-        return null;
+        return modelIndex == null ? null : modelIndex.findCharacter(modelCharacterId);
     }
 
     private ModelPresetIndex.Action selectedAction() {
         ModelPresetIndex.Character character = selectedCharacter();
-        if (character == null) return null;
-        for (ModelPresetIndex.Action action : character.actions()) {
-            if (action.id().equalsIgnoreCase(modelActionId)) return action;
-        }
-        return character.actions().isEmpty() ? null : character.actions().get(0);
+        if (character == null || character.actions().isEmpty()) return null;
+        ModelPresetIndex.Action action = character.findAction(modelActionId);
+        return action == null ? character.actions().get(0) : action;
     }
 
     private void saveModelSettings() {
-        if (initializingModel || modelIndex == null) return;
+        if (initializingModel) return;
         saveHandler.removeCallbacks(debouncedModelSave);
         pendingModelSave = false;
         ModelPresetIndex.Character character = selectedCharacter();
         ModelPresetIndex.Action action = selectedAction();
-        if (character == null || action == null) return;
+        boolean custom = modelEnabled && originalGender == TitleScreenPreference.CUSTOM;
+        if (custom && (character == null || action == null)) return;
 
         double scale;
         try {
@@ -877,15 +867,16 @@ public final class MainActivity extends ModuleActivity {
             modelColorError = "";
         }
 
-        String configuration = modelEnabled || logoEnabled
-                ? buildModelConfiguration(character, action, scale, color,
+        String configuration = custom || logoEnabled
+                ? buildModelConfiguration(custom, character, action, scale, color,
                         loopStart, loopEnd, crossfadeDuration)
                 : "";
         ModuleSettings.setModelSettings(
                 this,
                 modelEnabled,
-                character.id(),
-                action.id(),
+                originalGender,
+                modelCharacterId,
+                modelActionId,
                 modelFinalLoop,
                 modelForceLoop,
                 modelCrossfade,
@@ -900,6 +891,7 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private String buildModelConfiguration(
+            boolean custom,
             ModelPresetIndex.Character character,
             ModelPresetIndex.Action action,
             double scale,
@@ -910,10 +902,11 @@ public final class MainActivity extends ModuleActivity {
         StringBuilder text = new StringBuilder();
         append(text, "schema_version=5");
         append(text, "enabled=true");
-        append(text, "model_replacement_enabled=" + modelEnabled);
+        append(text, "model_replacement_enabled=" + custom);
         append(text, "logo_theme_enabled=" + logoEnabled);
         append(text, "logo_theme_color=" + color);
         append(text, "diagnostics=true");
+        if (!custom) return text.toString();
         append(text, "character=" + character.id());
         append(text, "final_action=" + action.id());
         append(text, "model_path=" + character.modelPath());

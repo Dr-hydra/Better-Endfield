@@ -94,11 +94,12 @@ class BemAction(
 class BemCaption(override val id: String, val text: String) : BemRow()
 
 /** A row that shows the current option and opens a picker when tapped. */
-class BemChoice(
+class BemChoice @JvmOverloads constructor(
     override val id: String,
     val title: String,
     val value: String,
     val onClick: Runnable,
+    val wideValue: Boolean = false,
 ) : BemRow()
 
 class BemVoicePack(
@@ -478,12 +479,13 @@ private fun ChoiceRow(row: BemChoice) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Txt(row.title, p.text, 15, modifier = Modifier.weight(1f).padding(end = 8.dp))
-        Box(Modifier.weight(1.1f), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.weight(if (row.wideValue) 1.8f else 1.1f), contentAlignment = Alignment.CenterEnd) {
             Row(
                 Modifier.clip(p.controlShape).background(p.field).border(1.dp, p.border, p.controlShape),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Txt(row.value, p.accent, 14, maxLines = 2,
+                Txt(row.value, if (row.wideValue && p == BemLight) p.text else p.accent, 14,
+                    maxLines = if (row.wideValue) Int.MAX_VALUE else 2,
                     modifier = Modifier.weight(1f, fill = false).padding(horizontal = 8.dp, vertical = 6.dp))
                 Box(
                     Modifier.background(if (p.isBa) p.signal.copy(alpha = .42f) else p.borderSoft)

@@ -571,9 +571,16 @@ internal static class ConfigurationService
             values,
             "crossfade_duration",
             configuration.CrossfadeDuration);
+        configuration.OriginalTitleGender = Text(values, "original_title_gender", "") switch
+        {
+            "0" => 0,
+            "1" => 1,
+            "2" => 2,
+            _ => -1
+        };
         configuration.ModelReplacementEnabled = Boolean(
             values,
-            "model_replacement_enabled",
+            configuration.UsesOriginalTitle() ? "original_title_enabled" : "model_replacement_enabled",
             configuration.ModelReplacementEnabled);
         configuration.LogoThemeEnabled = Boolean(
             values,

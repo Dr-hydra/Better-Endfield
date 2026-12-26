@@ -607,7 +607,15 @@ public sealed partial class BeRpcDispatcher
             case "mod.ContinuousSpecialDashJsspsiEnabled": mod.ContinuousSpecialDashJsspsiEnabled = value.GetBoolean(); return true;
             case "mod.JsspsiQualityEnabled": mod.JsspsiQualityEnabled = value.GetBoolean(); return true;
             case "mod.LogoThemeColor": mod.LogoThemeColor = "#" + ParseColor(value); return true;
-            case "mod.Character": mod.Character = value.GetString() ?? ""; return true;
+            case "mod.Character":
+                mod.OriginalTitleGender = -1;
+                mod.Character = value.GetString() ?? "";
+                return true;
+            case "mod.OriginalTitleGender":
+                int gender = value.GetInt32();
+                if (gender is < -1 or > 2) throw new ArgumentException("开屏角色选项无效。");
+                mod.OriginalTitleGender = gender;
+                return true;
             case "mod.FinalAction": mod.FinalAction = value.GetString() ?? ""; return true;
             case "mod.StartYaw": mod.StartYaw = value.GetDouble(); return true;
             case "mod.Scale": mod.Scale = value.GetDouble(); return true;

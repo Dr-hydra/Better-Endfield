@@ -472,6 +472,7 @@ public sealed partial class BeRpcDispatcher
         {
             var app = await ConfigurationService.LoadAppSettingsAsync();
             var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+            mod.OriginalTitleGender = -1;
             mod.Character = character.Id;
             mod.FinalAction = action.Id;
             mod.ModelPath = character.Model.Path;

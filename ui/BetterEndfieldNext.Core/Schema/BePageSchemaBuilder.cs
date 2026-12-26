@@ -38,7 +38,13 @@ internal static class BePageSchemaBuilder
             mod.ContinuousSpecialDashAglinaEnabled || mod.ContinuousSpecialDashLiinoEnabled || mod.ContinuousSpecialDashJsspsiEnabled,
             "冲刺持续增强已激活", "实时");
         Add("model", "开屏", mod.ModelReplacementEnabled || mod.LogoThemeEnabled,
-            mod.ModelReplacementEnabled ? $"角色: {mod.Character}" : "主题色增强", "需重启");
+            !mod.ModelReplacementEnabled ? "主题色增强" : mod.OriginalTitleGender switch
+            {
+                1 => "原版 · 男管理员",
+                2 => "原版 · 女管理员",
+                0 => "原版 · 未选择性别",
+                _ => $"角色: {mod.Character}"
+            }, "需重启");
         Add("gacha", "寻访查询", app.GachaEnabled || mod.GachaEnabled, "寻访管道监听已启用", "实时");
         Add("media-screen", "媒体屏", mod.MediaScreen.Enabled, "会客室媒体屏已启用", "实时");
         Add("weapon-appearance", "管理员外观", mod.WeaponAppearance.Enabled, "外观替换已启用", "实时");

@@ -29,6 +29,10 @@
     <sys:String x:Key="Loc.Sidebar.Motion">运镜与镜头导入</sys:String>
     <sys:String x:Key="Loc.Color.Logo">选择 Logo 与色带颜色</sys:String>
     <sys:String x:Key="Loc.Color.HexHint">六位十六进制颜色，如 #FFC928</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalMale">原版 · 男管理员</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalFemale">原版 · 女管理员</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalUnset">原版 · 未选择性别</sys:String>
+    <sys:String x:Key="Loc.Model.OriginalHint">下次启动游戏时生效，仅改变开屏显示。已安装 XInput 时也支持从其他启动器启动。</sys:String>
     <sys:String x:Key="Loc.Model.Search">搜索动作或资源名</sys:String>
     <sys:String x:Key="Loc.Model.NoResults">没有匹配的动作</sys:String>
     <sys:String x:Key="Loc.Voice.Chinese">中文</sys:String>

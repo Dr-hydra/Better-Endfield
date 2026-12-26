@@ -74,6 +74,11 @@ internal sealed class ModConfiguration
 
     public double CrossfadeDuration { get; set; } = 0.20;
 
+    // -1 selects the saved custom preset. Unity uses 0/1/2 for unset/male/female.
+    public int OriginalTitleGender { get; set; } = -1;
+
+    public bool UsesOriginalTitle() => OriginalTitleGender is >= 0 and <= 2;
+
     public bool ModelReplacementEnabled { get; set; } = false;
 
     public bool LogoThemeEnabled { get; set; } = false;
@@ -191,7 +196,7 @@ internal sealed class ModConfiguration
     public FreeCameraExtras FreeCameraExtras { get; set; } = new();
 
     public bool RequiresInjection() =>
-        ModelReplacementEnabled ||
+        (ModelReplacementEnabled && !UsesOriginalTitle()) ||
         VoiceRouterEnabled ||
         VoiceCustomReplacementsEnabled ||
         MusicReplacementEnabled ||
@@ -234,8 +239,11 @@ internal sealed class ModConfiguration
         text.AppendLine();
         text.AppendLine("[betterendfieldnext.model]");
         text.AppendLine("schema_version=5");
-        text.AppendLine($"enabled={Boolean(ModelReplacementEnabled || LogoThemeEnabled)}");
-        text.AppendLine($"model_replacement_enabled={Boolean(ModelReplacementEnabled)}");
+        bool customModel = ModelReplacementEnabled && !UsesOriginalTitle();
+        text.AppendLine($"enabled={Boolean(customModel || LogoThemeEnabled)}");
+        text.AppendLine($"model_replacement_enabled={Boolean(customModel)}");
+        text.AppendLine($"original_title_enabled={Boolean(ModelReplacementEnabled && UsesOriginalTitle())}");
+        text.AppendLine($"original_title_gender={OriginalTitleGender.ToString(CultureInfo.InvariantCulture)}");
         text.AppendLine($"logo_theme_enabled={Boolean(LogoThemeEnabled)}");
         text.AppendLine($"logo_theme_color={LogoThemeColor}");
         text.AppendLine("diagnostics=true");

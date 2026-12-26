@@ -129,6 +129,11 @@ typedef struct BE_HostApiV1 {
         void* instance);
 } BE_HostApiV1;
 
+// Optional, synchronous BetterEndfieldNext_ModuleStartupV1 export. Runs before
+// IL2CPP is ready. No Host API, hooks or background work. The returned message
+// (if any) must be static until the DLL is unloaded. Does not change the V1 ABI.
+typedef const char*(BE_CALL* BE_ModuleStartupV1Fn)(const wchar_t* settings_file);
+
 typedef BE_Result(BE_CALL* BE_ModuleInitializeFn)(const BE_HostApiV1* host);
 typedef BE_Result(BE_CALL* BE_ModuleConfigChangedFn)(const char* configuration);
 typedef void(BE_CALL* BE_ModuleShutdownFn)(void);

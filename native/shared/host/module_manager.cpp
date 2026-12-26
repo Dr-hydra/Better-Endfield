@@ -78,20 +78,20 @@ ModuleManager::~ModuleManager() {
     Shutdown();
 }
 
-bool ModuleManager::LoadAll() {
+void ModuleManager::LoadAll(Phase phase) {
     const auto modules_root = settings_.ModulesRoot();
     std::error_code error;
     if (!std::filesystem::is_directory(modules_root, error)) {
         logger_.Write("host.modules", "Module directory is missing: " +
             modules_root.string());
-        return false;
+        return;
     }
 
     std::vector<std::filesystem::path> manifests;
     for (const auto& entry : std::filesystem::directory_iterator(modules_root, error)) {
         if (error) {
             logger_.Write("host.modules", "Unable to enumerate module directory.");
-            return false;
+            return;
         }
         if (!entry.is_regular_file() || entry.path().extension() != ".ini" ||
             entry.path().filename().wstring().find(L".module") == std::wstring::npos) {
@@ -106,11 +106,10 @@ bool ModuleManager::LoadAll() {
 
     pending_module_count_ = 0;
     for (const auto& manifest : manifests) {
-        if (LoadManifest(manifest) == LoadResult::Deferred) {
+        if (LoadManifest(manifest, phase) == LoadResult::Deferred) {
             ++pending_module_count_;
         }
     }
-    return !modules_.empty();
 }
 
 bool ModuleManager::IsLoaded(const std::string& module_id) const {
@@ -149,7 +148,11 @@ bool ModuleManager::DependenciesReady(const std::filesystem::path& manifest_path
 }
 
 ModuleManager::LoadResult ModuleManager::LoadManifest(
-    const std::filesystem::path& manifest_path) {
+    const std::filesystem::path& manifest_path, Phase phase) {
+    const bool startup = phase == Phase::Startup;
+    if (startup && !ReadManifestBool(manifest_path, L"startup", false)) {
+        return LoadResult::Disabled;
+    }
     const std::wstring module_id_wide = ReadManifestValue(manifest_path, L"id");
     const std::wstring library_name = ReadManifestValue(manifest_path, L"library");
     const std::wstring api_name_wide = ReadManifestValue(manifest_path, L"api");
@@ -169,7 +172,9 @@ ModuleManager::LoadResult ModuleManager::LoadManifest(
         return LoadResult::Rejected;
     }
     const bool manifest_enabled = ReadManifestBool(manifest_path, L"enabled", true);
-    if (!settings_.IsModuleEnabled(module_id, manifest_enabled)) {
+    // A startup task can also restore state left by a previous run. It is
+    // independent of whether the managed runtime features are enabled.
+    if (startup ? !manifest_enabled : !settings_.IsModuleEnabled(module_id, manifest_enabled)) {
         return LoadResult::Disabled;
     }
     if (IsLoaded(module_id)) {
@@ -178,7 +183,7 @@ ModuleManager::LoadResult ModuleManager::LoadManifest(
     if (rejected_modules_.contains(module_id)) {
         return LoadResult::Rejected;
     }
-    if (!DependenciesReady(manifest_path, module_id)) {
+    if (!startup && !DependenciesReady(manifest_path, module_id)) {
         return LoadResult::Deferred;
     }
 
@@ -187,7 +192,7 @@ ModuleManager::LoadResult ModuleManager::LoadManifest(
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!library) {
         logger_.Write("host.modules", "Unable to load module " + module_id + ".");
-        rejected_modules_.insert(module_id);
+        if (!startup) rejected_modules_.insert(module_id);
         return LoadResult::Rejected;
     }
 
@@ -199,8 +204,21 @@ ModuleManager::LoadResult ModuleManager::LoadManifest(
         !api->initialize || !api->shutdown) {
         logger_.Write("host.modules", "Module ABI validation failed: " + module_id);
         FreeLibrary(library);
-        rejected_modules_.insert(module_id);
+        if (!startup) rejected_modules_.insert(module_id);
         return LoadResult::Rejected;
+    }
+
+    if (startup) {
+        const auto run = reinterpret_cast<BE_ModuleStartupV1Fn>(
+            GetProcAddress(library, "BetterEndfieldNext_ModuleStartupV1"));
+        if (run) {
+            const char* message = run(settings_.Paths().settings_file.c_str());
+            if (message && *message) logger_.Write(module_id, message);
+        } else {
+            logger_.Write("host.modules", "Startup entry unavailable: " + module_id);
+        }
+        FreeLibrary(library);
+        return run ? LoadResult::Loaded : LoadResult::Rejected;
     }
 
     const BE_Result result = api->initialize(&runtime_.Api());

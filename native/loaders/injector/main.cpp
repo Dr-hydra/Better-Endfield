@@ -4,6 +4,7 @@
 #include "BetterEndfieldNext/BootstrapConfig.h"
 #include "launch_guard.h"
 #include "../shared/official_launcher.h"
+#include "../../modules/model/title_screen_preference.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -624,6 +625,7 @@ DWORD RunInjector(int argc, wchar_t* argv[]) {
         }
     }
     OwnedGameStartup owned_game(process);
+    BetterEndfieldNext::Model::TitleScreenPreference title_screen(game_path);
     InjectionDiagnostics diagnostics(hide_console);
 
     launch::InjectSteamOverlay(process.hProcess, options);

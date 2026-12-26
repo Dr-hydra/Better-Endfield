@@ -1,4 +1,5 @@
 #include "../shared/official_launcher.h"
+#include "../../modules/model/title_screen_preference.h"
 
 namespace {
 DWORD Run(int argc, wchar_t* argv[]) {
@@ -21,6 +22,7 @@ DWORD Run(int argc, wchar_t* argv[]) {
         launcher.file.reset();
         if (!parent.CreateGame(options.game, options.arguments, CREATE_SUSPENDED, game, error)) { ShowError(error); return 4; }
     }
+    BetterEndfieldNext::Model::TitleScreenPreference title_screen(options.game);
     InjectSteamOverlay(game.hProcess, options);
     ResumeThread(game.hThread);
     Handle process(game.hProcess);
