@@ -584,7 +584,7 @@ add_custom_target(BetterEndfieldNext.Layout ALL
         "${CMAKE_CURRENT_SOURCE_DIR}/modules/gacha/betterendfieldnext.gacha.module.ini"
         "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/modules/betterendfieldnext.gacha.module.ini"
     DEPENDS
-        BetterEndfieldNext.BemCompose
+        BetterEndfieldNext.BemPreview
         BetterEndfieldNext.Host
         BetterEndfieldNext.Model
         BetterEndfieldNext.CustomModel

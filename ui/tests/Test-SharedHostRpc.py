@@ -385,6 +385,13 @@ def main():
             assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == ""
             resources = desktop.call("resources.getStatus")
             assert resources["coreVersion"] == core.name and not resources["corePinned"]
+            assert not any(key.startswith("preview") for key in resources)
+            try:
+                desktop.call("resources.update", packageType="preview")
+            except AssertionError as error:
+                assert error.args[0][1]["error"]["code"] == -32602
+            else:
+                raise AssertionError("The retired resource download was still accepted")
             desktop.call("resources.setPinned", packageType="core", version=core.name, pinned=True)
             assert hud.call("resources.getStatus")["corePinned"]
             assert desktop.call("resources.update")["packages"][0]["status"] == "pinned"
@@ -440,6 +447,43 @@ def main():
             desktop.call("steam.updateAcf")
             assert not list((steam / "steamapps").iterdir())
             check_display_files(desktop, root)
+            # A full desktop build has the standalone read-only preview executable.
+            if (Path(host).parent / "tools/BemPreview/BetterEndfieldNext.BemPreview.exe").is_file():
+                output = root / "preview" / "data" / uuid.uuid4().hex
+                target = next(p["character"] for p in desktop.call("model.listPackages")["packages"]
+                              if p["id"] == "fixture.author")
+                # Two tiny indexed animations exercise both roots. Neither may be copied into the web scene.
+                body = struct.pack("<8f", 0, 1, 0, 0, 0, 0, 1, 0)
+                meta = json.dumps({
+                    "asset": {"version": "2.0"}, "nodes": [{"name": "joint"}], "buffers": [{"byteLength": len(body)}],
+                    "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24}],
+                    "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+                                  {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}],
+                    "animations": [{"samplers": [{"input": 0, "output": 1}],
+                                    "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}],
+                }).encode()
+                meta += b" " * (-len(meta) % 4)
+                clip = (struct.pack("<4sIIII", b"glTF", 2, 28 + len(meta) + len(body), len(meta), 0x4E4F534A) +
+                        meta + struct.pack("<II", len(body), 0x004E4942) + body)
+                for base in (root / "game", install / "models" / "assets"):
+                    folder = base / "clips" / target
+                    folder.mkdir(parents=True)
+                    (folder / (base.name + ".glb")).write_bytes(clip)
+                result = desktop.call("model.previewPackage", packageId="fixture.author", resource="",
+                                      outputDirectory=str(output), textureCache=str(root / "preview" / "texture-cache"),
+                                      gpu=json.dumps({"gameRoot": "untrusted", "localAssets": "untrusted",
+                                                      "bc7": False, "maxTextureSize": 2048}))
+                assert Path(result["gameRoot"]) == root / "game"
+                assert Path(result["localAssets"]) == install / "models" / "assets"
+                scene = json.loads((output / "scene.json").read_text(encoding="utf-8"))
+                assert scene["meshes"] and result["selection"] == scene["selection"]
+                assert result["parameters"] == scene["parameters"]
+                assert not {"gameRoot", "localAssets", "textureCache"} & scene.keys()
+                local = json.loads((output / "local-files.json").read_text(encoding="utf-8"))
+                assert {item["root"] for item in local.values()} == {"gameRoot", "localAssets"}
+                assert {item["blob"] for item in scene["local"]["clips"]} == set(local)
+                assert all(item["size"] == len(clip) and not (output / leaf).exists() for leaf, item in local.items())
+                print("Installed-package preview, local animation indexing and host-selected roots passed.")
             # Discover two installations without changing the active game.
             current = root / "game/Endfield.exe"
             other = steam / "steamapps/common/Arknights Endfield/Endfield.exe"

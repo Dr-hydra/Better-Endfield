@@ -42,9 +42,9 @@ final class DistributionUpdater {
     static JSONObject state(Context context) throws Exception {
         File file=new File(GameResourceStore.root(context),"state.json");return file.isFile()?GameResourceStore.json(file):new JSONObject();
     }
-    static void resume(Context context,String type,GameResourceStore.Snapshot current) throws Exception {
+    private static void resumeCore(Context context) throws Exception {
         synchronized(GameResourceStore.class) {
-            JSONObject active=state(context);active.put("auto."+type+".android",true);
+            JSONObject active=state(context);active.put("auto.core.android",true);
             File root=GameResourceStore.root(context);root.mkdirs();File tmp=new File(root,UUID.randomUUID()+".state.tmp");
             try {
                 Files.write(tmp.toPath(),active.toString().getBytes(StandardCharsets.UTF_8));
@@ -52,52 +52,60 @@ final class DistributionUpdater {
             }finally{tmp.delete();}
         }
     }
-    static String update(Context context,boolean preview,boolean resume) throws Exception {
+    static JSONObject latestCore(JSONArray candidates) {
+        JSONObject best=null;
+        for(int i=0;i<candidates.length();i++) {
+            JSONObject entry=candidates.optJSONObject(i);
+            if(entry==null || !"core".equals(entry.optString("packageType")) ||
+                    !"android".equals(entry.optString("platform")) || entry.optInt("resourceApi")!=1 ||
+                    !GameResourceStore.version(entry.optString("version")))continue;
+            if(best==null || GameResourceStore.compare(entry.optString("version"),best.optString("version"))>0)
+                best=entry;
+        }
+        return best;
+    }
+    static String update(Context context,boolean resume) throws Exception {
         if(!busy.compareAndSet(false,true))throw new IOException(Text.of("资源更新正在进行"));
         String phase="index";
         cancelled.set(false);
         try {
             JSONObject index=index();if(index==null)throw new IOException(Text.of("资源发布尚未就绪"));
-            List<String> result=new ArrayList<>();
-            for(String type:List.of("core","preview")) {
-                checkCancelled();GameResourceStore.Snapshot current=GameResourceStore.resolve(context,type);
-                if(type.equals("preview") && current==null && !preview)continue;
-                String key=type+".android";JSONObject state=state(context);
-                if(state.has(key) && !state.optBoolean("auto."+key,false) && !resume){result.add(type+" "+Text.of("已固定版本"));continue;}
-                JSONObject best=null;JSONArray candidates=index.getJSONArray("resources");
-                for(int i=0;i<candidates.length();i++) {
-                    JSONObject e=candidates.getJSONObject(i);
-                    if(!type.equals(e.getString("packageType")) || !"android".equals(e.getString("platform")) || e.optInt("resourceApi")!=1 || !GameResourceStore.version(e.getString("version")))continue;
-                    if(best==null || GameResourceStore.compare(e.getString("version"),best.getString("version"))>0)best=e;
-                }
-                if(best==null){result.add(type+" "+Text.of("暂无兼容资源"));continue;}
-                if(current!=null && GameResourceStore.compare(current.version(),best.getString("version"))>=0){if(resume)resume(context,type,current);result.add(type+" "+current.version());continue;}
-                String asset=best.getString("asset"),url=best.getString("url");
-                if(!asset.equals(new File(asset).getName()) || !url.equals(ROOT+asset))throw new IOException("Untrusted resource URL");
-                long expected=best.getLong("bytes");if(expected<=0)throw new IOException("Invalid download length");
-                File downloads=new File(GameResourceStore.root(context),"downloads");downloads.mkdirs();File file=new File(downloads,UUID.randomUUID()+".part");
-                phase="download-"+type;
-                HttpURLConnection connection=connect(url);
-                try {
-                    if(connection.getResponseCode()!=200)throw new IOException("HTTP "+connection.getResponseCode());
-                    try(InputStream input=connection.getInputStream();FileOutputStream output=new FileOutputStream(file)) {
-                        byte[] buffer=new byte[65536];long total=0;int n;
-                        while((n=input.read(buffer))!=-1){checkCancelled();total+=n;if(total>expected)throw new IOException("Download exceeds index size");output.write(buffer,0,n);}
-                        if(total!=expected)throw new IOException("Incomplete resource download");output.getFD().sync();
-                    }
-                    checkCancelled();
-                    // Manual imports and automatic activation share the same store lock.
-                    phase="install-"+type;
-                    synchronized(GameResourceStore.class) {
-                        JSONObject now=state(context);
-                        if(now.has(key) && !now.optBoolean("auto."+key,false) && !resume)throw new IOException(Text.of("已固定版本"));
-                        try(InputStream input=new FilterInputStream(new FileInputStream(file)) {
-                            @Override public int read(byte[] b,int off,int len)throws IOException{checkCancelled();return super.read(b,off,len);}
-                        }) {result.add(GameResourceStore.install(context,input,true,best));}
-                    }
-                }finally{connection.disconnect();file.delete();}
+            checkCancelled();
+            GameResourceStore.Snapshot current=GameResourceStore.resolveCore(context);
+            String key="core.android";
+            JSONObject state=state(context);
+            if(state.has(key) && !state.optBoolean("auto."+key,false) && !resume)
+                return "core "+Text.of("已固定版本");
+            JSONObject best=latestCore(index.getJSONArray("resources"));
+            if(best==null)return "core "+Text.of("暂无兼容资源");
+            if(current!=null && GameResourceStore.compare(current.version(),best.getString("version"))>=0) {
+                if(resume)resumeCore(context);
+                return "core "+current.version();
             }
-            return String.join("; ",result);
+            String asset=best.getString("asset"),url=best.getString("url");
+            if(!asset.equals(new File(asset).getName()) || !url.equals(ROOT+asset))throw new IOException("Untrusted resource URL");
+            long expected=best.getLong("bytes");if(expected<=0)throw new IOException("Invalid download length");
+            File downloads=new File(GameResourceStore.root(context),"downloads");downloads.mkdirs();File file=new File(downloads,UUID.randomUUID()+".part");
+            phase="download-core";
+            HttpURLConnection connection=connect(url);
+            try {
+                if(connection.getResponseCode()!=200)throw new IOException("HTTP "+connection.getResponseCode());
+                try(InputStream input=connection.getInputStream();FileOutputStream output=new FileOutputStream(file)) {
+                    byte[] buffer=new byte[65536];long total=0;int n;
+                    while((n=input.read(buffer))!=-1){checkCancelled();total+=n;if(total>expected)throw new IOException("Download exceeds index size");output.write(buffer,0,n);}
+                    if(total!=expected)throw new IOException("Incomplete resource download");output.getFD().sync();
+                }
+                checkCancelled();
+                // Manual imports and automatic activation share the same store lock.
+                phase="install-core";
+                synchronized(GameResourceStore.class) {
+                    JSONObject now=state(context);
+                    if(now.has(key) && !now.optBoolean("auto."+key,false) && !resume)throw new IOException(Text.of("已固定版本"));
+                    try(InputStream input=new FilterInputStream(new FileInputStream(file)) {
+                        @Override public int read(byte[] b,int off,int len)throws IOException{checkCancelled();return super.read(b,off,len);}
+                    }) {return GameResourceStore.install(context,input,true,best);}
+                }
+            }finally{connection.disconnect();file.delete();}
         }catch(Exception failure){
             android.util.Log.e("BetterEndfieldNext.Resources", "Resource update failed at "+phase, failure);
             android.util.AtomicFile log=new android.util.AtomicFile(new File(context.getCacheDir(),"betterendfieldnext-resources.log"));

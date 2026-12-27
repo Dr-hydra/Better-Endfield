@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using BetterEndfieldNext.Core.Serialization;
 using BetterEndfieldNext.Core.Models;
@@ -153,15 +152,11 @@ public sealed partial class BeRpcDispatcher
             case "resources.getStatus":
             {
                 var core = GameResourceStore.Resolve("core");
-                var preview = GameResourceStore.Resolve("preview");
                 return DesktopResult(new
                 {
                     root = GameResourceStore.Root,
                     coreVersion = core?.Version,
-                    previewVersion = preview?.Version,
-                    previewRoot = preview?.Root,
-                    corePinned = DistributionService.IsPinned("core"),
-                    previewPinned = DistributionService.IsPinned("preview")
+                    corePinned = DistributionService.IsPinned("core")
                 });
             }
             case "resources.cancelUpdate":
@@ -309,33 +304,10 @@ public sealed partial class BeRpcDispatcher
             case "model.removePackage":
             case "model.disableAll":
                 return await ManageModelPackagesAsync(request.Method, parameters, ct);
-            case "model.planComposition":
-            case "model.buildComposition":
-            case "model.previewComposition":
-                using (var composer = new BemComposeService(ConfigurationService.ResolveInstallRoot(_injectorPath)))
-                {
-                    JsonObject ObjectParameter(string key) => JsonNode.Parse(RequiredParameter(parameters, key).GetRawText()) as JsonObject
-                        ?? throw new ArgumentException($"Invalid RPC parameter: {key}");
-                    var result = request.Method switch
-                    {
-                        "model.planComposition" => await composer.PlanAsync(ObjectParameter("request"), ct),
-                        "model.previewComposition" => await composer.PreviewAsync(ObjectParameter("plan"),
-                            ObjectParameter("choices"), RequiredText(parameters, "outputDirectory"), ct),
-                        _ => await composer.BuildAsync(ObjectParameter("plan"), ObjectParameter("choices"),
-                            RequiredText(parameters, "outputDirectory"), ct)
-                    };
-                    return DesktopResult(result);
-                }
-            case "model.planCompositionFromPackages":
-                return await PlanCompositionFromPackagesAsync(parameters, ct);
             case "model.previewPackage":
                 return await PreviewPackageAsync(parameters, ct);
             case "model.savePreview":
                 return await SavePreviewAsync(parameters, ct);
-            case "model.readPackageFile":
-                return ReadPackageFile(parameters);
-            case "model.explainComposeFailure":
-                return DesktopResult(new { message = BemComposeService.ExplainFailure(RequiredText(parameters, "message")) });
             case "model.inspectPackage":
             case "model.convertPackage":
             case "model.packProject":
@@ -350,7 +322,7 @@ public sealed partial class BeRpcDispatcher
     private async Task<JsonElement> RunResourceOperationAsync(string method, JsonElement? parameters, CancellationToken ct)
     {
         string? type = OptionalText(parameters, "packageType");
-        if (type is not (null or "core" or "preview")) throw new ArgumentException("Unknown resource type.");
+        if (type is not (null or "core")) throw new ArgumentException("Unknown resource type.");
         if (!await _resourceGate.WaitAsync(0, ct)) throw new InvalidOperationException("A resource update is already running.");
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lock (_resourceUpdateLock) _resourceUpdate = operation;
@@ -361,8 +333,8 @@ public sealed partial class BeRpcDispatcher
             {
                 var index = await DistributionService.IndexAsync(token, refresh: true)
                     ?? throw new IOException("Resource release is not available yet.");
-                string? Latest(string name) => DistributionService.SelectLatestCandidate(index, name)?.GetProperty("version").GetString();
-                return DesktopResult(new { core = Latest("core"), preview = Latest("preview") });
+                string? latest = DistributionService.SelectLatestCandidate(index)?.GetProperty("version").GetString();
+                return DesktopResult(new { core = latest });
             }
             if (method == "resources.setPinned")
             {
@@ -376,7 +348,7 @@ public sealed partial class BeRpcDispatcher
                 var imported = await Task.Run(() => DistributionService.ImportAsync(RequiredText(parameters, "path"), token), token);
                 return DesktopResult(new { result = imported });
             }
-            var results = await DistributionService.UpdatePackagesAsync(type, OptionalFlag(parameters, "includePreview"),
+            var results = await DistributionService.UpdatePackagesAsync(type,
                 OptionalFlag(parameters, "resumeAutomatic"), token, (packageType, received, total) =>
                     NotificationProduced?.Invoke(new RpcNotification
                     {
@@ -912,46 +884,25 @@ public sealed partial class BeRpcDispatcher
         await service.SaveAsync();
     }
 
-    /// <summary>
-    /// 由已安装包 id 直接组组合请求。源包的选项/参数编码（<c>EncodedOptions</c> / <c>EncodedParameters</c>）
-    /// 与包文件路径都是 internal 成员，客户端拿不到，只能在服务端拼。
-    /// </summary>
-    private async Task<JsonElement> PlanCompositionFromPackagesAsync(JsonElement? parameters, CancellationToken ct)
+    // Old installations may still have an offline pack. Keep it available for native fallback only.
+    private static FileStream? HoldLegacyPreview()
     {
-        var ids = RequiredParameter(parameters, "packageIds").Deserialize<string[]>(DesktopJson);
-        if (ids is not { Length: >= 2 }) throw new ArgumentException("请选择至少两个来源包。");
-
-        var service = new BemPackageService();
-        service.UseInstallRoot(ConfigurationService.ResolveInstallRoot(_injectorPath));
-        service.Load();
-        var sources = new JsonArray();
-        foreach (string id in ids)
+        try { return GameResourceStore.Resolve("preview")?.Hold(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            var package = service.Packages.SingleOrDefault(item => item.Id == id)
-                ?? throw new ArgumentException("外观包不存在。");
-            sources.Add(new JsonObject
-            {
-                ["path"] = package.File,
-                ["selection"] = package.IsComposable ? package.EncodedOptions() : package.SelectedAppearance,
-                ["parameters"] = package.EncodedParameters()
-            });
+            Trace.TraceWarning(error.Message);
+            return null;
         }
-
-        var request = new JsonObject
-        {
-            ["schema"] = 1,
-            ["platform"] = "windows-x64",
-            ["project_id"] = "compose." + Guid.NewGuid().ToString("N"),
-            ["name"] = OptionalText(parameters, "name") ?? "组合外观",
-            ["author"] = OptionalText(parameters, "author") ?? "BEM Composer",
-            ["sources"] = sources
-        };
-        using var composer = new BemComposeService(ConfigurationService.ResolveInstallRoot(_injectorPath));
-        return DesktopResult(await composer.PlanAsync(request, ct));
     }
 
+    // Keep the UTF-8 command line compact even when paths contain non-ASCII characters.
+    private static readonly JsonSerializerOptions PreviewJson = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     /// <summary>
-    /// 跑一次 <c>BetterEndfieldNext.BemCompose.exe preview</c>，把场景数据写进调用方给的目录。
+    /// 跑一次 <c>BetterEndfieldNext.BemPreview.exe preview</c>，把场景数据写进调用方给的目录。
     /// 预览页面自己通过虚拟主机映射读这些文件，所以目录必须落在客户端能访问的地方。
     /// </summary>
     private async Task<JsonElement> PreviewPackageAsync(JsonElement? parameters, CancellationToken ct)
@@ -959,37 +910,41 @@ public sealed partial class BeRpcDispatcher
         string installRoot = ConfigurationService.ResolveInstallRoot(_injectorPath);
         string outputDirectory = Path.GetFullPath(RequiredText(parameters, "outputDirectory"));
         string resource = OptionalText(parameters, "resource") ?? ""; // Empty selects the default resource.
-        string gpu = RequiredText(parameters, "gpu");
-
         var service = new BemPackageService();
         service.UseInstallRoot(installRoot);
-        BemPackage package;
-        if (parameters?.TryGetProperty("packageId", out var idField) == true &&
-            idField.ValueKind == JsonValueKind.String && idField.GetString() is { Length: > 0 } packageId)
-        {
-            service.Load();
-            package = service.Packages.SingleOrDefault(item => item.Id == packageId)
-                ?? throw new ArgumentException("外观包不存在。");
-        }
-        else
-        {
-            // 组合草稿是刚生成的 .bem，不在包库里，只能按路径读元数据。
-            package = BemPackageService.ReadMetadata(Path.GetFullPath(RequiredText(parameters, "path")));
-        }
+        service.Load();
+        string packageId = RequiredText(parameters, "packageId");
+        var package = service.Packages.SingleOrDefault(item => item.Id == packageId)
+            ?? throw new ArgumentException("外观包不存在。");
 
         string selection = OptionalText(parameters, "options")
             ?? (package.IsComposable ? package.EncodedOptions() : package.SelectedAppearance);
         string parameterValues = OptionalText(parameters, "parameters") ?? package.RememberedParameters();
 
-        // 预览页面从 capabilities 里取原生资源目录；这个只有服务端知道。
-        var capabilities = JsonNode.Parse(gpu) as JsonObject
-            ?? throw new ArgumentException("Invalid RPC parameter: gpu");
-        var preview = GameResourceStore.Resolve("preview");
-        using var previewLease = preview?.Hold();
-        capabilities["nativeAssets"] = preview?.Root ?? "";
-        capabilities["desktop"] = true;
+        // Only device capabilities come from the page. Paths stay between the WPF host and the native tool.
+        using var gpu = JsonDocument.Parse(RequiredText(parameters, "gpu"));
+        var caps = gpu.RootElement;
+        var app = await ConfigurationService.LoadAppSettingsAsync();
+        string gamePath = (app.GameExecutablePath ?? "").Trim().Trim('"');
+        string gameRoot = RuntimePathDiscoveryService.IsGameExecutable(gamePath)
+            ? Path.GetDirectoryName(Path.GetFullPath(gamePath)) ?? "" : "";
+        string localAssets = Path.Combine(installRoot, "models", "assets");
+        string userAssets = Path.Combine(ConfigurationService.SettingsDirectory, "models", "assets");
+        if (!Directory.Exists(localAssets) && Directory.Exists(userAssets)) localAssets = userAssets;
+        using var legacy = HoldLegacyPreview();
+        string capabilities = JsonSerializer.Serialize(new
+        {
+            bc7 = OptionalFlag(caps, "bc7"),
+            astc = OptionalFlag(caps, "astc"),
+            maxTextureSize = caps.TryGetProperty("maxTextureSize", out var size) && size.TryGetUInt32(out uint pixels) ? pixels : 0,
+            desktop = true,
+            textureCache = OptionalText(parameters, "textureCache") ?? "",
+            gameRoot,
+            localAssets,
+            nativeAssets = legacy is null ? "" : Path.GetDirectoryName(legacy.Name)
+        }, PreviewJson);
 
-        var startInfo = new ProcessStartInfo(ResolveComposeExecutable(installRoot))
+        var startInfo = new ProcessStartInfo(ResolvePreviewExecutable(installRoot))
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -1002,16 +957,32 @@ public sealed partial class BeRpcDispatcher
                  {
                      "preview", "--package", package.File, "--output-dir", outputDirectory,
                      "--options", selection, "--parameters", parameterValues,
-                     "--resource", resource, "--gpu", capabilities.ToJsonString()
+                     "--resource", resource, "--gpu", capabilities
                  })
         {
             startInfo.ArgumentList.Add(value);
         }
 
+        ct.ThrowIfCancellationRequested();
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动预览工具。");
-        string output = await process.StandardOutput.ReadToEndAsync(ct);
-        string errors = await process.StandardError.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
+        var stdout = process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        try
+        {
+            await process.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+            }
+            await process.WaitForExitAsync(CancellationToken.None);
+            throw;
+        }
+        string output = await stdout;
+        string errors = await stderr;
 
         using var report = JsonDocument.Parse(string.IsNullOrWhiteSpace(output) ? "{}" : output);
         bool success = process.ExitCode == 0 &&
@@ -1034,8 +1005,22 @@ public sealed partial class BeRpcDispatcher
                 ? sceneSelection.GetString() ?? "" : "",
             parameters = sceneDocument.RootElement.TryGetProperty("parameters", out var sceneParameters)
                 ? sceneParameters.GetString() ?? "" : "",
-            packagePath = package.File
+            packagePath = package.File,
+            gameRoot,
+            localAssets
         });
+    }
+
+    private static string ResolvePreviewExecutable(string installRoot)
+    {
+        foreach (string root in new[] { installRoot, AppContext.BaseDirectory, Path.GetDirectoryName(Environment.ProcessPath) ?? "" }
+                 .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            string file = Path.Combine(root, "tools", "BemPreview", "BetterEndfieldNext.BemPreview.exe");
+            if (File.Exists(file)) return file;
+        }
+        throw new FileNotFoundException("缺少模型预览工具（tools/BemPreview/BetterEndfieldNext.BemPreview.exe），请使用完整 PC 构建。");
     }
 
     private async Task<JsonElement> SavePreviewAsync(JsonElement? parameters, CancellationToken ct)
@@ -1063,44 +1048,6 @@ public sealed partial class BeRpcDispatcher
             return DesktopResult(new { ok = true });
         }
         finally { _libraryGate.Release(); }
-    }
-
-    /// <summary>读一个 .bem 文件的元数据（组合预览产物、拖进来的草稿都走这里）。</summary>
-    private static JsonElement ReadPackageFile(JsonElement? parameters)
-    {
-        var package = BemPackageService.ReadMetadata(Path.GetFullPath(RequiredText(parameters, "path")));
-        return DesktopResult(new
-        {
-            package.Id,
-            package.Name,
-            package.Author,
-            package.Version,
-            package.FormatMinor,
-            package.TargetKind,
-            package.TargetKey,
-            package.IsComposable,
-            package.File,
-            optionGroupIds = package.OptionGroups.Select(group => group.Id).ToArray(),
-            optionGroups = package.OptionGroups.Select(group => new
-            {
-                group.Id,
-                group.Name,
-                group.Default,
-                relatedComponents = group.RelatedComponents
-            }).ToArray()
-        });
-    }
-
-    private static string ResolveComposeExecutable(string installRoot)
-    {
-        foreach (string root in new[] { installRoot, AppContext.BaseDirectory, Path.GetDirectoryName(Environment.ProcessPath) ?? "" }
-                 .Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (string.IsNullOrWhiteSpace(root)) continue;
-            string file = Path.Combine(root, "tools", "BemCompose", "BetterEndfieldNext.BemCompose.exe");
-            if (File.Exists(file)) return file;
-        }
-        throw new FileNotFoundException("缺少模型预览工具（tools/BemCompose/BetterEndfieldNext.BemCompose.exe），请使用完整 PC 构建。");
     }
 
     private static string CombatDirectory => Path.Combine(ConfigurationService.SettingsDirectory, "combat-sessions");

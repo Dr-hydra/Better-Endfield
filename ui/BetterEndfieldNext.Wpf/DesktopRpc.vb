@@ -71,6 +71,19 @@ Friend NotInheritable Class DesktopRpc
         Return Client.CallAsync(method, payload, Lifetime.Token)
     End Function
 
+    ' 每次预览独占管道，让冷读不会阻塞其他窗口。关闭连接也会取消后端的读取。
+    Friend Async Function PreviewPackageAsync(arguments As Object, token As CancellationToken) As Task(Of JsonElement)
+        Using request = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime.Token)
+            Dim connection = Await NamedPipeRpcClient.ConnectAsync(PipeName, request.Token)
+            Try
+                Return Await connection.CallAsync("model.previewPackage",
+                    JsonSerializer.SerializeToElement(arguments, JsonOptions), request.Token)
+            Finally
+                ReleaseConnection(connection)
+            End Try
+        End Using
+    End Function
+
     Friend Function GetIconAsync(id As String) As Task(Of ImageSource)
         If String.IsNullOrWhiteSpace(id) OrElse Not (id.StartsWith("chr_", StringComparison.OrdinalIgnoreCase) OrElse
             id.StartsWith("wpn_", StringComparison.OrdinalIgnoreCase)) Then Return Task.FromResult(Of ImageSource)(Nothing)

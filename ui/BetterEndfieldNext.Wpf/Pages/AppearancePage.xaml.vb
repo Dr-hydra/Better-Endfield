@@ -383,21 +383,6 @@ Partial Public Class AppearancePage
         End Function, BackfillButton)
     End Sub
 
-    Private Sub OpenComposer(sender As Object, e As EventArgs) Handles ComposeButton.Click
-        If Not Backend.Connected Then Return
-        '组合窗口自己走后端 RPC；这里只把刷新回调交给它（LoadAsync 是 Task，包成 Async Sub）。
-        Dim refresh As Action = Async Sub()
-                                   Try
-                                       Await LoadAsync()
-                                   Catch ex As Exception
-                                       Logger.Warn(ex, "组合后刷新外观页失败")
-                                   End Try
-                               End Sub
-        '局部变量不能叫 window：VB 大小写不敏感会遮蔽 Window 类型，导致 Window.GetWindow 报 BC42025。
-        Dim composer As New BemComposeWindow(Backend, Library, refresh, Window.GetWindow(Me))
-        composer.Show()
-    End Sub
-
     Private Async Sub OpenCreatorTerminal(sender As Object, e As EventArgs) Handles CreatorButton.Click
         Await Backend.RunAsync(Async Function()
             Await Backend.CallAsync("action.run", New With {.actionId = "creator.openTerminal"})

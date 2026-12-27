@@ -305,7 +305,6 @@
     <string name="library_convert_info">将扫描所有纹理并转换为移动端原生 ASTC 格式。不支持 ASTC 的设备将改用 RGBA32。用于修复部分设备上的贴图黑屏、粉屏或显示异常。</string>
     <string name="library_convert_apply">开始转换</string>
     <string name="library_experimental">实验功能</string>
-    <string name="library_compose">外观组合</string>
     <string name="library_restore">作者默认值</string>
     <string name="library_group_add">加入分组</string>
     <string name="library_remove_title">移除「%1$s」？</string>

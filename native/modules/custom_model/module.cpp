@@ -5,6 +5,7 @@
 #include "BetterEndfieldNext/ModuleApi.h"
 #include "BetterEndfieldNext/CustomModelGeometry.h"
 #include "bem.h"
+#include "bem_skin.h"
 #include "async_loading.h"
 #include "model_content_identity.h"
 #include "native_mesh_layout.h"
@@ -1501,60 +1502,23 @@ bool MatchesDeclaration(
 }
 
 
-struct BoneWeight1Raw {
-    float weight;
-    int32_t bone_index;
-};
-static_assert(sizeof(BoneWeight1Raw) == 8);
+using BoneWeight1Raw = BemSkinInfluence;
 
 bool DecodeComponentSkin(const BemComponent& component,
     std::vector<uint8_t>& counts, std::vector<BoneWeight1Raw>& weights) {
-    const auto& info = component.info;
-    if ((info.stride2 != 4 && info.stride2 != 12 && info.stride2 != 32) ||
-        component.streams[2].size() != static_cast<size_t>(info.vertex_count) * info.stride2)
-        return false;
-    counts.reserve(info.vertex_count);
-    weights.reserve(static_cast<size_t>(info.vertex_count) * 4);
-    for (uint32_t v = 0; v < info.vertex_count; ++v) {
-        const uint8_t* data = component.streams[2].data() + static_cast<size_t>(v) * info.stride2;
-        const uint8_t* indices = data + info.stride2 - 4;
-        std::array<BoneWeight1Raw, 4> influences{};
-        uint8_t count = 0;
-        float sum = 0;
-        for (int k = 0; k < (info.stride2 == 4 ? 1 : 4); ++k) {
-            float weight = 1.0f; int32_t bone = 0;
-            if (info.stride2 == 32) {
-                // BEM 1.2 uncompressed layout: float32 weights, UInt32 indices.
-                uint32_t index = 0;
-                std::memcpy(&weight, data + k * 4, sizeof(weight));
-                std::memcpy(&index, data + 16 + k * 4, sizeof(index));
-                if (component.skip_validation ? weight==0.0f : !(weight > 0.0f)) continue;
-                if (index>INT32_MAX || (!component.skip_validation && (!std::isfinite(weight) || index > 255))) return false;
-                bone = static_cast<int32_t>(index);
-            } else {
-                uint16_t packed = 65535;
-                if (info.stride2 == 12) std::memcpy(&packed, data + k * 2, sizeof(packed));
-                if (!packed) continue;
-                weight = static_cast<float>(packed) / 65535.0f;
-                bone = indices[k];
-            }
-            influences[count++] = {weight, bone};
-            sum += weight;
-        }
-        if (!component.skip_validation && (!count || std::abs(sum - 1.0f) > 0.01f)) {
-            Log("C" + std::to_string(info.component_id) + " invalid skin weights at vertex " +
+    return VisitBemSkin(component,
+        [&](uint32_t vertices) {
+            counts.reserve(vertices);
+            weights.reserve(static_cast<size_t>(vertices) * 4);
+        },
+        [&](uint32_t, const auto& influences, uint8_t count) {
+            for (uint8_t k = 0; k < count; ++k) weights.push_back(influences[k]);
+            counts.push_back(count);
+        },
+        [&](uint32_t v, float sum) {
+            Log("C" + std::to_string(component.info.component_id) + " invalid skin weights at vertex " +
                 std::to_string(v) + " sum=" + std::to_string(sum));
-            return false;
-        }
-        if(!component.skip_validation) std::sort(influences.begin(), influences.begin() + count,
-            [](const auto& a, const auto& b) { return a.weight > b.weight; });
-        for (int k = 0; k < count; ++k) {
-            if(!component.skip_validation) influences[k].weight /= sum;
-            weights.push_back(influences[k]);
-        }
-        counts.push_back(count);
-    }
-    return true;
+        });
 }
 
 

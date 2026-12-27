@@ -52,6 +52,7 @@ public sealed class NamedPipeRpcServer(string pipeName, BeRpcDispatcher dispatch
         dispatcher.NotificationProduced += OnNotification;
         Task writer = WriteRepliesAsync();
         Task? resourceUpdate = null;
+        Task? preview = null;
         try
         {
             while (await RpcFraming.ReadFrameAsync(pipe, lifetime.Token) is { } frame)
@@ -70,6 +71,14 @@ public sealed class NamedPipeRpcServer(string pipeName, BeRpcDispatcher dispatch
                     continue;
                 }
                 if (request is null || string.IsNullOrWhiteSpace(request.Method)) continue;
+                // A preview uses its own connection. Keep reading it to notice window close / cancellation
+                // while the native tool is loading game resources.
+                if (request.Method == "model.previewPackage")
+                {
+                    if (preview is not null) await preview;
+                    preview = DispatchAsync(request);
+                    continue;
+                }
                 if (request.Method is "resources.update" or "resources.check" or "resources.import" or "resources.setPinned")
                 {
                     if (resourceUpdate is { IsCompleted: false })
@@ -98,8 +107,7 @@ public sealed class NamedPipeRpcServer(string pipeName, BeRpcDispatcher dispatch
             lifetime.Cancel();
             try
             {
-                if (resourceUpdate is not null) await resourceUpdate;
-                await writer;
+                await Task.WhenAll(resourceUpdate ?? Task.CompletedTask, preview ?? Task.CompletedTask, writer);
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         }

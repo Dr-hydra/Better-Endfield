@@ -10,7 +10,7 @@ internal static class GameResourceStore
 {
     internal sealed record Snapshot(string Root, string Version, JsonElement Manifest)
     {
-        // A preview can read files lazily. Hold the manifest open until it is done.
+        // Keep the manifest open while a consumer reads files from this version.
         public FileStream Hold() => System.IO.File.OpenRead(Path.Combine(Root, "manifest.json"));
 
         public string File(string relative)

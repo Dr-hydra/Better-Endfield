@@ -62,7 +62,7 @@ public final class OverlaySettingsProvider extends ContentProvider {
                 String path=extras==null?null:extras.getString("path");
                 if(path==null || path.length()>1024)throw new java.io.IOException("Invalid resource request");
                 GameResourceStore.ensureBundledCore(app);
-                GameResourceStore.Snapshot snapshot=GameResourceStore.resolve(app,"core");
+                GameResourceStore.Snapshot snapshot=GameResourceStore.resolveCore(app);
                 if(snapshot==null)throw new java.io.IOException("Missing Android core resource pack");
                 java.io.File file=snapshot.file(path);
                 result.putParcelable("file",android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY));

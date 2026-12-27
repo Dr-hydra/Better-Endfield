@@ -17,11 +17,11 @@ internal static partial class DistributionService
 
     private static bool IsLink(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
-    private static void ValidatePack(GameResourceStore.Snapshot snapshot, string type)
+    private static void ValidatePack(GameResourceStore.Snapshot snapshot)
     {
         foreach (var item in snapshot.Manifest.GetProperty("files").EnumerateObject())
             snapshot.File(item.Name);
-        VerifyRequiredFiles(snapshot, type);
+        VerifyRequiredFiles(snapshot);
     }
 
     private static void RetireBundle(System.Text.Json.Nodes.JsonObject state, (string Version, string? Token) marker)
@@ -54,7 +54,7 @@ internal static partial class DistributionService
                 if (previous.Version == active.Version) continue;
                 if (!validated)
                 {
-                    ValidatePack(active, type);
+                    ValidatePack(active);
                     validated = true;
                 }
                 try
@@ -62,7 +62,7 @@ internal static partial class DistributionService
                     if (IsLink(previous.Root) || IsLink(Path.Combine(previous.Root, "manifest.json"))) continue;
                     using var reserved = File.OpenHandle(Path.Combine(previous.Root, "manifest.json"),
                         FileMode.Open, FileAccess.Read, FileShare.Delete);
-                    if (!CanRemovePack(previous, type)) continue;
+                    if (!CanRemovePack(previous)) continue;
                     if (GameResourceStore.Resolve(type)?.Version != active.Version) return;
 
                     // The native reader also uses .bundled as a fallback when state.json is missing.
@@ -82,9 +82,9 @@ internal static partial class DistributionService
         catch (Exception ex) when (MaintenanceError(ex)) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
     }
 
-    private static bool CanRemovePack(GameResourceStore.Snapshot pack, string type)
+    private static bool CanRemovePack(GameResourceStore.Snapshot pack)
     {
-        VerifyRequiredFiles(pack, type);
+        VerifyRequiredFiles(pack);
         var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in pack.Manifest.GetProperty("files").EnumerateObject())

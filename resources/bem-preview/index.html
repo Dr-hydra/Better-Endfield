@@ -1,8 +1,85 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; worker-src 'self'; img-src 'self' data:">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="preview.css"><title>BEM Preview</title></head>
-<body><header><strong id="name">BEM</strong><button id="reload"></button><button id="save" disabled></button><button id="reset"></button><label><input id="texture" type="checkbox" checked><span id="textureLabel"></span></label></header>
-<div id="layout"><main><canvas id="canvas"></canvas><div id="status" role="status"></div></main><aside><label id="resourceLabel" for="resource"></label><select id="resource"></select><div id="saveStatus" role="status"></div><div id="options"></div><details><summary id="partsLabel"></summary><p id="notice"></p><div id="parts"></div></details><details><summary id="detailsLabel"></summary><pre id="details"></pre></details></aside></div>
-<script src="renderer.js"></script><script src="preview.js"></script></body></html>
+<link rel="stylesheet" href="preview.css">
+<title>BEM Preview</title>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="box" viewBox="0 0 24 24"><path d="M12 2 2.8 7v10l9.2 5 9.2-5V7L12 2Zm0 10L3 7m9 5 9-5m-9 5v10M7.5 4.5l9.2 5"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+  <symbol id="shrink" viewBox="0 0 24 24"><path d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></symbol>
+  <symbol id="resetView" viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 9a9 9 0 1 1 .8 8"/></symbol>
+  <symbol id="panels" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18m-9-9v18"/><path fill="currentColor" stroke="none" d="M3 3h9v9H3zm9 9h9v9h-9z"/></symbol>
+  <symbol id="inspector" viewBox="0 0 24 24"><path d="M4 5h4m4 0h8M4 12h10m4 0h2M4 19h2m4 0h10"/><circle cx="10" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="m6.8 4 12 8-12 8z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></symbol>
+  <symbol id="skip" viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7z" fill="currentColor"/></symbol>
+  <symbol id="repeat" viewBox="0 0 24 24"><path d="m15 2 4 4-4 4M4 11V9q0-3 3-3h12m1 7v2q0 3-3 3H5m4 4-4-4 4-4"/></symbol>
+</svg>
+<div id="layout">
+  <main>
+    <canvas id="canvas"></canvas>
+    <header>
+      <div class="identity">
+        <div class="kicker"><svg><use href="#box"/></svg><span id="mode"></span></div>
+        <h1 id="name"></h1>
+        <span id="scope" hidden></span>
+      </div>
+      <div class="tools">
+        <button id="focus" hidden><svg><use href="#expand"/></svg></button>
+      </div>
+    </header>
+    <div id="status" role="status"></div>
+    <div class="dock">
+      <label class="toggle"><input id="texture" type="checkbox" checked><svg><use href="#panels"/></svg><span id="textureLabel"></span></label>
+      <i></i>
+      <button id="front"></button><button id="side"></button><button id="back"></button>
+      <i></i>
+      <button id="reset"><svg><use href="#resetView"/></svg><span id="resetLabel"></span></button>
+    </div>
+    <div id="hint"></div>
+  </main>
+  <aside hidden>
+    <div class="panelTitle"><svg><use href="#inspector"/></svg><h2 id="panelTitle"></h2><span id="stats"></span></div>
+    <div class="scroll">
+      <section class="config">
+        <label id="resourceRow" class="setting"><span id="resourceLabel"></span><select id="resource"></select></label>
+        <div id="player" hidden>
+          <div class="setting">
+            <label for="clip" id="clipLabel"></label>
+            <input id="filter" type="search" hidden autocomplete="off" spellcheck="false">
+            <select id="clip"></select>
+          </div>
+          <p id="motionInfo" hidden></p>
+          <div class="timeline">
+            <input id="seek" type="range" min="0" max="1" step="any" value="0">
+            <div class="time"><output id="elapsed"></output><output id="duration"></output></div>
+          </div>
+          <div class="transport">
+            <button id="loop" aria-pressed="true"><svg><use href="#repeat"/></svg></button>
+            <div>
+              <button id="prev"><svg><use href="#skip"/></svg></button>
+              <button id="playback"><svg><use href="#play"/></svg></button>
+              <button id="next"><svg><use href="#skip"/></svg></button>
+            </div>
+            <select id="rate"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+          </div>
+        </div>
+        <div id="options"></div>
+      </section>
+    </div>
+    <footer id="actions">
+      <div id="saveStatus" role="status"></div>
+      <div class="actionRow"><button id="reload"></button><button id="save" disabled></button></div>
+    </footer>
+  </aside>
+</div>
+<script src="gltf.js"></script><script src="rig.js"></script><script src="game.js"></script>
+<script src="skinning.js"></script><script src="renderer.js"></script><script src="motion.js"></script><script src="preview.js"></script>
+</body>
+</html>

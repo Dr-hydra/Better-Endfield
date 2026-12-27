@@ -205,10 +205,10 @@ public final class MainActivity extends ModuleActivity {
     private void checkUpdateOnStartup() {
         android.content.SharedPreferences prefs = FrameworkSettings.open(this);
         if (!prefs.getBoolean(ModuleSettings.AUTO_CHECK_UPDATES, true)) return;
-        boolean missingCore=GameResourceStore.resolve(this,"core")==null;
+        boolean missingCore=GameResourceStore.resolveCore(this)==null;
         new Thread(() -> {try {
-            DistributionUpdater.update(getApplicationContext(),false,false);
-            if(missingCore && GameResourceStore.resolve(this,"core")!=null)runOnUiThread(()->{if(!isFinishing() && !isDestroyed())recreate();});
+            DistributionUpdater.update(getApplicationContext(),false);
+            if(missingCore && GameResourceStore.resolveCore(this)!=null)runOnUiThread(()->{if(!isFinishing() && !isDestroyed())recreate();});
         }catch(Exception ignored){}},"startup-resource-update").start();
         new Thread(() -> {
             try {

@@ -1,45 +1,61 @@
 /* Offline installed-package preview. Draft edits persist only after explicit save. */
 'use strict';
-const composition=new URLSearchParams(location.search).get('mode')==='composition';
-const english=new URLSearchParams(location.search).get('lang')==='en';
-const desktopTheme=new URLSearchParams(location.search).get('theme');
-if(['ba','wpf','endfield','rhine'].includes(desktopTheme))document.documentElement.dataset.theme=desktopTheme;
+const query=new URLSearchParams(location.search);
+const english=query.get('lang')==='en';
 document.documentElement.lang=english?'en':'zh-CN';
 const t=(zh,en)=>english?en:zh;
 const $=id=>document.getElementById(id);
-$('reload').textContent=t('还原已保存','Restore saved');$('save').textContent=t('保存设置','Save settings');$('partsLabel').textContent=t('临时显隐 / 单独查看','Temporary visibility / isolate');$('reset').textContent=t('重置视角','Reset camera');
-$('textureLabel').textContent=t('贴图','Textures');$('resourceLabel').textContent=t('预览资源','Resource');
-$('notice').textContent=t('仅显示包内替换网格。这里的显隐仅用于查看，不会保存；包内选项在上方切换。点击名称可单独查看。','Replacement meshes only. Visibility here is temporary; edit package options above to save. Click a name to isolate.');
-if(composition){$('reload').textContent=t('还原组合默认值','Restore composition defaults');$('save').textContent=t('应用到组合','Apply to composition')}
-$('detailsLabel').textContent=t('配置与诊断','Settings and diagnostics');
-let stage,decoder,awaitingHost=false,disposed=false,loading=false,saving=false,valid=false,resource='',sceneVersion=0,sceneId='',draft=null,saved='',controls=null,loadSaved=true,refreshPending=false,refreshPreserveCamera=true;
+const themes=new Set(['wpf','dark','ba','endfield','rhine']);
+window.bemPreviewSetTheme=key=>{
+ document.documentElement.dataset.theme=themes.has(key)?key:'dark';
+};
+window.bemPreviewSetTheme(query.get('theme'));
+$('mode').textContent=t('模型预览','Model preview');
+$('panelTitle').textContent=t('预览设置','Preview settings');
+$('actions').hidden=true;
+$('reload').textContent=t('还原已保存','Restore saved');
+$('save').textContent=t('保存设置','Save settings');
+$('resetLabel').textContent=t('重置视角','Reset');
+$('reset').title=t('重置视角','Reset camera');
+$('reset').setAttribute('aria-label',$('reset').title);
+$('front').textContent=t('正面','Front');
+$('side').textContent=t('侧面','Side');
+$('back').textContent=t('背面','Back');
+$('textureLabel').textContent=t('贴图','Textures');
+$('texture').setAttribute('aria-label',$('textureLabel').textContent);
+$('resourceLabel').textContent=t('预览资源','Resource');
+$('hint').textContent=window.matchMedia?.('(pointer: coarse)')?.matches?t('单指旋转 · 双指平移或缩放','Drag to orbit · Two fingers to pan or zoom'):t('左键旋转   ·   右键平移   ·   滚轮缩放','Left drag to orbit   ·   Right drag to pan   ·   Scroll to zoom');
+function focusView(on){
+ $('layout').classList.toggle('focus',on);
+ $('focus').querySelector('use').setAttribute('href',on?'#shrink':'#expand');
+ $('focus').title=on?t('显示设置','Show settings'):t('隐藏设置','Hide settings');
+ $('focus').setAttribute('aria-label',$('focus').title);
+}
+focusView(false);
+$('focus').onclick=()=>focusView(!$('layout').classList.contains('focus'));
+document.addEventListener('keydown',event=>{if(event.key==='Escape')focusView(false)});
+let motion,stage,decoder,disposed=false,loading=false,saving=false,valid=false;
+let resource='',sceneVersion=0,sceneId='',draft=null,saved='',controls=null,loadSaved=true;
+window.bemNativeStatus=()=>({
+ ready:valid && (!motion?.clips.length || !!motion.data),playing:!!motion?.playing,
+ frame:motion?.frame??-1,pending:stage?.pendingDecodes??0,errors:stage?.textureErrors?.size??0,
+ meshes:stage?.meshes.length??0,clip:motion?.index,resource,clips:motion?.clips.length??0,
+ vertices:stage?.meshes.reduce((n,m)=>n+m.base.length/3,0)??0,skins:stage?.meshes.filter(m=>m.skin).length??0
+});
 const decode=value=>new Map((value||'').split('&').filter(Boolean).map(pair=>{const split=pair.indexOf(':');return [pair.slice(0,split),pair.slice(split+1)]}));
 const encode=values=>Array.from(values,([id,value])=>id+':'+value).join('&');
 const signature=()=>JSON.stringify(draft);
 const gpu=BemRenderer.capabilities();let gpuFallbackPending=false;
-let highlightedSegment=null,highlightedSegments=new Set(),inspection=false,bodyEditDraws=new Set();
-window.bemPreviewBodyEdit=draws=>{
- bodyEditDraws=new Set(draws||[]);if(stage)stage.bodyEditDraws=new Set(bodyEditDraws);
- if(!bodyEditDraws.size&&inspection)return;
- $('notice').textContent=bodyEditDraws.size?(window.matchMedia?.('(pointer: coarse)')?.matches?t('点按修正 · 拖动旋转 · 双指平移/缩放','Tap to assign · Drag to orbit · Two fingers: pan/pinch'):t('身体区域修正：按住 Ctrl 点击三角形，归入左侧选定区域；普通拖动可旋转。','Body region editing: Ctrl-click a triangle to assign it to the region selected on the left. Drag normally to orbit.')):normalNotice;
-};
-const normalNotice=$('notice').textContent;
-window.bemPreviewHighlightSegments=(ids,inspect=false)=>{
- highlightedSegments=new Set(ids||[]);highlightedSegment=null;inspection=!!inspect;
- if(stage){stage.highlightSegment=null;stage.highlightSegments=new Set(highlightedSegments)}
- $('notice').textContent=inspection?t('临时高亮查看：当前部件只显示所选段，未启用的段也可查看；不改变组合配置，退出高亮后恢复。源包条件仍然有效。','Temporary inspection: the current component shows selected segments, including disabled ones, without changing the composition. Exit highlight to restore. Source conditions still apply.'):normalNotice;
- if(inspection)$('saveStatus').textContent=t('高亮仅用于查看，不会保存','Highlight is temporary and cannot be saved');
- updateControls();
-};
-window.bemPreviewHighlightSegment=id=>{
- highlightedSegment=highlightedSegment===id?null:id;
- if(stage){stage.highlightSegment=highlightedSegment;if(highlightedSegment&&!stage.meshes.some(m=>m.draws.some(d=>d.segment===highlightedSegment)))status(t('该绘制段在当前来源或选项下未显示。','This draw segment is not visible with the current source/options.'));else stage.reportStatus()}
-};
+function updateSaveStatus(){
+ const clean=signature()===saved;
+ $('saveStatus').textContent=
+  (clean?t('已保存的设置','Saved settings'):t('未保存 · 点击保存设置应用','Unsaved · Click Save settings to apply'));
+}
 function busy(){return loading||saving}
 function updateControls(){
  $('reload').disabled=busy();$('resource').disabled=busy();
- $('save').disabled=busy()||inspection||!valid||!draft||signature()===saved;
- for(const input of $('options').querySelectorAll('select,input'))input.disabled=busy()||inspection;
+ $('save').disabled=busy()||!valid||!draft||signature()===saved;
+ for(const input of $('options').querySelectorAll('select,input'))input.disabled=busy();
 }
 function evaluate(condition,active){
  if(typeof condition==='boolean')return condition;
@@ -62,9 +78,10 @@ function renderControls(){
   for(const group of controls.optionGroups){
    if(group.available_when!==undefined&&!evaluate(group.available_when,active))continue;
    active.set(group.id,selected.get(group.id));
+   if(group.choices.length<2)continue;
    selector(group.name||group.id,group.choices,selected.get(group.id),value=>{selected.set(group.id,value);draft.selection=encode(selected);edit()});
   }
- }else if(controls.appearances.length){
+ }else if(controls.appearances.length>1){
   selector(t('外观','Appearance'),controls.appearances,draft.selection,value=>{draft.selection=value;edit()});
  }
  for(const parameter of controls.parameters){
@@ -79,49 +96,86 @@ function renderControls(){
 window.bemPreviewSaved=function(message){saving=false;saved=signature();$('saveStatus').textContent=message||t('已保存','Saved');updateControls()};
 window.bemPreviewSaveError=function(message){saving=false;$('saveStatus').textContent=t('保存失败：','Save failed: ')+message;updateControls()};
 
-function status(message){$('status').textContent=message}
+function status(message,error=false){
+ $('status').textContent=message;
+ $('status').toggleAttribute('data-error',error);
+}
 function notify(message){if(window.chrome?.webview)window.chrome.webview.postMessage(message);else if(window.BemHost)window.BemHost.request(JSON.stringify(message))}
-function request(next='',restore=false){if(busy())return;loading=true;awaitingHost=true;valid=false;loadSaved=restore||!draft;updateControls();status(t('正在读取模型…','Loading model…'));notify({type:'load',resource:next,gpu,...(!loadSaved?{selection:draft.selection,parameters:draft.parameters}:{})})}
-window.bemPreviewError=function(message){awaitingHost=false;loading=false;valid=false;updateControls();$('saveStatus').textContent=t('配置未应用，请调整选项或还原已保存','Settings not applied. Adjust options or restore saved settings');status(t('预览更新失败：','Preview update failed: ')+message)};
+function request(next='',restore=false){
+ if(busy()||disposed)return;
+ loading=true;valid=false;loadSaved=restore||!draft;
+ updateControls();status(t('正在读取模型…','Loading model…'));
+ notify({type:'load',resource:next,gpu,...(!loadSaved?{selection:draft.selection,parameters:draft.parameters}:{})});
+}
+window.bemPreviewError=function(message){
+ loading=false;valid=false;
+ $('resource').value=resource;updateControls();
+ $('saveStatus').textContent=t('配置未应用，请调整选项或还原已保存','Settings not applied. Adjust options or restore saved settings');
+ status(t('预览更新失败 · ','Preview update failed · ')+message,true);
+};
 window.bemPreviewLoad=async function(id){
- awaitingHost=false;
  const version=++sceneVersion;
  try{
   if(disposed)return;
   const response=await fetch('/data/'+encodeURIComponent(id)+'/scene.json');if(!response.ok)throw Error('scene '+response.status);
-  const scene=await response.json();if(disposed||version!==sceneVersion)return;
+  const scene=await BemGame.prepare(await response.json(),id);if(disposed||version!==sceneVersion)return;
   const camera=stage&&resource===scene.resource?{...stage.camera,target:[...stage.camera.target]}:null;
+  const playback=camera?motion?.snapshot():null;
+  motion?.reset();
   if(!stage){
    decoder=new BemRenderer.Decoder();stage=new BemRenderer.Stage($('canvas'),decoder);
    $('canvas').addEventListener('webglcontextlost',event=>{event.preventDefault();status(t('图形上下文已丢失，请刷新预览。','Graphics context lost. Refresh preview.'))});
-   $('canvas').addEventListener('webglcontextrestored',()=>{stage?.dispose(false);decoder?.dispose();stage=null;decoder=null;loading=false;awaitingHost=false;request(resource)});
+   $('canvas').addEventListener('webglcontextrestored',()=>{stage?.dispose(false);decoder?.dispose();stage=null;decoder=null;motion=null;loading=false;request(resource)});
   }
   stage.onCompressedFailure=()=>{if(disposed||version!==sceneVersion)return;gpu.bc7=false;gpu.astc=false;gpuFallbackPending=true;if(!loading){gpuFallbackPending=false;request(resource)}};
-  stage.onStatus=state=>{if(disposed||version!==sceneVersion||!valid)return;status(state.pending?t('正在加载贴图：','Loading textures: ')+state.pending:state.errors.size?t('部分贴图不可用，已显示素模','Some textures unavailable; showing untextured meshes'):((window.matchMedia?.('(pointer: coarse)')?.matches) ? t('单指旋转 · 双指平移/缩放','One finger: orbit · Two fingers: pan/pinch') : t('左键旋转 · 右键/中键平移 · 滚轮缩放','Left drag: orbit · Right/middle drag: pan · Wheel: zoom')))};
+  stage.onStatus=state=>{
+   if(disposed||version!==sceneVersion||!valid||!stage.meshes.length)return;
+   if(state.pending)status(t('正在加载贴图 · ','Loading textures · ')+state.pending);
+   else if(state.errors.size)status(t('部分贴图不可用，已显示素模','Some textures unavailable'),true);
+   else status('');
+  };
   sceneId=id;controls=scene.controls;draft={selection:scene.selection,parameters:scene.parameters};if(loadSaved)saved=signature();renderControls();
   $('name').textContent=scene.package.name;$('name').title=scene.package.name;resource=scene.resource;
-  $('resource').replaceChildren();for(const r of scene.resources){const option=new Option(r.name||r.id,r.id);option.title=r.path;$('resource').add(option)}
-  $('resource').value=resource;$('resource').hidden=scene.resources.length===0;
+  $('mode').textContent=scene.bem?.kind==='weapon'?t('武器预览','Weapon preview'):t('模型预览','Model preview');
+  $('scope').hidden=!scene.partial || !scene.meshes.length;
+  $('scope').textContent=t('部分原版部件不可用','Some original parts are unavailable');
+  $('resource').replaceChildren();
+  for(const r of scene.resources){
+   const option=new Option(r.name||r.id,r.id);option.title=r.path||'';$('resource').add(option);
+  }
+  $('resource').value=resource;$('resourceRow').hidden=scene.resources.length<2;
+  $('resource').title=$('resource').selectedOptions[0]?.title||'';
+  const vertices=scene.meshes.reduce((sum,m)=>sum+(m.vertexCount||0),0);
+  $('stats').textContent=vertices?vertices.toLocaleString()+t(' 顶点',' verts'):'';
+  $('actions').hidden=!$('options').childElementCount;
+  $('player').hidden=!scene.clips?.length;
+  const empty=$('actions').hidden&&$('player').hidden&&$('resourceRow').hidden;
+  $('focus').hidden=empty;
+  document.querySelector('aside').hidden=empty;
   await stage.load(scene,id);if(disposed||version!==sceneVersion)return;
-  stage.highlightSegment=highlightedSegment;stage.highlightSegments=new Set(highlightedSegments);
-  stage.bodyEditDraws=new Set(bodyEditDraws);
-  stage.onBodyTrianglePicked=hit=>{if(valid&&!loading&&!inspection&&bodyEditDraws.has(hit.bodyDraw))notify({type:'bodyPick',id:sceneId,...hit})};
   if(camera)stage.camera=camera;
-  stage.setTextureMode($('texture').checked);valid=true;$('saveStatus').textContent=signature()===saved?(composition?t('当前组合默认值','Current composition defaults'):t('已保存的设置','Saved settings')):(composition?t('未应用 · 点击应用到组合','Not applied · Click Apply to composition'):t('未保存 · 点击保存设置应用','Unsaved · Click Save settings to apply'));
-  if(inspection){const shown=new Set(stage.meshes.flatMap(mesh=>mesh.draws.map(draw=>draw.segment)));const count=[...highlightedSegments].filter(id=>shown.has(id)).length;$('saveStatus').textContent=t('临时高亮：','Temporary highlight: ')+count+'/'+highlightedSegments.size+t(' 段可见；其余受源包选项控制。不会保存。',' segments visible; others are controlled by source options. Cannot be saved.')}
-  $('parts').replaceChildren();const visible=new Set(scene.meshes.map(m=>m.index));let isolated=null;
-  function apply(){stage.setVisibility(isolated===null?new Set(visible):new Set([isolated]),{})}
-  for(const mesh of scene.meshes){const row=document.createElement('label');row.className='part';const check=document.createElement('input');check.type='checkbox';check.checked=true;check.onchange=()=>{check.checked?visible.add(mesh.index):visible.delete(mesh.index);isolated=null;apply()};const name=document.createElement('span');name.textContent=mesh.name;name.title=mesh.name;name.onclick=event=>{event.preventDefault();isolated=isolated===mesh.index?null:mesh.index;apply()};row.append(check,name);$('parts').append(row)}
-  $('details').textContent=JSON.stringify({format:scene.package.formatVersion,selection:scene.selection,parameters:scene.parameters,textures:scene.textures.filter(texture=>texture.blob).map(texture=>({name:texture.name,source:[texture.sourceWidth,texture.sourceHeight],preview:[texture.width,texture.height],mode:texture.gpuCompressed?'GPU '+texture.family.toUpperCase():'RGBA'})),stats:scene.stats,nativeCompletion:scene.nativeCompletion,warnings:scene.warnings},null,2);
-  if(!scene.meshes.length)status(t('当前资源/配置没有可预览的网格。','No geometry available for this resource/selection.'));
+  stage.setTextureMode($('texture').checked);valid=true;updateSaveStatus();
+  if(scene.clips?.length){
+   motion??=new BemMotion(stage,$,t);
+   motion.load(id,scene,playback,!!camera);
+  }
+  if(!scene.meshes.length)status(scene.partial?
+    t('未找到此资源可读取的原版模型。','No readable base model for this resource.'):
+    t('当前设置没有可预览的网格。','No geometry available for this selection.'));
   else stage.reportStatus();
- }catch(error){window.bemPreviewError(String(error.message||error))}
- finally{if(!disposed){loading=false;updateControls();notify({type:'loaded',id});if(refreshPending){refreshPending=false;window.bemPreviewRefreshDraft(refreshPreserveCamera)}else if(gpuFallbackPending){gpuFallbackPending=false;request(resource)}}}
+ }catch(error){if(!disposed&&version===sceneVersion)window.bemPreviewError(String(error.message||error))}
+ finally{
+  if(!disposed&&version===sceneVersion){
+   loading=false;updateControls();notify({type:'loaded',id});
+   if(gpuFallbackPending){gpuFallbackPending=false;request(resource)}
+  }
+ }
 };
-$('save').onclick=()=>{if(busy()||inspection||!valid||!draft)return;saving=true;updateControls();$('saveStatus').textContent=t('正在保存…','Saving…');notify({type:'save',id:sceneId})};
+$('save').onclick=()=>{if(busy()||!valid||!draft)return;saving=true;updateControls();$('saveStatus').textContent=t('正在保存…','Saving…');notify({type:'save',id:sceneId})};
 $('reload').onclick=()=>request(resource,true);$('resource').onchange=()=>request($('resource').value);$('reset').onclick=()=>stage?.resetView();$('texture').onchange=()=>stage?.setTextureMode($('texture').checked);
-window.bemPreviewCancelDraftLoad=()=>{if(!composition||!awaitingHost)return;awaitingHost=false;loading=false;valid=false;updateControls()};
-window.bemPreviewRefreshDraft=(preserveCamera=true)=>{if(busy()){refreshPending=true;refreshPreserveCamera=preserveCamera;return}if(!preserveCamera)resource='';draft=null;saved='';request('',true)};
+for(const [id,yaw] of [['front',0],['side',Math.PI/2],['back',Math.PI]]){
+ $(id).onclick=()=>{if(stage){stage.camera.yaw=yaw;stage.camera.pitch=0;if(stage.camera.auto)stage.fitCamera();stage.dirty=true}};
+}
 window.bemPreviewPause=paused=>{if(stage)stage.paused=paused};
-window.addEventListener('pagehide',()=>{disposed=true;++sceneVersion;stage?.dispose();decoder?.dispose()});
+window.addEventListener('pagehide',()=>{disposed=true;++sceneVersion;motion?.reset();stage?.dispose();decoder?.dispose()});
 request();

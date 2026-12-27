@@ -29,32 +29,18 @@
                 <local:MyCard Title="游戏资源" UseAnimation="False" Margin="{DynamicResource UiCardMargin}" CanSwap="True">
                     <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                         <local:MyCheckBox x:Name="AutoResources" Text="启动时更新未固定的资源" Margin="0,0,0,10"/>
-                        <StackPanel x:Name="PackageRows">
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" SharedSizeGroup="ResourceLabel"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="基础资源" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,16,0"/>
-                                <TextBlock x:Name="CoreVersion" Grid.Column="1" VerticalAlignment="Center" FontFamily="Consolas" Foreground="{DynamicResource ColorBrush2}"/>
-                                <local:MyCheckBox x:Name="CorePinned" Grid.Column="2" Text="固定版本" Width="172" Margin="12,0"/>
-                                <Button x:Name="CoreAction" Grid.Column="3" Content="更新" Style="{DynamicResource UiActionButton}" Width="108" Height="34"/>
-                            </Grid>
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" SharedSizeGroup="ResourceLabel"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="预览资源" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,16,0"/>
-                                <TextBlock x:Name="PreviewVersion" Grid.Column="1" VerticalAlignment="Center" FontFamily="Consolas" Foreground="{DynamicResource ColorBrush2}"/>
-                                <local:MyCheckBox x:Name="PreviewPinned" Grid.Column="2" Text="固定版本" Width="172" Margin="12,0"/>
-                                <Button x:Name="PreviewAction" Grid.Column="3" Content="更新" Style="{DynamicResource UiActionButton}" Width="108" Height="34"/>
-                            </Grid>
-                        </StackPanel>
+                        <Grid x:Name="PackageRows" Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="基础资源" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,16,0"/>
+                            <TextBlock x:Name="CoreVersion" Grid.Column="1" VerticalAlignment="Center" FontFamily="Consolas" Foreground="{DynamicResource ColorBrush2}"/>
+                            <local:MyCheckBox x:Name="CorePinned" Grid.Column="2" Text="固定版本" Width="172" Margin="12,0"/>
+                            <Button x:Name="CoreAction" Grid.Column="3" Content="更新" Style="{DynamicResource UiActionButton}" Width="108" Height="34"/>
+                        </Grid>
                         <UniformGrid Columns="3" Margin="-4,0">
                             <Button x:Name="CheckResources" Content="检查更新" Style="{DynamicResource UiPrimaryButton}" Height="34" Margin="4,0"/>
                             <Button x:Name="ImportResources" Content="导入 ZIP / 回退" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>

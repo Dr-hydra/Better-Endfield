@@ -18,7 +18,7 @@ final class BemCardIcon {
         if (!id.matches("[a-zA-Z0-9_]+")) return null;
         String path = (id.startsWith("wpn_") ? "icons/items/" : "icons/avatars/") + id + ".png";
         // The installer has already staged the core. Don't reverify every file for every tile.
-        GameResourceStore.Snapshot core = GameResourceStore.resolve(context, "core");
+        GameResourceStore.Snapshot core = GameResourceStore.resolveCore(context);
         if (core != null) {
             try {
                 if (core.manifest().getJSONObject("files").has(path)) return new FileInputStream(core.file(path));

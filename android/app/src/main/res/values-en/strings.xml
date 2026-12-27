@@ -291,7 +291,6 @@
     <string name="library_convert_info">Convert textures to ASTC, or RGBA32 on devices without ASTC support. This can fix black, pink or distorted textures.</string>
     <string name="library_convert_apply">Convert</string>
     <string name="library_experimental">Experimental</string>
-    <string name="library_compose">Combine models</string>
     <string name="library_restore">Author defaults</string>
     <string name="library_group_add">Add to groups</string>
     <string name="library_remove_title">Remove “%1$s”?</string>

@@ -34,6 +34,78 @@ static class Program
         writer.Write(0u); writer.Write(0u); writer.Write(metadata);
     }
 
+    private static void CheckPreviewFiles(string root)
+    {
+        string scene = Directory.CreateDirectory(Path.Combine(root, "scene")).FullName;
+        string game = Directory.CreateDirectory(Path.Combine(root, "游戏目录")).FullName;
+        string local = Directory.CreateDirectory(Path.Combine(root, "models", "assets")).FullName;
+        string clips = Directory.CreateDirectory(Path.Combine(game, "clips")).FullName;
+        string index = Path.Combine(scene, "local-files.json");
+        File.WriteAllText(Path.Combine(scene, "scene.json"), "{}");
+        File.WriteAllBytes(Path.Combine(scene, "0.bin"), [70]);
+        File.WriteAllBytes(Path.Combine(scene, "motion-1.bin"), [71]);
+        File.WriteAllBytes(Path.Combine(game, "模型.glb"), [72]);
+        File.WriteAllBytes(Path.Combine(local, "image.webp"), [73]);
+        File.WriteAllBytes(Path.Combine(game, "private.txt"), [74]);
+        File.WriteAllBytes(Path.Combine(root, "outside.bin"), [75]);
+
+        var map = new Dictionary<string, object>();
+        void Map(string leaf, string path, string source = "gameRoot", long size = 1) =>
+            map.Add(leaf, new { root = source, path, size });
+        Map("game-0.bin", "模型.glb");
+        Map("game-1.bin", "image.webp", "localAssets");
+        Map("game-2.bin", "../outside.bin");
+        Map("game-3.bin", Path.Combine(root, "outside.bin"));
+        Map("game-4.bin", "private.txt");
+        Map("game-5.bin", "模型.glb", "unsupported");
+        Map("game-6.bin", "模型.glb", size: 256L * 1024 * 1024 + 1);
+        Map("game-7.bin", "模型.glb", size: 2);
+        Map("game-8.bin", "clips\\idle.bin");
+        Map("game-9.bin", "clips/../模型.glb");
+        Map("game-10.bin", "clips//idle.bin");
+        Map("motion-0.bin", "clips/idle.bin");
+        foreach (string name in new[] { "scene.json", "0.bin", "unknown.bin" }) Map(name, "模型.glb");
+        File.WriteAllText(index, System.Text.Json.JsonSerializer.Serialize(map));
+        var files = new BemPreviewFiles(scene, game, local);
+        int Read(string key)
+        {
+            using var stream = files.Open(key);
+            if (stream?.CanWrite == true) throw new InvalidOperationException("Preview opened a writable stream.");
+            return stream?.ReadByte() ?? -1;
+        }
+        Expect(Read("scene.json") == '{' && Read("0.bin") == 70, "Index shadowed scene-owned data.");
+        Expect(Read("game-0.bin") == 72 && Read("game-1.bin") == 73, "Preview roots must resolve independently.");
+        Expect(Read("motion-1.bin") == 71, "Materialized animation was rejected.");
+        string clip = Path.Combine(clips, "idle.bin");
+        File.WriteAllBytes(clip, [76]);
+        Expect(Read("motion-0.bin") == 76 && !File.Exists(Path.Combine(scene, "motion-0.bin")),
+            "Motion should be read on demand without a scene copy.");
+        foreach (string name in new[] { "local-files.json", "unknown.bin", "../outside.bin", "game-0.bin/../0.bin",
+                                      "game-0.bin:payload", "game-X.bin", "motion-0.bin\n", "game-0.bin.exe" })
+            Expect(Read(name) == -1, $"Unexpected preview leaf accepted: {name}");
+        for (int n = 2; n <= 10; ++n)
+            Expect(Read($"game-{n}.bin") == -1, $"Unsafe preview mapping {n} was accepted.");
+        File.WriteAllBytes(clip, [77, 78]);
+        Expect(Read("motion-0.bin") == -1, "Size was not rechecked on a subsequent open.");
+        File.Delete(clip);
+        Directory.Delete(clips);
+        File.WriteAllBytes(Path.Combine(local, "idle.bin"), [79]);
+        try { Directory.CreateSymbolicLink(clips, local); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            Console.WriteLine("SKIP creating a test symlink: " + ex.Message);
+        }
+        if (Directory.Exists(clips))
+        {
+            Expect(Read("motion-0.bin") == -1, "A directory link installed after indexing was followed.");
+            Directory.Delete(clips);
+        }
+        File.WriteAllText(index, "{");
+        files = new BemPreviewFiles(scene, game, local);
+        Expect(Read("0.bin") == 70 && Read("game-0.bin") == -1,
+            "A broken local index hid package geometry or exposed stale game data.");
+    }
+
     public static async Task<int> Main(string[] arguments)
     {
         if (arguments.Length > 1) throw new ArgumentException("Provide at most one temporary workspace test directory.");
@@ -41,6 +113,7 @@ static class Program
             Path.Combine(Environment.GetEnvironmentVariable("BE_WORKSPACE_TEMP_ROOT") ?? Path.GetTempPath(),
                 "model-overlay-settings-" + Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(root);
+        CheckPreviewFiles(Path.Combine(root, Guid.NewGuid().ToString("N")));
         {
             string dir = Directory.CreateDirectory(Path.Combine(root, Guid.NewGuid().ToString("N"))).FullName;
             string target = Path.Combine(dir, "模型 v1 [12345678].bem");

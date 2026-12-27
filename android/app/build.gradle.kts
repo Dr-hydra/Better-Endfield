@@ -186,7 +186,7 @@ val bundledAndroidCoreArchive = File(workspacePaths["build"] as String,
 val prepareAndroidResourceAssets by tasks.registering(Sync::class) {
     dependsOn("stageAndroidCoreResources")
     // The baseline pack is data, extracted into the same external resource store.
-    // Optional preview geometry/textures are still downloaded separately.
+    // Ship the offline viewer only. Geometry, textures and animations are resolved on device.
     from(bundledAndroidCoreArchive) { into("bundled-resources"); rename { "core.zip" } }
     from(rootProject.file("../resources/bem-preview")) { exclude("*.zip"); into("bem-preview") }
     from(rootProject.file("../resources/bem-panel")) { include("manager.html"); into("bem-panel") }
@@ -324,4 +324,3 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.activity:activity-compose:1.13.0")
 }
-

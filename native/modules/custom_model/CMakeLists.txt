@@ -17,7 +17,7 @@ if(NOT MSVC)
 endif()
 set_target_properties(BetterEndfieldNext.BemMiniz PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(BetterEndfieldNext.CustomModelCore STATIC bem.cpp bem_preview.cpp bem_compose.cpp bem_compose_project.cpp mod_registry.cpp)
+add_library(BetterEndfieldNext.CustomModelCore STATIC bem.cpp bem_preview.cpp mod_registry.cpp)
 target_compile_features(BetterEndfieldNext.CustomModelCore PUBLIC cxx_std_20)
 target_include_directories(BetterEndfieldNext.CustomModelCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(BetterEndfieldNext.CustomModelCore PUBLIC BetterEndfieldNext.BemZstd BetterEndfieldNext.BemMiniz)
@@ -31,7 +31,15 @@ if(WIN32)
     set(ASTCENC_UNITTEST OFF CACHE BOOL "" FORCE)
     add_subdirectory(../../shared/third_party/astcenc "${CMAKE_CURRENT_BINARY_DIR}/preview-astc")
     target_link_libraries(BetterEndfieldNext.CustomModelCore PUBLIC astcenc-sse2-static)
-    add_executable(BetterEndfieldNext.BemCompose ../../tools/bem_compose_main.cpp)
+    add_executable(BetterEndfieldNext.BemPreview ../../tools/bem_preview_main.cpp)
+    target_link_libraries(BetterEndfieldNext.BemPreview PRIVATE BetterEndfieldNext.CustomModelCore)
+    target_compile_options(BetterEndfieldNext.BemPreview PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    set_target_properties(BetterEndfieldNext.BemPreview PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/tools/BemPreview")
+
+    # Only the standalone creator toolchain builds the composition engine.
+    add_executable(BetterEndfieldNext.BemCompose EXCLUDE_FROM_ALL
+        ../../tools/bem_compose_main.cpp bem_compose.cpp bem_compose_project.cpp)
     target_link_libraries(BetterEndfieldNext.BemCompose PRIVATE BetterEndfieldNext.CustomModelCore)
     target_compile_options(BetterEndfieldNext.BemCompose PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     set_target_properties(BetterEndfieldNext.BemCompose PROPERTIES

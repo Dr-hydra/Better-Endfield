@@ -117,6 +117,7 @@ Public Partial Class FormMain
                         RectLeftShadow.Visibility = If(PageTheme.UsesTechnicalControls, Visibility.Collapsed, Visibility.Visible)
                         ApplyTitleTheme()
                         LoadBackgroundImage()
+                        BemPreviewWindow.RefreshOpenThemes()
                     End Sub
                 End If
                 If SettingsMenu Is Nothing Then SettingsMenu = New DesktopSidebar("settings", AddressOf SelectSetting)

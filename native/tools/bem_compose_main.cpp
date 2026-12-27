@@ -1,5 +1,5 @@
 #include "../modules/custom_model/bem_compose.h"
-#include "../modules/custom_model/bem_preview.h"
+#include "bem_preview_command.h"
 #include <algorithm>
 #include <csignal>
 #include <fstream>
@@ -56,18 +56,7 @@ int wmain(int argc,wchar_t** argv) {
             ok=(command=="draft" ? DraftBemComposition : BuildBemComposition)(Read(args.at("--plan")),args.contains("--choices")?Read(args.at("--choices")):J::object(),
                 std::filesystem::u8path(args.at("--output-dir")),result,checkpoint,failure);
         } else if(command=="preview") {
-            BemPreviewGpu gpu;
-            if(args.contains("--gpu")) {
-                if(args.at("--gpu").size()>1024)throw std::runtime_error("Invalid preview GPU capabilities");
-                auto caps=J::parse(args.at("--gpu"));gpu.native_assets=std::filesystem::u8path(caps.value("nativeAssets",std::string{}));gpu.astc=caps.value("astc",false);gpu.bc7=caps.value("bc7",false);gpu.max_texture_size=caps.value("maxTextureSize",0u);
-                gpu.texture_cache=std::filesystem::u8path(caps.value("textureCache",std::string{}));
-                gpu.composition_draft=caps.value("compositionDraft",false);
-                gpu.desktop=caps.value("desktop",false);
-                if(gpu.max_texture_size>32768)throw std::runtime_error("Invalid preview texture size");
-            }
-            ok=ExportBemPreview(std::filesystem::u8path(args.at("--package")),std::filesystem::u8path(args.at("--output-dir")),
-                args.contains("--options")?args.at("--options"):"",args.contains("--parameters")?args.at("--parameters"):"",
-                args.contains("--resource")?args.at("--resource"):"",checkpoint,result,failure,gpu);
+            ok=PreviewCommand(args,checkpoint,result,failure,true);
         } else if(command=="validate") {
             if(args.contains("--platform") && args.at("--platform")!="windows-x64") throw std::runtime_error("COMPOSE_UNSUPPORTED_PLATFORM");
             const auto path=std::filesystem::u8path(args.at("--package")); BemPackageInfo info;
