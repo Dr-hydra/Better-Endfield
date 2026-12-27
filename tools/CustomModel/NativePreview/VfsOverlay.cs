@@ -227,7 +227,6 @@ internal abstract class VfsOverlay : IDisposable
 
 internal sealed class WindowsVfsOverlay : VfsOverlay
 {
-    public string Platform { get; }
     private readonly List<(string Layer, string Directory)> roots = new();
 
     public WindowsVfsOverlay(string gameRoot) : base(Detect(gameRoot))
