@@ -1,7 +1,6 @@
 package dev.betterendfield.next;
 
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Environment;
 import android.util.Log;
@@ -30,6 +29,7 @@ import java.util.zip.ZipInputStream;
  */
 final class NativePreviewExtractor {
     private static final String TAG = "BetterEndfieldNext.Preview";
+    private static final String GLOBAL_PACKAGE = "com.gryphline.endfield.gp";
     private static final Pattern CHARACTER = Pattern.compile("chr_[0-9]{4}_[a-z0-9_]+");
     private static final long TIMEOUT_SECONDS = 240;
 
@@ -41,7 +41,10 @@ final class NativePreviewExtractor {
             if (!"character".equals(BemOptions.targetKind(entry))) return "";
             String character = BemOptions.targetId(entry);
             if (!CHARACTER.matcher(character).matches()) return "";
-            File root = new File(new File(context.getCacheDir(), "native-preview"), character);
+            // Android can expose /data/user/0 as /data/data in this process.
+            // Normalize only the trusted cache prefix. BemPreviewFiles still
+            // rejects links under it when registering and opening the model.
+            File root = new File(new File(context.getCacheDir().getCanonicalFile(), "native-preview"), character);
             File model = new File(new File(root, "models"), character + ".glb");
             if (model.isFile() && model.length() > 24) return root.getAbsolutePath();
             File payload = ensurePayload(context);
@@ -53,14 +56,9 @@ final class NativePreviewExtractor {
             String library = context.getApplicationInfo().nativeLibraryDir;
             String launcher = new File(library, "libbenativepreview.so").getAbsolutePath();
             if (!new File(launcher).isFile()) throw new IOException("Native preview extractor is missing");
-            String self = context.getPackageName();
             List<String> failures = new ArrayList<>();
-            for (String gamePackage : gamePackages(context)) {
-                String sourceDir;
-                try {
-                    ApplicationInfo game = context.getPackageManager().getApplicationInfo(gamePackage, 0);
-                    sourceDir = game.sourceDir;
-                } catch (PackageManager.NameNotFoundException | SecurityException absent) { continue; }
+            for (String gamePackage : gamePackages(FrameworkSettings.scope(), context.getPackageName())) {
+                String sourceDir = gameApk(context, gamePackage);
                 if (sourceDir == null || sourceDir.isEmpty()) continue;
                 File storage = Environment.getExternalStorageDirectory();
                 String vfs = new File(new File(new File(new File(storage, "Android"), "data"), gamePackage), "files/VFS").getAbsolutePath();
@@ -92,16 +90,33 @@ final class NativePreviewExtractor {
         }
     }
 
-    private static List<String> gamePackages(Context context) {
+    static List<String> gamePackages(List<String> scope, String self) {
         LinkedHashSet<String> packages = new LinkedHashSet<>();
-        try { packages.addAll(FrameworkSettings.scope()); } catch (RuntimeException ignored) {}
-        packages.add(DiagnosticsExport.GAME_PACKAGE);
-        packages.add("com.gryphline.endfield.gp");
-        List<String> valid = new ArrayList<>();
-        for (String name : packages) {
-            if (name != null && name.matches("[a-zA-Z0-9_.]{1,128}") && !name.equals(context.getPackageName())) valid.add(name);
+        for (String name : scope) {
+            if (name != null && !name.equals(self) && name.matches("[a-zA-Z][a-zA-Z0-9_]*(?:[.][a-zA-Z][a-zA-Z0-9_]*)+"))
+                packages.add(name);
         }
-        return valid;
+        return packages.isEmpty() ? List.of(DiagnosticsExport.GAME_PACKAGE, GLOBAL_PACKAGE) : new ArrayList<>(packages);
+    }
+
+    private static String gameApk(Context context, String name) {
+        try {
+            return context.getPackageManager().getApplicationInfo(name, 0).sourceDir;
+        } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
+            // Only the two default packages are declared in <queries>. A channel
+            // added to the framework scope may be invisible to this app.
+            if (DiagnosticsExport.GAME_PACKAGE.equals(name) || GLOBAL_PACKAGE.equals(name)) return "";
+            return baseApk(runRoot("pm path --user current " + quote(name)));
+        }
+    }
+
+    static String baseApk(String paths) {
+        for (String line : paths.split("\n")) {
+            String path = line.trim();
+            if (path.startsWith("package:/") && path.endsWith("/base.apk"))
+                return path.substring("package:".length());
+        }
+        return "";
     }
 
     private static String runRoot(String command) {

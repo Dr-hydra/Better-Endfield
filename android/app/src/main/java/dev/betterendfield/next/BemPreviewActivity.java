@@ -25,7 +25,6 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -320,12 +319,8 @@ public final class BemPreviewActivity extends ModuleActivity {
     }
 
     private static String readableGameRoot(Context context) {
-        LinkedHashSet<String> games=new LinkedHashSet<>(FrameworkSettings.scope());
-        games.add(DiagnosticsExport.GAME_PACKAGE);
-        games.add("com.gryphline.endfield.gp");
         File storage=android.os.Environment.getExternalStorageDirectory();
-        for(String name:games) {
-            if(name==null || !name.matches("(?:[a-zA-Z][a-zA-Z0-9_]*[.])+endfield(?:[.][a-zA-Z][a-zA-Z0-9_]*)*"))continue;
+        for(String name:NativePreviewExtractor.gamePackages(FrameworkSettings.scope(),context.getPackageName())) {
             try {
                 context.getPackageManager().getApplicationInfo(name,0);
                 File files=new File(storage,"Android/data/"+name+"/files");

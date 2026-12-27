@@ -60,29 +60,59 @@ public final class BemInstallerTest extends Instrumentation {
         var app=getTargetContext();
         JSONObject page=new JSONObject().put("astc",true).put("maxTextureSize",4096)
                 .put("gameRoot","/untrusted").put("localAssets","/untrusted")
-                .put("nativeAssets","/untrusted").put("textureCache","/untrusted");
+                .put("nativeAssets","/untrusted").put("gameAssets","/untrusted").put("textureCache","/untrusted");
         JSONObject gpu=BemPreviewActivity.previewCapabilities(app,page);
         assertTrue(gpu.getBoolean("astc"));
         assertEquals(4096,gpu.getInt("maxTextureSize"));
         assertFalse(gpu.optString("nativeAssets").equals("/untrusted"));
+        assertFalse(gpu.has("gameAssets"));
         assertFalse(gpu.getString("gameRoot").equals("/untrusted"));
         assertTrue(gpu.getString("textureCache").equals(new File(app.getCacheDir(),"bem-preview-textures").getAbsolutePath()));
         File external=app.getExternalFilesDir(null);
         assertTrue(gpu.getString("localAssets").equals(external==null?"":new File(external,"models/assets").getAbsolutePath()));
-        File sandbox=Files.createTempDirectory(directory.toPath(),"preview-files-").toFile();
+        File sandbox=Files.createTempDirectory(directory.toPath(),"preview-files-").toFile().getCanonicalFile();
         try {
             File scene=new File(sandbox,"scene"),assets=new File(sandbox,"assets");
             assertTrue(scene.mkdir() && assets.mkdir());
+            // Exercise a noncanonical cache prefix even on devices without /data/user/0 aliasing.
+            var context=new android.content.ContextWrapper(app) {
+                @Override public File getCacheDir(){return new File(sandbox,".");}
+            };
+            String character="chr_0000_preview";
+            File models=new File(sandbox,"native-preview/"+character+"/models");
+            assertTrue(models.mkdirs());
+            byte[] model=new byte[32];
+            model[0]='g';
+            Files.write(new File(models,character+".glb").toPath(),model);
+            String root=NativePreviewExtractor.ensure(context,new JSONObject().put("character_id",character));
+            assertTrue(models.getParent().equals(root));
             Files.write(new File(assets,"track.bin").toPath(),new byte[]{7,8});
             JSONObject entry=new JSONObject().put("root","localAssets").put("path","track.bin").put("size",2);
             JSONObject index=new JSONObject().put("motion-4.bin",entry)
+                    .put("game-0.bin",new JSONObject().put("root","gameAssets")
+                            .put("path","models/"+character+".glb").put("size",model.length))
                     .put("motion-5.bin",new JSONObject(entry.toString()).put("size",2.5));
-            Files.writeString(new File(scene,"local-files.json").toPath(),index.toString());
-            BemPreviewFiles files=BemPreviewActivity.sceneFiles(scene,new JSONObject().put("localAssets",assets.getAbsolutePath()));
+            Files.write(new File(scene,"local-files.json").toPath(),index.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            BemPreviewFiles files=BemPreviewActivity.sceneFiles(scene,new JSONObject()
+                    .put("localAssets",assets.getAbsolutePath()).put("gameAssets",root));
+            try(InputStream in=files.open("game-0.bin")) {
+                for(byte value:model)assertEquals(value,in.read());
+                assertEquals(-1,in.read());
+            }
             try(InputStream in=files.open("motion-4.bin")) {assertEquals(7,in.read());assertEquals(8,in.read());assertEquals(-1,in.read());}
             try(InputStream ignored=files.open("motion-5.bin")) {fail("Accepted a non-integral size");}
             catch(IOException expected){}
         } finally {BemInstaller.deleteOwned(sandbox);}
+    }
+    public void testPreviewGameScope() {
+        String self=getTargetContext().getPackageName(),channel="com.future.channel";
+        var scope=java.util.List.of(self,"../invalid",channel,channel,"com.gryphline.endfield.gp");
+        assertTrue(NativePreviewExtractor.gamePackages(scope,self).equals(java.util.List.of(channel,"com.gryphline.endfield.gp")));
+        assertTrue(NativePreviewExtractor.gamePackages(java.util.List.of(),self)
+                .equals(java.util.List.of("com.hypergryph.endfield","com.gryphline.endfield.gp")));
+        assertTrue(NativePreviewExtractor.baseApk("package:/data/app/channel/split_config.apk\npackage:/data/app/channel/base.apk\r\n")
+                .equals("/data/app/channel/base.apk"));
+        assertTrue(NativePreviewExtractor.baseApk("Error: package not found").isEmpty());
     }
     public void testOnlyAndroidCoreResourcesAreEligible() throws Exception {
         JSONObject core=new JSONObject().put("kind","betterendfield-resource-pack").put("schemaVersion",1)
