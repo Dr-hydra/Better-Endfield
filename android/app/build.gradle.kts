@@ -224,7 +224,10 @@ val prepareAndroidResourceAssets by tasks.registering(Sync::class) {
 
 val prepareNativePreviewPayload by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir.parentFile)
-    commandLine(workspaceTools["python"] as String, "tools/CustomModel/NativePreview/prepare_android_payload.py")
+    commandLine(workspaceTools["python"] as String, "tools/CustomModel/NativePreview/prepare_android_payload.py",
+        "--dotnet", workspaceTools["dotnet"] as String,
+        "--ndk", File(workspaceTools["android_sdk"] as String, "ndk/" + android.ndkVersion).absolutePath,
+        "--output", nativePreviewBuild.absolutePath)
 }
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(prepareNativePreviewPayload) }
 

@@ -256,7 +256,8 @@ Copy-Item -LiteralPath (Join-Path $nativeStage "tools\BemPreview") -Destination 
 # Direct game-resource extractor used by the BEM previewer (Windows game or Android ADB).
 $nativePreviewProject = Join-Path $repoRoot "tools\CustomModel\NativePreview\NativePreview.csproj"
 $nativePreviewOut = Join-Path $publishDir "tools\BemPreview\NativePreview"
-& $dotnet publish $nativePreviewProject -c $Configuration -o $nativePreviewOut --no-self-contained
+& $dotnet publish $nativePreviewProject -c $Configuration -o $nativePreviewOut --no-self-contained `
+    "-p:BEWorkspaceBuildRoot=$($ws.paths.build)"
 if ($LASTEXITCODE -ne 0) { throw "Native preview extractor build failed with exit code $LASTEXITCODE." }
 
 $resourceArgs = @((Join-Path $PSScriptRoot 'BuildResourcePacks.py'), '--platform', 'windows', '--type', 'core', '--bundled', '--output', (Join-Path $publishDir 'resources'))
@@ -293,6 +294,13 @@ $requiredReleaseFiles = @(
     "tools\BemConverter\BetterEndfieldNext.BemConverter.exe",
     "tools\BemPreview\BetterEndfieldNext.BemPreview.exe",
     "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.exe",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.dll",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.runtimeconfig.json",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.deps.json",
+    "tools\BemPreview\NativePreview\AnimeStudio.dll",
+    "tools\BemPreview\NativePreview\AnimeStudio-LICENSE.txt",
+    "tools\BemPreview\NativePreview\Texture2DDecoderNative.dll",
+    "tools\BemPreview\NativePreview\bem_acl.exe",
     "docs\BEM_CREATOR_GUIDE.md",
     "docs\BEM_V1_4_SPEC.md",
     "docs\STEAM_CN_LAUNCH.md",

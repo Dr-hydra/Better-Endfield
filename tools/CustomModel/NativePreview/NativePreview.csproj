@@ -1,15 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework Condition="'$(AndroidArm64)' != 'true'">net10.0-windows</TargetFramework>
-    <TargetFramework Condition="'$(AndroidArm64)' == 'true'">net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(AndroidArm64)' == 'true' Or '$(PreviewMono)' == 'true'">net10.0</TargetFramework>
     <AssemblyName>BetterEndfield.NativePreview</AssemblyName>
     <RootNamespace>NativePreview</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <AnimeStudioDir Condition="'$(AnimeStudioDir)' == ''">$(MSBuildThisFileDirectory)..\..\EndfieldUnpacker\AnimeStudio-net10\bin</AnimeStudioDir>
+    <AnimeStudioDir Condition="'$(AnimeStudioDir)' == ''">$(MSBuildThisFileDirectory)deps</AnimeStudioDir>
+    <MonoPackVersion>10.0.16</MonoPackVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(AndroidArm64)' == 'true'">
     <RuntimeIdentifier>linux-bionic-arm64</RuntimeIdentifier>
@@ -20,18 +21,34 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Runtime references of the MIT-licensed AnimeStudio 1.1 reader. Do not
+         ship its CLI, GUI, FBX or development-only assemblies. -->
+    <PackageReference Include="K4os.Hash.xxHash" Version="1.0.8" />
+    <PackageReference Include="MessagePack" Version="3.1.4" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.11" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.6" />
+    <Content Include="deps\AnimeStudio-LICENSE.txt" Link="AnimeStudio-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Reference Include="AnimeStudio"><HintPath>$(AnimeStudioDir)\AnimeStudio.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="Beyond.ManifestBinary"><HintPath>deps\Beyond.ManifestBinary.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="Texture2DDecoderWrapper"><HintPath>deps\Texture2DDecoderWrapper.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="System.IO.Hashing"><HintPath>deps\System.IO.Hashing.dll</HintPath><Private>true</Private></Reference>
   </ItemGroup>
-  <ItemGroup Condition="'$(AndroidArm64)' != 'true'">
-    <Content Include="$(AnimeStudioDir)\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  <ItemGroup Condition="'$(PreviewMono)' == 'true' And '$(MonoPackDir)' == ''">
+    <!-- Restore only the Android/arm64 host runtime and headers on clean CI agents. -->
+    <PackageDownload Include="Microsoft.NETCore.App.Runtime.Mono.android-arm64" Version="[$(MonoPackVersion)]" />
+  </ItemGroup>
+  <Target Name="WritePreviewMonoPackPath" AfterTargets="Build" Condition="'$(PreviewMono)' == 'true'">
+    <PropertyGroup>
+      <MonoPackDir Condition="'$(MonoPackDir)' == ''">$(NuGetPackageRoot)/microsoft.netcore.app.runtime.mono.android-arm64/$(MonoPackVersion)</MonoPackDir>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(TargetDir)mono-pack.path" Lines="$(MonoPackDir)" Overwrite="true" />
+  </Target>
+  <ItemGroup Condition="'$(AndroidArm64)' != 'true' And '$(PreviewMono)' != 'true'">
     <Content Include="deps\Texture2DDecoderNative.dll" Link="Texture2DDecoderNative.dll" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="acl\bem_acl.exe" Link="bem_acl.exe" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(AndroidArm64)' == 'true'">
-    <Content Include="$(AnimeStudioDir)\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Exclude="$(AnimeStudioDir)\AnimeStudio.CLI.*;$(AnimeStudioDir)\AnimeStudio.GUI*;$(AnimeStudioDir)\*.pdb" />
     <Content Include="deps\android-arm64\libTexture2DDecoderNative.so" Link="libTexture2DDecoderNative.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="acl\bem_acl_arm64" Link="bem_acl" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
