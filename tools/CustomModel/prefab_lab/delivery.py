@@ -121,11 +121,16 @@ def make_index(package, manifest, look, platform, reports, assets, readback, on_
     from parse_native_models import Graph, parse
     graph = Graph(readback)
     rows = {r["id"]: r for r in parse(readback)["renderers"]}
+    # A failed peer must not look like a successful no-geometry bundle when
+    # the reader was able to inspect the other roots in the same snapshot.
+    loaded = {row["id"].partition(":")[0] for row in graph.objects.values() if row["type"] == "GameObject"}
     entries = []
     for report in reports:
         try:
             alias = report["private"]
             member = alias["member"]
+            if readback.get("backend_errors"):
+                require(member in loaded, "Reader could not open this private prefab")
             entry = dict(alias, resource=report["resource"],
                          **observations(report, member, graph, rows))
             light = assets.bindings(report, member, rows)

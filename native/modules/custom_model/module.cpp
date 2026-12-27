@@ -242,6 +242,20 @@ MethodContract g_methods[]{
     {"game_object.get_transform", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_transform",nullptr,"UnityEngine.Transform",0},true},
     {"entity.is_valid", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","IsValid",nullptr,"System.Boolean",0},false},
     {"entity.uid", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_instanceUid",nullptr,"System.UInt32",0},false},
+    {"battle.start", {"Gameplay.Beyond.dll","Beyond.Gameplay","BattleNormalEffect","OnEffectStart",nullptr,"System.Void",0},false},
+    {"battle.clear", {"Gameplay.Beyond.dll","Beyond.Gameplay","BattleNormalEffect","ClearData",nullptr,"System.Void",0},false},
+    {"battle.base_start", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","OnEffectStart",nullptr,"System.Void",0},false},
+    {"battle.base_clear", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","ClearData",nullptr,"System.Void",0},false},
+    {"battle.uid", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","get_instanceUid",nullptr,"System.UInt32",0},false},
+    {"battle.pooled", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","get_inPool",nullptr,"System.Boolean",0},false},
+    {"battle.recycled", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","get_recycled",nullptr,"System.Boolean",0},false},
+    {"battle.valid", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","get_isValid",nullptr,"System.Boolean",0},false},
+    {"battle.object", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","get_effectObj",nullptr,"UnityEngine.GameObject",0},false},
+    {"battle.name", {"Gameplay.Beyond.dll","Beyond.Gameplay","EffectInstance","get_effectName",nullptr,"System.String",0},false},
+    {"battle.caster", {"Gameplay.Beyond.dll","Beyond.Gameplay","BattleNormalEffect","get_source",nullptr,"Beyond.Gameplay.Core.Entity",0},false},
+    {"battle.target", {"Gameplay.Beyond.dll","Beyond.Gameplay","BattleNormalEffect","get_target",nullptr,"Beyond.Gameplay.Core.AbilitySystem",0},false},
+    {"battle.entity", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","BaseComponent","get_entity",nullptr,"Beyond.Gameplay.Core.Entity",0},false},
+    {"battle.template", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_templateData",nullptr,"Beyond.Gameplay.EntityTemplateData",0},false},
     {"model.active_visual_path", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","get_activeVisualModelPath",nullptr,"System.String",0},false},
     {"prefab_proxy.uid", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","get_instanceUid",nullptr,"System.UInt32",0},false},
     {"prefab_proxy.disposed", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","get_isDisposed",nullptr,"System.Boolean",0},false},
@@ -255,6 +269,39 @@ MethodContract g_methods[]{
     {"prefab.set_range", {"UnityEngine.CoreModule.dll","UnityEngine","Light","set_range","System.Single","System.Void",1},false},
     {"prefab.color", {"UnityEngine.CoreModule.dll","UnityEngine","Light","get_color",nullptr,"UnityEngine.Color",0},false},
     {"prefab.set_color", {"UnityEngine.CoreModule.dll","UnityEngine","Light","set_color","UnityEngine.Color","System.Void",1},false},
+    {"prefab.light_type", {"UnityEngine.CoreModule.dll","UnityEngine","Light","set_type","UnityEngine.LightType","System.Void",1},false},
+    {"prefab.spot_angle", {"UnityEngine.CoreModule.dll","UnityEngine","Light","set_spotAngle","System.Single","System.Void",1},false},
+    {"prefab.play_on_awake", {"UnityEngine.ParticleSystemModule.dll","UnityEngine","ParticleSystem","set_playOnAwake","System.Boolean","System.Void",1},false},
+    {"prefab.start_size", {"UnityEngine.ParticleSystemModule.dll","UnityEngine","ParticleSystem","set_startSize","System.Single","System.Void",1},false},
+    {"prefab.start_color", {"UnityEngine.ParticleSystemModule.dll","UnityEngine","ParticleSystem","set_startColor","UnityEngine.Color","System.Void",1},false},
+    {"prefab.trail_time", {"UnityEngine.CoreModule.dll","UnityEngine","TrailRenderer","set_time","System.Single","System.Void",1},false},
+    {"prefab.get_trail_time", {"UnityEngine.CoreModule.dll","UnityEngine","TrailRenderer","get_time",nullptr,"System.Single",0},false},
+    {"prefab.get_start_width", {"UnityEngine.CoreModule.dll","UnityEngine","TrailRenderer","get_startWidth",nullptr,"System.Single",0},false},
+    {"prefab.get_end_width", {"UnityEngine.CoreModule.dll","UnityEngine","TrailRenderer","get_endWidth",nullptr,"System.Single",0},false},
+    {"prefab.start_width", {"UnityEngine.CoreModule.dll","UnityEngine","TrailRenderer","set_startWidth","System.Single","System.Void",1},false},
+    {"prefab.end_width", {"UnityEngine.CoreModule.dll","UnityEngine","TrailRenderer","set_endWidth","System.Single","System.Void",1},false},
+    {"prefab.get_probe_anchor", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","get_probeAnchor",nullptr,"UnityEngine.Transform",0},false},
+    {"prefab.probe_anchor", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","set_probeAnchor","UnityEngine.Transform","System.Void",1},false},
+    {"prefab.receive_shadows", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","set_receiveShadows","System.Boolean","System.Void",1},false},
+    {"prefab.sorting_order", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","set_sortingOrder","System.Int32","System.Void",1},false},
+    {"prefab.update_offscreen", {"UnityEngine.CoreModule.dll","UnityEngine","SkinnedMeshRenderer","set_updateWhenOffscreen","System.Boolean","System.Void",1},false},
+    {"prefab.root_bone", {"UnityEngine.CoreModule.dll","UnityEngine","SkinnedMeshRenderer","set_rootBone","UnityEngine.Transform","System.Void",1},false},
+    {"prefab.material_has", {"UnityEngine.CoreModule.dll","UnityEngine","Material","HasProperty","System.String","System.Boolean",1},false},
+    {"prefab.material_float", {"UnityEngine.CoreModule.dll","UnityEngine","Material","HasFloat","System.String","System.Boolean",1},false},
+    {"prefab.material_color", {"UnityEngine.CoreModule.dll","UnityEngine","Material","HasColor","System.String","System.Boolean",1},false},
+    {"prefab.read_float", {"UnityEngine.CoreModule.dll","UnityEngine","Material","GetFloat","System.String","System.Single",1},false},
+    {"prefab.read_color", {"UnityEngine.CoreModule.dll","UnityEngine","Material","GetColor","System.String","UnityEngine.Color",1},false},
+    {"prefab.read_texture", {"UnityEngine.CoreModule.dll","UnityEngine","Material","GetTexture","System.String","UnityEngine.Texture",1},false},
+    {"prefab.write_texture", {"UnityEngine.CoreModule.dll","UnityEngine","Material","SetTexture","System.String|UnityEngine.Texture","System.Void",2},false},
+    {"prefab.block_create", {"UnityEngine.CoreModule.dll","UnityEngine","MaterialPropertyBlock",".ctor",nullptr,"System.Void",0},false},
+    {"prefab.block_empty", {"UnityEngine.CoreModule.dll","UnityEngine","MaterialPropertyBlock","get_isEmpty",nullptr,"System.Boolean",0},false},
+    {"prefab.block_read", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","GetPropertyBlock","UnityEngine.MaterialPropertyBlock|System.Int32","System.Void",2},false},
+    {"prefab.block_global", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","GetPropertyBlock","UnityEngine.MaterialPropertyBlock","System.Void",1},false},
+    {"prefab.block_write", {"UnityEngine.CoreModule.dll","UnityEngine","Renderer","SetPropertyBlock","UnityEngine.MaterialPropertyBlock|System.Int32","System.Void",2},false},
+    {"prefab.block_float", {"UnityEngine.CoreModule.dll","UnityEngine","MaterialPropertyBlock","SetFloat","System.Int32|System.Single","System.Void",2},false},
+    {"prefab.block_color", {"UnityEngine.CoreModule.dll","UnityEngine","MaterialPropertyBlock","SetColor","System.Int32|UnityEngine.Color","System.Void",2},false},
+    {"prefab.block_get_float", {"UnityEngine.CoreModule.dll","UnityEngine","MaterialPropertyBlock","GetFloat","System.Int32","System.Single",1},false},
+    {"prefab.block_get_vector", {"UnityEngine.CoreModule.dll","UnityEngine","MaterialPropertyBlock","GetVector","System.Int32","UnityEngine.Vector4",1},false},
     {"scene.cloth_process", {"BeyondDynamicBone.dll","BeyondDynamicBone","BeyondBoneCloth","get_Process",nullptr,"BeyondDynamicBone.ClothProcess",0},false},
     {"scene.cloth_team", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","get_TeamId",nullptr,"System.Int32",0},false},
     {"scene.cloth_running", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothProcess","IsRunning",nullptr,"System.Boolean",0},false},
@@ -274,14 +321,34 @@ MethodContract g_methods[]{
     {"prefab.state_id", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_shortNameHash",nullptr,"System.Int32",0},false},
     {"prefab.state_time", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_normalizedTime",nullptr,"System.Single",0},false},
     {"prefab.state_loop", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_loop",nullptr,"System.Boolean",0},false},
+    // Full scene captures only. Missing optional methods must not disable
+    // normal motion sampling or the independent offline resource sweep.
+    {"scene.animation.controller", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","get_runtimeAnimatorController",nullptr,"UnityEngine.RuntimeAnimatorController",0},false},
+    {"scene.animation.playables", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","get_hasBoundPlayables",nullptr,"System.Boolean",0},false},
+    {"scene.animation.layer_name", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","GetLayerName","System.Int32","System.String",1},false},
+    {"scene.animation.layer_weight", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","GetLayerWeight","System.Int32","System.Single",1},false},
+    {"scene.animation.transition", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","IsInTransition","System.Int32","System.Boolean",1},false},
+    {"scene.animation.next", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","GetNextAnimatorStateInfo","System.Int32","UnityEngine.AnimatorStateInfo",1},false},
+    {"scene.animation.full_hash", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_fullPathHash",nullptr,"System.Int32",0},false},
+    {"scene.animation.length", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorStateInfo","get_length",nullptr,"System.Single",0},false},
+    {"scene.animation.current_clips", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","GetCurrentAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]",1},false},
+    {"scene.animation.next_clips", {"UnityEngine.AnimationModule.dll","UnityEngine","Animator","GetNextAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]",1},false},
+    {"scene.animation.clip", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorClipInfo","get_clip",nullptr,"UnityEngine.AnimationClip",0},false},
+    {"scene.animation.clip_weight", {"UnityEngine.AnimationModule.dll","UnityEngine","AnimatorClipInfo","get_weight",nullptr,"System.Single",0},false},
     {"prefab.main_thread", {"UnityEngine.CoreModule.dll","UnityEngine","Object","CurrentThreadIsMainThread",nullptr,"System.Boolean",0},false},
     {"prefab.set_active", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","SetActive","System.Boolean","System.Void",1},false},
+    {"prefab.layer", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","set_layer","System.Int32","System.Void",1},false},
+    {"prefab.keep_root", {"UnityEngine.CoreModule.dll","UnityEngine","Object","DontDestroyOnLoad","UnityEngine.Object","System.Void",1},false},
     {"audit.active_self", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_activeSelf",nullptr,"System.Boolean",0},false},
     {"audit.active_hierarchy", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","get_activeInHierarchy",nullptr,"System.Boolean",0},false},
     {"time.frame_count", {"UnityEngine.CoreModule.dll","UnityEngine","Time","get_frameCount",nullptr,"System.Int32",0},true},
     // Optional clone observation for template delivery and BEM 1.6 instances.
     {"clone.single", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Internal_CloneSingle","UnityEngine.Object","UnityEngine.Object",1},false},
     {"clone.with_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Internal_CloneSingleWithParent",
+        "UnityEngine.Object|UnityEngine.Transform|System.Boolean","UnityEngine.Object",3},false},
+    // The generic InstantiateAsyncImmediately<T> used by weapon UI can
+    // inline this wrapper. Its engine entry has no MethodInfo argument.
+    {"clone.immediate", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Internal_InstantiateAsyncImmediatelyWithParent",
         "UnityEngine.Object|UnityEngine.Transform|System.Boolean","UnityEngine.Object",3},false},
     // Instantiate(original, position, rotation[, parent]). Absent when stripped.
     {"clone.instantiate", {"UnityEngine.CoreModule.dll","UnityEngine","Object","Internal_InstantiateSingle",
@@ -328,6 +395,9 @@ MethodContract g_methods[]{
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Component",
             "get_transform", nullptr, "UnityEngine.Transform", 0}, true},
     {"game_object.ctor", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject",".ctor",nullptr,"System.Void",0},false},
+    {"prefab.add_component", {"UnityEngine.CoreModule.dll","UnityEngine","GameObject","AddComponent","System.Type","UnityEngine.Component",1},false},
+    {"prefab.cloth_import", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothSerializeData","Import",
+        "BeyondDynamicBone.ClothSerializeData|System.Boolean","System.Void",2},false},
     {"component.get_component_in_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Component","GetComponentInParent","System.Type","UnityEngine.Component",1},false},
     {"model.remove_main_part", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","RemoveMainPart",nullptr,"System.Void",0},false},
     {"model.load_main_model_sync", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","LoadMainModelSync",nullptr,"System.Void",0},false},
@@ -339,11 +409,18 @@ MethodContract g_methods[]{
     {"model.get_model_path", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","get_modelPath",nullptr,"System.String",0},false},
     {"path_hash.from_string", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","op_Implicit","System.String","Beyond.Resource.StringPathHash",1},false},
     {"path_hash.create", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","CreateStringPathHash","System.String","Beyond.Resource.StringPathHash",1},false},
+    {"owner.resource_ready", {"Common.Beyond.dll","Beyond.Resource","ResourceManager","IsInitialized",nullptr,"System.Boolean",0},false},
+    {"owner.resource_busy", {"Common.Beyond.dll","Beyond.Resource","ResourceManager","IsAsyncIniting",nullptr,"System.Boolean",0},false},
+    {"owner.load_asset", {"Common.Beyond.dll","Beyond.Resource","I18NAssetLoader","Load","Beyond.Resource.StringPathHash|System.Type|Beyond.Resource.RootCategory","Beyond.Resource.FAssetProxyHandle",3},false},
+    {"owner.asset_get", {"Common.Beyond.dll","Beyond.Resource","FAssetProxyHandle","Get",nullptr,"UnityEngine.Object",0},false},
+    {"owner.asset_dispose", {"Common.Beyond.dll","Beyond.Resource","FAssetProxyHandle","Dispose",nullptr,"System.Void",0},false},
+    {"owner.find_object", {"UnityEngine.CoreModule.dll","UnityEngine","Object","FindObjectFromInstanceID","System.Int32","UnityEngine.Object",1},false},
     {"game_instance.get_instance", {"Gameplay.Beyond.dll","Beyond.Gameplay","GameInstance","get_instance",nullptr,"Beyond.Gameplay.GameInstance",0},false},
     {"model_manager.discard_pool", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash","System.Void",1},false},
     {"model_manager.discard_pool_unload", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelManager","DiscardPooledObjects","Beyond.Resource.StringPathHash|System.Boolean","System.Void",2},false},
     {"prefab_proxy.preload_hook", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","_PreloadPrefab","System.Boolean","System.Void",1},false},
     {"prefab_proxy.asset_handles", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","get_assetHandles",nullptr,"Beyond.Resource.IAssetProxy",0},false},
+    {"prefab_proxy.instance", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxy","get_selfObject",nullptr,"UnityEngine.Object",0},false},
     {"prefab_proxy.try_unload", {"Common.Beyond.dll","Beyond.Resource.Runtime","PrefabInstantiateProxyManager","TryUnloadImmediately","Beyond.Resource.Runtime.PrefabInstantiateProxy","System.Boolean",1},false},
     {"asset_proxy.path_name", {"Common.Beyond.dll","Beyond.Resource","IAssetProxy","get_pathOrName",nullptr,"System.String",0},false},
     {"asset_proxy.path_name_impl", {"Common.Beyond.dll","Beyond.Resource.Runtime","BundleAssetProxy","get_pathOrName",nullptr,"System.String",0},false},
@@ -741,7 +818,8 @@ struct ConstructionScope {
     ConstructionScope* previous = g_construction;
     bool failed = false;
     bool published = false;
-    bool prefab_structure = false; // Skeleton nodes already owned by a native archive.
+    bool prefab_structure = false; // Private hierarchy, either serialized or cloned.
+    bool runtime_template = false; // No pre-applied scene edits on a copy of the game template.
     bool attached=false;
     explicit ConstructionScope(bool attach=true) : attached(attach) { if (attach) g_construction = this; }
     ConstructionScope(const ConstructionScope&) = delete;
@@ -2562,42 +2640,44 @@ size_t OverridePropertyCount(const BemMaterialOverrides& p) {
            p.disable_keywords.size() + p.enable_keywords.size() +
            p.render_queue.has_value() + p.shader_passes.size();
 }
-bool ApplyMaterialOverrides(void* material, const BemMaterialOverrides& p, bool skip_validation = false) {
+bool ApplyMaterialOverrides(void* material,const BemMaterialOverrides& p,bool skip_validation=false,
+        size_t* applied=nullptr) {
     if (!material) return false;
+    // A plan operation may partially succeed on a platform with stripped
+    // optional setters. Count only successful writes in that case.
+    const auto accept=[&](bool wrote) {
+        if (wrote && applied) ++*applied;
+        return wrote || skip_validation || applied!=nullptr;
+    };
     for (const auto& [name, value] : p.floats) {
         void* key = NewString(name.c_str());
         void* args[]{key, (void*)&value};
-        if (!InvokeVoid(Contract("material.set_float"), material, args)) {
-            if (!skip_validation) return false;
-        }
+        if (!accept(key && InvokeVoid(Contract("material.set_float"),material,args))) return false;
     }
     for (const auto& [name, value] : p.colors) {
         void* key = NewString(name.c_str());
         void* args[]{key, (void*)value.data()};
-        if (!InvokeVoid(Contract("material.set_color"), material, args)) {
-            if (!skip_validation) return false;
-        }
+        if (!accept(key && InvokeVoid(Contract("material.set_color"),material,args))) return false;
     }
     for (const auto& [name, value] : p.vectors) {
         void* key = NewString(name.c_str());
         void* args[]{key, (void*)value.data()};
-        if (!InvokeVoid(Contract("material.set_vector"), material, args)) {
-            if (!skip_validation) return false;
-        }
+        if (!accept(key && InvokeVoid(Contract("material.set_vector"),material,args))) return false;
     }
     for (const auto& name : p.disable_keywords) {
         void* key = NewString(name.c_str());
         void* args[]{key};
-        if (!InvokeVoid(Contract("material.disable_keyword"), material, args)) {
-            if (!skip_validation) return false;
-        }
+        if (!accept(key && InvokeVoid(Contract("material.disable_keyword"),material,args))) return false;
     }
     for (const auto& name : p.enable_keywords) {
         void* key = NewString(name.c_str());
         void* args[]{key};
-        if (!InvokeVoid(Contract("material.enable_keyword"), material, args)) {
-            if (!skip_validation) return false;
-        }
+        if (!accept(key && InvokeVoid(Contract("material.enable_keyword"),material,args))) return false;
+    }
+    if (applied) {
+        if (p.render_queue) accept(SetMaterialRenderQueue(material,*p.render_queue));
+        for (const auto& [pass,enabled]:p.shader_passes) accept(SetMaterialPass(material,pass,enabled));
+        return *applied!=0;
     }
     return ApplyMaterialRenderState(material, p);
 }
@@ -2724,16 +2804,24 @@ bool ReadResourceTransforms(void* asset,std::unordered_map<std::string,void*>& p
     std::unordered_set<void*> visited;
     while(!pending.empty()) {
         auto [transform,path]=std::move(pending.back());pending.pop_back();
-        if(!transform || !IsNativeObjectAlive(transform) || !visited.insert(transform).second) return false;
+        if(!transform || !IsNativeObjectAlive(transform) || !visited.insert(transform).second) {
+            if (path.empty()) return false;
+            continue;
+        }
         auto [found,inserted]=paths.emplace(path,transform);
         if(!inserted) found->second=nullptr;
         int32_t count=0;
-        if(!InvokeValue(Contract("transform.child_count"),transform,nullptr,count) || count<0) return false;
+        if(!InvokeValue(Contract("transform.child_count"),transform,nullptr,count) || count<0) {
+            if (path.empty()) return false;
+            continue;
+        }
         for(int32_t i=0;i<count;++i) {
             void* args[]{&i};void* child=Invoke(Contract("transform.get_child"),transform,args);
-            if(!child) return false;
+            if(!child) continue;
             const auto name=ObjectName(child);
-            if(name.empty()) return false;
+            // An anonymous decoration has no addressable path. Do not let
+            // it discard an independent skeleton or material on a sibling.
+            if(name.empty()) continue;
             pending.emplace_back(child,path.empty()?name:path+"/"+name);
         }
     }
@@ -3855,6 +3943,13 @@ struct CompletedResource {
     // Native prefab hierarchies and their bones belong to the proxy, never
     // to the in-place renderer restoration path.
     bool private_prefab=false;
+    bool runtime_template=false;
+    bool prefab_instance=false; // Live clone, never a source template.
+    std::shared_ptr<const Prefab::Scene::Aliases> prefab_aliases;
+    // Only the private template remembers its original. The game's loader
+    // remains the owner, including when the package is no longer selected.
+    WeakObject native_template;
+    WeakManagedReference published_proxy;
     std::shared_ptr<const std::vector<Prefab::DriverTarget>> prefab_targets;
     std::vector<CompletedBinding> prefab_drivers;
     bool retired_drop=false; // pruning mark (hot switch retired-generation bound)
@@ -3910,7 +4005,7 @@ bool DriverOwnerMatchesRegistry(const ModRegistry& registry) {
     if (g_driver_resources.empty() || g_animation_driver.DriverCount()==0) return false;
     const auto& path=g_animation_driver.LoadedPath();
     size_t count=0;
-    for (const auto& mod:registry.enabled) if (PackagePathUtf8(mod.package)==path) {
+    for (const auto& mod:registry.enabled) if (mod.has_drivers && PackagePathUtf8(mod.package)==path) {
         ++count;
         if (std::none_of(g_driver_resources.begin(),g_driver_resources.end(),[&](const auto& owner) {
             return SameAdapter(*owner.adapter,*mod.adapter) && owner.selection_key==mod.selection_key;
@@ -3955,6 +4050,12 @@ void ApplyDriverMorph(const std::vector<DriverMorphValue>& values) {
 
     thread_local std::vector<float> accumulated;
     thread_local std::vector<uint32_t> touched;
+    // The private prefab and its clones share this Mesh. Sample and upload
+    // it once per tick, including the final restore. Desktop raw writes still
+    // invalidate every skinned renderer that displays the updated mesh.
+    struct Submission { void* mesh;bool invalidate=false; };
+    thread_local std::vector<Submission> submitted;
+    submitted.clear();
 #if !defined(__ANDROID__)
     thread_local std::vector<uint8_t> run_bytes;
 #endif
@@ -3962,6 +4063,15 @@ void ApplyDriverMorph(const std::vector<DriverMorphValue>& values) {
     ForEachMorphedMesh([&](void* mesh,const BemMorphSet& set,void* renderer) {
         (void)renderer; // desktop-only MarkModified target
         if (set.vertices.empty() || set.channels.empty() || set.base.empty()) return;
+        const auto prior=std::find_if(submitted.begin(),submitted.end(),[&](const auto& item){return item.mesh==mesh;});
+        if (prior!=submitted.end()) {
+#if !defined(__ANDROID__)
+            if (prior->invalidate && !IsStaticRenderer(renderer))
+                InvokeVoid(Contract("skinned.mark_modified"),renderer,nullptr);
+#endif
+            return;
+        }
+        submitted.push_back({mesh});
         // accumulated[] is indexed exactly like BemMorphSet::vertices, which is
         // the layout SampleMorphChannel validates against.
         accumulated.assign(set.vertices.size()*3,0.0f);
@@ -3987,7 +4097,8 @@ void ApplyDriverMorph(const std::vector<DriverMorphValue>& values) {
         // Meshes that were never displaced are still skipped, so an unrelated
         // driver does not force a whole-channel upload every frame.
         const bool was_dirty = g_driver_dirty_meshes.contains(mesh);
-        if (touched.empty() && !was_dirty) return;
+        const bool displaced=!touched.empty();
+        if (!displaced && !was_dirty) return;
         // Two upload paths produce identical vertex data, so this is a pure A/B
         // the user can flip at runtime:
         //   channel    - replace the whole Position channel (default; portable)
@@ -3997,16 +4108,20 @@ void ApplyDriverMorph(const std::vector<DriverMorphValue>& values) {
         if (!g_vertex_upload_available[upload_mode])
             upload_mode = g_vertex_upload_available[kVertexUploadChannel]
                 ? kVertexUploadChannel : kVertexUploadByteRange;
-        // The byte-range path writes only moved runs, so it cannot express an
-        // empty restore. Fall back to the whole-channel write for that one frame.
-        if (upload_mode == kVertexUploadChannel || touched.empty()) {
-            UploadMeshPositions(mesh, set, accumulated, touched);
+        if (upload_mode == kVertexUploadChannel || (!displaced && g_channel.set_native_channel)) {
+            if (!UploadMeshPositions(mesh,set,accumulated,touched)) return;
         } else {
 #if defined(__ANDROID__)
-            // Unreachable: the byte-range icall is stripped on Android.
+            return; // The byte-range icall is stripped on Android.
 #else
-        // Sub-range upload into Stream 0 only. Stream 1 (normal/tangent/UV) and
-        // Stream 2 (skin) are never touched, which is what keeps shading intact.
+        if (!g_engine.set_vertex_buffer_data) return;
+        // Channels can return to rest independently. Include neutral vertices
+        // from the sparse union after a displacement, including the final
+        // restore on players without the full-channel setter.
+        if (was_dirty && touched.size()!=set.vertices.size()) {
+            touched.resize(set.vertices.size());
+            for (size_t i=0;i<touched.size();++i) touched[i]=static_cast<uint32_t>(i);
+        }
         // Each range is rebuilt from the captured base so the stride bytes that
         // carry UV and skin data stay correct.
         auto upload=[&](size_t begin,size_t end) {
@@ -4044,11 +4159,12 @@ void ApplyDriverMorph(const std::vector<DriverMorphValue>& values) {
         // method is not available the sub-range upload above is still what the
         // slider path does, and that path is known to animate correctly.
         InvokeVoid(Contract("mesh.mark_modified"),mesh,nullptr);
-        InvokeVoid(Contract("skinned.mark_modified"),renderer,nullptr);
+        if (!IsStaticRenderer(renderer)) InvokeVoid(Contract("skinned.mark_modified"),renderer,nullptr);
+        submitted.back().invalidate=true;
 #endif
         }
         // Record whether the device now holds a driver pose for this mesh.
-        if (touched.empty()) g_driver_dirty_meshes.erase(mesh);
+        if (!displaced) g_driver_dirty_meshes.erase(mesh);
         else g_driver_dirty_meshes.insert(mesh);
     });
 }
@@ -4140,7 +4256,7 @@ void ForEachDriverMaterial(uint32_t component,uint32_t slot,Fn&& visit) {
         void* root=completed.root.Get();
         if (!root || !IsNativeObjectAlive(root)) continue;
         for (const auto& binding:completed.prefab_targets?completed.prefab_drivers:completed.bindings) {
-            if (binding.component_id!=component || size_t(slot)>=binding.materials.size()) continue;
+            if (completed.adapter->ManifestComponent(binding.component_id)!=component || size_t(slot)>=binding.materials.size()) continue;
             ForEachOwnedMaterial(binding,slot,visit);
         }
     }
@@ -5221,17 +5337,31 @@ std::shared_ptr<const BemPocData> AcquirePayload(const EnabledMod& mod) {
     }
     return payload;
 }
+std::array<float,4> BlendSkeletonRotation(std::array<float,4> from,std::array<float,4> to,float weight);
 #include "model_prefab_scene.inc"
 ModRegistry g_registry;
+LodState g_lod;
 std::atomic_bool g_has_prefab_routes{false};
+std::atomic_bool g_immediate_clone_coverage{false};
+bool CanStageRuntimePrefab(const EnabledMod& mod);
+void RefreshPrivateTemplates(bool stopping=false);
 void RefreshPrefabRoutes() {
-    for (auto& mod:g_registry.enabled) if (mod.adapter && mod.adapter->bem2) {
+    LivePrefab::Compile(g_registry);
+    for (auto& mod:g_registry.enabled) if (mod.UsesPrefab()) {
         mod.prepared_world=Prefab::HasRoute(mod,mod.adapter->world_resource);
         mod.prepared_ui=mod.adapter->explicit_resource?mod.prepared_world:Prefab::HasRoute(mod,mod.adapter->ui_resource);
+        const auto local=[&](const char* name) {
+            if (!CanStageRuntimePrefab(mod)) return false;
+            if (!mod.attachment && !mod.adapter->components.empty()) return true;
+            const auto plan=LivePrefab::plans.find(name);
+            return plan!=LivePrefab::plans.end() && plan->second->HasAssembly();
+        };
+        mod.runtime_world=local(mod.adapter->world_resource);
+        mod.runtime_ui=mod.adapter->explicit_resource?mod.runtime_world:local(mod.adapter->ui_resource);
     }
-    LivePrefab::Compile(g_registry);
     g_has_prefab_routes.store(std::any_of(g_registry.enabled.begin(),g_registry.enabled.end(),
-        [](const EnabledMod& mod){return mod.adapter && mod.adapter->bem2;}),std::memory_order_release);
+        [](const EnabledMod& mod){return (mod.adapter && mod.adapter->bem2) || (mod.weapon && mod.migrate_legacy) ||
+            mod.prepared_world || mod.prepared_ui || mod.runtime_world || mod.runtime_ui;}),std::memory_order_release);
 }
 bool PrefabPointerChanged() {
     for (const auto& mod:g_registry.enabled) if (!mod.prefab_cache.empty()) {
@@ -5317,6 +5447,7 @@ bool InstallRegistryUpdate(std::string_view text,bool* retry=nullptr) {
     if (!g_driver_resources.empty() && !DriverOwnerMatchesRegistry(candidate))
         UnloadAnimationDriver("registry-selection-retired");
     g_registry=std::move(candidate);
+    g_lod.ObserveModels(g_registry);
     RefreshModelDeliveryInterest();
     RefreshPrefabRoutes();
     g_fast_loading=g_registry.fast_loading;
@@ -5326,6 +5457,9 @@ bool InstallRegistryUpdate(std::string_view text,bool* retry=nullptr) {
     // jobs/assets. Actual model edits keep the established generation path.
     if(selections_changed) {
         ++g_model_revision;
+        RefreshPrivateTemplates();
+        if (g_registry.enabled.empty() && g_lod.model_lock_requested)
+            Log("Last model disabled; retaining the session LOD request.");
         Log("Experimental hot switch selection accepted; resource discovery pending.");
     }
     return true;
@@ -5377,7 +5511,6 @@ void RefreshModelDeliveryInterest() {
             return !record.retirement_noted && (!record.selection_key.empty() || record.partial);
         }),std::memory_order_release);
 }
-LodState g_lod;
 #if defined(__ANDROID__)
 #include "android_texture_budget_runtime.inc"
 #endif
@@ -5400,9 +5533,35 @@ void RestorationPin::ReleaseAddedFlag() noexcept {
 std::mutex g_state_mutex,g_shutdown_mutex;
 std::condition_variable g_shutdown_cv;
 thread_local bool g_in_delivery=false;
+thread_local bool g_staging_prefab=false;
+std::atomic_bool g_has_template_inputs{false};
+void* SelectTemplateInput(void* source) noexcept;
+bool StageCachedTemplate(void* original,const EnabledMod& mod,const std::string& name);
 // Only the explicit native owner reload may deliver its selected prefab from
 // within the update pump. Arbitrary recursively loaded donors stay untouched.
-thread_local std::string_view g_owner_prefab_request;
+struct OwnerPrefabRequest;
+const CompletedResource* PrivatePrefabRecord(void* root);
+thread_local OwnerPrefabRequest* g_owner_prefab_request=nullptr;
+struct OwnerPrefabRequest {
+    std::string_view resource;
+    void* native=nullptr;
+    void* handle=nullptr;
+    void* selected=nullptr;
+    // The synchronous world loader can instantiate directly in Beyond,
+    // bypassing every Unity Object.Instantiate overload.
+    int32_t instance_id=0;
+    unsigned proxy_calls=0;
+    Prefab::Transfer transfer;
+    OwnerPrefabRequest(std::string_view name,void* component);
+    ~OwnerPrefabRequest();
+    void* Select(void* source) noexcept;
+    void Observe(void* source,void* instance) noexcept;
+};
+inline void* CloneInput(void* data) noexcept {
+    if (g_owner_prefab_request) return g_owner_prefab_request->Select(data);
+    return g_has_template_inputs.load(std::memory_order_relaxed) && !g_in_delivery ?
+        SelectTemplateInput(data):data;
+}
 uint64_t g_next_prune=0;
 using DeliveryFn=void(__fastcall*)(void*,void*,void*);
 using PumpFn=void(__fastcall*)(void*);
@@ -5529,12 +5688,16 @@ bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::ve
 // Rebind private materials and morphs per live instance. Renderer paths are
 // hints; instance IDs prove that a slot still owns the uploaded object.
 using PrefabTargets=std::vector<Prefab::DriverTarget>;
+int32_t ModelInstanceId(void* object);
 void BindPrefabDriverTargets(CompletedResource& record,void* asset,
-    std::shared_ptr<const PrefabTargets> plan,bool clone) {
+    std::shared_ptr<const PrefabTargets> plan,bool clone,
+    const std::unordered_map<std::string,void*>* indexed=nullptr) {
     if (!plan || plan->empty()) return;
     record.prefab_targets=std::move(plan);
-    std::unordered_map<std::string,void*> transforms;
-    if (!ReadResourceTransforms(asset,transforms)) return;
+    std::unordered_map<std::string,void*> local;
+    if (!indexed && !ReadResourceTransforms(asset,local)) return;
+    const auto& transforms=indexed?*indexed:local;
+    size_t matched_meshes=0;
     for (const auto& target:*record.prefab_targets) {
         const auto it=transforms.find(target.path);
         if (it==transforms.end() || !it->second) continue;
@@ -5544,6 +5707,7 @@ void BindPrefabDriverTargets(CompletedResource& record,void* asset,
         void* mesh=GetRendererMesh(renderer);
         CompletedBinding binding;binding.component_id=target.component;
         if (!binding.renderer.Set(renderer) || !binding.mesh.Set(mesh)) continue;
+        if (target.mesh_id && binding.mesh.instance_id==target.mesh_id) ++matched_meshes;
         if (target.morph && target.mesh_id && target.mesh_id==binding.mesh.instance_id) {
             DynamicMeshRecord source;
             if (source.mesh.Set(mesh)) {
@@ -5555,11 +5719,23 @@ void BindPrefabDriverTargets(CompletedResource& record,void* asset,
         if (!target.materials.empty()) {
             void* array=Invoke(Contract("renderer.get_shared_materials"),renderer,nullptr,false);
             const int slots=ArrayLength(array);
+            void* base=nullptr;
+            int baseSlots=0;
             if (slots>0) binding.materials.resize(static_cast<size_t>(slots));
             binding.material_overrides=target.overrides;
             for (const auto& [slot,id]:target.materials) {
                 if (slot>=binding.materials.size() || !id) continue;
                 void* object=ArrayValue(array,static_cast<int>(slot));
+                // A pooled instance may already display a composed effect.
+                // The native controller must still own our exact base slot.
+                if (clone && ModelInstanceId(object)!=id) {
+                    if (!base) {
+                        base=RendererMaterialIdentityBase(renderer,array);
+                        baseSlots=ArrayLength(base);
+                    }
+                    if (static_cast<int>(slot)>=baseSlots) continue;
+                    object=ArrayValue(base,static_cast<int>(slot));
+                }
                 auto& owned=binding.materials[slot];
                 if (!owned.Set(object) || owned.instance_id!=id) {owned.Reset();continue;}
                 if (!clone && slot<target.overrides.size() && !target.overrides[slot].empty())
@@ -5568,7 +5744,15 @@ void BindPrefabDriverTargets(CompletedResource& record,void* asset,
         }
         record.prefab_drivers.push_back(std::move(binding));
     }
+    if (clone && record.adapter && record.adapter->explicit_resource && ModelRuntimeDiagnosticsEnabled()) {
+        const auto expected=std::count_if(record.prefab_targets->begin(),record.prefab_targets->end(),
+            [](const auto& target){return target.mesh_id!=0;});
+        Log("Prefab instance mesh check resource="+ObjectName(asset)+
+            " instanceId="+std::to_string(record.root.instance_id)+" matched="+
+            std::to_string(matched_meshes)+"/"+std::to_string(expected));
+    }
 }
+void ObserveLocalClothInstance(void* instance,const std::string& resource) noexcept;
 #include "model_clone_lineage.inc"
 bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope& construction) {
     if (!IsGameObjectResource(asset)) return false;
@@ -5651,8 +5835,8 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     construction.resource_name=name;
     const EnabledMod* mod=g_registry.Match(name);
     if (!mod) return RestoreDisabledResource(asset,name,construction);
-    // A remaining event-only layer owns no geometry. A receiver from
-    // the retired primary must get its Original before we start the layer.
+    // A standalone scene edit owns no geometry. Restore the preceding
+    // model's Original before applying the new selection.
     const bool sceneOnly=mod->attachment || (mod->adapter->bem2 && mod->adapter->components.empty());
     if (sceneOnly && g_hot_switch_runtime.load() && !construction.prefab_structure) {
         const auto prior=std::find_if(g_completed.begin(),g_completed.end(),
@@ -5672,7 +5856,8 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     (void)base_name;
 #if defined(__ANDROID__)
     auto ensure_ui=[&]() {
-        if (mod->adapter->explicit_resource || mod->adapter->bem2 || base_name!=mod->adapter->world_resource) return true;
+        if (construction.prefab_structure || mod->adapter->explicit_resource || mod->adapter->bem2 ||
+            base_name!=mod->adapter->world_resource) return true;
         void* handle=nullptr; uint32_t root=0;
         struct ReleaseDonor {
             void*& handle; uint32_t& root;
@@ -5698,7 +5883,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
 #if !defined(__ANDROID__)
     // LOD is already requested by configuration; ensure it is actually applied
     // before publishing a package which contains only LOD0 geometry.
-    if (!g_lod.Update(EffectiveLodEnabled(!g_registry.enabled.empty(),g_standalone_lod.load()))) {
+    if (!g_lod.Maintain(false,g_registry,g_standalone_lod.load())) {
         Log("LOD prerequisite unavailable; original resource delivered: "+name); return false;
     }
 #endif
@@ -5711,7 +5896,13 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
 #if defined(__ANDROID__)
     std::vector<PreparedBinding> paired_ui_bindings;
     void* paired_ui_asset=nullptr;
-    if (!mod->adapter->explicit_resource && !mod->adapter->bem2 && base_name==mod->adapter->world_resource)
+    if (construction.prefab_structure && mod->migrate_legacy) {
+        // Only the private copy uses the independent World mapping. Keep the
+        // adapter in the registry unmodified for a possible UI donor fallback.
+        auto local=*mod->adapter;
+        local.bem2=true;
+        prepared=PrepareResource(local,*payload,asset,bindings);
+    } else if (!mod->adapter->explicit_resource && !mod->adapter->bem2 && base_name==mod->adapter->world_resource)
         prepared=PrepareAndroidWorldResource(*mod->adapter,*payload,asset,bindings,&paired_ui_bindings,&paired_ui_asset,
             AndroidLodRelations(),AndroidLodAssetScope());
     else
@@ -5722,6 +5913,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     }
     CompletedResource completed,paired_completed;
     completed.private_prefab=construction.prefab_structure;
+    completed.runtime_template=construction.runtime_template;
     if (!RememberResource(*mod->adapter,asset,bindings,completed,mod->selection_key) || construction.failed) return false;
     auto* transaction=&bindings;
 #if defined(__ANDROID__)
@@ -5792,9 +5984,11 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     } else Log("Resource commit rejected and original bindings restored: "+name);
     return false;
 }
+namespace PrefabSources {void ObserveClone(void* source,void* clone) noexcept;}
 #include "model_job_runtime.inc"
 #include "model_scene_probe.inc"
 #include "model_owner_reload.inc"
+#include "model_prefab_battle.inc"
 // The pre-async delivery transaction: build and commit the template before
 // the game receives it, so every later Instantiate copies the replacement.
 // Used whenever asynchronous registration cannot be shown to be complete.
@@ -5830,12 +6024,13 @@ void SynchronousModelDelivery(void* asset,const char* reason) {
 void __fastcall ResourceFinish(void* proxy,void* asset,void* method) {
     Prefab::Transfer transfer;
     void* candidate=nullptr;
-    if (g_in_delivery && !g_owner_prefab_request.empty() && g_enabled.load() && !g_stopping.load() &&
+    PrefabHandoff handoff=PrefabHandoff::Archive;
+    if (g_in_delivery && g_owner_prefab_request && g_enabled.load() && !g_stopping.load() &&
         IsGameObjectResource(asset)) {
-        auto wanted=g_owner_prefab_request;
-        g_owner_prefab_request={};
-        try {candidate=PreparePrefabDelivery(transfer,asset,wanted);}
+        auto* wanted=std::exchange(g_owner_prefab_request,nullptr);
+        try {candidate=PreparePrefabDelivery(transfer,asset,wanted->resource,proxy,&handoff);}
         catch (...) {Log("Nested owner prefab unavailable");}
+        if (candidate) wanted->selected=RootTemporary(candidate);
         g_owner_prefab_request=wanted;
     }
     if (g_enabled.load(std::memory_order_acquire) && !g_stopping.load() && !g_in_delivery &&
@@ -5843,9 +6038,11 @@ void __fastcall ResourceFinish(void* proxy,void* asset,void* method) {
         g_in_delivery=true;
         try {
             if (g_has_prefab_routes.load(std::memory_order_acquire))
-                candidate=PreparePrefabDelivery(transfer,asset);
+                candidate=PreparePrefabDelivery(transfer,asset,{},proxy,&handoff);
             if (candidate) {
                 // Private templates are already bound. Never resubmit their meshes.
+            } else if (handoff==PrefabHandoff::BindOriginal) {
+                SynchronousModelDelivery(asset,"weapon-preview-native-template");
             } else if (const char* blocker=ModelAsyncDeliveryBlocker(GetTickCount64())) {
                 SynchronousModelDelivery(asset,blocker);
             } else if (!RegisterModelDelivery(asset)) {
@@ -5862,7 +6059,9 @@ void __fastcall ResourceFinish(void* proxy,void* asset,void* method) {
         g_in_delivery=false;
     }
     // Keep the candidate rooted until the sole native completion returns.
-    g_original_finish(proxy,candidate?candidate:asset,method);
+    // Preserve the native cache for hot-switchable characters and runtime
+    // copies. A standalone archive can still be delivered here directly.
+    g_original_finish(proxy,candidate && handoff==PrefabHandoff::Archive?candidate:asset,method);
     if (candidate) transfer.Commit();
 }
 void __fastcall ResourcePump(void* method) {
@@ -5888,9 +6087,12 @@ void __fastcall ResourcePump(void* method) {
             if (!logged) { logged=true; Log("Model pump: UnityEngine.Time.get_frameCount unavailable; async Jobs paused, deliveries stay synchronous"); }
         }
         if (!stop) { ReloadRegistryAtDelivery(); if (frame_known) PumpModelJobs(static_cast<uint64_t>(frame)); }
-        else {CancelModelJobs();ReleaseModelRetirementPins();}
+        else {CancelModelJobs();RefreshPrivateTemplates(true);ReleaseModelRetirementPins();}
 
+        if (stop) LivePrefab::Battle::Enable(false);
+        LivePrefab::Battle::Pump();
         if (!stop) TickSceneProbe();
+        TickLocalClothChecks(stop);
         LivePrefab::Tick(stop,!g_skeleton_valid_order);
 
         // Continuous Animation Driver Tick
@@ -5958,19 +6160,15 @@ void __fastcall ResourcePump(void* method) {
             PublishDriverStateIfChanged();
 #endif
         }
+        const bool ready=g_lod.Maintain(stop,g_registry,g_standalone_lod.load());
 #if defined(__ANDROID__)
-        // Keep the configured highest-available-LOD bias for every enabled
-        // mobile model, including explicit LOD1 resources. The geometry LOD
-        // contract stays unchanged; texture-pool coordination is separate.
-        const bool ready=g_lod.MaintainAndroid(stop,g_registry);
+        // Keeping the pipeline lock alone must not keep the model texture
+        // budget after the last model finishes unbinding.
         const bool unbinding_pending=!stop && g_android_budget_policy.HasOwnedOverride() &&
             g_hot_switch_runtime.load() && (!g_pending_model_resources.empty() ||
                 InstanceRebindOutstanding() || g_instance_rebind_handled!=g_model_revision);
         const bool texture_ready=TickAndroidTextureBudget(!stop &&
-            ((g_lod.active && g_lod.applied) || unbinding_pending),stop);
-#else
-        const bool desired=!stop && EffectiveLodEnabled(!g_registry.enabled.empty(),g_standalone_lod.load());
-        const bool ready=g_lod.Update(desired);
+            ((!g_registry.enabled.empty() && g_lod.active && g_lod.applied) || unbinding_pending),stop);
 #endif
         if (stop && ready
 #if defined(__ANDROID__)
@@ -5986,6 +6184,7 @@ void __fastcall ResourcePump(void* method) {
             TickNativeProbe();
             PrunePayloadCache(now);
             PruneModelAssets(now);
+            RefreshPrivateTemplates(stop);
             PruneModelCloneWatch();
             PruneCompletedResources();
             PruneOwnerPrefabProxies();
@@ -6119,6 +6318,7 @@ void EnsureAnimationDriverLoaded() {
     // mutate the active clock, controls, audio or ownership.
     const uint64_t now=GetTickCount64();
     for (const auto& mod:g_registry.enabled) {
+        if (!mod.has_drivers) continue;
         const std::string package=PackagePathUtf8(mod.package);
         if (driverless_packages.contains(package)) continue;
         const auto retry=retry_at.find(package);
@@ -6263,7 +6463,7 @@ bool ReadRuntimeRegistry() {
     // Private templates need clone notification for per-instance retargeting.
     // A legacy selection still respects the explicit clone hook preference.
     g_model_clone_hooks_requested=g_registry.clone_support || g_registry.hot_switch ||
-        std::any_of(g_registry.enabled.begin(),g_registry.enabled.end(),[](const auto& m){return m.adapter->bem2;});
+        std::any_of(g_registry.enabled.begin(),g_registry.enabled.end(),[](const auto& m){return m.UsesPrefab();});
     g_clone_support_runtime.store(g_registry.clone_support);
     if (g_registry.force_apply)
         Log("Force apply enabled: tolerate runtime readback differences; package checks are independent.");
@@ -6275,6 +6475,7 @@ bool ReadRuntimeRegistry() {
         g_registry.enabled.clear();
         Log("Native sweep session: model replacement paused in memory; saved configuration unchanged.");
     }
+    g_lod.model_lock_requested=!g_registry.enabled.empty();
     RefreshModelDeliveryInterest();
     RefreshPrefabRoutes();
     g_standalone_lod.store(g_registry.standalone_lod);
@@ -6286,7 +6487,7 @@ bool ResolveRuntimeContracts() {
     for (auto& method:g_methods) {
         const std::string_view key(method.key);
         if (key.starts_with("probe.") && !g_probe.active && !g_registry.probe_level) continue;
-        if (key.starts_with("scene.") && !g_registry.probe_level) continue;
+        if (key.starts_with("scene.") && !g_registry.probe_level && !ModelRuntimeDiagnosticsEnabled()) continue;
 #if defined(__ANDROID__)
         if (key.starts_with("quality.") ||
             (!betterendfieldnext::AndroidPipelineLodEnabled() && (key.starts_with("pipeline.") || key.starts_with("culling.")))) continue;
@@ -6430,11 +6631,25 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         }
 #endif
         Prefab::Initialize(host,{PreserveBemTextureResolution,ReportPrefabUpload,RememberCpuGeometry});
+        // ResourcePump may install the player loop as soon as g_enabled is
+        // published. Do not clear the installed state underneath that pump.
+        ResetSkeletonPlayerLoop();
         g_stopping.store(false); g_shutdown_ack.store(false); g_enabled.store(true,std::memory_order_release);
         InitializeModelJobs();
         InstallModelCloneHooks();
+        if (g_model_clone_hooks_requested) {
+            auto game=GetModuleHandleW(L"GameAssembly.dll");
+            InstallImmediateCloneHook(game?reinterpret_cast<ResolveIcallFn>(
+                GetProcAddress(game,"il2cpp_resolve_icall")):nullptr);
+        }
         InstallOwnerReloadProxyHooks();
-        ResetSkeletonPlayerLoop();
+        LivePrefab::Battle::Install();
+        // Loading the first configuration precedes method and hook resolution.
+        // Enable optional runtime staging only after their availability is known.
+        {
+            std::lock_guard lock(g_state_mutex);
+            RefreshPrefabRoutes();
+        }
         if (g_probe.active) {
             if(g_probe.sweep && !g_probe.persistent) {
                 const auto consumed=g_probe.request.parent_path()/(g_probe.run+".started");
@@ -6507,7 +6722,9 @@ void BE_CALL ShutdownResourceModule() {
 #if defined(__ANDROID__)
         need_restore=need_restore || g_android_budget_policy.HasOwnedOverride() || AndroidBudgetHasLease();
 #endif
-        need_restore=need_restore || g_animation_driver.DriverCount()!=0 || !LivePrefab::instances.empty();
+        need_restore=need_restore || PrefabSources::HasRetained() || g_animation_driver.DriverCount()!=0 || !LivePrefab::instances.empty() ||
+            !g_template_inputs.empty() || std::any_of(g_completed.begin(),g_completed.end(),
+                [](const auto& record){return record.published_proxy.handle!=0;});
         const bool has_animated_skeleton=std::any_of(g_completed.begin(),g_completed.end(),
             [](const auto& record) { return bool(record.animated_skeleton); });
         need_restore=need_restore || has_animated_skeleton;
@@ -6519,8 +6736,9 @@ void BE_CALL ShutdownResourceModule() {
             LivePrefab::Tick(true);
             UnloadAnimationDriver("module-shutdown");
             CancelModelJobs();
+            RefreshPrivateTemplates(true);
             ReleaseModelRetirementPins();
-            bool restored=g_lod.Restore();
+            bool restored=g_lod.EndSession();
             RestoreCompletedAnimatedSkeletons();
             g_shutdown_skeleton_pending.store(false);
 #if defined(__ANDROID__)
@@ -6548,8 +6766,14 @@ void BE_CALL ShutdownResourceModule() {
     if (hooks_retired) g_android_budget_hooks_ready.store(false,std::memory_order_release);
 #endif
     std::lock_guard lock(g_state_mutex);
+    LivePrefab::Battle::Enable(false);
+    LivePrefab::Battle::Pump();
     StopSceneProbe();
+    TickLocalClothChecks(true);
     LivePrefab::instances.clear();LivePrefab::plans.clear();LivePrefab::templates.clear();LivePrefab::light_class={};LivePrefab::animator_class={};LivePrefab::particle_class={};
+    LivePrefab::event_observations.clear();
+    LivePrefab::animator_loop_field={};
+    LivePrefab::cloth_class={};LivePrefab::trail_class={};LivePrefab::block_class={};
     LivePrefab::particle_stop_mode.reset();LivePrefab::resolved_particle_mode=false;
     Prefab::Shutdown();
     g_registry_retry_text.clear();g_last_registry_text.clear();
@@ -6566,7 +6790,10 @@ void BE_CALL ShutdownResourceModule() {
     ClearAndroidDriverOverrides();
 #endif
     g_retirement={};g_release_retired_resources_runtime.store(false);
+    PrefabSources::Abandon();
+    g_template_inputs.clear();g_has_template_inputs.store(false);
     g_payload_cache.clear(); g_completed.clear(); g_lod.pipeline.Reset();
+    g_lod.model_lock_requested=false;
     g_generated_texture_identity.clear(); g_generated_texture_order.clear();
     g_model_assets.clear();g_model_plans.clear();g_model_targets.clear();g_model_file_leases.clear();
     g_cpu_geometry.clear();g_cpu_geometry_bytes=0;g_cpu_geometry_serial=0;

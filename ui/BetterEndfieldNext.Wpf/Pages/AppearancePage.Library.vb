@@ -94,7 +94,6 @@ Partial Public Class AppearancePage
         Cards.Clear()
         Notices.Text = String.Join(Environment.NewLine, DesktopRpc.Items(Library, "notices").Select(Function(n) TrSource(n.ToString())))
         Notices.Visibility = If(Notices.Text.Length > 0, Visibility.Visible, Visibility.Collapsed)
-        ' Keep the host's name order within each target so the displayed order matches prefab stacking.
         For Each item In DesktopRpc.Items(Library, "packages").OrderBy(Function(p) TargetLabel(p))
             Dim card As New BemModelCard(item, TargetLabel(item))
             Cards.Add(card)

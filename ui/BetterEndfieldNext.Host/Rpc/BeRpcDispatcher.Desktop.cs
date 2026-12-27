@@ -756,8 +756,6 @@ public sealed partial class BeRpcDispatcher
                             package.FormatMajor,
                             package.FormatMinor,
                             package.HasGlobalScope,
-                            package.IsAttachment,
-                            package.StackPaused,
                             prefabNotice = BemPrefabCache.Notice(package),
                             package.Size,
                             package.Enabled,
@@ -785,7 +783,8 @@ public sealed partial class BeRpcDispatcher
                         probeDirectory = Path.Combine(service.Root, "scene-probes"),
                         settings = new
                         {
-                            service.StandaloneLod, service.SkipValidation, service.ForceApply, service.HotSwitch, service.AutoStack, service.CloneSupport,
+                            service.StandaloneLod, service.SkipValidation, service.ForceApply, service.HotSwitch,
+                            service.CompatibilityMode, service.CloneSupport,
                             service.ReleaseRetiredResources, service.FastLoading, service.SplitUpload, service.ModelOverlayEnabled,
                             service.ModelOverlayVisible, service.ModelOverlayHotkey, service.ProbeLevel, service.ProbeHotkey
                         }
@@ -835,7 +834,7 @@ public sealed partial class BeRpcDispatcher
                         case "forceApply": service.ForceApply = value.GetBoolean(); break;
                         case "skipValidation": service.SkipValidation = value.GetBoolean(); break;
                         case "hotSwitch": service.HotSwitch = value.GetBoolean(); break;
-                        case "autoStack": service.AutoStack = value.GetBoolean(); break;
+                        case "compatibilityMode": service.CompatibilityMode = value.GetBoolean(); break;
                         case "cloneSupport": service.CloneSupport = value.GetBoolean(); break;
                         case "releaseRetiredResources": service.ReleaseRetiredResources = value.GetBoolean(); break;
                         case "fastLoading": service.FastLoading = value.GetBoolean(); break;

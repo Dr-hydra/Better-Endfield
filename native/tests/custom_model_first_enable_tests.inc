@@ -61,6 +61,9 @@ void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesy
             auto payload=std::make_shared<BemPocData>();
             Check(LoadBem(mod.package,*payload,error,mod.appearance,nullptr,false,mod.loading_optimization,mod.parameters,
                 UINT64_MAX,false,mod.resource_id),error.c_str());strip_uploads(*payload);
+            for (const auto& component:payload->components)
+                Check(mod.adapter->ManifestComponent(component.info.component_id)==component.manifest_component_id,
+                    "resource-local renderer lost its manifest driver address");
             // The legacy fixture's second slot is a keep operation. Toggle its
             // visibility to make independent publication and restoration observable.
             if (!mod.adapter->explicit_resource) {
@@ -236,6 +239,177 @@ void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesy
         for (const auto& root:partial)
             verify(current_mesh(root.renderers[0])==root.originals[0] && current_mesh(root.renderers[1])==root.originals[1] && root.renderers[1]->enabled,
                 label+" partial handoff could not restore the independent slot: "+root.defect);
+        if (scenario==0) for (const auto& mod:preview.enabled) {
+            // Reuse the same authored package and actual binding pipeline,
+            // this time with Unity's inactive-parent clone available.
+            auto previous=host;
+            auto original=receiver(mod,mod.adapter->world_resource);
+            auto copy=receiver(mod,original.resource+"(Clone)",{},&original);
+            host.context=copy.root;
+            host.object_new=[](void*,const void* type)->void* {
+                return type==g_game_object_class.class_info?GameObject():Make();
+            };
+            host.string_new=[](void*,const char* text)->void*{return Make(text);};
+            host.runtime_invoke=[](void* context,const void* method,void* object,void** args,void** error)->void* {
+                if (method==Contract("game_object.ctor") || method==Contract("prefab.keep_root")) return nullptr;
+                if (method==Contract("object.set_name")) {
+                    static_cast<Fake*>(object)->name=static_cast<Fake*>(args[0])->name;
+                    return nullptr;
+                }
+                if (method==Contract("component.get_component") && args[0]==ModelRendererType())
+                    return IsModelRenderer(object)?object:nullptr;
+                if (method==Contract("clone.with_parent")) {
+                    Check(!static_cast<Fake*>(args[1])->active_self && !*static_cast<bool*>(args[2]),
+                        "runtime template could activate while being built");
+                    if (!context) return nullptr;
+                    auto* copy=static_cast<Fake*>(context);copy->parent=args[1];return copy;
+                }
+                return InvokeFake(context,method,object,args,error);
+            };
+            // The weapon page can call the engine directly through its
+            // generic game helper, skipping the managed Instantiate hooks.
+            static int immediate_entry=0;
+            static void *observed_source=nullptr,*observed_parent=nullptr;
+            static Fake* previewInstance=nullptr;
+            static bool observed_world=true;
+            static int calls=0;
+            auto beforeImmediate=g_original_immediate_clone;
+            host.create_hook=[](void*,const char*,void* entry,void* hook,void** next) {
+                Check(entry==&immediate_entry && hook==reinterpret_cast<void*>(&ModelImmediateClone),
+                    "immediate clone hooked the managed wrapper");
+                ModelImmediateCloneFn originalCall=[](void* source,void* parent,bool world)->void* {
+                    ++calls;observed_source=source;observed_parent=parent;observed_world=world;
+                    if (auto* instance=std::exchange(previewInstance,nullptr)) {
+                        const auto& from=static_cast<Fake*>(source)->array;
+                        for (size_t i=0;i<instance->array.size();++i)
+                            Check(SetSharedMesh(instance->array[i],GetRendererMesh(from.at(i))),"preview clone mesh copy failed");
+                        return instance;
+                    }
+                    return GameObject(static_cast<Fake*>(source)->name+"(Clone)");
+                };
+                *next=reinterpret_cast<void*>(originalCall);return BE_Result_Ok;
+            };
+            g_model_clone_coverage=true;g_pump_thread=GetCurrentThreadId();
+            InstallImmediateCloneHook([](const char* name)->void* {
+                return std::string_view(name)=="UnityEngine.Object::Internal_InstantiateAsyncImmediatelyWithParent(UnityEngine.Object,UnityEngine.Transform,System.Boolean)"?
+                    &immediate_entry:nullptr;
+            });
+            Check(g_immediate_clone_coverage.load(),"immediate clone was not installed");
+            Check(InstallRegistryUpdate(enabled),"legacy prefab selection rejected");seed();
+            ResourceFinish(nullptr,original.root,nullptr);
+            verify(last_finished_asset==original.root && CloneInput(original.root)==copy.root &&
+                PrivatePrefabRecord(copy.root) && copy.root->name==original.resource &&
+                current_mesh(original.renderers[0])==original.originals[0] &&
+                current_mesh(copy.renderers[0])!=copy.originals[0],
+                label+" private creation affected the original or missed the instantiate source");
+            const auto diagnostic=g_model_runtime_diagnostics.exchange(false);
+            const auto inherited=CaptureModelCloneLineage(copy.root);
+            auto* ordinary=GameObject(original.resource+"(Clone)#10");
+            const auto callsBefore=game_object_calls;
+            std::string why;
+            verify(!mod.has_drivers && inherited && !inherited->prefab_targets &&
+                AdoptObservedModelClone(ordinary,mod,*inherited,why) && game_object_calls==callsBefore &&
+                PrivatePrefabRecord(ordinary),label+" static clone re-indexed its inherited renderers");
+            // Explicit diagnostics still checks the same template against the
+            // actual cloned output. Re-register after toggling diagnostics.
+            g_model_runtime_diagnostics=true;
+            WatchModelCloneSource(copy.root);
+            auto lineage=CaptureModelCloneLineage(copy.root);
+            g_model_runtime_diagnostics=diagnostic;
+            verify(lineage && lineage->private_prefab && lineage->runtime_template && lineage->prefab_targets &&
+                !lineage->prefab_targets->empty(),label+" legacy driver targets did not migrate to the clone");
+            auto* parent=Make("preview parent");
+            auto display=receiver(mod,original.resource+"(Clone)",{},&original);
+            previewInstance=display.root;
+            const auto before=calls;
+            void* shown=ModelImmediateClone(original.root,parent,false);
+            verify(shown==display.root && calls==before+1 && observed_source==copy.root && observed_parent==parent && !observed_world &&
+                !g_model_deliveries.empty() && g_model_deliveries.back().asset->Get()==shown &&
+                g_model_deliveries.back().clone_lineage && g_model_deliveries.back().clone_lineage->private_prefab,
+                label+" direct instantiation did not use the selected template: "+original.resource);
+            tick();
+            const auto* live=PrivatePrefabRecord(shown);
+            const auto* staged=PrivatePrefabRecord(copy.root);
+            verify(live && live->runtime_template && live->prefab_instance && staged && !staged->prefab_instance &&
+                !live->prefab_drivers.empty() &&
+                current_mesh(display.renderers[0])==current_mesh(copy.renderers[0]) &&
+                live->prefab_drivers.front().mesh.Is(current_mesh(display.renderers[0])),
+                label+" displayed mesh was not adopted from the selected template: "+original.resource);
+            auto* unrelated=GameObject(original.resource);
+            ModelImmediateClone(unrelated,nullptr,true);
+            verify(calls==before+2 && observed_source==unrelated && !observed_parent && observed_world,
+                label+" direct instantiation diverted a different same-name prefab");
+            g_model_deliveries.clear();
+            const auto rev=g_model_revision;
+            auto compatibility=enabled;
+            compatibility.insert(compatibility.find('\n')+1,"compatibility_mode=true\n");
+            Check(InstallRegistryUpdate(compatibility),"live compatibility selection rejected");
+            ModelImmediateClone(original.root,parent,false);
+            verify(observed_source==original.root,label+" direct instantiation retained a disabled private source");
+            verify(g_model_revision==rev+1 && CloneInput(original.root)==original.root && g_template_inputs.empty() &&
+                copy.root->parent && static_cast<Fake*>(copy.root->parent)->destroy_calls==1 &&
+                !original.root->destroy_calls,label+" changing modes left a live private hierarchy or destroyed user assets");
+            seed();
+            {
+                ConstructionScope scope;
+                g_in_delivery=true;
+                OwnerPrefabRequest request(original.resource,nullptr);
+                verify(request.Select(original.root)==original.root &&
+                    current_mesh(original.renderers[0])!=original.originals[0],
+                    label+" compatibility mode failed to bind an original missing from discovery");
+                g_in_delivery=false;
+            }
+            // No new file delivery. If a private clone cannot be constructed,
+            // the original template still accepts the old binding transaction.
+            host.context=nullptr;
+            Check(InstallRegistryUpdate(enabled),"legacy prefab retry rejected");seed();
+            {
+                ConstructionScope scope;
+                g_in_delivery=true;
+                OwnerPrefabRequest request(original.resource,nullptr);
+                const auto* active=g_registry.Match(original.resource);
+                verify(request.Select(original.root)==original.root && !active->PreparedFor(original.resource) &&
+                    current_mesh(original.renderers[0])!=original.originals[0] &&
+                    (explicit_resources || active->PreparedFor(active->adapter->ui_resource)),
+                    label+" failed staging suppressed or broadened per-resource legacy fallback");
+                g_in_delivery=false;
+            }
+            DisableModelCloneHooks();g_original_immediate_clone=beforeImmediate;g_pump_thread=0;host=previous;
+            Check(InstallRegistryUpdate(disabled),"legacy compatibility reset failed");
+            {
+                ConstructionScope scope;
+                g_in_delivery=true;
+                OwnerPrefabRequest request(original.resource,nullptr);
+                verify(request.Select(original.root)==original.root &&
+                    current_mesh(original.renderers[0])==original.originals[0],
+                    label+" disable retained a legacy fallback on the native template");
+                g_in_delivery=false;
+            }
+            if (mod.resource_id=="weapon") {
+                // The fixture groups a weapon with two character roots. Model
+                // a standalone weapon on a host missing only the immediate call.
+                auto previewRoot=receiver(mod,original.resource);
+                g_pump_thread=GetCurrentThreadId();g_model_clone_coverage=true;
+                g_model_pump_ms=GetTickCount64();
+                InstallImmediateCloneHook(nullptr);
+                Check(InstallRegistryUpdate(enabled),"weapon preview registry rejected");seed();
+                for (auto& item:g_registry.enabled) item.weapon=item.resource_id==mod.resource_id;
+                RefreshPrefabRoutes();
+                const auto count=finish_calls;
+                Check(!ModelAsyncDeliveryBlocker(GetTickCount64()),"weapon fallback fixture is already synchronous");
+                ResourceFinish(nullptr,previewRoot.root,nullptr);
+                verify(finish_calls==count+1 && last_finished_asset==previewRoot.root &&
+                    current_mesh(previewRoot.renderers[0])!=previewRoot.originals[0] &&
+                    !PrivatePrefabRecord(previewRoot.root) && !g_model_deliveries.empty() &&
+                    g_model_deliveries.back().synchronous && g_model_deliveries.back().asset->Get()==previewRoot.root,
+                    label+" preview exposed the stock mesh when immediate clone was unavailable");
+                for (const auto& item:g_registry.enabled)
+                    verify(item.PreparedFor(item.adapter->world_resource)!=item.weapon,
+                        label+" missing immediate call affected unrelated roots");
+                g_model_deliveries.clear();DisableModelCloneHooks();g_pump_thread=0;g_model_pump_ms=0;
+                Check(InstallRegistryUpdate(disabled),"weapon preview reset failed");
+            }
+        }
         if (failures.size()!=failures_before) {
             std::cerr<<"First-enable diagnostics "<<label<<'\n';int shown=0;
             for (const auto& line:captured_logs) if (line.find("refused")!=line.npos || line.find("failed")!=line.npos ||

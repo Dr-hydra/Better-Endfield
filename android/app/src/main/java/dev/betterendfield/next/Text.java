@@ -352,6 +352,9 @@ final class Text {
         put("无法打开增强设置", "Unable to open enhancement settings");
         put("热切换：已启用", "Hot switch: on");
         put("热切换：未启用", "Hot switch: off");
+        put("旧包兼容模式（BEM 1.x）", "Compatibility mode for BEM 1.x");
+        put(" · 重启后生效", " · After restart");
+        put("设置已保存。", "Settings saved.");
         put("设置桥不可用", "Settings bridge unavailable");
         put("设置未保存", "Settings not saved");
         put("全局 FOV", "Global FOV");

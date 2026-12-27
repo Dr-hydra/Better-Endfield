@@ -2,6 +2,9 @@
 struct LodState {
     bool active=false;
     bool applied=false;
+    // Game-owned instances can outlive the last enabled package. Keep this
+    // request separate from the current pipeline, which may be recreated.
+    bool model_lock_requested=false;
 #if defined(__ANDROID__)
     bool npc_snapshot=false;
 #endif
@@ -75,14 +78,24 @@ struct LodState {
         }
         return true;
     }
-#if defined(__ANDROID__)
-    // EnableForceLOD0 is a pipeline-bias API name. On mobile it preserves
-    // the highest available resource LOD (normally LOD1), not QualitySettings
-    // maximumLODLevel=0. Explicit resources need the same configured policy.
-    bool MaintainAndroid(bool stopping,const ModRegistry& registry) {
-        return Update(!stopping && !registry.enabled.empty() && betterendfieldnext::AndroidPipelineLodEnabled());
+    void ObserveModels(const ModRegistry& registry) {
+        if (!registry.enabled.empty()) model_lock_requested=true;
     }
+    bool EndSession() {
+        model_lock_requested=false;
+        return Restore();
+    }
+    bool Maintain(bool stopping,const ModRegistry& registry,[[maybe_unused]] bool standalone=false) {
+        if (stopping) return EndSession();
+        ObserveModels(registry);
+#if defined(__ANDROID__)
+        // The mobile pipeline keeps the highest available resource LOD
+        // (normally LOD1) and leaves QualitySettings unchanged.
+        return Update(model_lock_requested && betterendfieldnext::AndroidPipelineLodEnabled());
+#else
+        return Update(model_lock_requested || standalone);
 #endif
+    }
     bool Update(bool desired) {
         if (!desired) return Restore();
 #if defined(__ANDROID__)

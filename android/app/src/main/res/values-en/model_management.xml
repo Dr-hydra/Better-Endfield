@@ -11,7 +11,7 @@
     <string name="bem_backfill_baseline">Backfill game versions</string>
     <string name="bem_clone_support">Experimental: cloned model support</string>
     <string name="bem_release_retired_resources">Experimental: release old model resources</string>
-    <string name="bem_auto_stack">Automatically stack add-ons</string>
+    <string name="bem_compatibility_mode">Compatibility mode for BEM 1.x</string>
     <string name="bem_probe">Scene probe</string>
     <string name="bem_probe_off">Off</string>
     <string name="bem_probe_roles">Characters</string>
@@ -20,8 +20,6 @@
     <string name="bem_global_changes">Global changes</string>
     <string name="bem_enable_global">Enable global changes</string>
     <string name="bem_global_warning">These models declare global changes that may affect other characters or shared resources.</string>
-    <string name="bem_stack_paused">Stacking paused</string>
-    <string name="bem_extension">Add-on</string>
     <string name="bem_enable">Enable</string>
     <string name="bem_global_imported">Global changes imported. Enable them to apply.</string>
 </resources>

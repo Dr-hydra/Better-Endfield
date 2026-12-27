@@ -30,6 +30,15 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
     };
     g_original_finish=[](void*,void* asset,void*) {++finish_calls;last_finished_asset=asset;};
     g_enabled=true;g_stopping=false;g_probe.active=false;g_model_clone_coverage=false;
+    const int original_lod=fake_max_lod;
+    {
+        ConstructionScope scope;
+        ModRegistry empty;
+        Check(g_lod.EndSession() && g_lod.Maintain(false,empty,true) && g_lod.applied && fake_max_lod==0,
+            "standalone LOD did not apply before the first model");
+        Check(g_lod.Maintain(false,empty,false) && !g_lod.active && fake_max_lod==original_lod,
+            "standalone LOD was latched in a model-free session");
+    }
 
     for (bool static_mesh:{false,true}) {
         g_completed.clear();g_model_targets.clear();g_payload_cache.clear();captured_logs.clear();
@@ -140,6 +149,11 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
             Check(false,"scene rebind queue did not drain");
         };
         g_registry.enabled.clear();pump_switch();
+        {
+            ConstructionScope scope;
+            Check(g_lod.Maintain(false,g_registry,false) && g_lod.applied && g_lod_bias_locked && fake_max_lod==0,
+                "disabling the last package dropped the model session LOD lock");
+        }
         for (const auto& clone:clones) {
             if (mesh(clone.renderers[0])!=original_meshes[0])
                 for (const auto& line:captured_logs) std::cerr<<line<<'\n';
@@ -190,7 +204,7 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
             layer->adapter=owner->adapter;layer->adapter.bem2=true;layer->adapter.components={};
             g_registry.owned_adapters.push_back(layer);
             EnabledMod only;
-            only.adapter=&layer->adapter;only.attachment=only.events_only=true;
+            only.adapter=&layer->adapter;only.attachment=true;
             only.selection_key="scene-events-only";
             g_registry.enabled={only};pump_switch();
             Check(mesh(clones[0].renderers[0])==original_meshes[0] &&
@@ -371,7 +385,12 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
         g_registry={};g_instance_rebind_handled=0;g_model_frame_budget=FrameBudget{};
         Check(roots==1,"scene case leaked handles beyond the active LOD pipeline");
     }
-    {ConstructionScope scope;g_lod.Restore();g_lod.pipeline.Reset();}
+    {
+        ConstructionScope scope;
+        Check(g_lod.Maintain(true,g_registry) && !g_lod.active && !g_lod_bias_locked && fake_max_lod==original_lod,
+            "session end did not restore game LOD");
+        Check(g_lod.Maintain(false,g_registry) && !g_lod.active,"an empty new session inherited a model LOD lock");
+    }
     g_model_build_mesh=&BuildModelMesh;g_hot_switch_runtime=false;g_enabled=false;fake_scene_renderers=nullptr;fake_transform_type=nullptr;
     g_renderer_class={};g_static_renderer_class={};g_skinned_renderer_class={};g_mesh_filter_class={};g_game_object_class={};
     g_static_get=nullptr;g_static_set=nullptr;for (auto& field:g_lod.fields) field.resolved.field_info=nullptr;

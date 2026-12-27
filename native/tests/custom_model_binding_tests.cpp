@@ -110,17 +110,44 @@ void* BE_CALL InvokeFake(void*,const void* method,void* object,void** args,void*
         Check(!*static_cast<bool*>(args[0]),"particle event reached other child emitters");
         n->particlePlaying=key=="prefab.particle_play";return nullptr;
     }
-    if (key=="prefab.animator_layers") return Scalar(1);
-    if (key=="prefab.animator_state") {
-        Check(n && args && *static_cast<int32_t*>(args[0])==0,"wrong native Animator layer");
+    if (key=="prefab.animator_layers") return Scalar(n->props.contains("probe_layers")?2:1);
+    if (key=="prefab.animator_state" || key=="scene.animation.next") {
+        const auto layer=*static_cast<int32_t*>(args[0]);
+        Check(n && (layer==0 || (layer==1 && n->props.contains("probe_layers"))),"wrong native Animator layer");
         auto* state=Make("state");
-        std::memcpy(state->matrix.m,&n->stateId,sizeof(int32_t));state->matrix.m[1]=n->stateTime;
+        const auto id=key=="scene.animation.next"?42:n->stateId;
+        const int32_t path=-700-layer;
+        std::memcpy(state->matrix.m,&id,sizeof(id));state->matrix.m[1]=n->stateTime;
+        std::memcpy(state->matrix.m+2,&path,sizeof(path));state->matrix.m[3]=2.5f;
         return state;
     }
-    if (key=="prefab.state_id" || key=="prefab.state_time" || key=="prefab.state_loop") {
+    if (key=="prefab.state_id" || key=="prefab.state_time" || key=="prefab.state_loop" ||
+        key=="scene.animation.full_hash" || key=="scene.animation.length" || key=="scene.animation.clip_weight") {
         if (key=="prefab.state_loop") return Scalar(1);
-        uint32_t bits=0;std::memcpy(&bits,static_cast<float*>(object)+(key=="prefab.state_time"?1:0),4);
+        const int index=key=="prefab.state_id"?0:key=="prefab.state_time"?1:key=="scene.animation.length"?3:2;
+        uint32_t bits=0;std::memcpy(&bits,static_cast<float*>(object)+index,4);
         return Scalar(bits);
+    }
+    if (key=="scene.animation.clip") {
+        void* clip=nullptr;std::memcpy(&clip,object,sizeof(clip));return clip;
+    }
+    if (key.starts_with("scene.animation.")) {
+        Check(n && n->props.contains("probe_layers"),"ordinary pose sampling read full animation telemetry");
+        if (key=="scene.animation.controller") return Make("ActorController");
+        if (key=="scene.animation.playables") return Scalar(1);
+        const auto layer=*static_cast<int32_t*>(args[0]);
+        if (key=="scene.animation.layer_name") return Make(layer?"Arms":"Body");
+        if (key=="scene.animation.layer_weight") return layer?nullptr:Scalar(0x3f800000);
+        if (key=="scene.animation.transition") return Scalar(!layer);
+        const auto clip=[](const char* name,float weight) {
+            auto* item=Make("clip-info");auto* asset=Make(name);
+            std::memcpy(item->matrix.m,&asset,sizeof(asset));item->matrix.m[2]=weight;return item;
+        };
+        if (key=="scene.animation.current_clips") return layer?Array({}):Array({clip("Idle",.75f),clip("Step",.25f)});
+        if (key=="scene.animation.next_clips") {
+            Check(layer==0,"next clips requested outside a transition");
+            return Array({clip("Run",1.f)});
+        }
     }
     const auto boxed=[](const auto& v) {
         auto* boxed=Make("value");std::memcpy(boxed->matrix.m,&v,sizeof(v));return boxed;
@@ -143,6 +170,24 @@ void* BE_CALL InvokeFake(void*,const void* method,void* object,void** args,void*
     if (key=="prefab.set_active") { n->active_self=*static_cast<bool*>(args[0]); return nullptr; }
     if (key=="prefab.intensity") {uint32_t bits=0;std::memcpy(&bits,&n->intensity,sizeof(bits));return Scalar(bits);}
     if (key=="prefab.set_intensity") { n->intensity=*static_cast<float*>(args[0]); return nullptr; }
+    if (key=="prefab.light_enabled") return Scalar(n->enabled);
+    if (key=="prefab.light_set_enabled") {n->enabled=*static_cast<bool*>(args[0]);return nullptr;}
+    if (key=="prefab.block_create" || key=="prefab.block_global") return nullptr;
+    if (key=="prefab.block_empty") return Scalar(n->props.empty());
+    if (key=="prefab.block_read" || key=="prefab.block_write") {
+        Check(*static_cast<int32_t*>(args[1])==0,"material event edited a different renderer slot");
+        auto* block=static_cast<Fake*>(args[0]);
+        if (key=="prefab.block_read") block->props=n->props;
+        else if (block) n->props=block->props;
+        else n->props.clear();
+        return nullptr;
+    }
+    if (key=="cache.property_id") return Scalar(42);
+    if (key=="prefab.block_float" || key=="prefab.block_get_float") {
+        auto prop=std::to_string(*static_cast<int32_t*>(args[0]));
+        if (key=="prefab.block_get_float") return Scalar(n->props[prop]);
+        std::memcpy(&n->props[prop],args[1],sizeof(float));return nullptr;
+    }
     if (key=="audit.active_self") return Scalar(n->active_self);
     if (key=="audit.active_hierarchy") return Scalar(n->active_hierarchy);
     if (key=="resources.find_all") return fake_scene_game_objects && args[0]==g_game_object_class.type_object?
@@ -189,6 +234,7 @@ void* BE_CALL InvokeFake(void*,const void* method,void* object,void** args,void*
     if (key=="mesh.get_bindposes") return n->poses;
     if (key.starts_with("skinned.") && n && n->runtime_class==g_static_renderer_class.class_info && n->runtime_class)
         Check(false,"static renderer reached a SkinnedMeshRenderer API");
+    if (key=="mesh.mark_modified" || key=="skinned.mark_modified") {++n->props["dirty"];return nullptr;}
     if (key=="filter.get_shared_mesh") return n->mesh;
     if (key=="filter.set_shared_mesh") { ++fake_binding_write_calls; n->mesh=args[0]; return nullptr; }
     if (key=="skinned.get_bones") return n->bones;
@@ -437,6 +483,16 @@ void RegistryTests(const std::filesystem::path& path) {
     ModRegistry moved=std::move(registry);
     Check(moved.standalone_lod && moved.enabled.size()==1 && moved.enabled[0].appearance=="hidden","appearance/LOD selection lost");
     Check(!moved.skip_validation && !moved.enabled[0].skip_validation,"validation must be enabled by default");
+    Check(!moved.compatibility_mode && moved.enabled[0].migrate_legacy &&
+          moved.enabled[0].prefab_cache==std::filesystem::path(path).concat(".prefab")/"current.json",
+          "legacy packages should try the adjacent private cache by default");
+    auto compatible=config;
+    compatible.insert(compatible.find('\n')+1,"compatibility_mode=true\n");
+    Check(ParseModRegistry(compatible,path.parent_path(),registry,error) && registry.compatibility_mode &&
+          registry.enabled.size()==1 && !registry.enabled[0].UsesPrefab() && registry.enabled[0].prefab_cache.empty() &&
+          registry.enabled[0].selection_key!=moved.enabled[0].selection_key &&
+          registry.enabled[0].appearance==moved.enabled[0].appearance,
+          "compatibility mode must bypass only the old package's prefab route and preserve its appearance");
     Check(moved.Match("world(Clone)") && std::string(moved.Match("ui")->adapter->components[1].name)=="mesh1","owned adapter invalid after move");
     Check(ParseModRegistry(config+"[Mod.duplicate]\nenabled=true\npackage="+
         std::string(reinterpret_cast<const char*>(filename.data()),filename.size())+"\n",path.parent_path(),registry,error),error.c_str());
@@ -795,20 +851,36 @@ void HotSwitchTests(const std::filesystem::path& path) {
 // Exercise the production completion hook, including a nested owner reload.
 // The fake bundle has no game bytes. Its sole purpose is to enforce delivery
 // order, ownership and separation from the legacy asynchronous pipeline.
+#include "custom_model_battle_tests.inc"
+
 void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& shared) {
     struct Mock {
         std::map<const void*,std::string> tags;
         Fake* candidate{};
+        Fake* native{};
+        Fake* by_id{};
+        std::string expected_path="Assets/Characters/world.prefab";
+        int loads=0,disposes=0,donor_indices=0;
         void* submitted{};
         int opens=0,closes=0,completions=0,renames=0;
         bool discarded=false,same_native_root=false;
     } fixture;
     auto host=shared;
     host.context=&fixture;
+    host.object_new=NewFake;
     host.string_new=[](void*,const char* text)->void*{return Make(text);};
+    host.field_get_value_object=[](void*,const void* field,void* object)->void* {
+        Check(field==g_bundle_asset_field.field_info,"unexpected prefab source field");
+        return static_cast<Fake*>(object)->mesh;
+    };
     host.resolve_class=[](void*,const char*,const char*,const char* name,BE_ResolvedClassV1* out){
         if (std::string_view(name)!="GameObject") return BE_Result_NotReady;
         *out=g_game_object_class;return BE_Result_Ok;
+    };
+    host.resolve_field=[](void* context,const BE_FieldDescriptorV1* desc,BE_ResolvedFieldV1* out) {
+        if (std::string_view(desc->class_name)!="EntityRenderHelper") return BE_Result_NotFound;
+        out->field_info=context;
+        return BE_Result_Ok;
     };
     host.resolve_method=[](void* data,const BE_MethodDescriptorV1* method,BE_ResolvedMethodV1* out) {
         auto& tags=static_cast<Mock*>(data)->tags;
@@ -820,6 +892,56 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
     host.runtime_invoke=[](void* data,const void* method,void* object,void** args,void** error)->void* {
         auto& m=*static_cast<Mock*>(data);
         auto at=m.tags.find(method);
+        if (method==Contract("prefab_proxy.asset_handles")) return static_cast<Fake*>(object)->parent;
+        if (method==Contract("prefab_proxy.instance")) return static_cast<Fake*>(object)->game_object;
+        if (method==Contract("owner.find_object")) {
+            if (m.by_id) Check(*static_cast<int32_t*>(args[0])==ModelInstanceId(m.by_id),"wrong original instance ID");
+            return m.by_id;
+        }
+        if (method==Contract("owner.resource_ready")) return Scalar(1);
+        if (method==Contract("owner.resource_busy")) return Scalar(0);
+        if (method==Contract("model.active_visual_path")) return Make("Assets/Characters/world.prefab");
+        if (method==Contract("path_hash.create")) {
+            Check(static_cast<Fake*>(args[0])->name==m.expected_path,"wrong native character path");
+            return Scalar(735);
+        }
+        if (method==Contract("owner.load_asset")) {
+            Check(g_in_delivery && !g_owner_prefab_request,"nested source load could replace a different owner");
+            Check(*static_cast<uint64_t*>(args[0])==735 && args[1]==g_game_object_class.type_object &&
+                *static_cast<uint8_t*>(args[2])==0,"native owner lookup did not use the game's prefab load contract");
+            ++m.loads;return Scalar(881);
+        }
+        if (method==Contract("owner.asset_get") || method==Contract("owner.asset_dispose")) {
+            Check(object && *static_cast<uint64_t*>(object)==881,"asset handle was not unboxed");
+            if (method==Contract("owner.asset_get")) return m.native;
+            ++m.disposes;return nullptr;
+        }
+        if (method==Contract("game_object.get_transform") && object==m.native) ++m.donor_indices;
+        if (method==Contract("prefab.layer")) {
+            static_cast<Fake*>(object)->props["layer"]=*static_cast<int32_t*>(args[0]);return nullptr;
+        }
+        if (method==Contract("clone.with_parent")) {
+            auto* src=static_cast<Fake*>(args[0]);
+            auto* copy=GameObject(src->name+"(Clone)");copy->parent=args[1];
+            auto* skin=Make("copy");*skin=*static_cast<Fake*>(src->filter);
+            auto* bones=Array({});bones->array=static_cast<Fake*>(skin->bones)->array;
+            skin->bones=bones;copy->filter=skin;copy->array={skin};
+            return copy;
+        }
+        if (method==Contract("object.set_name")) {static_cast<Fake*>(object)->name=static_cast<Fake*>(args[0])->name;return nullptr;}
+        if (method==Contract("transform.set_parent")) {static_cast<Fake*>(object)->parent=args[0];return nullptr;}
+        if (method==Contract("prefab.root_bone")) {static_cast<Fake*>(object)->root_bone=args[0];return nullptr;}
+        if (method==Contract("prefab.get_probe_anchor")) return static_cast<Fake*>(object)->cache_source;
+        if (method==Contract("prefab.probe_anchor")) {static_cast<Fake*>(object)->cache_source=args[0];return nullptr;}
+        if (method==Contract("prefab.material_has") || method==Contract("prefab.material_float")) return Scalar(1);
+        if (method==Contract("prefab.read_float")) {
+            uint32_t bits=0;std::memcpy(&bits,&static_cast<Fake*>(object)->intensity,sizeof(bits));return Scalar(bits);
+        }
+        if (method==Contract("material.set_float")) {
+            static_cast<Fake*>(object)->intensity=*static_cast<float*>(args[1]);return nullptr;
+        }
+        if (method==Contract("prefab.read_texture")) return static_cast<Fake*>(object)->textures.at(7);
+        if (method==Contract("prefab.write_texture")) {static_cast<Fake*>(object)->textures[8]=args[1];return nullptr;}
         if (at==m.tags.end()) return InvokeFake(data,method,object,args,error);
         if (at->second=="LoadFromFile") {++m.opens;return Make("library");}
         if (at->second=="LoadAsset") return m.candidate;
@@ -838,11 +960,33 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
     std::filesystem::create_directories(dir);
     std::ofstream(cache/"current.json")<<nlohmann::json{{"generation",generation}};
     std::ofstream(dir/"index.json")<<R"({"schema":1,"platform":"windows-x64","package_id":"test","entries":[{"resource":"world","asset_path":"assets/world.prefab","bundle":"test.ab"}]})";
-    std::ofstream(dir/"test.ab")<<"placeholder";
+    const auto write_helper=[&](bool current) {
+        // Minimal v22 TypeTree. The two assets have the same identity. Only
+        // the added array distinguishes the unsafe template from the new one.
+        std::string strings,nodes;
+        for (const char* field:{"vfxAssets","persistentAddictiveMaterials","childrenRenderHelperList","customRenderers"}) {
+            if (!current && std::string_view(field)=="persistentAddictiveMaterials") continue;
+            std::string node(32,'\0');node[2]=1;node[8]=static_cast<char>(strings.size());
+            nodes+=node;strings+=field;strings+='\0';
+        }
+        std::string meta("2021.3.34f5");meta.resize(meta.size()+10,'\0');
+        meta[meta.size()-5]=1;meta[meta.size()-4]=1;
+        std::string type(47,'\0');type[0]=114;
+        type[39]=static_cast<char>(nodes.size()/32);type[43]=static_cast<char>(strings.size());
+        meta+=type+nodes+strings+std::string(4,'\0');
+        std::string header(48,'\0');header[11]=22;
+        for (int end:{23,31,39}) {
+            const auto n=meta.size()+(end==23?0:header.size());
+            header[end-1]=static_cast<char>(n>>8);header[end]=static_cast<char>(n&255);
+        }
+        std::ofstream(dir/"test.ab",std::ios::binary)<<header<<meta;
+    };
+    write_helper(false);
     CharacterAdapter adapter{"hero","world","ui","",false,{}};
     adapter.bem2=true;
     EnabledMod configured;configured.package_id="test";configured.adapter=&adapter;configured.attachment=true;
     configured.package=dir/"test.ab";configured.prefab_cache=cache/"current.json";configured.selection_key="one";
+    g_hot_switch_runtime=true;
     g_registry={};g_registry.enabled.push_back(configured);
     g_host=&host;Prefab::Initialize(g_host,{});
     g_original_finish=[](void* data,void* asset,void*) {
@@ -852,6 +996,12 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
     g_pump_thread=GetCurrentThreadId();RefreshModelDeliveryInterest();RefreshPrefabRoutes();
     auto* original=GameObject("world");
     fixture.candidate=GameObject("author_bell");
+    {
+        Prefab::Transfer stale;
+        Check(!stale.Prepare(original,configured,"world",true) && stale.LayoutMismatch() && !fixture.opens,
+              "incompatible EntityRenderHelper reached the Unity loader");
+    }
+    write_helper(true);
     ResourceFinish(&fixture,original,nullptr);
     Check(fixture.renames==1 && fixture.candidate->name=="world" && original->name=="world",
           "private template did not inherit the requested resource name");
@@ -868,9 +1018,9 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
     // A synchronous LoadMainModelSync runs inside the update pump lock.
     {
         std::lock_guard lock(g_state_mutex);
-        g_in_delivery=true;g_owner_prefab_request="world";
+        g_in_delivery=true;OwnerPrefabRequest request("world",nullptr);
         fixture.candidate=GameObject("world");ResourceFinish(&fixture,original,nullptr);
-        g_owner_prefab_request={};g_in_delivery=false;
+        g_in_delivery=false;
     }
     Check(fixture.completions==2 && fixture.opens==2 && fixture.closes==2 &&
           fixture.renames==1 && fixture.submitted==fixture.candidate,"owner reload missed original completion");
@@ -883,6 +1033,244 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
     Check(fixture.completions==4 && fixture.submitted==original && !fixture.discarded &&
           fixture.renames==1 && fixture.candidate->name=="another_wrapper" && fixture.opens==4 && fixture.closes==4,
           "shared native root was renamed, submitted or destroyed");
+    // Simulate a proxy hit: no new ResourceFinish, just Instantiate(cached).
+    {
+        ConstructionScope scope;
+        auto* cached=g_completed.back().root.Get();
+        auto* component=Make("component");
+        auto* unrelated=GameObject("other");
+        Check(cached && cached!=original,"missing cached private source");
+        g_in_delivery=true;
+        auto previous=g_original_clone_single;
+        g_original_clone_single=[](void* data,void*)->void* {return data;};
+        g_registry.enabled.clear();
+        // Beyond's direct path consumes the bundle slot without calling a
+        // single Unity clone hook. Each preload must see its selected asset.
+        auto* bundle=Make("bundle");bundle->mesh=cached;
+        auto* proxy=Make("prefab");proxy->parent=bundle;
+        const auto priorClass=g_bundle_asset_proxy_class;
+        const auto priorField=g_bundle_asset_field;
+        const auto priorSet=g_set_bundle_asset;
+        const auto priorPreload=g_prefab_proxy_preload_original;
+        g_bundle_asset_proxy_class.class_info=bundle;
+        g_bundle_asset_field.field_info=&fixture;
+        g_set_bundle_asset=[](void* instance,const void*,void* value){static_cast<Fake*>(instance)->mesh=value;};
+        g_prefab_proxy_preload_original=[](void* instance,bool,void*) {
+            auto* p=static_cast<Fake*>(instance);
+            auto* bundle=static_cast<Fake*>(p->parent);
+            p->mesh=bundle->mesh;
+            p->game_object=GameObject("world(Clone)");
+            if (p->filter) bundle->mesh=p->filter; // nested recycle
+        };
+        {
+            OwnerPrefabRequest request("world",component);
+            PrefabProxyPreloadHook(proxy,false,nullptr);
+            Check(proxy->mesh==original && bundle->mesh==cached && request.proxy_calls==1 &&
+                  request.instance_id==ModelInstanceId(proxy->game_object),
+                "direct Beyond preload kept the skin after disable or leaked a shared slot write");
+        }
+        {
+            OwnerPrefabRequest request("world",component);
+            Check(ModelCloneSingle(unrelated,nullptr)==unrelated &&
+                  ModelCloneSingle(cached,nullptr)==original && !fixture.loads,
+                  "disable cloned the cached skin instead of the live original");
+        }
+        Check(ModelCloneSingle(cached,nullptr)==cached,"owner request escaped its synchronous scope");
+        const auto old_target=g_weak_target;
+        static Fake* collected=nullptr;collected=original;
+        g_weak_target=[](uint32_t h)->void* {
+            auto found=tracked_handles.find(h);
+            return found==tracked_handles.end() || found->second==collected?nullptr:found->second;
+        };
+        fixture.by_id=original;
+        {
+            OwnerPrefabRequest request("world",component);
+            Check(ModelCloneSingle(cached,nullptr)==original && !fixture.loads,
+                  "collected wrapper lost the still-live native prefab");
+        }
+        fixture.by_id=nullptr;g_weak_target=old_target;collected=nullptr;
+        original->alive=false;fixture.native=GameObject("world");
+        {
+            OwnerPrefabRequest request("world",component);
+            Check(ModelCloneSingle(cached,nullptr)==fixture.native && fixture.loads==1 && !fixture.disposes,
+                  "expired native reference did not reload through the game");
+        }
+        Check(fixture.disposes==1,"temporary native load handle was not released");
+        fixture.native=static_cast<Fake*>(cached);
+        {
+            OwnerPrefabRequest request("world",component);
+            Check(!request.native,"a cached private prefab was misidentified as the original");
+        }
+        Check(fixture.disposes==2,"rejected native handle was not released");
+        original->alive=true;
+        g_registry.enabled.push_back(configured);RefreshPrefabRoutes();
+        bundle->mesh=original;
+        {
+            OwnerPrefabRequest request("world",component);
+            PrefabProxyPreloadHook(proxy,false,nullptr);
+            Check(proxy->mesh==cached && bundle->mesh==original &&
+                  request.instance_id==ModelInstanceId(proxy->game_object),
+                "direct Beyond preload did not clone the prepared source");
+            proxy->filter=unrelated;
+            PrefabProxyPreloadHook(proxy,false,nullptr);
+            Check(bundle->mesh==unrelated,"a recycled bundle slot was overwritten");
+        }
+        {
+            OwnerPrefabRequest request("world",component);
+            Check(ModelCloneSingle(original,nullptr)==cached,"reenabling failed to select the prepared prefab");
+        }
+        // Start the game on the original: no private delivery and no new
+        // _FinishWithAsset when a prepared model is selected in the overlay.
+        g_completed.clear();proxy->filter=nullptr;bundle->mesh=original;
+        fixture.native=original;fixture.same_native_root=false;
+        fixture.candidate=GameObject("winter");
+        const auto before=fixture.opens;
+        {
+            OwnerPrefabRequest request("world",component);
+            PrefabProxyPreloadHook(proxy,false,nullptr);
+            Check(proxy->mesh==fixture.candidate && request.instance_id==ModelInstanceId(proxy->game_object) &&
+                bundle->mesh==original && fixture.opens==before+1 && fixture.completions==4,
+                "first world activation required a second completion or renderer rebuild");
+        }
+        Check(fixture.opens==fixture.closes && fixture.loads==fixture.disposes,
+            "hot activation left a bundle or a native load handle open");
+        g_in_delivery=false;
+        Check(CloneInput(original)==fixture.candidate,"a cached follow-up clone lost the active prefab");
+        // A cold-loaded private asset can also still occupy the shared slot.
+        bundle->mesh=fixture.candidate;
+        RememberNativeTemplate(fixture.candidate,original,bundle);
+        g_registry.enabled.clear();
+        RefreshPrivateTemplates();
+        Check(bundle->mesh==original && CloneInput(original)==original && g_template_inputs.empty(),
+              "disable did not restore both the shared slot and later native instances");
+        // On the hot path even a cold archive load leaves m_asset native.
+        // This is also a check that compatibility mode does not disable 2.0.
+        g_registry.enabled.push_back(configured);g_registry.compatibility_mode=true;
+        g_model_clone_coverage=true;
+        RefreshPrefabRoutes();RefreshModelDeliveryInterest();fixture.candidate=GameObject("winter2");
+        auto finish=g_original_finish;
+        g_original_finish=[](void* proxy,void* asset,void*){static_cast<Fake*>(proxy)->mesh=asset;};
+        ResourceFinish(bundle,original,nullptr);
+        PrefabProxyPreloadHook(proxy,false,nullptr);
+        Check(bundle->mesh==original && proxy->mesh==fixture.candidate && CloneInput(original)==fixture.candidate &&
+            !g_model_deliveries.empty() && g_model_deliveries.back().clone_lineage &&
+            g_model_deliveries.back().clone_lineage->private_prefab,
+            "cold archive displaced the original or the direct proxy clone lost its lineage");
+        g_registry.enabled.clear();RefreshPrivateTemplates();DisableModelCloneHooks();
+        Check(CloneInput(original)==original && g_template_inputs.empty(),"cold archive routing survived disable");
+        g_original_finish=finish;
+        adapter.bem2=false;configured.migrate_legacy=true;
+        Check(Prefab::HasRoute(configured,"world"),"an existing 1.x cache did not use the 2.0 reader");
+        configured.migrate_legacy=false;
+        Check(!Prefab::HasRoute(configured,"world"),"compatibility mode read a dormant 1.x cache");
+        g_prefab_proxy_preload_original=priorPreload;g_set_bundle_asset=priorSet;
+        g_bundle_asset_field=priorField;g_bundle_asset_proxy_class=priorClass;
+        g_original_clone_single=previous;
+        g_in_delivery=false;
+    }
+    g_hot_switch_runtime=false;
+    g_completed.clear();g_model_deliveries.clear();
+    {
+        ConstructionScope scope;
+        auto* receiver=GameObject("chr_0013_aglina_uimodel");
+        auto* copy=GameObject(receiver->name);
+        auto* clone=GameObject(copy->name+"(Clone)");
+        auto* donor=GameObject("chr_0004_pelica_uimodel");
+        const auto before=fixture.loads;
+        fixture.expected_path="assets/beyond/dynamicassets/gameplay/prefabs/uimodels/chr_0004_pelica_uimodel.prefab";
+        {
+            OwnerPrefabRequest request(receiver->name,nullptr);
+            PrefabSources::Scope sources(receiver,receiver->name);
+            fixture.native=donor;
+            Check(PrefabSources::Get("chr_0013_aglina","auto")==receiver &&
+                !PrefabSources::Get("../chr_0004_pelica","ui") &&
+                PrefabSources::Get("chr_0004_pelica","auto")==donor &&
+                PrefabSources::Get("chr_0004_pelica",donor->name)==donor && fixture.loads==before+1 &&
+                !g_in_delivery && g_owner_prefab_request==&request,"donor path, isolation or per-build reuse failed");
+            // Simulate the one-bone head FX observed on the two UI roots.
+            // Actual Unity copies keep references outside the cloned child.
+            auto* head=GameObject("Head");head->parent=copy;
+            auto* anchor=GameObject("Anchor");anchor->parent=copy;
+            GameObject()->parent=copy; // anonymous sibling must not defeat lookup
+            auto* other=GameObject("Hair");other->parent=donor;
+            auto* foreign=GameObject("Anchor");foreign->parent=donor;
+            auto* fx=GameObject("FX");fx->parent=donor;
+            auto* originalSkin=Make("original");fx->filter=originalSkin;originalSkin->enabled=false;
+            originalSkin->root_bone=other;originalSkin->bones=Array({other});originalSkin->cache_source=foreign;
+            auto* mat=Make("Effect");mat->intensity=.1f;mat->textures[7]=Make("OriginalTexture");
+            auto* untouched=Make("OtherSlot");originalSkin->materials=Array({mat,untouched});
+            const auto materialType=g_material_class.class_info;g_material_class.class_info=mat;
+            CharacterAdapter role{"chr_0013_aglina","world",receiver->name.c_str(),"",false,{}};role.bem2=true;
+            EnabledMod edit;edit.adapter=&role;
+            edit.prefab_plan_json=R"json({"resources":[
+                {"id":"effect","source":"chr_0004_pelica","kind":"native-node","path":"FX"},
+                {"id":"dye","source":"chr_0004_pelica","resource":"ui","kind":"native-material","path":"FX",
+                 "slot":0,"properties":["_Intensity"],"textures":{"_Mask":"_BaseMap"}}],
+                "entries":[{"id":"look","target":"ui","operations":[
+                    {"op":"copy","source":"effect","name":"MissingRig"},
+                    {"op":"copy","source":"effect","name":"Bell","id":"bell","bones":{"Hair":"Head"}},
+                    {"op":"reparent","path":"bell","parent":"Head"},
+                    {"op":"set_property","path":"bell","component":"GameObject","field":"m_Layer","value":7},
+                    {"op":"set_property","component":"SkinnedMeshRenderer","path":"bell","field":"m_Enabled","value":true},
+                    {"op":"set_material","path":"bell","profile":"dye","values":{"floats":{"_Intensity":2}}},
+                    {"op":"set_transform","path":"bell","position":[0,0.25,0]}]}]})json";
+            std::vector<std::string> warnings;
+            auto plan=Prefab::Scene::Compile(edit,receiver->name,warnings);
+            Check(plan && plan->requires_live_sources && warnings.empty(),"cross-character plan not staged");
+            LocalScene::Result built;
+            auto* parked=GameObject("inactive");
+            const auto indices=fixture.donor_indices;
+            LocalScene::Build(copy,parked,*plan,receiver->name,built);
+            Check(fixture.donor_indices==indices+1,"a shared native node and material indexed the same original repeatedly");
+            LivePrefab::Paths nodes;
+            Check(std::count_if(objects.begin(),objects.end(),[&](const auto& obj){
+                return obj->parent==parked && obj->name=="MissingRig" && obj->destroy_calls==1;
+            })==1,"failed cross-character copy remained under the inactive holder");
+            Check(built.applied==6 && built.skipped==1 && built.profiles==1 && built.aliases->at("bell")=="Head/Bell" &&
+                ReadResourceTransforms(copy,nodes) && !nodes.contains("MissingRig") && nodes.contains("Head/Bell"),
+                "missing donor bone affected other edits or broke alias propagation");
+            auto* child=static_cast<Fake*>(nodes.at("Head/Bell"));auto* skin=static_cast<Fake*>(child->filter);
+            auto* dye=static_cast<Fake*>(ArrayValue(skin->materials,0));
+            Check(child->localPosition.y==.25f && child->props.at("layer")==7 && skin->enabled && skin->root_bone==head &&
+                ArrayValue(skin->bones,0)==head && skin->cache_source==anchor && !originalSkin->enabled &&
+                originalSkin->root_bone==other && ArrayValue(originalSkin->bones,0)==other &&
+                dye!=mat && dye->intensity==2 && dye->textures[8]==mat->textures.at(7) &&
+                ArrayValue(skin->materials,1)==untouched && mat->intensity==.1f && !mat->textures.contains(8),
+                "foreign skeleton or material leaked into the receiver, donor or adjacent slot");
+            g_material_class.class_info=materialType;
+            fixture.expected_path="assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0004_pelica_postmodel.prefab";
+            fixture.native=GameObject("chr_0004_pelica_postmodel");
+            Check(PrefabSources::Get("chr_0004_pelica","world")==fixture.native,"world profile unavailable");
+            sources.Publish(copy);
+        }
+        Check(fixture.loads==before+2 && fixture.disposes==before+1,"value-only profile retained its proxy");
+        Check(RegisterModelDelivery(clone,copy),"failed to queue a clone");
+        copy->alive=false;RefreshPrivateTemplates();
+        Check(fixture.disposes==before+1,"pending clone lost its donor on registry refresh");
+        PrefabSources::ObserveClone(copy,clone);
+        g_model_deliveries.clear();RefreshPrivateTemplates();
+        Check(fixture.disposes==before+1,"pooled clone lost its borrowed assets");
+        Check(RegisterModelDelivery(receiver),"failed to queue an unrelated resource");
+        clone->alive=false;RefreshPrivateTemplates();g_model_deliveries.clear();
+        Check(fixture.loads==fixture.disposes && !PrefabSources::HasRetained(),"last clone leaked its source handle");
+
+        // A donor fetched before its own first appearance has a cache hit
+        // instead of a second Finish. Its own package must still take effect.
+        std::ofstream(dir/"index.json")<<R"({"schema":1,"platform":"windows-x64","package_id":"test","entries":[{"resource":"chr_0004_pelica_uimodel","asset_path":"assets/ui.prefab","bundle":"test.ab"}]})";
+        adapter.bem2=true;adapter.ui_resource=donor->name.c_str();
+        fixture.candidate=GameObject("other_outfit");
+        g_registry.enabled.push_back(configured);RefreshPrefabRoutes();
+        Check(CloneInput(donor)==fixture.candidate && donor->name=="chr_0004_pelica_uimodel",
+              "a prior native profile read bypassed the donor's own package");
+        {
+            PrefabSources::Scope sources(receiver,receiver->name);
+            fixture.expected_path="assets/beyond/dynamicassets/gameplay/prefabs/uimodels/chr_0004_pelica_uimodel.prefab";
+            fixture.native=fixture.candidate;
+            Check(PrefabSources::Get("chr_0004_pelica","ui")==donor,"cross-character read used another package's prefab");
+        }
+        RefreshPrivateTemplates(true);
+        Check(!g_has_template_inputs && fixture.loads==fixture.disposes,"source lookup leaked after shutdown");
+    }
     g_model_deliveries.clear();g_completed.clear();g_registry={};g_pump_thread=0;
     Prefab::Shutdown();g_host=&shared;g_original_finish=nullptr;RefreshPrefabRoutes();
     Check(roots==0 && tracked_handles.empty(),"private prefab leaked host handles");
@@ -988,6 +1376,8 @@ void ProbeTests(const std::filesystem::path& output) {
     resources[1]->active_hierarchy=false;
     LivePrefab::animator_class.type_object=Make("AnimatorType");
     resources[0]->filter=Make("Animator");
+    auto* capturedAnimator=static_cast<Fake*>(resources[0]->filter);
+    capturedAnimator->props["probe_layers"]=2;
     fake_scene_renderers=Array({resources[0]->array[0],resources[0]->array[0],resources[1]->array[0],Make("unrelated")});
     TickSceneProbe();
     Check(RequestSceneProbe() && !RequestSceneProbe(),"manual request was not coalesced");
@@ -1008,6 +1398,51 @@ void ProbeTests(const std::filesystem::path& output) {
     Check(characters.at(0).at("animation").at("state_id")==-71 &&
         characters.at(0).at("animation").at("normalized_time")==.5 &&
         characters.at(1).at("animation").is_null(),"live animation details not isolated to the active actor");
+    const auto& animation=characters.at(0).at("animation");
+    const auto& body=animation.at("layers").at(0);
+    const auto& arms=animation.at("layers").at(1);
+    Check(animation.at("controller").at("name")=="ActorController" && animation.at("has_bound_playables")==true &&
+        animation.at("loop_known")==true && animation.at("layer_count")==2 && body.at("name")=="Body" &&
+        body.at("current").at("state_id")==arms.at("current").at("state_id") &&
+        body.at("current").at("full_path_hash")==-700 && arms.at("current").at("full_path_hash")==-701 &&
+        body.at("current").at("length")==2.5 && body.at("current").at("clips").size()==2 &&
+        body.at("current").at("clips").at(1).at("weight")==.25 &&
+        body.at("next").at("state_id")==42 && body.at("next").at("clips").at(0).at("name")=="Run" &&
+        arms.at("current").at("clips").empty() && arms.at("weight").is_null() && arms.at("next").is_null(),
+        "probe lost layer/clip identity, transition or unavailable data");
+    {
+        // Replicate a stripped get_loop and a host resolving fields by name.
+        ConstructionScope observation;
+        auto previous=host;
+        static int field,integer,lookups,reads;
+        static bool wrongType;
+        lookups=reads=0;wrongType=false;
+        auto* getter=Contract("prefab.state_loop");
+        const auto method=std::exchange(getter->method_info,nullptr);
+        host.resolve_field=[](void*,const BE_FieldDescriptorV1* key,BE_ResolvedFieldV1* out) {
+            if (std::string_view(key->class_name)!="AnimatorStateInfo" || std::string_view(key->field_name)!="m_Loop")
+                return BE_Result_NotFound;
+            ++lookups;out->field_info=&field;return BE_Result_Ok;
+        };
+        host.resolve_class=[](void*,const char*,const char*,const char* name,BE_ResolvedClassV1* out) {
+            if (std::string_view(name)!="Int32") return BE_Result_NotFound;
+            out->class_info=&integer;return BE_Result_Ok;
+        };
+        host.field_get_value_object=[](void*,const void* slot,void* instance)->void* {
+            Check(slot==&field && static_cast<Fake*>(instance)->name=="state","loop field used an unboxed receiver");
+            ++reads;auto* value=static_cast<Fake*>(Scalar(1));
+            if (!wrongType) value->runtime_class=&integer;
+            return value;
+        };
+        auto a=LivePrefab::ReadMotion(capturedAnimator),b=LivePrefab::ReadMotion(capturedAnimator);
+        Check(a && b && a->loop && b->loop && lookups==1 && reads==2 &&
+            LivePrefab::ReadMotion(capturedAnimator,0,false) && reads==2,"loop lookup was stale, repeated or unnecessary");
+        wrongType=true;
+        auto unknown=nlohmann::json::parse(SceneAnimation::Read(resources[0]));
+        Check(unknown.at("loop").is_null() && !unknown.at("loop_known").get<bool>() &&
+            unknown.at("state_id")==-71,"unknown loop type was guessed or invalidated unrelated state details");
+        LivePrefab::animator_loop_field={};getter->method_info=method;host=previous;
+    }
     const auto& counters=report.at("runtime");
     Check(counters.at("unity_current_texture_bytes")==5ull*1024*1024*1024 &&
         counters.at("unity_target_texture_bytes").is_null() && !counters.at("sweep_active").get<bool>() &&
@@ -1042,7 +1477,16 @@ void ProbeTests(const std::filesystem::path& output) {
         CharacterAdapter adapter{"actor","world","ui","",false,{}};
         EnabledMod watch;watch.adapter=&adapter;
         watch.prefab_plan_json=R"({"entries":[{"target":"world","cloth":[{"id":"bells","roots":["joint"]}]}]})";
-        cloth.Inspect(anchor,44,"world",watch);host.resolve_class=resolve;
+        cloth.Inspect(anchor,44,"world",watch);
+        auto* nativeCloth=Make("MC_Ribbon");nativeCloth->enabled=false;
+        anchor->array={nativeCloth};
+        watch.prefab_plan_json=R"({"entries":[{"target":"world","operations":[
+            {"op":"set_cloth","template":"MC_Ribbon","enabled":false}]}]})";
+        SceneClothProbe edited;
+        edited.Inspect(anchor,44,"world",watch);host.resolve_class=resolve;
+        Check(edited.rows.size()==1 && edited.rows[0]["template"]=="MC_Ribbon" &&
+              edited.rows[0]["enabled"]==false && edited.rows[0]["solver"].is_null(),
+              "set_cloth-only probe missed a disabled solver or invented a process");
         Check(cloth.chains.size()==1 && !cloth.Finished(100),"full probe failed to start a chain measurement");
         anchor->localPosition.x=tip->localPosition.x=2;
         Check(!cloth.Finished(160) && cloth.chains[0].peak==0,
@@ -1054,6 +1498,63 @@ void ProbeTests(const std::filesystem::path& output) {
         Check(sample["instance_id"]==44 && sample["solver"]["team"]==9 && sample["solver"]["running"]==true &&
             sample["samples"]==3 && measured["cloth_window_ms"]==1500 &&
             std::abs(sample["tip_from_first_mm"].get<float>()-10)<.001f,"relative tip displacement is inaccurate");
+        // Dusk has a portable World cloth plan without a bundle, event or node operation.
+        adapter.bem2=true;
+        adapter.world_resource="chr_0036_jsspsi_postmodel";adapter.ui_resource="chr_0036_jsspsi_uimodel";
+        watch.prefab_plan_json=R"json({"version":1,"entries":[{"id":"dusk.aux","target":"world","cloth":[
+            {"id":"bad","roots":[null,""]},{"id":"other","platforms":["unrelated"],"roots":["Root"]},
+            {"id":"Secondary","roots":["Root/Bip001/Bip001_Pelvis/Bip001_Spine/Bip001_Spine1/Bip001_Spine2/Bip001_Neck/Bip001_Head/VRM_208"],
+             "parameters":{"gravity":1.5,"damping":0.4},"preset":"long_hair"},
+            {"id":"extra","template":"Custom","roots":[42,"Root/Sash"],"colliders":false}
+        ]}]})json";
+        std::vector<std::string> warnings;
+        const auto plan=Prefab::Scene::Compile(watch,adapter.world_resource,warnings);
+        Check(plan && plan->cloth.size()==2 && !warnings.empty() &&
+              !Prefab::Scene::Compile(watch,adapter.ui_resource,warnings),"World-only cloth lost or leaked to UI");
+        const auto& hair=plan->cloth.front();
+        Check(hair.id=="Secondary" && hair.source.empty() && hair.preset=="long_hair" &&
+              hair.roots.size()==1 && hair.roots.front().ends_with("/Bip001_Head/VRM_208") &&
+              hair.colliders==true && hair.parameters.at("gravity")==1.5 && hair.parameters.at("damping")==0.4 &&
+              Prefab::Scene::ClothPreference(hair.preset,"MC_jsspsi_Hair_Back")==0 &&
+              Prefab::Scene::ClothPreference(hair.preset,"MC_jsspsi_Hair_Front_Long")==2 &&
+              Prefab::Scene::ClothPreference(hair.preset,"MC_jsspsi_Coat")==100,
+              "native cloth preset ranking or authored parameters changed");
+        const auto& extra=plan->cloth.back();
+        Check(extra.source=="Custom" && extra.roots.size()==1 && extra.roots.front()=="Root/Sash" &&
+              extra.colliders==false && extra.parameters.is_object(),"cloth override or valid root lost");
+        // Use the same sorted, last-key-wins linear tangents as prefab_lab.
+        const auto curve=LocalCloth::CompileCurve(nlohmann::json::parse(
+            R"({"value":0.8,"curve":[[1,0.25],[0.5,1],[0,1],[0.5,0.5]]})"));
+        Check(curve && curve->scale==.8f && curve->keys.size()==3 &&
+              curve->keys[0].outSlope==-1 && curve->keys[1].inSlope==-1 &&
+              curve->keys[1].outSlope==-.5f && curve->keys[2].inSlope==-.5f &&
+              !LocalCloth::CompileCurve(nlohmann::json::parse(R"({"curve":[[0,1],[1,null]]})")),
+              "native cloth curve flattened a corner or accepted a malformed point");
+        const auto scalar=LocalCloth::CompileCurve(hair.parameters.at("damping"));
+        Check(scalar && scalar->scale==.4f && scalar->keys.empty(),"scalar cloth tuning became a curve");
+        const LocalCloth::Aliases aliases{{"upper","Left/joint"}};
+        const LivePrefab::Paths paths{{"Left/joint",bell},{"Right/joint",tip}};
+        const std::string modelName="world";
+        auto* rightGroup=Make("RightCollider");
+        const LocalCloth::Rig rig{modelName,aliases,paths,{{group,bell,"joint"},{rightGroup,tip,"joint"}}};
+        Check(!rig.Named("joint") && rig.Named("upper")==group &&
+              rig.Named("world/Right/joint")==rightGroup && !rig.Find("Missing"),
+              "collider lookup guessed a repeated name or ignored an alias");
+        auto* end=GameObject("end");end->parent=tip;
+        auto* side=GameObject("side");side->parent=anchor;
+        auto* sideTip=GameObject("end");sideTip->parent=side;
+        LocalCloth::Bones occupied,pendingBones;
+        Check(!LocalCloth::Claim(tip,occupied,pendingBones) &&
+              LocalCloth::Claim(bell,occupied,pendingBones) && !pendingBones.contains(bell) &&
+              !LocalCloth::Claim(side,occupied,pendingBones),
+              "overlapping parent claimed a partial branch or dropped an independent root");
+        occupied.merge(pendingBones);
+        Check(LocalCloth::Claim(tip,occupied,pendingBones) && LocalCloth::Claim(bell,occupied,pendingBones) &&
+              pendingBones.empty(),"a published solver's branch was claimed twice");
+        occupied.clear();
+        Check(LocalCloth::Claim(end,occupied,pendingBones) && !LocalCloth::Claim(bell,occupied,pendingBones) &&
+              LocalCloth::Claim(tip,occupied,pendingBones) && pendingBones.size()==3,
+              "empty chain accepted, or a later root stole its parent's simulated nodes");
     }
     Check(!roots && tracked_handles.empty(),"cloth measurement retained a scene reference");
     // The same weak, read-only traversal resolves event targets within a
@@ -1068,6 +1569,15 @@ void ProbeTests(const std::filesystem::path& output) {
         auto* spark=GameObject("Spark");spark->parent=instance;spark->filter=Make("Particles");
         auto* native=GameObject("Embers");native->parent=instance;native->filter=Make("GameParticles");
         static_cast<Fake*>(native->filter)->particlePlaying=true;
+        auto* trail=GameObject("Trail");trail->parent=instance;trail->filter=Make("TrailRenderer");
+        auto* cloth=GameObject("BE_Cloth_swing");cloth->parent=lamp;cloth->filter=Make("Solver");
+        auto* glow=GameObject("Glow");glow->parent=instance;
+        auto* target=Make("Renderer");glow->filter=target;
+        auto* sharedMaterial=Make("LightSource");target->materials=Array({sharedMaterial});
+        target->props["other"]=7;
+        LivePrefab::block_class.class_info=LivePrefab::block_class.type_object=Make("BlockType");
+        LivePrefab::trail_class.type_object=Make("TrailType");LivePrefab::cloth_class.type_object=Make("ClothType");
+        host.object_new=NewFake;host.string_new=[](void*,const char* value)->void*{return Make(value);};
         CharacterAdapter role{"chr_test","world","ui","",false,{}};
         role.bem2=true;
         EnabledMod mod;
@@ -1079,12 +1589,18 @@ void ProbeTests(const std::filesystem::path& output) {
             "operations":[{"op":"hide","path":"Lamp"}],
             "events":{"motion":{"tracks":[{"state_id":-71,"path":"Lamp","keys":[
                 {"t":0,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
-                {"t":1,"position":[0,2,0],"rotation":[0,0,1,0],"scale":[2,1,1]}]}]},
+                {"t":1,"position":[0,2,0],"rotation":[0,0,1,0],"scale":[2,1,1]}]},
+                {"state_id":103,"path":"Lamp","mode":"override","weight":0.5,"fade_in":0.25,
+                 "keys":[{"t":0.5,"position":[0,12,0],"rotation":[0,0,1,0],"scale":[7,1,1]}]},
+                {"state_id":104,"path":"Lamp","weight":0.5,"keys":[{"t":0,"position":[0,4,0],"scale":[2,1,1]}]}]},
               "rules":[{"on":"animation_enter","when":{"eq":["animation_id",-71]},"actions":[
               {"op":"light","path":"Lamp","intensity":4},{"op":"particle","path":"Spark","playing":true},
               {"op":"particle","path":"Embers","playing":true}]},
               {"on":"enter","when":{"eq":["look","snow"]},"actions":[
               {"op":"active","path":"missing","value":false},
+              {"op":"trail","path":"Trail","enabled":false},
+              {"op":"cloth","group":"swing","enabled":false},
+              {"op":"material","path":"Glow","slot":0,"property":"_Intensity","value":3},
               {"op":"light","path":"Lamp","intensity":3}]}]}}]})json";
         g_registry.enabled.push_back(mod);
         LivePrefab::Compile(g_registry);
@@ -1095,6 +1611,9 @@ void ProbeTests(const std::filesystem::path& output) {
         Check(LivePrefab::instances.size()==1 && !lamp->active_self &&
               static_cast<Fake*>(lamp->filter)->intensity==3.f && unrelated->active_self,
               "prefab event missed an action or crossed clone ownership");
+        Check(!static_cast<Fake*>(trail->filter)->enabled && !static_cast<Fake*>(cloth->filter)->enabled &&
+              target->props["42"]!=0 && target->props.at("other")==7 && sharedMaterial->props.empty(),
+              "visual event changed a shared material or missed a trail/solver");
         lamp->localPosition.y=4.f;
         LivePrefab::MotionPhase(false);
         Check(lamp->localPosition.y==5.f && std::abs(lamp->localRotation.z-.70710678f)<.00001f &&
@@ -1112,11 +1631,25 @@ void ProbeTests(const std::filesystem::path& output) {
         active.RestoreMotion();animator->stateId=102;
         active.Animate(instance,nextTime+10);
         Check(lamp->localPosition.y==4.f && lamp->localScale.x==3.f,"interrupted animation kept a stale delta");
+        animator->stateId=103;animator->stateTime=.125f;
+        active.Animate(instance,nextTime+11);
+        Check(lamp->localPosition.y==6.f && lamp->localScale.x==4.f && std::abs(lamp->localRotation.z-.38268343f)<1e-5f,
+            "absolute motion missed the weighted local pose or shortest rotation arc");
+        lamp->localScale.x=5.f;
+        active.RestoreMotion();animator->stateId=104;
+        active.Animate(instance,nextTime+12);
+        Check(lamp->localPosition.y==6.f && lamp->localRotation.z==0.f && lamp->localScale.x==7.5f,
+            "relative weight inherited override mode or discarded a newer native write");
+        active.RestoreMotion();
+        Check(lamp->localPosition.y==4.f && lamp->localScale.x==5.f,"weighted track leaked an interrupted pose");
         instance->active_hierarchy=false;
         LivePrefab::instances.front().next_visibility=0;
         LivePrefab::Tick(false);
         Check(lamp->active_self && static_cast<Fake*>(lamp->filter)->intensity==1.f,
               "pool return did not restore native light and activation");
+        Check(static_cast<Fake*>(trail->filter)->enabled && static_cast<Fake*>(cloth->filter)->enabled &&
+              !target->props.contains("42") && target->props.at("other")==7,
+              "pool return did not restore the material, trail and solver");
         Check(!static_cast<Fake*>(spark->filter)->particlePlaying && static_cast<Fake*>(native->filter)->particlePlaying,
             "pool return retained a private emitter or stopped an existing native effect");
         instance->active_hierarchy=true;
@@ -1124,12 +1657,70 @@ void ProbeTests(const std::filesystem::path& output) {
         LivePrefab::Tick(false);
         Check(!lamp->active_self,"returning clone did not restart events");
         static_cast<Fake*>(lamp->filter)->intensity=5.f; // native update after our write
+        target->props["42"]=0x41000000u;
         LivePrefab::plans.clear();LivePrefab::Tick(false);
         Check(lamp->active_self && static_cast<Fake*>(lamp->filter)->intensity==5.f &&
-              LivePrefab::instances.empty(),"retirement overrode a newer native update");
+              target->props.at("42")==0x41000000u && LivePrefab::instances.empty(),"retirement overrode a newer native update");
+        // A pooled effect can move to a different recipient while staying
+        // active. Character parents never count as evidence of the caster.
+        mod.selection_key="effect";
+        mod.prefab_plan_json=R"json({"version":1,"entries":[
+          {"id":"mounted","target":"world","events":{"scope":{"attached_to":"chr_test","mount":"Hand"},
+            "rules":[{"on":"enter","actions":[{"op":"active","path":"Lamp","value":false}]}]}},
+          {"id":"skill","target":"world","events":{"scope":{"caster":"chr_a","target":"enemy_b"},
+            "rules":[{"on":"enter","actions":[{"op":"light","path":"Lamp","intensity":7}]}]}},
+          {"id":"unknown","target":"world","events":{"scope":{"caster":"chr_a","unknown":"x"},
+            "rules":[{"on":"enter","actions":[{"op":"active","path":"Glow","value":false}]}]}}
+        ]})json";
+        g_registry.enabled={mod};
+        LivePrefab::Compile(g_registry);
+        auto* wearer=GameObject("chr_test_postmodel(Clone)");
+        auto* hand=GameObject("Hand");hand->parent=wearer;
+        auto* light=static_cast<Fake*>(lamp->filter);
+        instance->parent=hand;
+        LivePrefab::Observe(instance,"world");
+        LivePrefab::Tick(false);
+        Check(!lamp->active_self && glow->active_self && light->intensity==5 &&
+              !LivePrefab::plans.at("world")->HasAssembly() && LivePrefab::Battle::Matches("world(Clone)"),
+              "mounted effect used an unverified caster or compiled a shared edit");
+        LivePrefab::Battle::Publish(instance,"world",{101,10,11,"chr_a","enemy_b"});
+        LivePrefab::Tick(false);
+        Check(light->intensity==7 && !lamp->active_self && glow->active_self,"matched battle rule did not start in isolation");
+        hand->parent=GameObject("chr_other_postmodel(Clone)");
+        LivePrefab::Battle::Publish(instance,"world",{101,10,12,"chr_a","enemy_c"});
+        LivePrefab::Tick(false);
+        Check(light->intensity==5 && lamp->active_self,"live retarget retained a previous owner's visual");
+        LivePrefab::Battle::Publish(instance,"world",{102,10,11,"chr_a","enemy_b"});
+        LivePrefab::Tick(false);
+        Check(light->intensity==7 && lamp->active_self,"second battle activation missed pooled object");
+        light->intensity=9;
+        LivePrefab::Battle::Publish(instance,"world",{});
+        LivePrefab::Tick(false);
+        Check(light->intensity==9 && lamp->active_self,"end of effect overwrote a later game edit");
+        auto observed=nlohmann::json::parse(LivePrefab::EventReport()).at(0);
+        Check(observed.at("activations")==3 && observed.at("identity_updates")==3 &&
+            observed.at("last_entry")=="skill" && observed.at("last_target")=="enemy_b",
+            "short-lived effects disappeared from the probe or were counted every frame");
+        LivePrefab::plans.clear();LivePrefab::Tick(false);
+        instance->parent=nullptr;
+        mod.prefab_plan_json=R"json({"version":1,"entries":[{"id":"hit","target":"world",
+            "events":{"scope":{"caster":"chr_a"},"rules":[{"on":"enter","actions":[
+              {"op":"trs","path":"world","scale":[1.25,1.25,1.25]}]}]}}]})json";
+        g_registry.enabled={mod};
+        LivePrefab::Compile(g_registry);
+        LivePrefab::Observe(instance,"world");
+        Check(LivePrefab::instances.empty(),"battle-only rules polled unclaimed clones");
+        LivePrefab::Battle::Publish(instance,"world",{103,10,11,"chr_a","enemy_b"});
+        LivePrefab::Tick(false);
+        Check(instance->localScale.x==1.25f,"qualified prefab root did not resolve in battle event");
+        LivePrefab::Battle::Publish(instance,"world",{});
+        Check(LivePrefab::instances.empty() && instance->localScale.x==1.f,"pooled battle-only rules retained an instance");
+        g_registry.enabled.clear();LivePrefab::Compile(g_registry);
         LivePrefab::light_class={};LivePrefab::animator_class={};LivePrefab::particle_class={};
+        LivePrefab::block_class={};LivePrefab::cloth_class={};LivePrefab::trail_class={};
     }
     Check(!roots && tracked_handles.empty(),"prefab event handles leaked");
+    BattleTests(host);
     PreparedPrefabTests(output,host);
     std::filesystem::remove(capture);
     std::filesystem::remove(SceneProbeDirectory());
@@ -1938,6 +2529,69 @@ void DriverLifecycleTests(const std::filesystem::path& ordinary_package,const st
     ReleaseDriverMaterials(nullptr);
     Check(lifecycle_material_values[materials[0]]==0.25f && lifecycle_material_values[materials[3]]==0.1f,
         "authored baseline on one target suppressed fallback restore on another");
+    // The second resource compacts manifest component 7 to its local slot 0.
+    // It must not inherit component 0's commands when adopted by a prefab.
+    const std::array<ComponentIdentity,1> other{{{"other",6,"Mesh",false,7}}};
+    owners[2].components=other;
+    auto& secondary=g_completed.back();
+    secondary.private_prefab=true;secondary.prefab_instance=true;
+    secondary.prefab_targets=std::make_shared<const PrefabTargets>();
+    secondary.prefab_drivers=std::move(secondary.bindings);
+    WriteDriverMaterial(DriverMaterialKind::Float,0,0,"_Audit",0.8f,{},false,0.1f,{},touched);
+    Check(lifecycle_material_values[materials[0]]==0.8f && lifecycle_material_values[materials[3]]==0.1f,
+        "local component 0 intercepted a different resource's driver");
+    WriteDriverMaterial(DriverMaterialKind::Float,7,0,"_Audit",0.6f,{},false,0.2f,{},touched);
+    Check(lifecycle_material_values[materials[0]]==0.8f && lifecycle_material_values[materials[3]]==0.6f,
+        "prefab driver did not resolve the package-wide component");
+    ReleaseDriverMaterials(nullptr);
+    Check(lifecycle_material_values[materials[0]]==0.25f && lifecycle_material_values[materials[3]]==0.2f,
+        "driver restore did not preserve each resource's authored address");
+    // A source and its inherited renderer use a single mesh. Keep the
+    // template as the last reference when restoring after the instance exits.
+    {
+        auto sample=std::make_shared<BemMorphSet>();
+        sample->vertices={0};sample->stride=12;sample->base.resize(12);
+        auto& channel=sample->channels.emplace_back();
+        channel.parameter="shared";channel.max_tick=1;
+        channel.frames={{0,true,{}},{1,false,{{0,1.f,0,0}}}};
+        auto& dynamic=g_dynamic_meshes[ModelInstanceId(meshes[3])];
+        auto previous=std::exchange(dynamic.morph,sample);
+        CompletedResource staged;
+        staged.private_prefab=true;staged.adapter=&owners[2];staged.selection_key="selection-C";
+        auto* renderer=Make("shared-mesh-source");renderer->mesh=meshes[3];
+        auto& slot=staged.bindings.emplace_back();
+        Check(staged.root.Set(GameObject("source")) && slot.mesh.Set(meshes[3]) && slot.renderer.Set(renderer),
+            "shared morph fixture unavailable");
+        g_completed.push_back(std::move(staged));
+        static int calls=0;static float position=0;calls=0;
+        auto old=g_channel.set_native_channel;
+        const auto mode=g_vertex_upload_mode.exchange(kVertexUploadChannel);
+        const bool available=std::exchange(g_vertex_upload_available[kVertexUploadChannel],true);
+        g_channel.set_native_channel=[](void*,int32_t,int32_t,int32_t,const void* raw,int32_t,int32_t,int32_t,int32_t) {
+            ++calls;position=*static_cast<const float*>(raw);
+        };
+        ApplyDriverMorph({{"shared",0.f,1.f,1.f}});
+        Check(calls==1 && position==1.f,"shared prefab mesh was uploaded twice or not animated");
+        renderers[3]->mesh=nullptr;
+        ApplyDriverMorph({});
+        Check(calls==2 && position==0.f && g_driver_dirty_meshes.empty(),"last prefab reference did not restore morph");
+        renderers[3]->mesh=meshes[3];
+        auto klass=std::exchange(g_static_renderer_class.class_info,renderers[3]);
+        renderers[3]->runtime_class=renderers[3]->filter=renderers[3];
+        g_vertex_upload_mode=kVertexUploadByteRange;g_channel.set_native_channel=nullptr;
+        const bool rawEnabled=std::exchange(g_vertex_upload_available[kVertexUploadByteRange],true);
+        auto rawSetter=std::exchange(g_engine.set_vertex_buffer_data,
+            +[](void*,int32_t,const void* raw,int32_t,int32_t,int32_t,int32_t,int32_t) {
+                ++calls;std::memcpy(&position,raw,sizeof(position));
+            });
+        ApplyDriverMorph({{"shared",0.f,1.f,1.f}});ApplyDriverMorph({});
+        Check(calls==4 && position==0.f && meshes[3]->props["dirty"]==2 && renderer->props["dirty"]==2 &&
+            !renderers[3]->props.contains("dirty"),"byte-range sharing lost rest pose or invalidated the wrong renderer type");
+        renderers[3]->runtime_class=renderers[3]->filter=nullptr;g_static_renderer_class.class_info=klass;
+        g_engine.set_vertex_buffer_data=rawSetter;g_vertex_upload_available[kVertexUploadByteRange]=rawEnabled;
+        g_channel.set_native_channel=old;g_vertex_upload_mode=mode;g_vertex_upload_available[kVertexUploadChannel]=available;
+        dynamic.morph=std::move(previous);g_completed.pop_back();
+    }
     for (int i:{0,2}) {
         EnabledMod mod;mod.adapter=&owners[i];mod.package=package;mod.selection_key=i==0?"selection-A":"selection-C";
         g_registry.enabled.push_back(std::move(mod));
@@ -1951,10 +2605,15 @@ void DriverLifecycleTests(const std::filesystem::path& ordinary_package,const st
     Check(g_animation_driver.LoadFromManifest(manifest,package),"lifecycle reload setup failed");
     g_driver_resources.push_back({&owners[0],{},"selection-A"});
     EnabledMod ordinary;ordinary.adapter=&owners[0];ordinary.package=ordinary_package;ordinary.selection_key="ordinary";
+    ordinary.has_drivers=false;
     g_registry.enabled.push_back(ordinary);++g_registry_generation;EnsureAnimationDriverLoaded();
     Check(g_animation_driver.DriverCount()==0 && g_driver_resources.empty(),"switch to a driverless package retained the preceding clock");
     if (!driver_package.empty()) {
+        BemPackageInfo metadata;std::string why;
+        Check(ReadBemPackageInfo(driver_package,metadata,why,false,BemLoadMode::Runtime) && metadata.has_drivers,
+            "driver-bearing manifest was classified as a static appearance");
         EnabledMod live;live.adapter=&owners[0];live.package=driver_package;live.selection_key="selection-A";live.drivers="audit:play:1500";
+        live.has_drivers=metadata.has_drivers;
         g_registry.enabled={live};++g_registry_generation;EnsureAnimationDriverLoaded();
         Check(g_animation_driver.DriverCount()==1 && DriverOwnerMatchesRegistry(g_registry) &&
             g_animation_driver.HasActiveDrivers() && g_animation_driver.Summaries()[0].speed_millis==1500,
@@ -2391,11 +3050,15 @@ int main(int argc,char** argv) {
     if(argc==3 && std::string_view(argv[1])=="--validate-package") {
         BemPocData package; std::string error;
         Check(LoadBem(argv[2],package,error),error.c_str());
-        Check(package.header.version==1,"expected BEMv1 package");
+        BemPackageInfo info;
+        Check(ReadBemPackageInfo(argv[2],info,error),error.c_str());
+        Check(package.header.version==info.major && package.major==info.major && package.minor==info.minor &&
+              ((info.major==1 && info.minor<=6) || (info.major==2 && !info.minor &&
+                package.prefab_plan_json==info.prefab_plan_json)),"package header, plan and metadata disagree");
         for(const auto& c:package.components)
             std::cout<<"C"<<c.info.component_id<<" vertices="<<c.info.vertex_count
                 <<" indices="<<c.info.index_count<<" palette="<<c.bones.size()<<" draws="<<c.draws.size()<<'\n';
-        std::cout<<"PASS: production parser accepted BEMv1 package; textures="<<package.textures.size()<<'\n';
+        std::cout<<"PASS: production parser accepted BEMv"<<info.major<<" package; textures="<<package.textures.size()<<'\n';
         return 0;
     }
     if(argc==3 && std::string_view(argv[1])=="--compare-optimization") {

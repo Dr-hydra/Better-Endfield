@@ -15,11 +15,11 @@ final class BemInstaller {
     static final String SKIP_VALIDATION = "bem_skip_validation";
     static final String FORCE_APPLY = "bem_force_apply";
     static final String HOT_SWITCH = "bem_hot_switch";
+    static final String COMPATIBILITY_MODE = "bem_compatibility_mode";
     static final String CLONE_SUPPORT = "bem_clone_support";
     static final String RELEASE_RETIRED_RESOURCES = "bem_release_retired_resources";
     static final String FAST_LOADING = "bem_fast_loading";
     static final String PROBE_LEVEL = "bem_probe_level";
-    static final String AUTO_STACK = "bem_auto_stack";
     static final String KEEP_LOCAL_COPIES = "bem_keep_local_copies";
     /** Idle hint. The page compares against it instead of matching localized status text. */
     static final String IDLE_STATUS = Text.of("导入 BEM 包；不支持的纹理格式会自动转换。");
@@ -493,7 +493,7 @@ final class BemInstaller {
     }
     private static void copyPlanFlags(JSONObject source,JSONObject destination) throws Exception {
         if(source==null) return;
-        for(String key:new String[]{"prefab_extension","events_only","global_scope","prefab_bundle","can_stack",
+        for(String key:new String[]{"global_scope","prefab_bundle",
                 "game_baseline","drivers","appearance_names","target_name"})
             if(source.has(key)) destination.put(key,source.get(key));
     }

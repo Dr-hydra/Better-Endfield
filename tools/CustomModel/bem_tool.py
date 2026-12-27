@@ -361,6 +361,13 @@ def main(argv=None):
     parser.add_argument('--target', default='world', help='motion-delta: world, ui, resource ID or prefab root')
     parser.add_argument('--animator', default='', help='motion-delta: relative Animator path, empty for auto')
     parser.add_argument('--layer', type=int, default=0, help='motion-delta: Animator layer (default 0)')
+    parser.add_argument('--motion-loop', action=argparse.BooleanOptionalAction, default=None,
+                        help='motion-delta: repeat or hold final pose, omit to use the native Animator flag')
+    parser.add_argument('--motion-mode', choices=('delta', 'override'), default='delta',
+                        help='motion-delta: additive change or edited local pose (default delta)')
+    parser.add_argument('--weight', type=float, default=1.0, help='motion-delta: blend weight from 0 to 1')
+    parser.add_argument('--fade-in', type=float, default=0.0, help='motion-delta: entry duration in normalized time')
+    parser.add_argument('--fade-out', type=float, default=0.0, help='motion-delta: exit duration in normalized time')
     parser.add_argument('--recipe',type=Path)
     parser.add_argument('--spec', type=Path, help='Exact resource target specification for target-profile')
     parser.add_argument('--project', type=Path, help='Optional keep-only project output for target-profile')
@@ -455,7 +462,9 @@ def main(argv=None):
             import bem_motion
             bem.require(len(args.additional)==1, 'motion-delta requires reference.json and edited.json')
             result.update(bem_motion.export(args.source, args.additional[0], args.state_id, args.target,
-                                            args.animator, args.layer, args.output))
+                                            args.animator, args.layer, args.output, mode=args.motion_mode,
+                                            weight=args.weight, fade_in=args.fade_in, fade_out=args.fade_out,
+                                            loop=args.motion_loop))
         elif args.command=='inspect': result.update(inspect_source(args.source,args.ini))
         elif args.command=='upgrade':
             bem.require(args.output, 'OUTPUT: 请选择新的 .bem 或 .zip 输出文件')
@@ -498,14 +507,12 @@ def main(argv=None):
         manifest = result.get('package')
         if isinstance(manifest, dict) and manifest.get('schema') == 2:
             entries = bem_v2.select_entries(manifest,args.resource,args.platform)
-            plan = manifest.get('prefab_plan', {})
             model = bem_v2.model_present(manifest)
             result['prefab_summary'] = dict(entries=[entry['id'] for entry in entries],
-                                            global_scope=(plan.get('scope') == 'global' or
-                                                          any(e.get('scope') == 'global' for e in plan.get('entries', []))),
+                                            **bem_v2.event_scopes(manifest, entries, args.platform, args.resource),
                                             events=any(e.get('events') for e in entries),
                                             local_assembly=model or any(e.get(k) for e in entries for k in ('nodes', 'cloth', 'operations')),
-                                            model=model)
+                                            model=model, **bem_v2.native_sources(manifest, entries, args.platform))
         if args.resource or args.platform:
             import bem_v14
             if 'prefab_summary' in result:

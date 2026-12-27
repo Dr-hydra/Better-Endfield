@@ -37,7 +37,7 @@ final class OverlaySettingsPage {
     private boolean closed, reading, writing, busy, tracking, dirty, fovEnabled, updating, fovReady, hot;
     private float fov = 60;
     private float savedFov = 60;
-    private boolean savedFovEnabled, renderedHot;
+    private boolean savedFovEnabled, renderedHot, compatibilityMode;
     private int render;
     private long sequence;
     private Switch fovSwitch;
@@ -83,6 +83,7 @@ final class OverlaySettingsPage {
             int previous = modelCatalog.version();
             if (!modelCatalog.succeed(sequence, reply.getString("index"), reply.getString("revision", ""))) return;
             revision = modelCatalog.revision(); index = modelCatalog.index(); busy = reply.getBoolean("busy");
+            compatibilityMode = reply.getBoolean("compatibility_mode", false);
             if (previous != modelCatalog.version() || root.getChildCount() < 3) renderModels();
             updateEnabled();
         } else {
@@ -200,7 +201,14 @@ final class OverlaySettingsPage {
         }
         try {
             JSONArray entries = new JSONArray(index); TreeSet<String> characters = new TreeSet<>(); boolean enabled = false;
-            Set<String> paused=BemInstalledResources.autoStack?Set.of():BemOptions.pausedExtensions(entries);
+            Switch compatibility = new Switch(activity);
+            compatibility.setTextColor(INK); compatibility.setTextSize(13); compatibility.setMinimumHeight(dp(48));
+            compatibility.setText(Text.of("旧包兼容模式（BEM 1.x）") + (hot ? "" : Text.of(" · 重启后生效")));
+            compatibility.setChecked(compatibilityMode); root.addView(compatibility); mutations.add(compatibility);
+            compatibility.setOnCheckedChangeListener((v, checked) -> {
+                try { save("edit_model_compatibility", new JSONObject().put("compatibility_mode", checked)); }
+                catch (Exception error) { fail(error); }
+            });
             for (int i = 0; i < entries.length(); ++i) {
                 JSONObject entry = entries.getJSONObject(i); characters.add(BemOptions.targetKey(entry));
                 enabled |= entry.optBoolean("enabled", true);
@@ -223,7 +231,7 @@ final class OverlaySettingsPage {
             for (int i = 0; i < entries.length(); ++i) {
                 JSONObject entry = entries.getJSONObject(i);
                 if (!character.isEmpty() && !character.equals(BemOptions.targetKey(entry))) continue;
-                addModel(entry,paused);
+                addModel(entry);
             }
             updateEnabled();
         } catch (Exception error) {
@@ -235,14 +243,12 @@ final class OverlaySettingsPage {
         TextView retry = button(Text.of("重试读取")); root.addView(retry, height(44));
         retry.setOnClickListener(v -> refresh());
     }
-    private void addModel(JSONObject entry,Set<String> paused) throws Exception {
+    private void addModel(JSONObject entry) throws Exception {
         String generation = entry.getString("generation"); final int version = render;
         LinearLayout card = column(); card.setPadding(dp(10), dp(8), dp(10), dp(8)); card.setBackground(background());
         LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, -2); space.topMargin = dp(10); root.addView(card, space);
         card.addView(label(entry.getString("name")));
         if (entry.optBoolean("global_scope")) card.addView(label(Text.of("全局修改")));
-        if (paused.contains(generation)) card.addView(label(Text.of("叠加已暂停")));
-        else if (BemOptions.attachment(entry)) card.addView(label(Text.of("附加包")));
         Switch enabled = new Switch(activity); enabled.setTextColor(INK); enabled.setTextSize(13); enabled.setMinimumHeight(dp(48));
         enabled.setText(BemOptions.targetLabel(BemOptions.targetKey(entry)) + " · " + (hot ? Text.of("启用（热切换）") : Text.of("启用（重启后生效）")));
         enabled.setChecked(entry.optBoolean("enabled", true)); card.addView(enabled); mutations.add(enabled);

@@ -29,17 +29,9 @@ std::optional<StoredEntry> FindEntry(const EnabledMod& mod,std::string_view reso
             "different cache target");
     if(index.contains("selection") && index.at("selection")!=mod.appearance) return {};
     if(!MatchesFile(mod.package,index)) return {};
-    const auto layers=index.find("overlays");
-    const auto count=static_cast<size_t>(std::count_if(mod.overlays.begin(),mod.overlays.end(),
-        [](const auto& layer){return !layer.events_only;}));
-    if(layers==index.end() ? count!=0 : (!layers->is_array() || layers->size()!=count)) return {};
-    size_t position=0;
-    for(const auto& layer:mod.overlays) {
-        if (layer.events_only) continue;
-        const auto& expected=(*layers)[position++];
-        if(expected.at("package_id")!=layer.package_id || !expected.contains("time") ||
-           !expected.contains("size") || !MatchesFile(layer.package,expected)) return {};
-    }
+    // Old single-package caches wrote an empty list. A populated one
+    // contains objects from other packages and must be rebuilt.
+    if(const auto old=index.find("overlays");old!=index.end() && (!old->is_array() || !old->empty())) return {};
     for(const auto& entry:index.at("entries")) {
         if(!entry.is_object() || !entry.contains("resource") || !entry.at("resource").is_string() ||
            entry.at("resource").get_ref<const std::string&>()!=resource ||

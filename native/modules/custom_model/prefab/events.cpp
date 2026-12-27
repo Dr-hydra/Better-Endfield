@@ -126,6 +126,26 @@ struct Track {
     std::string path;
     Channel<3> position,scale;
     Channel<4> rotation;
+    float weight=1.f,fadeIn=0.f,fadeOut=0.f,first=1.f,last=0.f;
+    bool absolute=false;
+    void Prepare() {
+        const auto include=[&](auto& channel) {
+            channel.Prepare();
+            const auto& keys=channel.keys;
+            if (keys.empty()) return;
+            // A single key is constant across the full animator cycle.
+            first=std::min(first,keys.size()==1?0.f:keys.front().t);
+            last=std::max(last,keys.size()==1?1.f:keys.back().t);
+        };
+        include(position);include(rotation);include(scale);
+    }
+    float Weight(float t) const {
+        if (t<first || t>last) return 0.f;
+        float factor=1.f;
+        if (fadeIn>0.f) factor=std::min(factor,(t-first)/fadeIn);
+        if (fadeOut>0.f) factor=std::min(factor,(last-t)/fadeOut);
+        return weight*factor;
+    }
 };
 struct Frame {
     int32_t id;
@@ -237,15 +257,34 @@ Command ParseCommand(const Json& j) {
         Expect(op!="add" || std::holds_alternative<double>(value),"add expects a number");
         return Assign{std::move(key),std::move(value),op=="add"};
     }
-    Expect(op=="active" || op=="trs" || op=="light" || op=="particle","unsupported visual action");
+    Expect(op=="active" || op=="trs" || op=="light" || op=="particle" ||
+           op=="trail" || op=="cloth" || op=="material","unsupported visual action");
     Action action;
-    action.path=ChildPath(j.at("path"));
+    if (op=="cloth" && j.contains("group")) action.cloth_group=Name(j.at("group"));
+    else action.path=ChildPath(j.at("path"));
     if(op=="active") {
         action.kind=Action::Kind::Active;
         action.active=j.at("value").get<bool>();
     } else if(op=="particle") {
         action.kind=Action::Kind::Particle;
         action.playing=j.at("playing").get<bool>();
+    } else if(op=="cloth") {
+        action.kind=Action::Kind::Cloth;
+        action.enabled=j.at("enabled").get<bool>();
+    } else if(op=="trail") {
+        action.kind=Action::Kind::Trail;
+        if(j.contains("enabled")) action.enabled=j.at("enabled").get<bool>();
+        if(j.contains("time")) action.trail_time=Field(j.at("time"));
+        if(j.contains("start_width")) action.start_width=Field(j.at("start_width"));
+        if(j.contains("end_width")) action.end_width=Field(j.at("end_width"));
+        Expect(action.enabled || action.trail_time || action.start_width || action.end_width,"empty trail action");
+    } else if(op=="material") {
+        action.kind=Action::Kind::Material;
+        if(j.contains("slot")) action.slot=Integer(j.at("slot"));
+        Expect(action.slot>=0,"negative material slot");
+        action.property=Name(j.at("property"));
+        if (j.at("value").is_array()) action.color=Vector<4>(j.at("value"),true);
+        else action.scalar=Field(j.at("value"));
     } else if(op=="trs") {
         action.kind=Action::Kind::Trs;
         if(j.contains("position")) action.position=Vector<3>(j.at("position"));
@@ -267,6 +306,7 @@ Command ParseCommand(const Json& j) {
 struct Program {
     std::string initial="default";
     Variables variables;
+    VisualTargets targets;
     std::map<std::string,std::vector<Rule>,std::less<>> signals;
     std::vector<Rule> timers;
     std::optional<MotionSource> motion;
@@ -288,6 +328,10 @@ void CompileMotion(const Json& motion,Program& program,MotionSource& source,cons
             source.layer=layer;
         } catch(const std::exception& e) {warn("motion.layer: "+std::string(e.what()));}
     }
+    if(auto it=motion.find("loop");it!=motion.end()) {
+        if(it->is_boolean()) source.loop=it->get<bool>();
+        else warn("motion.loop ignored (expected true or false)");
+    }
     const auto rows=motion.find("tracks");
     if(rows==motion.end()) return;
     if(!rows->is_array()) {warn("motion.tracks must be an array");return;}
@@ -299,6 +343,23 @@ void CompileMotion(const Json& motion,Program& program,MotionSource& source,cons
             const auto id=Integer(row.at("state_id"));
             Track track;
             track.path=ChildPath(row.at("path"));
+            if (const auto mode=row.find("mode");mode!=row.end()) {
+                Expect(*mode=="delta" || *mode=="override","expected delta or override mode");
+                track.absolute=*mode=="override";
+            }
+            const auto setting=[&](const char* key,float& value) {
+                auto field=row.find(key);
+                if (field==row.end()) return;
+                try {
+                    const auto raw=Number(*field);
+                    value=static_cast<float>(std::clamp(raw,0.,1.));
+                    if (raw<0 || raw>1) warn(label+"."+key+" clamped to [0,1]");
+                } catch (const std::exception&) {warn(label+"."+key+" ignored (expected a finite number)");}
+            };
+            setting("weight",track.weight);
+            setting("fade_in",track.fadeIn);
+            setting("fade_out",track.fadeOut);
+            if (track.weight==0.f) continue;
             const auto& keys=row.at("keys");
             Expect(keys.is_array() && !keys.empty(),"expected keyframes");
             for(size_t k=0;k<keys.size();++k) {
@@ -324,7 +385,7 @@ void CompileMotion(const Json& motion,Program& program,MotionSource& source,cons
                 if(!found) issue("missing TRS channels");
             }
             if(track.position.keys.empty() && track.rotation.keys.empty() && track.scale.keys.empty()) continue;
-            track.position.Prepare();track.scale.Prepare();track.rotation.Prepare();
+            track.Prepare();
             if(paths.insert(track.path).second) source.paths.push_back(track.path);
             program.tracks[id].push_back(std::move(track));
         } catch(const std::exception& e) {warn(label+": "+e.what());}
@@ -374,7 +435,13 @@ std::shared_ptr<const Program> Compile(const Json& events,std::vector<std::strin
             const auto& actions=row.at("actions");
             Expect(actions.is_array(),"actions must be an array");
             for(size_t i=0;i<actions.size();++i) {
-                try {rule.actions.push_back(ParseCommand(actions[i]));}
+                try {
+                    rule.actions.push_back(ParseCommand(actions[i]));
+                    if (auto* visual=std::get_if<Action>(&rule.actions.back())) {
+                        if (visual->cloth_group.empty()) program->targets.paths.insert(visual->path);
+                        else program->targets.cloth_groups.insert("BE_Cloth_"+visual->cloth_group);
+                    }
+                }
                 catch(const std::exception& e) {warn(label+".actions["+std::to_string(i)+"]: "+e.what());}
             }
             if(rule.actions.empty()) continue;
@@ -495,6 +562,9 @@ struct Instance::Runtime {
             relative->kind=Action::Kind::Trs;
         }
         for(const auto& track:group->second) {
+            relative->motion_weight=track.Weight(frame->time);
+            if (!(relative->motion_weight>0.f)) continue;
+            relative->motion_override=track.absolute;
             relative->position=track.position.Sample(frame->time);
             relative->rotation=track.rotation.Sample(frame->time);
             relative->scale=track.scale.Sample(frame->time);
@@ -517,6 +587,9 @@ bool Instance::HasTimers() const noexcept {return Active() && runtime_->earliest
 std::string_view Instance::State() const noexcept {return Active()?runtime_->state:std::string_view{};}
 const MotionSource* Instance::Motion() const noexcept {
     return runtime_ && runtime_->program->motion?&*runtime_->program->motion:nullptr;
+}
+const VisualTargets* Instance::Targets() const noexcept {
+    return runtime_?&runtime_->program->targets:nullptr;
 }
 
 void Instance::Enter(uint64_t nowMs,const Sink& sink,const std::map<std::string,std::string>& options) {
@@ -554,6 +627,7 @@ void Instance::Animate(std::optional<MotionSample> sample,uint64_t nowMs,const S
         r.EndAnimation(sink);
         return;
     }
+    if (r.program->motion->loop.has_value()) sample->loop=*r.program->motion->loop;
     const Frame next(*sample);
     if(!r.frame || r.frame->id!=next.id || r.frame->loop!=next.loop ||
        next.cycle<r.frame->cycle || (next.cycle==r.frame->cycle && next.time<r.frame->time)) {

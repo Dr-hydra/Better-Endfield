@@ -62,7 +62,7 @@ public final class XposedEntry extends XposedModule {
                     Application application=(Application) chain.getThisObject();
                     installPcMouseCapture(application);
                     new Thread(() -> {
-                        String initialIndex=settings.getString(BemInstaller.INDEX,"[]");
+                        BemHotSwitchUpdate.Selection initial=BemHotSwitchUpdater.selection(settings);
                         boolean skipValidation=settings.getBoolean(BemInstaller.SKIP_VALIDATION,false);
                         boolean hotSwitch=settings.getBoolean(BemInstaller.HOT_SWITCH,false);
                         boolean cloneSupport=settings.getBoolean(BemInstaller.CLONE_SUPPORT,false);
@@ -70,16 +70,14 @@ public final class XposedEntry extends XposedModule {
                         boolean fastLoading=settings.getBoolean(BemInstaller.FAST_LOADING,true);
                         boolean forceApply=settings.getBoolean(BemInstaller.FORCE_APPLY,false);
                         int probe=settings.getInt(BemInstaller.PROBE_LEVEL,0);
-                        boolean autoStack=settings.getBoolean(BemInstaller.AUTO_STACK,true);
                         boolean installedPrepared=false;
                         BemInstalledResources.Source modelSource=
                             name -> new ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(name));
                         try {
                             BemInstalledResources.configuration=BemInstalledResources.prepare(context,
-                                initialIndex,modelSource,this::report,skipValidation,hotSwitch,fastLoading,true,cloneSupport,
-                                releaseRetiredResources,forceApply,probe,autoStack);
+                                initial,modelSource,this::report,skipValidation,hotSwitch,fastLoading,true,cloneSupport,
+                                releaseRetiredResources,forceApply,probe);
                             BemInstalledResources.probeLevel=probe;
-                            BemInstalledResources.autoStack=autoStack;
                             installedPrepared=true;
                         } catch(Exception error) {report("Installed BEM preparation failed: "+error);}
                         MediaScreenFiles.prepare(context, settings.getString(ModuleSettings.MEDIA_CONFIGURATION, ""),
@@ -91,7 +89,7 @@ public final class XposedEntry extends XposedModule {
                         RuntimeBootstrap.prepare(application,context,param.getClassLoader(),configs,this::installFrames,this::report);
                         GlobalFovUpdater.start(()->getRemotePreferences("module_settings"));
                         if(installedPrepared) BemHotSwitchUpdater.start(context,
-                            ()->getRemotePreferences("module_settings"),modelSource,initialIndex,
+                            ()->getRemotePreferences("module_settings"),modelSource,initial,
                             skipValidation,hotSwitch,fastLoading,cloneSupport,releaseRetiredResources,forceApply,this::report);
                     },"BetterEndfieldNext-InstalledModels").start();
                 } catch (Throwable error) { report("bootstrap failed: " + error); }

@@ -5,36 +5,35 @@ import android.content.SharedPreferences;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Experimental selection updates; the validation/experiment modes stay latched at startup. */
+/** Refresh the model selection and routing flags. Validation and upload policy stay latched at startup. */
 final class BemHotSwitchUpdater {
     static volatile boolean running;
     private BemHotSwitchUpdater() {}
 
+    static BemHotSwitchUpdate.Selection selection(SharedPreferences settings) {
+        return new BemHotSwitchUpdate.Selection(settings.getString(BemInstaller.INDEX,"[]"),
+                settings.getBoolean(BemInstaller.COMPATIBILITY_MODE,false));
+    }
+
     static void start(Context context,Supplier<SharedPreferences> preferences,
-            BemInstalledResources.Source source,String initialIndex,
+            BemInstalledResources.Source source,BemHotSwitchUpdate.Selection initial,
             boolean skipValidation,boolean hotSwitch,boolean fastLoading,boolean cloneSupport,boolean releaseRetiredResources,
             boolean forceApply,Consumer<String> log) {
         if(!hotSwitch) return;
         Thread worker=new Thread(()->{
-            // Include the stack toggle in the snapshot key. A paused stack
-            // intentionally does not edit any model's persistent enabled flag.
-            BemHotSwitchUpdate transaction=new BemHotSwitchUpdate((BemInstalledResources.autoStack?"1":"0")+initialIndex);
+            BemHotSwitchUpdate transaction=new BemHotSwitchUpdate(initial);
             String lastFailure="";
             while(!Thread.currentThread().isInterrupted()) {
                 try {
                     if(RuntimeBootstrap.loaded()) {
                         boolean queued=transaction.update(
-                            ()->{
-                                SharedPreferences current=preferences.get();
-                                return (current.getBoolean(BemInstaller.AUTO_STACK,true)?"1":"0")+current.getString(BemInstaller.INDEX,"[]");
-                            },
-                            index->BemInstalledResources.prepare(context,index.substring(1),source,log,
+                            ()->selection(preferences.get()),
+                            selected->BemInstalledResources.prepare(context,selected,source,log,
                                 skipValidation,true,fastLoading,false,cloneSupport,releaseRetiredResources,forceApply,
-                                BemInstalledResources.probeLevel,index.startsWith("1")),
+                                BemInstalledResources.probeLevel),
                             configuration->{
                                 if(!NativeCommandBridge.updateCustomModelConfig(configuration)) return false;
                                 BemInstalledResources.configuration=configuration;
-                                BemInstalledResources.autoStack=configuration.contains(";auto_stack=1;");
                                 return true;
                             });
                         if(queued) log.accept("Experimental BEM selection queued for runtime refresh");

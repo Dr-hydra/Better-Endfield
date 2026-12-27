@@ -9,7 +9,7 @@ internal static class BemPrefabCache
 {
     private sealed record Tools(string Script, string Python, string Source, string Reader, string Wrapper,
         string? PythonPath, long Configuration);
-    private sealed record Request(string Generation, string Selection, string Overlays, Tools? Tools = null,
+    private sealed record Request(string Generation, string Selection, Tools? Tools = null,
         string? Inputs = null, string Output = "");
     private sealed record Attempt(Request Request, string? Error = null, bool MissingPhysics = false, string? Partial = null);
     private static readonly ConcurrentDictionary<string, Attempt> Attempts = new(StringComparer.OrdinalIgnoreCase);
@@ -26,6 +26,8 @@ internal static class BemPrefabCache
         return resources.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.Object &&
             r.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String &&
             kind.GetString() is "native-cloth" or "native-material" &&
+            (!r.TryGetProperty("platform", out var single) || single.ValueKind == JsonValueKind.String &&
+                single.ValueEquals("windows-x64")) &&
             (!r.TryGetProperty("platforms", out var platforms) || platforms.ValueKind == JsonValueKind.Array &&
                 platforms.EnumerateArray().Any(p => p.ValueKind == JsonValueKind.String && p.ValueEquals("windows-x64"))) &&
             r.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.String)
@@ -42,23 +44,53 @@ internal static class BemPrefabCache
                 platform.ValueKind == JsonValueKind.String && platform.ValueEquals("windows-x64")) &&
             (!item.TryGetProperty("platforms", out var targets) || targets.ValueKind == JsonValueKind.Array &&
              targets.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && t.GetString() == "windows-x64"));
-        if (!manifest.TryGetProperty("prefab_plan", out var plan) || plan.ValueKind != JsonValueKind.Object) return default;
-        bool local = false, bundle = false, global = IsGlobal(plan), events = false, cloth = false;
+        // Mirror the native reader. A shared effect is instance-local only
+        // when all edits to that resource are scoped event programs.
+        HashSet<string> effects = new(StringComparer.Ordinal);
+        bool global = false;
+        if (manifest.TryGetProperty("target", out var target) && target.ValueKind == JsonValueKind.Object &&
+            target.TryGetProperty("resources", out var resources) && resources.ValueKind == JsonValueKind.Array)
+        {
+            bool effect = target.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String && kind.ValueEquals("effect");
+            foreach (var resource in resources.EnumerateArray())
+            {
+                if (!OnWindows(resource) || !(effect ||
+                    (resource.TryGetProperty("asset_path", out var path) && path.ValueKind == JsonValueKind.String &&
+                     path.GetString()!.Contains("/gameplay/effects/", StringComparison.Ordinal)))) continue;
+                foreach (var field in new[] { "id", "name" })
+                    if (resource.TryGetProperty(field, out var id) && id.ValueKind == JsonValueKind.String) effects.Add(id.GetString()!);
+            }
+            if (effects.Count != 0 && target.TryGetProperty("components", out var parts) && parts.ValueKind == JsonValueKind.Array)
+                global = parts.EnumerateArray().Any(p => p.ValueKind == JsonValueKind.Object &&
+                    p.TryGetProperty("resource", out var key) && key.ValueKind == JsonValueKind.String && effects.Contains(key.GetString()!));
+        }
+        if (!manifest.TryGetProperty("prefab_plan", out var plan) || plan.ValueKind != JsonValueKind.Object)
+            return (false, false, global, false, false);
+        bool local = false, bundle = false, events = false, cloth = false;
+        global |= IsGlobal(plan);
         if (!plan.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Array)
             return (local, bundle, global, events, cloth);
         foreach (var entry in entries.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.Object) continue;
             global |= IsGlobal(entry);
-            bundle |= entry.TryGetProperty("bundle", out _);
             if (!OnWindows(entry)) continue;
-            events |= entry.TryGetProperty("events", out var actions) && actions.ValueKind == JsonValueKind.Object;
+            bool shared = effects.Count != 0 && entry.TryGetProperty("target", out var receiver) &&
+                receiver.ValueKind == JsonValueKind.String && effects.Contains(receiver.GetString()!);
+            bool bundled = entry.TryGetProperty("bundle", out var archive) && OnWindows(archive);
+            bool program = entry.TryGetProperty("events", out var actions) && actions.ValueKind == JsonValueKind.Object;
+            bundle |= bundled;
+            events |= program;
+            global |= shared && (bundled || (program && !actions.TryGetProperty("scope", out _)));
             foreach (string key in new[] { "nodes", "cloth", "operations" })
                 if (entry.TryGetProperty(key, out var changes) && changes.ValueKind == JsonValueKind.Array &&
                     changes.EnumerateArray().Any(OnWindows))
                 {
                     local = true;
-                    cloth |= key == "cloth";
+                    global |= shared;
+                    cloth |= key == "cloth" || (key == "operations" && changes.EnumerateArray().Any(change =>
+                        OnWindows(change) && change.TryGetProperty("op", out var op) &&
+                        op.ValueKind == JsonValueKind.String && op.ValueEquals("set_cloth")));
                 }
         }
         return (local, bundle, global, events, cloth);
@@ -107,12 +139,12 @@ internal static class BemPrefabCache
         $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}" : file.FullName + "|missing";
 
     // Mirror the compiler's inputs without opening the bundles or reading texture data.
-    private static string? InputStamp(Tools tools, BemPackage package, IReadOnlyList<BemPackage> overlays)
+    private static string? InputStamp(Tools tools, BemPackage package)
     {
         var source = new DirectoryInfo(tools.Source);
         var files = source.EnumerateFiles("*.ab", SnapshotFiles).Select(Stamp).ToList();
         if (files.Count == 0) return null;
-        foreach (string id in overlays.Prepend(package).SelectMany(p => p.PrefabReferences).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string id in package.PrefabReferences.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var reference = new DirectoryInfo(Path.Combine(source.Parent!.FullName, id));
             if (reference.Exists && !IsLink(reference.FullName))
@@ -124,6 +156,7 @@ internal static class BemPrefabCache
         files.AddRange(folder.EnumerateFiles("bem_v*.py").Select(Stamp));
         foreach (string path in new[] { Path.Combine(tools.Source, "extraction.json"), tools.Script,
             Path.Combine(folder.FullName, "bem_tool.py"), Path.Combine(folder.FullName, "parse_native_models.py"),
+            Path.Combine(folder.FullName, "bem_projects.py"), Path.Combine(folder.FullName, "bem_assets.py"),
             tools.Python, tools.Reader, tools.Wrapper, Path.ChangeExtension(tools.Reader, ".dll"),
             Path.ChangeExtension(tools.Wrapper, ".dll"), Path.Combine(Path.GetDirectoryName(tools.Reader)!, "AnimeStudio.dll") })
             files.Add(Stamp(new FileInfo(path)));
@@ -179,7 +212,7 @@ internal static class BemPrefabCache
         if (!p.Enabled || !p.PreparePrefab || !Attempts.TryGetValue(p.File, out var attempt) ||
             attempt.Request.Generation != p.FileGeneration || attempt.Request.Selection != Selection(p)) return null;
         if (attempt.MissingPhysics)
-            return BemText.Format("{0}：本地预装配工具或角色快照不可用，尚无匹配的物理缓存。其余可用内容仍会启用。", p.Name);
+            return BemText.Format("{0} 未找到匹配的离线物理缓存。游戏加载角色时会尝试用当前模板装配。", p.Name);
         if (attempt.Partial is { } partial)
             return BemText.Format("{0}：部分 Prefab 未装配，其他资源已保留。{1}", p.Name, partial);
         return attempt.Error is { } error ?
@@ -191,18 +224,17 @@ internal static class BemPrefabCache
     internal static void Forget(BemPackage package) => Attempts.TryRemove(package.File, out _);
 
     internal static async Task EnsureAsync(BemPackage package, string installRoot,
-        IReadOnlyList<BemPackage> overlays, CancellationToken token, bool retryFailures, bool checkFiles)
+        CancellationToken token, bool retryFailures, bool checkFiles)
     {
         if (!package.PreparePrefab || !package.Enabled) { Forget(package); return; }
         string file = package.File, selection = Selection(package);
-        string layers = string.Join("\n", overlays.Select(layer => layer.File + "|" + layer.FileGeneration));
-        var request = new Request(package.FileGeneration, selection, layers);
+        var request = new Request(package.FileGeneration, selection);
         await Compiler.WaitAsync(token);
         try
         {
             Attempts.TryGetValue(file, out var last);
             if (!checkFiles && last != null && last.Request.Generation == request.Generation &&
-                last.Request.Selection == selection && last.Request.Overlays == layers) return;
+                last.Request.Selection == selection) return;
             var tools = Resolve(installRoot, package.TargetId);
             string cache = file + ".prefab";
             if (!File.Exists(file) || IsLink(file) || (Directory.Exists(cache) && IsLink(cache)))
@@ -211,20 +243,18 @@ internal static class BemPrefabCache
                 return;
             }
             request = request with { Tools = tools,
-                Inputs = tools == null ? null : InputStamp(tools, package, overlays),
+                Inputs = tools == null ? null : InputStamp(tools, package),
                 Output = OutputStamp(cache, out var directory) };
             bool retry = retryFailures && (last?.Error != null || last?.Partial != null);
             if (last?.Request == request && !retry) return;
             if (tools == null || request.Inputs == null)
             {
-                bool physics = package.HasPrefabPhysics || overlays.Any(p => p.HasPrefabPhysics);
-                bool ready = directory != null && HasCurrent(directory, package, selection, overlays);
-                Attempts[file] = new(request, MissingPhysics: physics && !ready, Partial: ready ? RootIssues(directory) : null);
+                bool ready = directory != null && HasCurrent(directory, package, selection);
+                Attempts[file] = new(request, MissingPhysics: package.HasPrefabPhysics && !ready, Partial: ready ? RootIssues(directory) : null);
                 return;
             }
             var arguments = new List<string> { "-B", "-X", "utf8", tools.Script, file, "--source", tools.Source,
                 "--reader", tools.Reader, "--compact", "--wrapper", tools.Wrapper };
-            foreach (var layer in overlays) arguments.AddRange(["--overlay", layer.File]);
             if (retry && last?.Partial != null) arguments.Add("--rebuild");
             if (package.IsComposable)
             {
@@ -247,15 +277,17 @@ internal static class BemPrefabCache
 
     private static bool IsLink(string path) => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
 
-    private static bool HasCurrent(string dir, BemPackage package, string selection, IReadOnlyList<BemPackage> overlays)
+    private static bool HasCurrent(string dir, BemPackage package, string selection)
     {
-        static bool Matches(JsonElement row, BemPackage p) => row.GetProperty("package_id").GetString() == p.Id &&
-            row.GetProperty("size").GetInt64() == p.Size &&
-            row.GetProperty("time").GetInt64() == File.GetLastWriteTimeUtc(p.File).ToFileTimeUtc();
         try
         {
             var index = Metadata(dir, "index.json");
-            if (!Matches(index, package) || index.GetProperty("selection").GetString() != selection ||
+            // An older cache may contain edits from a different package.
+            if (index.TryGetProperty("overlays", out var layers) && layers.GetArrayLength() != 0) return false;
+            if (index.GetProperty("package_id").GetString() != package.Id ||
+                index.GetProperty("size").GetInt64() != package.Size ||
+                index.GetProperty("time").GetInt64() != File.GetLastWriteTimeUtc(package.File).ToFileTimeUtc() ||
+                index.GetProperty("selection").GetString() != selection ||
                 index.GetProperty("platform").GetString() != "windows-x64") return false;
             var entries = index.GetProperty("entries");
             if (entries.GetArrayLength() == 0) return false;
@@ -267,9 +299,7 @@ internal static class BemPrefabCache
                 if (!bundle.Exists || IsLink(bundle.FullName) || bundle.Length != entry.GetProperty("size").GetInt64() ||
                     bundle.LastWriteTimeUtc.ToFileTimeUtc() != entry.GetProperty("time").GetInt64()) return false;
             }
-            if (!index.TryGetProperty("overlays", out var layers)) return overlays.Count == 0;
-            return layers.GetArrayLength() == overlays.Count &&
-                layers.EnumerateArray().Select((row, i) => Matches(row, overlays[i])).All(match => match);
+            return true;
         }
         catch (Exception ex) when (Unavailable(ex)) { return false; }
     }

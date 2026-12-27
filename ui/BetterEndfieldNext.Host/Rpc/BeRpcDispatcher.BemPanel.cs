@@ -107,12 +107,14 @@ public sealed partial class BeRpcDispatcher
 
     private static object AuthorSnapshot(BemPackage package, bool english)
     {
-        List<BemOptionGroup> groups = package.IsComposable ? package.OptionGroups :
+        // A standalone 2.0 plan may have neither options nor an appearance.
+        bool fixedAppearance = !package.IsComposable && package.Appearances.Count != 0;
+        List<BemOptionGroup> groups = !fixedAppearance ? package.OptionGroups :
             [new() {
                 Id = "appearance", Name = english ? "Appearance" : "外观",
                 Choices = package.Appearances.Select(a => new BemOptionChoice { Id = a.Id, Name = a.Name }).ToList()
             }];
-        var options = package.IsComposable ? package.SelectedOptions :
+        var options = !fixedAppearance ? package.SelectedOptions :
             new Dictionary<string, string>(StringComparer.Ordinal) { ["appearance"] = package.SelectedAppearance };
         var active = package.IsComposable ? package.EffectiveOptions() : options;
 
@@ -132,7 +134,13 @@ public sealed partial class BeRpcDispatcher
 
         return new
         {
-            info = new { package.Name, package.Author, package.Version, package.TargetId },
+            info = new
+            {
+                package.Name, package.Author, package.Version, package.TargetId, package.TargetKind,
+                formatVersion = FormattableString.Invariant($"{package.FormatMajor}.{package.FormatMinor}"),
+                platform = "windows-x64", package.RequiredCapabilities,
+                hostCapabilities = new { options = true, parameters = true, liveDrivers = false }
+            },
             schema = new
             {
                 groups = groups.Select(g => new { g.Id, g.Name, g.Choices }),

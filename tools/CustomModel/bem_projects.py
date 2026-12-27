@@ -4,6 +4,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import zipfile
 import zstd_compat  # noqa: F401  - stdlib stand-in when the zstandard extension is absent
 import zstandard
@@ -15,6 +16,18 @@ import bem_v2
 
 MAX_BUNDLE = 4 * 1024**3
 MAX_PACKAGE = 2 * 1024**3
+
+
+def publish_staged(source, destination, *, replace=True):
+    """Keep the last good file or directory while a Windows reader closes it."""
+    move = os.replace if replace else os.rename
+    for delay in (0.01, 0.04, 0.1, None):
+        try:
+            return move(source, destination)
+        except PermissionError as exc:
+            if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
 
 
 def validated(path):
@@ -123,7 +136,7 @@ def extract_assets(source, output):
         stage = Path(tmp)/'assets'
         stage.mkdir()
         result = _write_assets(assets, stage)
-        os.rename(stage, dest)
+        publish_staged(stage, dest, replace=False)
     return dict(assets=result)
 
 
@@ -139,21 +152,52 @@ def import_zip(source, output):
     return dict(package=saved, format_version=bem.format_version(output), size=Path(output).stat().st_size)
 
 
+def read_model(source, *, decode=True):
+    """Read a single installed BEM or ZIP without changing its payload directory."""
+    if not is_zip(source):
+        manifest, payloads = bem.read_package(source, decode=decode)
+        return manifest, payloads, bem.package_version(source)
+    package = read_zip_package(source, decode=decode)
+    manifest = package['manifest']
+    if manifest.get('schema') == 2:
+        version = (2, 0)
+    elif 'format_version' in manifest:
+        version = (1, int(str(manifest['format_version'])[2:]))
+    elif 'option_groups' in manifest:
+        # Old hand-authored ZIPs omit the binary header's version hint.
+        import bem_v11
+        version = (1, bem_v11.required_minor(manifest, bem_v11.analyze_selection_space(manifest)))
+    else:
+        version = (1, 0)
+    return manifest, package['payloads'], version
+
+
+def prefab_manifest(manifest, source_version=None):
+    """Use the same 2.0 model layout for local assembly and explicit upgrades."""
+    result = dict(manifest, schema=2)
+    # Older binary exports could keep a ZIP-only version hint.
+    result.pop('format_version', None)
+    # Early 1.5 exports can contain inert placement data. Turning that
+    # field on merely by changing schema would move the target twice when
+    # an author also supplied the placement as a skeleton or plan edit.
+    if source_version is not None and source_version < (1, 6):
+        result.pop('root_offset', None)
+        result.pop('visual_root_offset', None)
+        if 'root-offset-v1' in result.get('required_capabilities', []):
+            result['required_capabilities'] = [c for c in result['required_capabilities'] if c != 'root-offset-v1']
+    result.setdefault('prefab_plan', dict(version=1, entries=[]))
+    return result
+
+
 def upgrade(source, output, prefab_plan=None, game_baseline=None):
     """Convert one BEM or package ZIP. The source is never rewritten in place."""
     from bem_tool import check_geometry
     source, output = Path(source), Path(output)
     bem.require(output.resolve() != source.resolve(), 'Upgrade requires a different output file')
     bem.require(output.suffix.lower() in ('.bem', '.zip'), 'Expected .bem or .zip output')
-    if is_zip(source):
-        package = read_zip_package(source)
-        manifest, payloads = package['manifest'], package['payloads']
-        previous = manifest.pop('format_version', '1.1' if 'option_groups' in manifest else '1.0')
-    else:
-        manifest, payloads = bem.read_package(source)
-        previous = bem.format_version(source)
-        # Older binary exports could keep a ZIP-only version hint.
-        manifest.pop('format_version', None)
+    manifest, payloads, source_version = read_model(source)
+    ignored = [key for key in ('root_offset', 'visual_root_offset') if source_version < (1, 6) and key in manifest]
+    manifest = prefab_manifest(manifest, source_version)
     if prefab_plan is not None:
         plan = prefab_plan
         if not isinstance(plan, dict):
@@ -161,8 +205,6 @@ def upgrade(source, output, prefab_plan=None, game_baseline=None):
             plan = bem.load_json(plan)
         bem.require(isinstance(plan, dict), 'Prefab plan must be a JSON object')
         manifest['prefab_plan'] = plan.get('prefab_plan', plan)
-    manifest['schema'] = 2
-    manifest.setdefault('prefab_plan', dict(version=1, entries=[]))
     if game_baseline is not None:
         bem.require_game_baseline(manifest, game_baseline)
     bem.validate_manifest(manifest, len(payloads), payload_lengths=[len(p) for p in payloads])
@@ -179,7 +221,9 @@ def upgrade(source, output, prefab_plan=None, game_baseline=None):
         saved, _ = bem.read_package(output, decode=False)
         result = dict(format='BEMv2.0', package=saved, format_version='2.0',
                       conversion_ready=True, size=output.stat().st_size)
-    result.update(source_format_version=previous, output=str(output))
+    result.update(source_format_version='%d.%d' % source_version, output=str(output))
+    if ignored:
+        result['inactive_legacy_fields'] = ignored
     return result
 
 
@@ -224,7 +268,7 @@ def unpack(source, output):
             names = _stage_project(m, payloads, staging)
             result = dict(format='BEM-project', package=m, project='project.json', payload_count=len(names), issues=[],
                           format_version=bem.format_version(source))
-        os.replace(staging, output)
+        publish_staged(staging, output)
     return dict(result, output=str(output))
 
 
@@ -261,7 +305,7 @@ def bundle(inputs, output):
                         summary['character_id'] = target_id
                     packages.append(summary)
         bem.require(Path(temp).stat().st_size <= MAX_BUNDLE, 'ZIP exceeds 4 GiB budget')
-        os.replace(temp, output)
+        publish_staged(temp, output)
     finally:
         if os.path.exists(temp): os.unlink(temp)
     return dict(format='BEM-ZIP', packages=packages, size=output.stat().st_size, issues=[])
@@ -414,7 +458,7 @@ def payload_count(manifest):
     return highest + 1
 
 
-def read_zip_package(source):
+def read_zip_package(source, *, decode=True):
     """Read the single model ZIP package of format specification section 14.
 
     Manifest payload references are indices, so each payload lives at
@@ -445,7 +489,7 @@ def read_zip_package(source):
         else:
             bem.require(str(manifest.get('format_version', '1.0')).startswith('1.'),
                         'Unsupported ZIP package version')
-        payloads, total = [], 0
+        payloads, lengths, total = [], [], 0
         count = payload_count(manifest)
         if manifest.get('schema') == 2:
             # Preserve numbered entries even when this build cannot interpret
@@ -464,7 +508,6 @@ def read_zip_package(source):
             count = max(count, max(slots, default=-1) + 1)
         bem.require(count <= ZIP_MAX_ENTRIES, 'Too many ZIP payloads')
         for index in range(count):
-            data = None
             if manifest.get('schema') == 2:
                 member = slots.get(index)
             else:
@@ -474,16 +517,18 @@ def read_zip_package(source):
             bem.require(member is not None, 'ZIP package is missing payload %d' % index)
             bem.require(0 < member.file_size <= bem.LIMIT and total + member.file_size <= MAX_PACKAGE,
                         'Invalid ZIP payload size')
-            data = archive.read(member)
-            total += len(data)
-            bem.require(total <= MAX_PACKAGE, 'ZIP payloads exceed 2 GiB')
-            payloads.append(data)
+            lengths.append(member.file_size)
+            total += member.file_size
+            if decode:
+                data = archive.read(member)
+                bem.require(len(data) == member.file_size, 'Truncated ZIP payload')
+                payloads.append(data)
         assets = {}
-        if prefix + 'preview.png' in members:
+        if decode and prefix + 'preview.png' in members:
             entry = members[prefix + 'preview.png']
             bem.require(entry.file_size <= bem_assets.PNG_LIMIT, 'Package preview exceeds 8 MiB')
             assets['preview'] = bem_assets.cover(archive.read(entry))
-        if any(name.startswith(prefix + 'ui/') for name in members):
+        if decode and any(name.startswith(prefix + 'ui/') for name in members):
             assets['ui'] = bem_assets.encode_ui(bem_assets.ui_members(archive, prefix + 'ui/'))
         bem.require(total + sum(map(len, assets.values())) <= MAX_PACKAGE, 'Package exceeds 2 GiB')
         bem_assets.attach(manifest, payloads, assets)
@@ -497,8 +542,9 @@ def read_zip_package(source):
     import bem_v16
     if minor is None and bem_v16.used(manifest):
         minor = 6
-    bem.validate_manifest(manifest, len(payloads), minor,
-                          payload_lengths=[len(payload) for payload in payloads])
+    if decode:
+        lengths.extend(len(payload) for payload in payloads[count:])
+    bem.validate_manifest(manifest, len(lengths), minor, payload_lengths=lengths)
     return dict(manifest=manifest, payloads=payloads, prefix=prefix, entries=len(entries))
 
 
@@ -540,7 +586,7 @@ def pack_zip(source, output, preview=None, ui=None):
         readback = read_zip_package(temp)
         bem.require(readback['manifest']['package_id'] == m['package_id'], 'ZIP package ID changed on rewrite')
         bem.require(len(readback['payloads']) == len(payloads) + len(assets), 'ZIP package payload count changed on rewrite')
-        os.replace(temp, output)
+        publish_staged(temp, output)
     finally:
         if os.path.exists(temp): os.unlink(temp)
 

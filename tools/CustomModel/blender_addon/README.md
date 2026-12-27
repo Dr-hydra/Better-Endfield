@@ -1,8 +1,48 @@
 # BEM Blender exporter
 
-The **BEM** sidebar has two independent exports. **Export BEM project** writes
-an editable project for BEM Tools. **Export motion samples** writes a local
-animation recording for the BEM 2.0 `motion-delta` command.
+The **BEM** sidebar exports editable model projects, BEM 2.0 bone physics plans
+and motion samples. Check **Rig coordinates** before exporting physics or motion.
+
+## 从选中骨链导出物理
+
+在姿态模式选中一条或多条骨链，打开 **BEM → Bone physics**。在 **Base JSON**
+选用 `unpack` 得到的 `project.json`，插件会按 World、UI 各自的完整路径识别
+1.6 骨架，只为缺失的骨骼创建节点。已有完整骨链时也可勾选 **Roots only**，
+只选链根。选择作用范围、组 ID 和预设后，点 **Export cloth plan** 另存计划。
+新建链使用静止姿态，未选中的父节点应已存在。下方的 `upgrade` 命令会整体替换
+原计划，所以已有 2.0 内容时请将当前工程或计划传入 **Base JSON**。
+
+## Export a cloth plan
+
+1. Select one or more chains on a single armature in Pose Mode. Include each
+   new chain's root and tip. Unselected parents must already exist at the
+   mapped paths. The exporter uses the rest pose, independent of the playhead.
+2. **Base JSON** accepts an unpacked `project.json`, ZIP `manifest.json` or
+   previous plan. An unpacked model also supplies the complete 1.6 skeleton.
+   Leave the field empty to build a standalone plan from selected bones.
+   Enable **Roots only** to refer to existing chains without creating nodes.
+3. Select **World**, **UI** or **World + UI**. Each resource has its own node
+   list. Native and animation-driven bones can anchor new chains. A selected
+   fork stays static and its child chains receive separate roots.
+4. Choose a **Group ID** and a **Preset**. On the same target, a matching
+   group keeps its other fields, including parameters, colliders and any
+   explicit template. A template takes precedence over the preset. Give
+   independent groups distinct IDs and avoid overlapping chains.
+5. Choose **Export cloth plan** and save a separate JSON file. Apply it to
+   the same package you used for **Base JSON**. The upgrade command replaces
+   the entire plan. Keep a copy of the original package.
+
+```sh
+python -B tools/CustomModel/bem_tool.py upgrade old.bem -o cloth.bem --prefab-plan cloth.json
+python -B tools/CustomModel/bem_tool.py validate cloth.bem
+```
+
+For automation, set the scene properties `bem_cloth_source`, `bem_cloth_target`
+(`world`, `ui` or `both`), `bem_cloth_id`, `bem_cloth_preset` and
+`bem_cloth_roots_only`, then call `bpy.ops.bem.export_cloth(filepath=...)`.
+The physics exporter writes nodes and solver groups. To see motion, skin
+the mesh to that chain or attach a visible item. Check each target in-game
+because native presets and colliders vary by model.
 
 ## 动作采样
 

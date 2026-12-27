@@ -109,12 +109,14 @@ std::atomic_bool g_model_clone_coverage{false};
 std::atomic_bool g_model_skeleton_clone_coverage{false};
 using ModelCloneSingleFn=void*(__fastcall*)(void*,void*);
 using ModelCloneWithParentFn=void*(__fastcall*)(void*,void*,bool,void*);
+using ModelImmediateCloneFn=void*(__fastcall*)(void*,void*,bool);
 struct ModelCloneVector3 { float x,y,z; };
 struct ModelCloneQuaternion { float x,y,z,w; };
 using ModelInstantiateFn=void*(__fastcall*)(void*,ModelCloneVector3,ModelCloneQuaternion,void*);
 using ModelInstantiateWithParentFn=void*(__fastcall*)(void*,void*,ModelCloneVector3,ModelCloneQuaternion,void*);
 ModelCloneSingleFn g_original_clone_single=nullptr;
 ModelCloneWithParentFn g_original_clone_with_parent=nullptr;
+ModelImmediateCloneFn g_original_immediate_clone=nullptr;
 ModelInstantiateFn g_original_instantiate=nullptr;
 ModelInstantiateWithParentFn g_original_instantiate_with_parent=nullptr;
 using ModelPublicInstantiateWithParentFn=void*(__fastcall*)(void*,ModelCloneVector3,ModelCloneQuaternion,void*,void*);
@@ -147,6 +149,8 @@ void WatchModelCloneSource(void* asset) {
     g_model_clone_watch_size.store(g_model_clone_watch.size());
 }
 void NoteModelClone(void* source,void* clone,const char* hook) {
+    if (g_staging_prefab) return;
+    if (g_owner_prefab_request) g_owner_prefab_request->Observe(source,clone);
     if (!source || !clone || !g_model_clone_watch_size.load(std::memory_order_relaxed) ||
         !g_enabled.load(std::memory_order_acquire) || g_stopping.load()) return;
     try {
@@ -166,29 +170,69 @@ void NoteModelClone(void* source,void* clone,const char* hook) {
         }
         if (ModelRuntimeDiagnosticsEnabled() && observed.lineage && observed.lineage->animated_skeleton)
             Log(std::string("BEM 1.6 clone captured hook=")+hook+" source="+ObjectName(source)+" clone="+ObjectName(clone));
+        if (ModelRuntimeDiagnosticsEnabled() && observed.lineage && observed.lineage->private_prefab &&
+            observed.lineage->adapter && observed.lineage->adapter->explicit_resource)
+            Log(std::string("Prefab instance captured hook=")+hook+" resource="+observed.lineage->resource+
+                " sourceId="+std::to_string(observed.source_id)+" instanceId="+std::to_string(ModelInstanceId(clone)));
     } catch (...) { /* Never disturb the game's Instantiate. */ }
 }
 void* __fastcall ModelCloneSingle(void* data,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_clone_single?g_original_clone_single(data,method):nullptr;
     NoteModelClone(data,clone,"clone.single");return clone;
 }
 void* __fastcall ModelCloneWithParent(void* data,void* parent,bool world_position_stays,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_clone_with_parent?g_original_clone_with_parent(data,parent,world_position_stays,method):nullptr;
     NoteModelClone(data,clone,"clone.with_parent");return clone;
 }
+// UtilsForLua.CreateObject (weapon details) and CharUIModelMono (equipment)
+// both reach this engine call directly. Keep the native parent, transform
+// policy and return value intact. Only a tracked template can change source.
+void* __fastcall ModelImmediateClone(void* data,void* parent,bool world_position_stays) {
+    if (!g_original_immediate_clone) return nullptr;
+    if (!g_enabled.load(std::memory_order_acquire) || g_stopping.load() || g_staging_prefab ||
+        g_pump_thread.load()!=GetCurrentThreadId() ||
+        (!g_owner_prefab_request && !g_has_template_inputs.load(std::memory_order_relaxed) &&
+            !g_model_clone_watch_size.load(std::memory_order_relaxed)))
+        return g_original_immediate_clone(data,parent,world_position_stays);
+    data=CloneInput(data);
+    auto* clone=g_original_immediate_clone(data,parent,world_position_stays);
+    NoteModelClone(data,clone,"clone.immediate");
+    return clone;
+}
+
+void InstallImmediateCloneHook(ResolveIcallFn resolve) {
+    g_immediate_clone_coverage.store(false);
+    const auto* contract=Contract("clone.immediate");
+    constexpr auto name="UnityEngine.Object::Internal_InstantiateAsyncImmediatelyWithParent("
+        "UnityEngine.Object,UnityEngine.Transform,System.Boolean)";
+    void* entry=nullptr;
+    if (contract && contract->resolved && resolve && SafeResolveIcall(resolve,name,&entry) && entry &&
+        g_host && g_host->create_hook &&
+        g_host->create_hook(g_host->context,kModuleId,entry,reinterpret_cast<void*>(&ModelImmediateClone),
+            reinterpret_cast<void**>(&g_original_immediate_clone))==BE_Result_Ok && g_original_immediate_clone) {
+        g_immediate_clone_coverage.store(true);
+        Log("Immediate prefab creation hook installed (weapon UI and attachments)");
+    } else Log("Immediate prefab creation unavailable; uncached legacy weapons bind on the native template");
+}
 void* __fastcall ModelInstantiate(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_instantiate?g_original_instantiate(data,position,rotation,method):nullptr;
     NoteModelClone(data,clone,"clone.instantiate");return clone;
 }
 void* __fastcall ModelInstantiateWithParent(void* data,void* parent,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_instantiate_with_parent?g_original_instantiate_with_parent(data,parent,position,rotation,method):nullptr;
     NoteModelClone(data,clone,"clone.instantiate_with_parent");return clone;
 }
 void* __fastcall ModelPublicInstantiateWithParent(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* parent,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_public_instantiate_with_parent?g_original_public_instantiate_with_parent(data,position,rotation,parent,method):nullptr;
     NoteModelClone(data,clone,"clone.public_instantiate_with_parent");return clone;
 }
 void* __fastcall ModelPublicInstantiate(void* data,ModelCloneVector3 position,ModelCloneQuaternion rotation,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_public_instantiate?g_original_public_instantiate(data,position,rotation,method):nullptr;
     NoteModelClone(data,clone,"clone.public_instantiate");return clone;
 }
@@ -198,14 +242,17 @@ ModelCloneSingleFn g_original_public_single=nullptr;
 ModelPublicParentFn g_original_public_parent=nullptr;
 ModelCloneWithParentFn g_original_public_with_parent=nullptr;
 void* ModelPublicSingle(void* data,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_public_single?g_original_public_single(data,method):nullptr;
     NoteModelClone(data,clone,"clone.public_single");return clone;
 }
 void* ModelPublicParent(void* data,void* parent,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_public_parent?g_original_public_parent(data,parent,method):nullptr;
     NoteModelClone(data,clone,"clone.public_parent");return clone;
 }
 void* ModelPublicWithParent(void* data,void* parent,bool world_position_stays,void* method) {
+    data=CloneInput(data);
     void* clone=g_original_public_with_parent?g_original_public_with_parent(data,parent,world_position_stays,method):nullptr;
     NoteModelClone(data,clone,"clone.public_with_parent");return clone;
 }
@@ -281,6 +328,7 @@ void PruneModelCloneWatch() {
 void DisableModelCloneHooks() {
     g_model_clone_coverage.store(false);
     g_model_skeleton_clone_coverage.store(false);
+    g_immediate_clone_coverage.store(false);
     std::lock_guard lock(g_model_clone_watch_mutex);
     g_model_clone_watch.clear();g_model_clone_lineages.clear();g_model_clone_watch_size.store(0);
 }
@@ -1325,9 +1373,10 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
             }
             Log("Hot switch owner reload unavailable resource="+name+" reason="+reason+"; falling back to in-place rebind");
         }
-        // Never restore or replace a serialized hierarchy a second time. World
-        // uses the owner route above. UI changes take effect on its next load.
-        if ((active && active->PreparedFor(base)) || std::any_of(g_completed.begin(),g_completed.end(),
+        // A cached original may not get another _FinishWithAsset. Stage it
+        // after enumeration so the next world/UI clone can select the new
+        // private source. A private root is never itself a staging input.
+        if ((active && active->PreparedFor(base) && name!=base) || std::any_of(g_completed.begin(),g_completed.end(),
             [&](const auto& record) {return record.private_prefab && record.root.Is(object);})) {
             std::erase_if(g_model_targets,[&](const auto& t){return t.root.Is(object);});
             return;
@@ -1412,7 +1461,7 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
                 if (!mod || !scan.checked.insert(id).second || IsCompletedResource(*mod->adapter,object,mod->selection_key)) break;
                 // Completed private clones may have no in-place mesh records.
                 // Do not replace a freshly loaded owner a second time.
-                if (mod->adapter->bem2 && std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& r) {
+                if (mod->UsesPrefab() && std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& r) {
                     return r.private_prefab && r.selection_key==mod->selection_key && r.root.Is(object);
                 })) break;
                 std::string reason;
@@ -1505,7 +1554,7 @@ void PumpInstanceRebind(uint64_t frame) {
     });
     if (due==g_instance_rebind_queue.end()) return;
     // Registering a target does not consume the frame's only upload slot.
-    const bool async=g_model_loader && !(*due)->selection_key.empty() && !ModelAsyncDeliveryBlocker(now);
+    auto async=g_model_loader && !(*due)->selection_key.empty() && !ModelAsyncDeliveryBlocker(now);
     auto permit=g_model_frame_budget.TryBegin(frame,{0,1,!async,false});
     if (!permit) return;
     auto reference=std::move(*due);
@@ -1515,6 +1564,18 @@ void PumpInstanceRebind(uint64_t frame) {
     const auto name=ObjectName(asset);
     if (reference->adapter && ResourceBaseName(name)!=reference->adapter->world_resource &&
         ResourceBaseName(name)!=reference->adapter->ui_resource) return;
+    if (const auto* mod=g_registry.Match(name);mod && mod->PreparedFor(ResourceBaseName(name))) {
+        if (name!=ResourceBaseName(name) || PrivatePrefabRecord(asset)) return;
+        if (StageCachedTemplate(asset,*mod,name)) {
+            if (mod->PreparedFor(name))
+                std::erase_if(g_model_targets,[&](const auto& target){return target.root.Is(asset);});
+            return;
+        }
+        // A missing or stale local cache still permits the package's normal
+        // geometry to bind on the original template, never on the live owner.
+        if (mod->attachment || mod->adapter->components.empty()) return;
+        async=false;
+    }
     // With complete clone coverage, scene changes use the same worker and
     // per-frame upload permits as a fresh delivery. Keep the old renderer
     // visible until the new generation commits. Disabling needs no decode.
@@ -1585,9 +1646,9 @@ bool BindAndroidUiSceneInstance(void* asset,const EnabledMod& mod,std::string& r
             return binding.generated_mesh && meshIds.contains(binding.mesh.instance_id);
         })) continue;
         inheritedMesh=true;
+        const auto& rig=*source.animated_skeleton;
         if (source.selection_key!=mod.selection_key ||
-            !source.animated_skeleton->description ||
-            source.animated_skeleton->description->resource_id!=resourceId) continue;
+            (rig.description?rig.description->resource_id:rig.prop_resource_id)!=resourceId) continue;
         if (auto lineage=CaptureModelCloneLineage(source.root.Get(),true)) {
             if (AdoptObservedModelClone(asset,mod,*lineage,reason,true)) return true;
         }
@@ -1624,7 +1685,8 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
     std::unordered_set<std::string> preparedUiResources;
     std::unordered_set<int32_t> bound;
     for (const auto& record:g_completed) {
-        if (!record.animated_skeleton || !record.animated_skeleton->description) continue;
+        if (!record.animated_skeleton ||
+            (!record.animated_skeleton->description && !record.animated_skeleton->prop_offsets)) continue;
         void* root=record.root.Get();
         if (!root) continue;
         const auto* mod=g_registry.Match(record.adapter->ui_resource);
@@ -1686,12 +1748,10 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
             std::string reason;
             if (BindAndroidUiSceneInstance(asset,*mod,reason)) {
                 WatchModelCloneSource(asset);
-                if (mod->adapter->bem2) {
-                    LivePrefab::Observe(asset,base);
-                    if (std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {
-                        return record.private_prefab && record.root.Is(asset);
-                    })) break;
-                }
+                if (mod->adapter->bem2) LivePrefab::Observe(asset,base);
+                // Adopted legacy prefabs already own their inherited assets.
+                // Do not register them for a second in-place update.
+                if (mod->UsesPrefab() && PrivatePrefabRecord(asset)) break;
                 if (auto* target=RememberModelTarget(asset,*mod)) {
                     target->desired=mod->selection_key;
                     target->verified_selection=mod->selection_key;
@@ -1722,6 +1782,7 @@ void PumpModelJobs(uint64_t frame) {
     {std::lock_guard lock(g_model_delivery_mutex);deliveries.swap(g_model_deliveries);}
     for (auto& delivery:deliveries) {
         void* asset=delivery.asset->Get();if (!asset || !IsNativeObjectAlive(asset)) continue;
+        if (delivery.source) PrefabSources::ObserveClone(delivery.source->Get(),asset);
         if (!delivery.synchronous) {
             try {CaptureNativeProbe(asset);} catch (...) {Log("Native probe delivery failed");}
         }
@@ -1741,7 +1802,7 @@ void PumpModelJobs(uint64_t frame) {
                 std::none_of(g_completed.begin(),g_completed.end(),[&](const auto& r){return r.root.Is(asset);})) {
                 CompletedResource record;
                 record.adapter=old->adapter;record.adapter_owner=old->owner;
-                record.private_prefab=true;record.selection_key=old->selection_key;
+                record.private_prefab=true;record.prefab_instance=true;record.selection_key=old->selection_key;
                 if (record.root.Set(asset)) {
                     g_completed.emplace_back(std::move(record));
                     g_pending_model_resources.emplace(old->resource);
@@ -1767,6 +1828,7 @@ void PumpModelJobs(uint64_t frame) {
                 role : ResourceBaseName(source_name));
         }
         if (mod->attachment || (mod->adapter->bem2 && mod->adapter->components.empty()) ||
+            (mod->PreparedFor(ResourceBaseName(name)) && IsClonedModelInstanceRoot(asset)) ||
             (delivery.clone_lineage && delivery.clone_lineage->private_prefab) ||
             std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {
                 return record.private_prefab && record.root.Is(asset);
@@ -1799,6 +1861,11 @@ void PumpModelJobs(uint64_t frame) {
         void* asset=target.root.Get();const EnabledMod* mod=nullptr;
         if (InstanceRebindExhausted(asset)) continue;
         for (const auto& candidate:g_registry.enabled) if (SameAdapter(*candidate.adapter,*target.adapter)) {mod=&candidate;break;}
+        // Switching from an in-place selection to a prepared prefab is a
+        // template handoff. Do not launch a renderer job on the outgoing
+        // instance in the frame before owner discovery gets to it.
+        if (mod && (mod->prepared_world || mod->prepared_ui || mod->runtime_world || mod->runtime_ui) &&
+            mod->PreparedFor(ResourceBaseName(ObjectName(asset)))) continue;
         if (!mod || mod->attachment || (mod->adapter->bem2 && mod->adapter->components.empty())) {
             target.verified_selection.clear();
             const bool animated=std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {

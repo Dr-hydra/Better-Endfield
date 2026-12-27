@@ -70,13 +70,16 @@ final class BemImportArchiveTest {
             check(Arrays.equals(v2Zip,Files.readAllBytes(package2.packages.get(0).file.toPath())),
                     "2.0 bundle-only payload was discarded");
             rejects(()->limited(v2Zip,stage(root),second.length-1,1));
-            byte[] withPanel=zip(Map.of("manifest.json",(base+"}").getBytes("UTF-8"),
+            byte[] withPanel=zip(Map.of("manifest.json",(base+",\"required_capabilities\":[\"prefab-assembly-v1\"]}").getBytes("UTF-8"),
                 "preview.png",new byte[]{1,2,3},"ui/index.html","<main/>".getBytes("UTF-8")));
             var panel=read(withPanel,stage(root));
             check(panel.packages.size()==1 && Arrays.equals(withPanel,Files.readAllBytes(panel.packages.get(0).file.toPath())),
                 "Named ZIP presentation resources must survive staging");
             var page=panel.packages.get(0);
-            BemPackageAssets.extract(page.file,page.directory,new org.json.JSONObject(),CONTINUE);
+            var info=new org.json.JSONObject();
+            BemPackageAssets.extract(page.file,page.directory,info,CONTINUE);
+            check("prefab-assembly-v1".equals(info.getJSONArray("required_capabilities").getString(0)),
+                    "Browser metadata lost package capabilities on ZIP import");
             check(!new File(page.directory,"assets/preview.png").exists() &&
                     Files.readString(new File(page.directory,"assets/ui/index.html").toPath()).equals("<main/>"),
                     "A broken named cover must not hide a valid page");

@@ -45,8 +45,8 @@ footer{border-top:1px solid var(--line);min-height:44px;padding:0 12px 0 18px;fo
 section{padding:15px 0;border-top:1px solid var(--line)}
 section>.row{flex-wrap:wrap;margin-top:10px}
 .option{background:#ffffff0c}
-.stack{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px 11px;color:#d9dcde}
-.stack-help{display:block;color:var(--dim);font-size:12px;padding-top:4px}
+.preference{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px 11px;color:#d9dcde}
+.preference-help{display:block;color:var(--dim);font-size:12px;padding-top:4px}
 .badge{position:absolute;left:6px;bottom:5px;max-width:calc(100% - 12px);padding:3px 7px;border-radius:5px;background:#15181be6;color:var(--lime);font-size:11px;line-height:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .notice{padding:10px 12px;margin:0 0 12px;border-radius:6px;background:#ffffff0b;color:#d7dbde;line-height:1.55}
 .review{border-left:3px solid var(--lime)}
@@ -112,11 +112,7 @@ function art(parent,p){
     im.onerror=()=>{if(p.avatar&&im.getAttribute('src')!==p.avatar)im.src=p.avatar;else im.remove()};
     im.src=p.image;
   }
-  const badges=[];
-  if(p.globalScope)badges.push(t('全局修改','Global'));
-  if(p.paused)badges.push(t('叠加已暂停','Paused'));
-  else if(p.attachment)badges.push(t('附加包','Add-on'));
-  if(badges.length)el('span',a,'badge',badges.join(' · '));
+  if(p.globalScope)el('span',a,'badge',t('全局修改','Global'));
   return a;
 }
 function toggle(parent,p){
@@ -125,6 +121,14 @@ function toggle(parent,p){
     'switch',data.failed||(!p.enabled&&p.invalid));
   b.setAttribute('role','switch');b.setAttribute('aria-checked',p.enabled);
   b.setAttribute('aria-label',t('启用 / 关闭 ','Enable / disable ')+p.name);
+}
+function preference(cmd,label,checked,help){
+  const row=el('div',main,'preference');
+  const description=el('div',row,'grow',label);
+  if(help)el('small',description,'preference-help',help);
+  const sw=button(row,'',()=>send(cmd,'','',!checked),'switch',data.failed);
+  sw.setAttribute('role','switch');sw.setAttribute('aria-checked',checked);
+  sw.setAttribute('aria-label',label);
 }
 function list(){
   const items=data.items;
@@ -138,13 +142,9 @@ function list(){
   for(const p of items)if(!roles.has(p.role))roles.set(p.role,/\b(?:chr|char|wpn)_/i.test(p.role)?p.name:p.role);
   for(const [key,label] of roles)select.add(new Option(label,key));
   select.value=role;select.onchange=()=>{role=select.value;change()};
-  const stack=el('div',main,'stack');
-  const description=el('div',stack,'grow',t('自动叠加同角色的附加包','Stack add-ons for the same character'));
-  if(items.some(p=>p.enabled&&p.prepare))el('small',description,'stack-help',
-    t('结构或叠加组合变动后，请在桌面端刷新模型列表。','Refresh the desktop library after structural or add-on changes.'));
-  const sw=button(stack,'',()=>send('autoStack','','',!data.autoStack),'switch',data.failed);
-  sw.setAttribute('role','switch');sw.setAttribute('aria-checked',data.autoStack!==false);
-  sw.setAttribute('aria-label',t('自动叠加附加包','Stack add-ons automatically'));
+  preference('compatibilityMode',t('旧包兼容模式（BEM 1.x）','Compatibility mode for BEM 1.x'),!!data.compatibilityMode,
+    t('开启后旧包使用旧运行时，关闭时优先使用 2.0。','Use the legacy runtime for older packages. Turn off to try 2.0 first.')+
+    (data.hotSwitch===false?t('重启游戏后生效。',' Restart the game to apply.'):''));
   const grid=el('div',main,'grid');
   for(const p of items){
     if((active&&!p.enabled)||(role&&role!==p.role))continue;
@@ -177,9 +177,8 @@ function detail(p){
       'option on',data.failed||p.invalid);
     return;
   }
-  if(p.paused)el('div',main,'notice',t('叠加已暂停，已保留启用记录和选项。','Stacking is paused. Your enabled packages and options are preserved.'));
-  else if(p.prepare)el('div',main,'notice',t('改动模型结构或叠加组合后，请在桌面端刷新模型列表以更新本地装配。',
-    'After changing the model structure or the add-ons, refresh the desktop library to update the local assembly.'));
+  if(p.prepare)el('div',main,'notice',t('改动模型结构后，请在桌面端刷新模型列表以更新本地装配。',
+    'After changing the model structure, refresh the desktop library to update the local assembly.'));
   for(const g of p.groups.filter(g=>!g.disabled)){
     const box=el('section',main);el('b',box,'',g.name);
     const row=el('div',box,'row');
@@ -212,9 +211,9 @@ function snapshot(p){
   const groups=p.groups.map(g=>({...g,id:g.id||'appearance'}));
   const pairs=(rows,fn)=>Object.fromEntries(rows.map(x=>[x.id,fn(x)]));
   const visible=rows=>rows.filter(x=>!x.disabled);
-  const {name,author,version,targetId,enabled}=p;
+  const {authorInfo,enabled}=p;
   return {
-    info:{name,author,version,targetId},
+    info:authorInfo,
     schema:{
       groups:groups.map(({id,name,choices})=>({id,name,choices:choices.map(({id,name})=>({id,name}))})),
       parameters:p.params.map(({value,disabled,...rest})=>rest)
@@ -280,8 +279,7 @@ function render(){
   }
   main.hidden=author;
   if(!author)unmount();
-  const note=author&&(p.paused?t('叠加已暂停','Stacking paused'):p.prepare?
-    t('结构有变动时，请在桌面端刷新模型列表。','Refresh the desktop library after structural edits.'):'');
+  const note=author&&p.prepare&&t('结构有变动时，请在桌面端刷新模型列表。','Refresh the desktop library after structural edits.');
   foot.hidden=(!p||author||p.review||(!p.groups.length&&!p.params.length))&&!data.failed&&!data.message&&!note;
   const status=el('div',foot,'',data.message||note||'');status.id='status';
   if(data.failed){
@@ -331,13 +329,13 @@ if(bridge){
       choices:(j?['显示','隐藏']:['经典','月白','夜色']).map((name,k)=>({id:String(k),name}))})),
     params:[{id:'size',name:'配件大小',min:0,max:1000,step:10,value:500}],drivers:[]
   }));
-  let autoStack=true;
+  let compatibilityMode=false;
   window.demoAction=({cmd,id,key,value})=>{
     const p=items.find(x=>x.id===id);
     if(cmd==='zoom')zoom=value==='auto'?initialZoom():+value;
     if(cmd==='close'){if(selected)openPage('');else window.close();return}
     if(cmd==='all')items.forEach(x=>x.enabled=false);
-    if(cmd==='autoStack')autoStack=value==='true';
+    if(cmd==='compatibilityMode')compatibilityMode=value==='true';
     if(cmd==='enable')items.forEach(x=>{if(x.role===p.role)x.enabled=x===p});
     if(cmd==='disable')p.enabled=false;
     if(cmd==='param')p.params[0].value=value;
@@ -345,7 +343,7 @@ if(bridge){
     if(cmd==='defaults'){p.groups.forEach(x=>x.value='0');p.params[0].value=500}
     $('#app').style.zoom=zoom/100;
     for(const x of items)x.groups[1].disabled=x.params[0].disabled=x.groups[0].value==='2';
-    receive({items,zoom,message:'',autoStack});
+    receive({items,zoom,message:'',compatibilityMode});
   };
   const initialZoom=()=>Math.max(50,Math.min(100,Math.floor(Math.min(innerWidth/510,innerHeight/566)*10)*10));
   zoom=initialZoom();

@@ -60,13 +60,15 @@ for driver playback, speed and vertex upload mode.
   read under lock, resolve the operation outside the lock, then lock and compare the
   full baseline bytes before replacement; if changed, rebase and retry. Mutex timeout,
   invalid selection and replacement failure leave the previous file intact.
-- Explicit enable disables conflicting Windows resources. A BEM 2.0 character model
-  can share its target with structural and event add-ons. Entries with precompiled
-  bundles keep exclusive ownership. `auto_stack` defaults to true. When disabled,
-  enabled flags and selections survive while the main model remains active. Without
-  a main model, the first structural add-on precedes any event-only add-ons. The
-  companion respects `stack_order` from the desktop library and appends newly
-  discovered packages. Refresh the desktop library to rebuild local structures.
+- Each Windows resource has one active package. Enabling a conflicting package
+  replaces the previous selection and keeps its saved options. Packages for
+  separate roots, such as a weapon and a character, can run together. When an
+  older profile enables a model and a separate extension on the same root, the
+  model stays active. Refresh the desktop library to rebuild local structures.
+- The desktop manager and overlay share `compatibility_mode`. It defaults to
+  false so BEM 1.0–1.6 packages try the 2.0 runtime first. Turning it on uses
+  the legacy runtime for those packages. BEM 2.0 packages keep their normal
+  route. The setting preserves enabled packages, selections and existing caches.
 - The native controls require review for explicit global scope before activation
   or editing. Approval is tied to the displayed file generation. The host mounts
   the author page only after review and rejects writes from stale sessions.
@@ -80,8 +82,7 @@ for driver playback, speed and vertex upload mode.
 overlay_enabled=true
 overlay_visible=false
 overlay_hotkey=PLUS
-auto_stack=true
-stack_order=package-id,accessory-id
+compatibility_mode=false
 
 [Mod.package-id]
 package=<existing absolute or root-relative BEM path>

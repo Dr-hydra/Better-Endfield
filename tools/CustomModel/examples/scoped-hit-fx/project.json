@@ -1,0 +1,38 @@
+{
+  "manifest": {
+    "schema": 2,
+    "package_id": "example.bem2.scoped-hit-fx",
+    "name": "佩丽卡 · 战技特效归属测试",
+    "author": "Better Endfield",
+    "version": "0.1.0",
+    "target": {
+      "kind": "effect",
+      "id": "perlica_hit",
+      "resources": [{
+        "id": "hit",
+        "name": "p_perlica_skill_01_hit",
+        "asset_path": "assets/beyond/dynamicassets/gameplay/effects/prefabs/p_perlica_skill_01_hit.prefab",
+        "platforms": ["windows-x64", "android-arm64"],
+        "lod": 0
+      }]
+    },
+    "prefab_plan": {
+      "version": 1,
+      "entries": [{
+        "id": "caster-only",
+        "target": "hit",
+        "events": {
+          "scope": { "caster": "chr_0004_pelica" },
+          "rules": [{
+            "on": "enter",
+            "actions": [{
+              "op": "trs",
+              "path": "p_perlica_skill_01_hit",
+              "scale": [1.25, 1.25, 1.25]
+            }]
+          }]
+        }
+      }]
+    }
+  }
+}

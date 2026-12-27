@@ -5,7 +5,7 @@
 
 本文按 `dev/bem-2.0` 开发分支整理，重点解释 1.x 包的匹配、热切换和回退。**包格式、应用版本和制作时的游戏资源版本相互独立。** 请对照安装版本的界面与日志确认可用功能。第 12 节说明还需实机确认的范围。
 
-**2.0 的检查入口。** 先读 [创作与装配](BEM_V2_AUTHORING.md)，核对资源名、平台、外观及叠加顺序。使用预装配时，再对照 `index.json` 和 `report.json`。Windows 轻量模型会在交付前填入对应网格和贴图。单张贴图不可用时，优先保留相应的原生贴图或材质。如果只剩占位数据且无法安全恢复，当前资源会退回其他可用路径。
+**2.0 的检查入口。** 先读 [创作与装配](BEM_V2_AUTHORING.md)，核对平台、目标资源、当前启用的作品和外观。同一目标资源一次只使用一个作品。使用预装配时，再对照 `index.json` 和 `report.json`。Windows 轻量模型会在交付前填入对应网格和贴图。单张贴图不可用时，优先保留相应的原生贴图或材质。如果只剩占位数据且无法安全恢复，当前资源会退回其他可用路径。
 
 第一次做包可从[创作者指南](BEM_CREATOR_GUIDE.md)开始。查字段、版本与能力声明用[格式规范](BEM_FORMAT_SPEC.md)，从现有 Mod 整理来源数据用[源 Mod 转换指南](BEM_SOURCE_MOD_CONVERSION.md)。
 
@@ -63,17 +63,26 @@
 
 | 观察位置 | Windows | Android |
 | --- | --- | --- |
-| 传统角色的详情模型 | UI LOD0 | UI LOD0，提供旧包使用的原始网格、材质和骨骼来源 |
+| 传统角色的详情模型 | UI LOD0 | UI LOD0。在旧绑定路径下还可以为 World 提供原始网格、材质和骨骼 |
 | 传统角色的场景模型 | World LOD0 | World 没有 LOD0，使用 LOD1 接收器与场景骨架 |
 | 显式目标 | 执行 LOD0 声明 | 从声明资源自身取原始数据，优先精确路径，必要时检查同槽的其他 LOD |
 
-**Windows** 启用任意模型包后沿用强锁 LOD0 的实现，包括 `EnableForceLOD0`、`QualitySettings.maximumLODLevel=0` 和人群 LOD 距离。停用全部包后按「锁定高精度 LOD」独立设置执行。出现 `LOD prerequisite unavailable` 时先检查程序和游戏版本的兼容性。
+**Windows** 首次启用模型包时锁定 LOD0，包括 `EnableForceLOD0`、`QualitySettings.maximumLODLevel=0` 和人群 LOD 距离。游戏中切换或停用全部模型都保持锁定，直到退出游戏。本次启动后从未启用过模型时，按「锁定高精度 LOD」独立设置执行。出现 `LOD prerequisite unavailable` 时先检查程序和游戏版本的兼容性。
 
-**Android** 默认沿用 `lod_pipeline` 管线偏置，启用的显式目标也参与。函数名 `EnableForceLOD0` 表示请求最高可用细节，手机端保持游戏的 `QualitySettings.maximumLODLevel`。显式包不会借用普通角色的 UI 骨骼编号。若声明的槽位需要跨 LOD 查找，运行时优先选取可验证的最高细节候选，同层仍有歧义时保留原状。
+**Android** 默认沿用 `lod_pipeline` 管线偏置，启用的显式目标也参与。首次启用模型后，停用全部包仍保持该偏置，直到退出游戏。函数名 `EnableForceLOD0` 表示请求最高可用细节，手机端保持游戏的 `QualitySettings.maximumLODLevel`。显式包不会借用普通角色的 UI 骨骼编号。若声明的槽位需要跨 LOD 查找，运行时优先选取可验证的最高细节候选，同层仍有歧义时保留原状。
+
+### Android 2.0 作品如何确认本机装配
+
+直接安装带模型、骨架和装配计划的 BEM 或 ZIP。LSPosed 模块在游戏请求对应资源时读取当前原生模板，使用私有副本装配，不修改游戏安装目录。World 和 UI 的装配顺序取决于实际请求。启用时登记选择，尚未请求的角色不占用装配后的模型实例。
+
+- `BEM 2.0 local runtime prefab prepared` 表示手机完成了本次内存装配。只在 World 定义布料时，UI 的 `nativeCloth=0` 属于正常情况。
+- `BEM 2.0 native structure with runtime geometry` 表示这次使用了预装配结构。若要核对纯源包能力，使用不带 `bundle` 的作品。
+- `BEM local cloth attached` 表示组已挂载。开发诊断中的 `BEM local cloth instance` 记录实例上的求解器状态和相对位移。先检查 `running`、`skip_writing` 和裁剪状态，再判断实际画面。
+- `EntityRenderHelper.persistentAddictiveMaterials layout differs` 表示识别到已知的游戏字段差异。刷新对应平台的原生快照后重装配，或使用便携源包。关闭模型校验无法修正原生序列化布局。
 
 ### 详情正确，Android 场景不变
 
-**先分版本。** 2.0 的传统角色可只为一个根提供骨架。请在未打开详情页时直接进入场景，检查 World 自身的骨骼路径、`bind_space`、材质和移动端投影。确认 UI 没有被套用 World 的骨槽编号。以下 UI 供体步骤适用于 1.x 传统角色。
+**先确认运行路径。** 2.0 的传统角色可只为一个根提供骨架，旧包默认也会尝试独立装配 World。请在未打开详情页时直接进入场景，检查 World 自身的骨骼路径、`bind_space`、材质和移动端投影。确认 UI 没有被套用 World 的骨槽编号。以下 UI 供体步骤适用于开启兼容模式或退回旧绑定路径的 1.x 传统角色。
 
 1. 对传统包，先确认同一选择下的 UI LOD0 已能构建。运行时优先检查当前资源快照中已核实的 UI → World 对应关系。表中能确认的 `_8`、`_20` 等 Mesh 后缀在正常校验下也能使用。
 2. 无对应记录时，常见路径是 `Mesh_all/lod0/X_lod0` 对应 `Mesh_all/lod1/X_lod1`。请核对实际 Renderer 路径与 Mesh 名。部分场景的 LOD1 目录仍使用 `_lod0` 末段，不能仅靠替换名字中的数字来生成配对。
@@ -173,11 +182,20 @@
 
 ## 8. 选择何时生效与热切换
 
+### 旧包兼容模式
+
+**BEM 1.0–1.6 可以直接安装。** Windows「角色外观 → 设置」、Android「第三方模型」和游戏悬浮窗共用「旧包兼容模式（BEM 1.x）」开关。它对所有旧包生效，默认关闭。原生 BEM 2.0 包始终使用自己的交付路径。
+
+- **关闭**时，Windows 优先复用与当前外观和资源匹配的轻量 Prefab 缓存。没有可用缓存时，双端会尝试在内存中复制原生模板，在副本上绑定旧包，再由游戏创建在场实例。单个资源无法装配时，可单独回到旧绑定路径。
+- **开启**时，旧包直接使用旧运行时。可用同一套外观和滑条值排查贴图、骨架、移动端 World 和 UI 差异。原文件、包 ID、参数及已有缓存都会保留，模型校验和强制应用开关保持独立。
+
+本次启动已启用热切换时，改变兼容模式会刷新受影响的旧包。否则下次启动生效。切换运行时会保留旧包格式及其原有的物理能力。
+
 ### 在游戏里做一次来回切换
 
 1. 在 Windows「角色外观 → 设置 → 实验功能」或 Android「第三方模型 → 实验功能」中开启「模型热切换」，重启游戏一次。可以在还没有包时开启。开关默认关闭，此时游戏运行中也可安装、更新和移除包，选择通常在下次启动生效。
 2. 让目标角色留在画面里。Windows 新导入的包默认停用，请手动启用。Android 新包默认启用，导入后检查是否有冲突项被停用。更新已有包还要检查原外观选项是否仍然存在。
-3. 在正常校验下依次测试 A → B → A，再停用、重新启用，最后移除该包。包含滑条时提交一次新值。热切换生效后，这些变化会触发受影响资源更新，无需主动换队或重开详情。运行时分帧准备并提交，提交前可能仍看见上一次的结果。
+3. 在正常校验下依次测试原版 → A → B → A → 原版，再重新启用。包含滑条时提交一次新值。大世界主模型由角色组件重载，准备期间可能仍看到上一次的结果。已经打开的详情页可能继续使用旧实例，关闭后重新进入可核对最新结构。
 4. 对比详情和场景。切换期间又提交新选择时，以最后一次确认的配置为准。若原网格或原材质已无法恢复，先保留相关日志，再重新进入场景或重启游戏。
 
 **想知道某个角色究竟换了没有？** 启用[在场角色开发者探针](MODEL_SCENE_PROBE.md)后重启游戏，切换前后各导出一次「完整诊断」。Windows 默认用 `Ctrl+Shift+F9`，Android 还可以从游戏内「模型管理」导出。先比较 `resource` 和 `instance_id`，再看 `selection_current`、`partial` 和 `building`。新选择已经提交与部分部件仍沿用旧结果可以同时发生。
@@ -275,6 +293,8 @@ Windows 默认日志位于 `%LOCALAPPDATA%\BetterEndfieldNext\logs\BetterEndfiel
 | `Android world bone path missing` / `Android world bone name differs from package` | 场景骨架路径或别名不符 | 对照实际父节点检查完整路径和别名 |
 | `LOD prerequisite unavailable` | Windows LOD0 前置条件未就绪 | 确认应用与游戏版本匹配，保留启动日志 |
 | `Model Job failed` / `Resource preparation failed` | 构建阶段失败 | 查看 `phase`、`component`、`reason` 和相邻日志，确认后续是否回退成功 |
+| `BEM legacy runtime prefab prepared` / `Private prefab unavailable` | 旧包已生成内存模板，或某个资源需要改用原位绑定 | 按 `resource` 分开查看 World 和 UI，再对照兼容模式 |
+| `Hot switch owner load source` / `Hot switch owner prefab source unconfirmed` | 大世界重载的来源与实例，或来源无法确认 | 对比 `instanceId`、`newRootId` 与探针结果。仅凭实例 ID 变化无法确认皮肤已经切换 |
 | `Model component retained after unsuccessful publication C` / `Keeping previous renderer` | 指定部件保留前一状态 | 按组件和路径查第一条错误，检查其他部件是否已生效 |
 | `Model stale Job cancelled` | 任务目标已失效或选择已经改变 | 连续切换时可能正常，检查最终选择对应的提交 |
 | `Hot switch discovery refused` / `Experimental clone refused` | 在场对象或克隆来源无法确认 | 对照实例、原网格和当前资源根，保留 `reason` |

@@ -8,6 +8,7 @@ struct AnimatedSkeleton {
         WeakObject transform;
         std::string path;
         Pose rest{}, current{};
+        bool sampled=false;
     };
     struct Driven {
         WeakObject transform;
@@ -699,36 +700,96 @@ void RetireAnimatedSkeleton(const std::shared_ptr<AnimatedSkeleton>& prior,
     }
 }
 
-std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const AnimatedSkeleton& source) {
-    std::unordered_map<std::string,void*> transforms;
-    if (!ReadResourceTransforms(asset,transforms)) {
-        Log("BEM 1.6 clone transform scan failed resource="+ObjectName(asset));
-        return {};
-    }
-    if (!source.description) {
-        auto clone=std::make_shared<AnimatedSkeleton>();
-        BindClonedPropOffsets(asset,*clone,source,transforms);
-        return clone;
-    }
-    const auto& nodes=source.description->nodes;
-    const auto root=std::find_if(nodes.begin(),nodes.end(),[](const auto& node){return node.parent.empty();});
-    auto prefix=root!=nodes.end()?SkeletonAnchorPath(*root,transforms):std::string{};
+using SkeletonPaths=std::unordered_map<std::string,void*>;
+std::string SkeletonTargetPrefix(const BemSkeletonResource& rig,const SkeletonPaths& paths) {
+    const auto root=std::find_if(rig.nodes.begin(),rig.nodes.end(),[](const auto& node){return node.parent.empty();});
+    if (root==rig.nodes.end()) return {};
+    auto prefix=SkeletonAnchorPath(*root,paths);
     // Some packages already include the anchor in their rig paths.
     if (!prefix.empty() && root->path.starts_with(prefix+"/")) prefix.clear();
-    std::unordered_map<std::string,void*> targetTransforms;
-    targetTransforms.reserve(nodes.size());
-    for (const auto& node:nodes) {
+    return prefix;
+}
+
+// Serialized seeds and the compatibility runtime have no private recipe to
+// adopt. Resolve their full hierarchy and compile the static pose mapping.
+std::shared_ptr<AnimatedSkeleton> BindSerializedPose(void* asset,
+    const std::shared_ptr<const BemSkeletonResource>& description,const SkeletonPaths& transforms,
+    const std::unordered_set<std::string>& optionalNativePaths={}) {
+    const auto prefix=SkeletonTargetPrefix(*description,transforms);
+    SkeletonPaths targetTransforms;
+    targetTransforms.reserve(description->nodes.size());
+    for (const auto& node:description->nodes) {
         const auto fullPath=node.path==node.source_path || prefix.empty()?node.path:prefix+"/"+node.path;
         const auto found=transforms.find(fullPath);
         if (found==transforms.end() || !found->second) {
-            if (found==transforms.end() && source.optional_native_paths.contains(node.path)) continue;
+            if (found==transforms.end() && optionalNativePaths.contains(node.path)) continue;
             Log("BEM 1.6 clone target transform missing or ambiguous resource="+ObjectName(asset)+
                 " fullPath="+fullPath+" node.path="+node.path);
             return {};
         }
         targetTransforms.emplace(node.path,found->second);
     }
-    auto clone=BindAnimatedSkeleton(asset,source.description,targetTransforms,transforms,source.optional_native_paths);
+    return BindAnimatedSkeleton(asset,description,targetTransforms,transforms,optionalNativePaths);
+}
+
+// A private prefab has already resolved rest poses, follow_source dependencies,
+// translation policy and palette ownership. Only the sampled and driven paths
+// need instance handles. Never copy a template's live pose or Transform.
+std::shared_ptr<AnimatedSkeleton> BindPreparedPose(void* asset,const AnimatedSkeleton& source,const SkeletonPaths& paths) {
+    auto clone=std::make_shared<AnimatedSkeleton>();
+    clone->description=source.description;
+    const auto prefix=SkeletonTargetPrefix(*source.description,paths);
+    const auto resolve=[&](const std::string& path,bool native)->void* {
+        const auto it=native || prefix.empty()?paths.find(path):paths.find(prefix+"/"+path);
+        return it==paths.end()?nullptr:it->second;
+    };
+    size_t missing=0;
+    clone->sources.reserve(source.sources.size());
+    for (const auto& rule:source.sources) {
+        auto& input=clone->sources.emplace_back();
+        input.path=rule.path;input.rest=rule.rest;
+        if (!input.transform.Set(resolve(input.path,true))) ++missing;
+    }
+    clone->driven.reserve(source.driven.size());
+    for (const auto& rule:source.driven) {
+        auto& out=clone->driven.emplace_back();
+        out.path=rule.path;out.source=rule.source;out.rest=rule.rest;
+        out.native=rule.native;out.translation=rule.translation;out.translation_ratio=rule.translation_ratio;
+        out.uniform_attachment_scale=rule.uniform_attachment_scale;
+        if (!out.transform.Set(resolve(out.path,out.native))) ++missing;
+    }
+    // The IK helper uses only native arm nodes and native weapon anchors.
+    if (source.offhand) BindSkeletonOffhand(*clone,paths,paths);
+    const auto& nodes=source.description->nodes;
+    if (ModelRuntimeDiagnosticsEnabled()) {
+        clone->node_sources=source.node_sources;
+        clone->node_transforms.resize(nodes.size());
+        for (size_t i=0;i<nodes.size();++i)
+            clone->node_transforms[i].Set(resolve(nodes[i].path,nodes[i].path==nodes[i].source_path));
+    }
+    if (missing || ModelRuntimeDiagnosticsEnabled())
+        Log("BEM 1.6 animated skeleton bound resource="+ObjectName(asset)+
+            " total_nodes="+std::to_string(nodes.size())+" driven="+std::to_string(clone->driven.size())+
+            " skipped_missing="+std::to_string(missing)+" offhand_ik="+(clone->offhand?"1":"0")+
+            " mapping=template");
+    return clone;
+}
+
+std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const AnimatedSkeleton& source,
+    const SkeletonPaths* prefabPaths=nullptr) {
+    SkeletonPaths local;
+    if (!prefabPaths && !ReadResourceTransforms(asset,local)) {
+        Log("BEM 1.6 clone transform scan failed resource="+ObjectName(asset));
+        return {};
+    }
+    const auto& transforms=prefabPaths?*prefabPaths:local;
+    if (!source.description) {
+        auto clone=std::make_shared<AnimatedSkeleton>();
+        BindClonedPropOffsets(asset,*clone,source,transforms);
+        return clone;
+    }
+    auto clone=prefabPaths?BindPreparedPose(asset,source,transforms):
+        BindSerializedPose(asset,source.description,transforms,source.optional_native_paths);
     if (clone) {
         BindClonedPropOffsets(asset,*clone,source,transforms);
         if (clone->offhand && source.offhand) clone->offhand->writes=source.offhand->writes;
@@ -777,6 +838,9 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
     // Remove visual deltas first so retargeting samples the real native pose.
     if (beforeAnimation || g_stopping.load()) LivePrefab::MotionPhase(true);
     for (auto& record:g_completed) {
+        // A disabled staging hierarchy or serialized prefab is a recipe, not
+        // a player. Animating it would bake this frame into the next clone.
+        if (record.private_prefab && !record.prefab_instance) continue;
         auto& skeleton=record.animated_skeleton;
         void* root=skeleton?record.root.Get():nullptr;
         if (!root) continue;
@@ -793,10 +857,12 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         }
         // Read the whole source set before writing any target. A shared source
         // may itself be retargeted and must still drive from its original pose.
-        const bool sampled=std::all_of(skeleton->sources.begin(),skeleton->sources.end(),[](auto& source) {
+        bool sampled=true;
+        for (auto& source:skeleton->sources) {
             void* transform=source.transform.Get();
-            return transform && ReadSkeletonPose(transform,source.current);
-        });
+            source.sampled=transform && ReadSkeletonPose(transform,source.current);
+            sampled&=source.sampled;
+        }
         AttachmentSample attachments;
         if (diagnostics && sampled) try { attachments=CaptureAttachmentSample(root,*skeleton); }
         catch (...) { /* Diagnostics must not interrupt pose writes. */ }
@@ -815,7 +881,9 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
             }
         }
         bool applied=sampled;
-        if (sampled) for (auto& bone:skeleton->driven) {
+        for (auto& bone:skeleton->driven) {
+            // A released attachment must not freeze the rest of the rig.
+            if (!skeleton->sources[bone.source].sampled) continue;
             void* transform=bone.transform.Get();
             bool wrote=false;
             if (transform && MapSkeletonPose(skeleton->sources[bone.source].rest,bone,

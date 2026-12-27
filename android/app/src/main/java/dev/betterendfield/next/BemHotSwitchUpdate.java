@@ -2,31 +2,35 @@ package dev.betterendfield.next;
 
 /** Single-worker transaction: never queue a prepared but superseded selection. */
 final class BemHotSwitchUpdate {
-    interface IndexReader { String read() throws Exception; }
-    interface Preparer { String prepare(String index) throws Exception; }
+    // Compatibility mode can change the active route without rewriting the package index.
+    record Selection(String index, boolean compatibilityMode) {
+        Selection(String index) { this(index, false); }
+    }
+    interface IndexReader { Selection read() throws Exception; }
+    interface Preparer { String prepare(Selection selection) throws Exception; }
     interface Publisher { boolean queue(String configuration) throws Exception; }
 
-    private String queuedIndex;
-    private String preparedIndex,preparedConfiguration;
+    private Selection queued,prepared;
+    private String preparedConfiguration;
 
-    BemHotSwitchUpdate(String initialIndex) { queuedIndex=initialIndex; }
+    BemHotSwitchUpdate(Selection initial) { queued=initial; }
 
     boolean update(IndexReader reader,Preparer preparer,Publisher publisher) throws Exception {
-        String candidate=reader.read();
-        if(candidate.equals(queuedIndex)) {
-            preparedIndex=null;preparedConfiguration=null;return false;
+        Selection candidate=reader.read();
+        if(candidate.equals(queued)) {
+            prepared=null;preparedConfiguration=null;return false;
         }
-        if(!candidate.equals(preparedIndex)) {
-            preparedIndex=null;preparedConfiguration=null;
+        if(!candidate.equals(prepared)) {
+            prepared=null;preparedConfiguration=null;
             preparedConfiguration=preparer.prepare(candidate);
-            preparedIndex=candidate;
+            prepared=candidate;
         }
         if(!candidate.equals(reader.read())) {
-            preparedIndex=null;preparedConfiguration=null;return false;
+            prepared=null;preparedConfiguration=null;return false;
         }
         if(!publisher.queue(preparedConfiguration)) return false;
-        queuedIndex=candidate;
-        preparedIndex=null;preparedConfiguration=null;
+        queued=candidate;
+        prepared=null;preparedConfiguration=null;
         return true;
     }
 }

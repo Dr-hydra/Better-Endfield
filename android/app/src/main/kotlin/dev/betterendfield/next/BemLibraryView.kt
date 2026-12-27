@@ -28,16 +28,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-internal class LibraryModel(val entry: JSONObject, names: JSONObject, context: Context, paused: Set<String> = emptySet()) {
+internal class LibraryModel(val entry: JSONObject, names: JSONObject, context: Context) {
     val generation = entry.getString("generation")
     val id = entry.optString("library_id", generation)
     val name = entry.getString("name")
     val enabled = entry.optBoolean("enabled", true)
-    val tags = buildList {
-        if (entry.optBoolean("global_scope")) add(context.getString(R.string.bem_global_changes))
-        if (generation in paused) add(context.getString(R.string.bem_stack_paused))
-        else if (BemOptions.attachment(entry)) add(context.getString(R.string.bem_extension))
-    }.joinToString(" · ")
+    val tags = if (entry.optBoolean("global_scope")) context.getString(R.string.bem_global_changes) else ""
     val targetKey = BemOptions.targetKey(entry)
     val target = if (!targetKey.startsWith("character:")) {
         val id = BemOptions.targetId(entry)
@@ -141,16 +137,15 @@ internal class BemLibraryView(
     fun update(entries: JSONArray, names: JSONObject, working: Boolean, active: Boolean): JSONObject? {
         busy = working
         val settings = FrameworkSettings.open(activity)
-        val stack = settings.getBoolean(BemInstaller.AUTO_STACK, true)
-        val snapshot = stack.toString() + settings.getString(BemInstaller.INDEX, "[]").orEmpty()
+        val snapshot = settings.getString(BemInstaller.INDEX, "[]").orEmpty()
         if (shelf.reload() || snapshot != cachedIndex) {
             if (entries.length() > 0) {
                 for ((id, label) in catalog) if (!names.has(id)) names.put(id, label)
             }
-            val paused = if (stack) emptySet() else BemOptions.pausedExtensions(entries)
-            val order = BemOptions.stackOrder()
-            models = List(entries.length()) { LibraryModel(entries.getJSONObject(it), names, activity, paused) }
-                .sortedWith(compareBy<LibraryModel> { it.target }.thenComparator { a, b -> order.compare(a.entry, b.entry) })
+            val namesOrder = java.text.Collator.getInstance()
+            models = List(entries.length()) { LibraryModel(entries.getJSONObject(it), names, activity) }
+                .sortedWith(compareBy<LibraryModel> { it.target }.thenComparator { a, b -> namesOrder.compare(a.name, b.name) }
+                    .thenBy { it.entry.optString("package_id") })
             if (models.none { it.targetKey == target }) target = ""
             if (group.isNotEmpty() && group !in shelf.groups) filter = ""
             if (detailId != null && current == null) {

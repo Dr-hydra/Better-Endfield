@@ -79,7 +79,12 @@ def check_desktop_settings(client, root):
         client.call("model.setSetting", key="forceApply", value=enabled)
         assert client.call("model.listPackages")["settings"]["forceApply"] == enabled
     settings = client.call("model.listPackages")["settings"]
-    assert settings["autoStack"]
+    assert "autoStack" not in settings
+    assert not settings["compatibilityMode"]
+    for enabled in (True, False):
+        client.call("model.setSetting", key="compatibilityMode", value=enabled)
+        settings = client.call("model.listPackages")["settings"]
+        assert settings["compatibilityMode"] == enabled
     assert settings["probeLevel"] == 0 and settings["probeHotkey"] == "CTRL+SHIFT+F9"
     assert not settings["splitUpload"] and settings["fastLoading"]
     client.call("model.setSetting", key="splitUpload", value=True)
@@ -193,7 +198,10 @@ def check_author_panel(client, install):
     def apply(**patch):
         return client.call("model.authorApply", **session, operation="apply", args=patch)
     initial = client.call("model.authorState", **session)["snapshot"]
-    assert set(initial["info"]) == {"name", "author", "version", "targetId"}
+    assert initial["info"] == dict(name=model.m["name"], author=model.m["author"], version=model.m["version"],
+        targetId=model.m["target"]["character_id"], targetKind="character", formatVersion="1.3",
+        platform="windows-x64", requiredCapabilities=model.m["required_capabilities"],
+        hostCapabilities=dict(options=True, parameters=True, liveDrivers=False))
     assert initial["state"]["availableGroups"] == ["outfit", "extra"] and initial["state"]["availableParameters"] == []
     assert initial["state"]["availableChoices"]["part"] == []
     for invalid in ({"parameters": {"body": 10}}, {"options": {"outfit": "b"}, "parameters": {"body": 13}},
@@ -216,16 +224,17 @@ def check_author_panel(client, install):
     assert apply(options={"outfit": "b"}) == {"stale": True}
 
 
-def check_prefab_stack(client, install, profile):
+def check_prefab_selection(client, install, profile):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/CustomModel"))
     from test_bem_v1 import fixture
     from bem_v1 import write_package
+    from bem_assets import encode_ui
     sys.path.pop(0)
     base = fixture()
     folder = install / "models"
-    target = dict(character_id="chr_stack", world_resource="chr_stack_postmodel", ui_resource="chr_stack_uimodel")
+    target = dict(character_id="chr_demo", world_resource="chr_demo_postmodel", ui_resource="chr_demo_uimodel")
     base.m["target"].update(target)
-    base.m.update(schema=2, package_id="stack.base", name="Z")
+    base.m.update(schema=2, package_id="demo.base", name="Z")
     write_package(folder / "base.bem", base.m, base.payloads)
     for key, label in (("one", "B"), ("two", "A"), ("events", "0 - events"), ("compiled", "C")):
         entry = dict(id="extra", target="world", nodes=[dict(id=key, name=label)])
@@ -240,35 +249,69 @@ def check_prefab_stack(client, install, profile):
             entry["events"] = dict(rules=[dict(on="enter", actions=[dict(op="active", path="Lamp", value=True)])])
         if key == "compiled":
             entry["bundle"] = dict(asset_path="assets/test.prefab", platform="windows-x64", payload=0)
-        write_package(folder / (key + ".bem"), dict(schema=2, package_id="stack." + key, name=label, author="fixture",
-                      version="1", target=target, prefab_plan=plan), [b"binary"] if key == "compiled" else [])
+        manifest = dict(schema=2, package_id="demo." + key, name=label, author="fixture", version="1",
+                        target=target, prefab_plan=plan)
+        payloads = [b"binary"] if key == "compiled" else []
+        if key == "events":
+            manifest.update(ui=0, required_capabilities=["prefab-assembly-v1"])
+            page = folder / "assets" / key / "ui" / "index.html"
+            page.parent.mkdir(parents=True)
+            page.write_bytes(b"<title>Events</title>")
+            (page.parent.parent / ".bem-owner").write_text(manifest["package_id"])
+            payloads.append(encode_ui({"index.html": page.read_bytes()}))
+        write_package(folder / (key + ".bem"), manifest, payloads)
 
     def packages():
-        return {p["id"]: p for p in client.call("model.listPackages")["packages"] if p["id"].startswith("stack.")}
+        return {p["id"]: p for p in client.call("model.listPackages")["packages"] if p["id"].startswith("demo.")}
 
-    active = ["stack.events", "stack.two", "stack.one", "stack.base"]
+    active = ["demo.events", "demo.two", "demo.one", "demo.base", "demo.compiled"]
     items = packages()
-    assert all(items[p]["isAttachment"] and items[p]["hasGlobalScope"] for p in active[1:3])
-    assert items["stack.events"]["isAttachment"] and not items["stack.events"]["hasGlobalScope"]
-    assert not items["stack.compiled"]["isAttachment"] and set(items["stack.compiled"]["conflicts"]) == set(active)
-    client.call("model.setPackagesEnabled", ids=active, enabled=True, replace=[])
-    notice = packages()["stack.base"]["prefabNotice"]
+    event = client.call("model.authorState", id="demo.events", stamp=items["demo.events"]["authorStamp"])["snapshot"]
+    assert event["info"]["formatVersion"] == "2.0" and event["info"]["version"] == "1"
+    assert event["info"]["requiredCapabilities"] == ["prefab-assembly-v1"]
+    assert not event["schema"]["groups"] and event["state"]["options"] == {} and not event["state"]["availableGroups"]
+    assert all("isAttachment" not in p and "stackPaused" not in p for p in items.values())
+    assert all(items[p]["hasGlobalScope"] for p in active[1:3]) and not items["demo.events"]["hasGlobalScope"]
+    assert all(set(items[p]["conflicts"]) == set(active) - {p} for p in active)
+    try:
+        client.call("model.setPackagesEnabled", ids=active[:2], enabled=True, replace=[])
+    except AssertionError as error:
+        assert "error" in str(error)
+    else:
+        raise AssertionError("Conflicting packages were enabled together")
+    assert not any(p["enabled"] for p in packages().values())
+    client.call("model.setPackageEnabled", id="demo.one", enabled=True)
+    notice = packages()["demo.one"]["prefabNotice"]
     assert notice and client.call("model.listPackages")["notices"].count(notice) == 1
-    client.call("model.setAppearance", id="stack.base", appearanceId="hidden")
-    ini = (profile / "catalog/custom-model/runtime.ini").read_text(encoding="utf-8")
-    order = next(row for row in ini.splitlines() if row.startswith("stack_order=")).split("=", 1)[1].split(",")
-    assert [key for key in order if key.startswith("stack.")] == active, order
-    client.call("model.setSetting", key="autoStack", value=False)
+    client.call("model.setPackagesEnabled", ids=["demo.base"], enabled=True, replace=["demo.one"])
+    client.call("model.setAppearance", id="demo.base", appearanceId="hidden")
+    ini = profile / "catalog/custom-model/runtime.ini"
+    text = ini.read_text(encoding="utf-8")
+    assert "stack_order=" not in text and "auto_stack=" not in text
+    # Simulate an older profile carrying simultaneous choices and a different sort order.
+    before, after = text.split("[Mod.demo.one]", 1)
+    old = before + "[Mod.demo.one]" + after.replace("enabled=false", "enabled=true", 1)
+    old = old.replace("[CustomModel]", "[CustomModel]\nauto_stack=true\nstack_order=demo.one,demo.base")
+    ini.write_text(old, encoding="utf-8")
     items = packages()
-    assert all(items[p]["enabled"] for p in active) and items["stack.base"]["selectedAppearance"] == "hidden"
-    assert not items["stack.base"].get("prefabNotice")
-    assert [items[p]["stackPaused"] for p in active] == [True, True, True, False]
-    client.call("model.setPackageEnabled", id="stack.base", enabled=False)
+    assert items["demo.base"]["enabled"] and not items["demo.one"]["enabled"]
+    assert not items["demo.base"].get("prefabNotice") and not items["demo.one"].get("prefabNotice")
+    client.call("model.setPackagesEnabled", ids=["demo.events"], enabled=True, replace=["demo.base"])
+    assert [k for k, p in packages().items() if p["enabled"]] == ["demo.events"]
+    ini.write_text(old, encoding="utf-8")
+    client.call("model.setPackageEnabled", id="demo.base", enabled=False)
+    assert not any(p["enabled"] for p in packages().values())
+    for current in active:
+        client.call("model.setPackageEnabled", id=current, enabled=True)
+        assert [k for k, p in packages().items() if p["enabled"]] == [current]
     items = packages()
-    assert [items[p]["stackPaused"] for p in active] == [True, False, True, False]
-    client.call("model.setSetting", key="autoStack", value=True)
-    items = packages()
-    assert all(items[p]["enabled"] and not items[p]["stackPaused"] for p in active[:3])
+    assert items["demo.base"]["selectedAppearance"] == "hidden"
+    text = ini.read_text(encoding="utf-8")
+    assert "stack_order=" not in text and "auto_stack=" not in text
+    ini.write_text(old, encoding="utf-8")
+    client.call("model.removePackage", id="demo.base")
+    remaining = packages()
+    assert "demo.base" not in remaining and not any(p["enabled"] for p in remaining.values())
 
 
 def check_display_files(client, root):
@@ -492,7 +535,7 @@ def main():
                 assert not desktop.call("model.listPackages")["packages"][0]["enabled"]
 
             check_author_panel(desktop, install)
-            check_prefab_stack(desktop, install, profile)
+            check_prefab_selection(desktop, install, profile)
             steam = root / "Steam"
             (steam / "steamapps").mkdir(parents=True)
             (steam / "steam.exe").touch()

@@ -39,6 +39,17 @@ final class OverlayWritePolicy {
         if (expected == null || !expected.equals(revision(current)))
             throw new IOException(Text.of("设置已被更新，请重新选择"));
     }
+    static String modelState(String index, boolean compatibilityMode) {
+        // The default keeps the existing revision for overlays already connected to this catalog.
+        return compatibilityMode ? "compatibility_mode=1\n" + index : index;
+    }
+    static boolean compatibilityMode(String text) throws Exception {
+        if (text == null || text.length() > MAX_PATCH) throw new IOException(Text.of("无效的设置请求"));
+        JSONObject patch = new JSONObject(text);
+        if (patch.length() != 1 || !(patch.opt("compatibility_mode") instanceof Boolean enabled))
+            throw new IOException(Text.of("无效的设置字段"));
+        return enabled;
+    }
     static JSONObject patch(String text, boolean fov) throws Exception {
         if (text == null || text.length() > MAX_PATCH) throw new IOException(Text.of("无效的设置请求"));
         JSONObject patch = new JSONObject(text);

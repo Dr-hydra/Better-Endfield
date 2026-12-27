@@ -55,7 +55,7 @@ struct Control {
 };
 std::vector<Control> controls;
 std::optional<Control> pressed,drag_slider;
-constexpr float kContentTop=98;
+constexpr float kContentTop=136;
 const Color accent(255,67,201,255),text(255,241,244,249),disabled(150,140,148,162);
 
 bool IsEnglish() {
@@ -414,10 +414,11 @@ void Paint(Graphics& g) {
     UI::Label(g,T(L"模型管理",L"Models"),{30,10,160,30},text,18,true);
     UI::Label(g,shared->runtime_hot_switch?T(L"热切换",L"Hot switch"):T(L"重启后生效",L"Restart required"),{190,10,window.width-268,30},accent,14);
     Button(g,L"×",{window.width-48,10,30,30},[]{SetVisible(false);});
-    Button(g,filter.empty()?std::wstring(T(L"全部模型 ▾",L"All models ▾")):TargetName(filter)+L" ▾",{18,56,window.width-286,30},[]{filter_open=!filter_open;scroll=0;});
-    Button(g,library.auto_stack?T(L"自动叠加 开",L"Stacking on"):T(L"自动叠加 关",L"Stacking off"),
-        {window.width-258,56,118,30},[]{Save({ActionKind::AutoStack,{},{},library.auto_stack?"false":"true"});},library.auto_stack,!save_failed);
+    Button(g,filter.empty()?std::wstring(T(L"全部模型 ▾",L"All models ▾")):TargetName(filter)+L" ▾",{18,56,window.width-158,30},[]{filter_open=!filter_open;scroll=0;});
     Button(g,T(L"关闭全部",L"Disable all"),{window.width-130,56,112,30},[]{Save({ActionKind::DisableAll,{},{},{}});},false,!save_failed);
+    UI::Label(g,T(L"旧包兼容模式（BEM 1.x）",L"Compatibility mode for BEM 1.x"),{24,94,window.width-164,30},text,14);
+    Button(g,library.compatibility_mode?T(L"开",L"On"):T(L"关",L"Off"),{window.width-130,94,112,30},
+        []{Save({ActionKind::CompatibilityMode,{},{},library.compatibility_mode?"false":"true"});},library.compatibility_mode,!save_failed);
     const auto state=g.Save();g.SetClip(RectF(16,kContentTop,window.width-32,window.height-kContentTop-48));
     float y=kContentTop-scroll;
     if(filter_open) {
@@ -439,9 +440,6 @@ void Paint(Graphics& g) {
             },package.enabled,!save_failed&&(package.enabled||package.metadata->error.empty()),true);y+=38;
             std::wstring caption;
             if(package.metadata->info.HasGlobalScope())caption+=T(L"全局修改 · ",L"Global · ");
-            if(package.stack_paused)caption+=T(L"叠加已暂停 · ",L"Stacking paused · ");
-            else if(Management::CanStack(package.metadata->info) && package.metadata->info.IsPrefabOverlay())
-                caption+=T(L"附加包 · ",L"Add-on · ");
             UI::Label(g,caption+TargetName(role),{32,y,window.width-64,26},Color(255,170,180,196),14);y+=30;
             if(expanded.contains(section)) DrawDetails(g,package,y);
             y+=8;

@@ -34,6 +34,7 @@ class CompactAssets:
 
     def shrink(self, resource, assets):
         """Verify every removed byte against the selected package before omitting it."""
+        from bem_v11 import texture_bytes
         meshes, textures = {}, {}
         for op in resource["operations"]:
             if op["operation"] != "replace" or op["source_shapes"] or op.get("static"):
@@ -90,12 +91,12 @@ class CompactAssets:
                 pixels = self.payloads[desc["payload"]]
                 require(tree["image data"] == pixels and tree["m_TextureFormat"] == desc["format"]
                         and tree["m_MipCount"] == desc["mips"], "Texture differs from BEM")
-                # A 4x4 marker remains fully valid for all sample formats. The
-                # private material receives a new full-resolution surface pre-delivery.
-                block = {10: 8, 12: 16, 25: 16, 26: 8, 27: 16, 4: 64}.get(desc["format"])
-                require(block and len(pixels) >= block, "Unsupported fixture texture format")
+                # Use the package reader's block sizes for BC, ASTC, R8 and
+                # RGBA. Only the temporary marker for a tiny map needs padding.
+                block = texture_bytes(dict(desc, width=4, height=4, mips=1))
+                require(len(pixels) >= min(block, texture_bytes(desc)), "Truncated texture")
                 tree.update(m_Width=4, m_Height=4, m_MipCount=1, m_CompleteImageSize=block)
-                tree["image data"] = pixels[:block]
+                tree["image data"] = pixels[:block].ljust(block, b"\0")
                 obj.save_typetree(tree)
                 textures[oid] = dict(payload=desc["payload"], name=desc["original_name"],
                                      width=desc["width"], height=desc["height"], mips=desc["mips"],

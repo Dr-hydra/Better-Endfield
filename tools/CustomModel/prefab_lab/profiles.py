@@ -10,7 +10,7 @@ MATERIAL = "native-material"
 def cloth_values(cfg):
     """Copy scalar/curve values, never a source script, bone, collider or cache."""
     values = {}
-    for key in ("gravity", "gravityFalloff", "animationPoseRatio", "blendWeight",
+    for key in ("gravity", "gravityFalloff", "animationPoseRatio", "blendWeight", "clothSimulateWeight",
                 "rootRotation", "rotationalInterpolation"):
         if key in cfg:
             values[key] = cfg[key]
@@ -48,6 +48,8 @@ def lookup(inputs, data, platform):
     kind = data["kind"]
     name = data["name"]
     root = data.get("resource", data["source"] + "_postmodel")
+    if root in ("world", "ui"):
+        root = data["source"] + ("_postmodel" if root == "world" else "_uimodel")
     matches = []
     for cab in inputs.paths:
         member = inputs.member(cab)
@@ -76,14 +78,12 @@ def lookup(inputs, data, platform):
     return matches[0]
 
 
-def resolve(specs, source_reader, platform):
+def resolve(package, specs, source_reader, platform):
     resolved, problems = {}, []
-    for package, items in specs.items():
-        profiles = resolved.setdefault(package, {})
-        for item in items:
-            try:
-                inputs = source_reader(item["source"])
-                profiles[item["id"]] = (item["kind"], lookup(inputs, item, platform))
-            except (KeyError, TypeError, IndexError, ValueError, OSError, RuntimeError) as exc:
-                problems.append(dict(package=package, profile=item.get("id"), reason=str(exc)))
+    for item in specs:
+        try:
+            inputs = source_reader(item["source"])
+            resolved[item["id"]] = (item["kind"], lookup(inputs, item, platform))
+        except (KeyError, TypeError, IndexError, ValueError, OSError, RuntimeError) as exc:
+            problems.append(dict(package=package, profile=item.get("id"), reason=str(exc)))
     return resolved, problems

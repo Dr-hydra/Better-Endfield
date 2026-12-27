@@ -72,6 +72,16 @@ static class Program
             BemPackageService.PublishPackage(temp, target, "a", null);
             Expect(File.Exists(Path.Combine(assets,"own.txt")), "User sidecar deleted");
         }
+        using (var fixture = System.Text.Json.JsonDocument.Parse("""
+            {"target":{"kind":"effect","resources":[{"id":"spark","name":"fx","platforms":["windows-x64"]}]},
+             "prefab_plan":{"entries":[{"target":"spark","events":{"scope":{"caster":"chr_test"}}},
+                                        {"target":"fx","operations":[{"op":"hide","platform":"android-arm64"}]}]}}
+            """))
+        {
+            Expect(!BemPrefabCache.Inspect(fixture.RootElement).Global, "Scoped events or mobile-only edits marked shared");
+            using var shared = System.Text.Json.JsonDocument.Parse(fixture.RootElement.GetRawText().Replace("android-arm64","windows-x64"));
+            Expect(BemPrefabCache.Inspect(shared.RootElement).Global, "Unmarked shared effect edits must be visible");
+        }
         var baseline = Settings();
         var latest = Settings("true", "outfit:b");
         latest["CustomModel"]["opaque_overlay_field"] = "keep";
@@ -200,7 +210,7 @@ static class Program
         }
         if (Environment.GetEnvironmentVariable("BEM_TEST_PREFAB_PACKAGE") is { Length: > 0 } prefab)
         {
-            // Optional integration with a local 2.0 package, its extracted snapshot and the actual compiler.
+            // Optional integration with a local package, its extracted snapshot and the actual compiler.
             string profile = ConfigurationService.SettingsDirectory;
             ConfigurationService.SettingsDirectory = Path.Combine(root, "prefab-profile");
             string? python = Environment.GetEnvironmentVariable("BE_BEM_PREFAB_PYTHON");
@@ -227,6 +237,11 @@ static class Program
                         "Missing optional tools blocked activation or did not produce a single physics notice.");
                     Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", tools);
                 }
+                service2.CompatibilityMode = true;
+                await service2.SetEnabledAsync(model, true);
+                Expect(model.Enabled && File.Exists(pointer) == (model.FormatMajor == 2),
+                    "Compatibility mode should bypass compilation only for BEM 1.x. " + string.Join(" ", service2.Notices));
+                service2.CompatibilityMode = false;
                 await service2.SetEnabledAsync(model, true);
                 Expect(File.Exists(pointer), "No compact cache. " + string.Join(" ", service2.Notices));
                 string firstGen = Generation();
@@ -235,6 +250,19 @@ static class Program
                     Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", Path.Combine(root, "missing-tools"));
                     await service2.EnsurePrefabCachesAsync();
                     Expect(!service2.Notices.Any(n => n.Contains("物理缓存")), "An available physics cache still triggered a warning.");
+                    // Only a cache built from this package can supply its physics.
+                    string indexPath = Path.Combine(firstGen, "index.json");
+                    var originalIndex = File.ReadAllBytes(indexPath);
+                    var lastWrite = File.GetLastWriteTimeUtc(indexPath);
+                    var oldIndex = System.Text.Json.Nodes.JsonNode.Parse(originalIndex)!;
+                    oldIndex["overlays"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"package_id":"old.attachment"}]""");
+                    File.WriteAllText(indexPath, oldIndex.ToJsonString());
+                    await service2.EnsurePrefabCachesAsync();
+                    Expect(service2.Notices.Any(n => n.Contains("物理缓存")), "A mixed cache still qualified as a standalone assembly.");
+                    File.WriteAllBytes(indexPath, originalIndex);
+                    File.SetLastWriteTimeUtc(indexPath, lastWrite);
+                    await service2.EnsurePrefabCachesAsync();
+                    Expect(!service2.Notices.Any(n => n.Contains("物理缓存")), "Valid cache was not accepted after replacement.");
                     Environment.SetEnvironmentVariable("BE_BEM_PREFAB_TOOLS", tools);
                     // The report can be refreshed independently by a local compiler. Keep its
                     // successful roots usable and offer a retry without starting one on every edit.
@@ -276,39 +304,7 @@ static class Program
                     Expect(Generation() != firstGen && !service2.Notices.Any(n => n.Contains("Prefab")),
                         "A new appearance did not update the active generation. " + string.Join(" ", service2.Notices));
                 }
-                if (Environment.GetEnvironmentVariable("BEM_TEST_PREFAB_OVERLAYS") is { Length: > 0 } extras)
-                {
-                    // Two compatible add-ons, one for each original root. The primary model owns the cache.
-                    foreach (string path in Directory.EnumerateFiles(extras, "*.bem"))
-                        File.Copy(path, Path.Combine(service2.PackageDirectory, Path.GetFileName(path)));
-                    service2.Load();
-                    model = service2.Packages.Single(p => p.File == file);
-                    var layers = service2.LibraryOrder.Where(p => p.IsAttachment).ToArray();
-                    var ids = layers.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-                    await service2.SetSelectionEnabledAsync(ids, true, new HashSet<string>());
-                    System.Text.Json.JsonElement Index(string owner)
-                    {
-                        string root = owner + ".prefab";
-                        string generation = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
-                            File.ReadAllText(Path.Combine(root, "current.json")))!["generation"];
-                        return System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
-                            File.ReadAllText(Path.Combine(root, generation, "index.json")));
-                    }
-                    Expect(model.Enabled && layers.Length == 2 && layers.All(p => !Directory.Exists(p.File + ".prefab")) &&
-                        Index(file).GetProperty("overlays").EnumerateArray().Select(p => p.GetProperty("package_id").GetString())
-                            .SequenceEqual(layers.Select(p => p.Id)), "The enabled main model did not receive the ordered add-ons.");
-                    await service2.SetEnabledAsync(model, false);
-                    var firstLayer = Index(layers[0].File);
-                    Expect(firstLayer.GetProperty("entries").GetArrayLength() == 2 &&
-                        firstLayer.GetProperty("overlays")[0].GetProperty("package_id").GetString() == layers[1].Id,
-                        "Stacking two stand-alone add-ons lost a root.");
-                    service2.AutoStack = false;
-                    await service2.SaveAsync();
-                    Expect(layers.All(p => p.Enabled) && layers[1].StackPaused &&
-                        Index(layers[0].File).GetProperty("entries").GetArrayLength() == 1,
-                        "Paused stacking did not retain just the primary add-on's root.");
-                }
-                // Appearance and layer changes can evict the initial generation.
+                // Appearance changes can evict the initial generation.
                 Expect(Directory.EnumerateDirectories(cache, "gen-*").Count() is >= 1 and <= 2,
                     "A selection change left obsolete compact generations behind.");
                 string unknown = Path.Combine(Generation(), "overlay", "manual.ab");
@@ -392,7 +388,8 @@ static class Program
         MetadataFixture(Path.Combine(service.PackageDirectory, "b.bem"), "b", "character.one");
         MetadataFixture(Path.Combine(service.PackageDirectory, "c.bem"), "c", "character.two");
         service.Load();
-        Expect(service.Packages.Count == 3, "Synthetic legacy packages failed to load.");
+        Expect(service.Packages.Count == 3 && service.Packages.All(p => p.PreparePrefab) && !service.CompatibilityMode,
+            "Synthetic legacy packages did not default to the prefab route.");
         var packageA = service.Packages.Single(item => item.Id == "a");
         BemPackageService.SetCover(packageA, "RIFF0000WEBP"u8.ToArray());
         string localCover = Path.Combine(BemPackageService.PanelDirectory(packageA.File), "thumbnail.webp");
@@ -434,15 +431,20 @@ static class Program
         external["Mod.a"]["enabled"] = "true"; external["Mod.a"]["appearance"] = "b";
         external["Mod.c"]["enabled"] = "true";
         external["CustomModel"]["overlay_visible"] = "true";
+        external["CustomModel"]["compatibility_mode"] = "true";
         BemRuntimeSettings.Commit(runtime, loaded, external, null);
         Expect(service.HasExternalChanges(), "External write was not detectable.");
         service.FastLoading = true; await service.SaveAsync();
         var persisted = BemRuntimeSettings.Read(runtime);
         Expect(persisted["Mod.a"]["appearance"] == "b" && persisted["Mod.a"]["enabled"] == "true", "Real service clobbered overlay package selection.");
         Expect(service.ModelOverlayVisible && service.Packages.Single(p => p.Id == "a").SelectedAppearance == "b", "Real service failed to adopt acknowledged external state.");
+        Expect(service.CompatibilityMode && persisted["CustomModel"]["compatibility_mode"] == "true",
+            "A concurrent overlay compatibility preference was overwritten.");
         Expect(!service.HasExternalChanges(), "Successful service commit has a stale stamp.");
+        service.CompatibilityMode = false;
         await service.SetEnabledAsync(service.Packages.Single(p => p.Id == "b"), true);
         persisted = BemRuntimeSettings.Read(runtime);
+        Expect(persisted["CustomModel"]["compatibility_mode"] == "false", "The desktop could not re-enable the prefab route.");
         Expect(persisted["Mod.a"]["enabled"] == "false" && persisted["Mod.b"]["enabled"] == "true" && persisted["Mod.c"]["enabled"] == "true", "Real service mutual exclusion changed another character or missed its peer.");
         loaded = BemRuntimeSettings.Read(runtime); external = BemRuntimeSettings.Clone(loaded);
         external["Mod.a"]["enabled"] = "true"; external["Mod.b"]["enabled"] = "false";

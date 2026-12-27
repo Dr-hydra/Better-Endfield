@@ -1,4 +1,4 @@
-"""Blender exporter for editable BEM projects and local animation samples.
+"""Blender exporter for editable BEM projects, motion samples and cloth plans.
 
 The add-on intentionally exports a BEM project, not a final container.  The
 portable BEM CLI remains responsible for validation, compression, version
@@ -8,7 +8,7 @@ same ``bem_component_id`` custom property) are exported as replacements.
 bl_info = {
     "name": "Better Endfield BEM Exporter",
     "author": "Better Endfield",
-    "version": (0, 2, 0),
+    "version": (0, 3, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Sidebar > BEM",
     "category": "Import-Export",
@@ -336,7 +336,14 @@ def _motion_armature(context):
     return selected[0] if len(selected) == 1 else None
 
 
-def _motion_paths(armature, scene):
+def _pose_selection(armature):
+    # Blender 5 stores the selection on PoseBone. Older rigs expose it on Bone.
+    if armature.mode != "POSE":
+        return []
+    return [p for p in armature.pose.bones if getattr(p, "select", getattr(p.bone, "select", False))]
+
+
+def _motion_paths(armature, scene, selected=None):
     mapping = {}
     if scene.bem_motion_map:
         with open(bpy.path.abspath(scene.bem_motion_map), encoding="utf-8-sig") as stream:
@@ -364,10 +371,8 @@ def _motion_paths(armature, scene):
         paths[bone.name] = path
         return path
 
-    # Blender 5 stores the selection on PoseBone. Older rigs expose it on Bone.
-    selected = []
-    if scene.bem_motion_selected and armature.mode == "POSE":
-        selected = [p for p in armature.pose.bones if getattr(p, "select", getattr(p.bone, "select", False))]
+    if selected is None and scene.bem_motion_selected:
+        selected = _pose_selection(armature)
     chosen = {}
     for bone in selected or armature.pose.bones:
         path = path_of(bone)
@@ -377,6 +382,25 @@ def _motion_paths(armature, scene):
     if not chosen:
         _fail("The selected armature has no bones")
     return chosen
+
+
+def _rig_space(scene):
+    meters = scene.bem_motion_units or scene.unit_settings.scale_length
+    # x,y,z -> x,z,y is its own inverse. Conjugate to change both local bases.
+    swap = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+    return meters, swap if scene.bem_motion_basis == "BLENDER" else None
+
+
+def _write_json(output, data, *, pretty=False):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(output.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False, allow_nan=False,
+                      indent=2 if pretty else None, separators=None if pretty else (",", ":"))
+        os.replace(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _motion_frames(scene):
@@ -411,10 +435,7 @@ def sample_motion(context, armature):
     scene = context.scene
     start, end, frames = _motion_frames(scene)
     chosen = _motion_paths(armature, scene)
-    meters = scene.bem_motion_units or scene.unit_settings.scale_length
-    swap_axes = scene.bem_motion_basis == "BLENDER"
-    # x,y,z -> x,z,y is its own inverse. Conjugate to change both local bases.
-    swap = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+    meters, swap = _rig_space(scene)
     samples = {path: [] for path in chosen}
     previous = {}
     sheared = set()
@@ -431,7 +452,7 @@ def sample_motion(context, armature):
                     local = bone.parent.matrix.inverted() @ bone.matrix if bone.parent else bone.matrix.copy()
                 except ValueError as exc:
                     raise ValueError(f"Cannot invert the parent of {name} at frame {frame}") from exc
-                if swap_axes:
+                if swap is not None:
                     local = swap @ local @ swap
                 position, rotation, scale = local.decompose()
                 rotation.normalize()
@@ -497,19 +518,216 @@ class BEM_OT_export_motion(bpy.types.Operator, ExportHelper):
             if armature.data.pose_position == "REST":
                 self.report({"WARNING"}, "The armature is in Rest Position. Animation may be static.")
             result = sample_motion(context, armature)
-            output.parent.mkdir(parents=True, exist_ok=True)
-            temporary = output.with_name(output.name + "." + uuid.uuid4().hex + ".tmp")
-            try:
-                with temporary.open("x", encoding="utf-8") as stream:
-                    json.dump(result, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                os.replace(temporary, output)
-            finally:
-                temporary.unlink(missing_ok=True)
+            _write_json(output, result)
             sheared = result["metadata"].get("approximated_shear", [])
             if sheared:
                 self.report({"WARNING"}, f"Approximated shear on {len(sheared)} bones. See JSON metadata.")
             bones = result["bones"]
             self.report({"INFO"}, f"Exported {len(bones)} bone tracks to {output}")
+            return {"FINISHED"}
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+
+
+def _cloth_input(scene):
+    """Read an optional unpacked project, ZIP manifest or earlier plan."""
+    if not scene.bem_cloth_source:
+        return {}, {"version": 1, "entries": []}
+    with open(bpy.path.abspath(scene.bem_cloth_source), encoding="utf-8-sig") as stream:
+        source = json.load(stream)
+    manifest = source.get("manifest", source)
+    if "entries" in manifest:
+        target, plan = {}, manifest
+    elif "target" in manifest or "prefab_plan" in manifest:
+        target = manifest.get("target", {})
+        plan = manifest.get("prefab_plan", {"version": 1, "entries": []})
+    else:
+        _fail("Choose project.json, manifest.json or a Prefab plan")
+    if plan.get("version") != 1 or not isinstance(plan.get("entries"), list):
+        _fail("Expected a version 1 Prefab plan")
+    return target, plan
+
+
+def _cloth_resource(target, role):
+    suffix = "_postmodel" if role == "world" else "_uimodel"
+    name = target.get(role + "_resource") or (target["character_id"] + suffix if target.get("character_id") else "")
+    resources = target.get("resources", [])
+    if not resources:
+        return role, name
+    matches = ([r for r in resources if r["id"] == role] or [r for r in resources if r["name"] == name]
+               or [r for r in resources if r["name"].endswith(suffix)])
+    if len(matches) != 1:
+        return None, None
+    return matches[0]["id"], matches[0]["name"]
+
+
+def _cloth_paths(skeleton, entries, resource):
+    """Index full paths in this resource only, including forward parent IDs."""
+    existing, anchors, aliases = set(), set(), {}
+    for node in skeleton.get("nodes", []):
+        existing.add(node["path"])
+        if node.get("source_path"):
+            existing.add(node["source_path"])
+            anchors.add(node["source_path"])
+        if node.get("source_path") or node.get("driver", {}).get("mode") != "identity":
+            anchors.add(node["path"])
+    pending = [n for entry in entries for n in entry.get("nodes", [])]
+    pending.extend(op for entry in entries for op in entry.get("operations", [])
+                   if op.get("op") in ("create", "copy") and op.get("name"))
+    ids = {node.get("id") for node in pending if node.get("id")}
+    while pending:
+        deferred = []
+        for node in pending:
+            parent = node.get("parent") or ""
+            if parent in ids and parent not in aliases:
+                deferred.append(node)
+                continue
+            parent = aliases.get(parent, parent).strip("/")
+            if parent in (".", resource):
+                parent = ""
+            if resource:
+                parent = parent.removeprefix(resource + "/")
+            path = parent + "/" + node["name"] if parent else node["name"]
+            existing.add(path)
+            if node.get("id"):
+                aliases[node["id"]] = path
+        if len(deferred) == len(pending):
+            break
+        pending = deferred
+    return existing, anchors, aliases
+
+
+def _cloth_node(bone, path, node_id, meters, swap):
+    # matrix_local is the rest pose in armature space, independent of the
+    # displayed frame, constraint state and uncommitted pose adjustments.
+    rest = bone.parent.matrix_local.inverted() @ bone.matrix_local if bone.parent else bone.matrix_local.copy()
+    if swap is not None:
+        rest = swap @ rest @ swap
+    position, rotation, scale = rest.decompose()
+    rotation.normalize()
+    if rotation.w < 0:
+        rotation.negate()
+    parent, _, name = path.rpartition("/")
+    return dict(id=node_id, parent=parent, name=name, position=list(position * meters),
+                rotation=[rotation.x, rotation.y, rotation.z, rotation.w], scale=list(scale))
+
+
+def cloth_plan(context, armature):
+    scene = context.scene
+    selected = _pose_selection(armature)
+    if not selected:
+        _fail("Select one or more bone chains in Pose Mode")
+    chosen = _motion_paths(armature, scene, selected)
+    target, plan = _cloth_input(scene)
+    meters, swap = _rig_space(scene)
+    group_id = scene.bem_cloth_id.strip() or "swing"
+    roles = ("world", "ui") if scene.bem_cloth_target == "both" else (scene.bem_cloth_target,)
+    added, chains, notices = 0, 0, []
+    for role in roles:
+        key, resource = _cloth_resource(target, role)
+        if not key:
+            notices.append(f"No unique {role} resource in this manifest")
+            continue
+        entries = [e for e in plan["entries"] if e["target"] in (key, resource)]
+        rigs = target.get("skeletons", {})
+        existing, anchors, aliases = _cloth_paths(rigs.get(key, rigs.get(resource, {})), entries, resource)
+        bones = {p.removeprefix(resource + "/") if resource else p: armature.data.bones[n]
+                 for p, n in chosen.items()}
+        if len(bones) != len(chosen):
+            _fail(f"Duplicate relative {role} bone path")
+        paths = {bone.name: p for p, bone in bones.items()}
+        for path, bone in bones.items():
+            if bone.parent and bone.parent.name in paths and path.rpartition("/")[0] != paths[bone.parent.name]:
+                _fail(f"Mapped {path} does not follow its selected parent {paths[bone.parent.name]}")
+        # Native and animation-driven nodes can anchor a chain but must not
+        # become its moving roots. Keep a selected fork static and start
+        # independent chains at its children, as the native preset is linear.
+        active = set(bones) - anchors
+        children = {}
+        for path in active:
+            children.setdefault(path.rpartition("/")[0], []).append(path)
+        forks = [path for path, branch in children.items() if len(branch) > 1 and path in active]
+        if forks:
+            notices.append(f"{role}: kept {len(forks)} selected forks static")
+        for path in forks:
+            while path in active:
+                active.remove(path)
+                path = path.rpartition("/")[0]
+        roots = sorted(p for p in active if p.rpartition("/")[0] not in active)
+        if not scene.bem_cloth_roots_only:
+            count = len(roots)
+            roots = [p for p in roots if p in existing or children.get(p)]
+            if roots and count != len(roots):
+                notices.append(f"{role}: skipped {count - len(roots)} new roots with no selected children")
+        if not roots:
+            notices.append(f"No independent {role} chain. Select at least two new bones or an existing chain root.")
+            continue
+        match = next(((e, g) for e in entries for g in e.get("cloth", []) if g["id"] == group_id), None)
+        if match:
+            entry, group = match
+        else:
+            identifier = f"cloth.{role}.{group_id}"
+            if any(e["id"] == identifier for e in plan["entries"]):
+                _fail(f"Entry ID {identifier} already exists. Choose a different group ID.")
+            group = {"id": group_id}
+            entry = dict(id=identifier, target=key, cloth=[group])
+            plan["entries"].append(entry)
+        group.update(roots=roots, preset=scene.bem_cloth_preset)
+        chains += len(roots)
+        if scene.bem_cloth_roots_only:
+            continue
+        serial = 0
+        for path in sorted(bones, key=lambda p: (p.count("/"), p)):
+            if path in existing or not any(path == r or path.startswith(r + "/") or r.startswith(path + "/")
+                                          for r in roots):
+                continue
+            serial += 1
+            while (node_id := f"{entry['id']}.bone.{serial}") in aliases:
+                serial += 1
+            node = _cloth_node(bones[path], path, node_id, meters, swap)
+            entry.setdefault("nodes", []).append(node)
+            added += 1
+    if not chains:
+        _fail(notices[-1])
+    return plan, added, chains, notices
+
+
+class BEM_OT_export_cloth(bpy.types.Operator, ExportHelper):
+    bl_idname = "bem.export_cloth"
+    bl_label = "Export cloth plan"
+    bl_description = "Export selected rest-pose chains for the game's native bone solver"
+    filename_ext = ".json"
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
+
+    @classmethod
+    def poll(cls, context):
+        rig = _motion_armature(context)
+        if not rig or rig.mode != "POSE":
+            cls.poll_message_set("Select one armature in Pose Mode")
+            return False
+        return True
+
+    def invoke(self, context, event):
+        scene = context.scene
+        directory = bpy.path.abspath(scene.bem_output_directory or "//")
+        name = bpy.path.clean_name(_motion_armature(context).name + "." + scene.bem_cloth_target)
+        self.filepath = os.path.join(directory, name + ".cloth.json")
+        return super().invoke(context, event)
+
+    def execute(self, context):
+        try:
+            if not self.filepath:
+                _fail("Choose a JSON file for the cloth plan")
+            output = Path(bpy.path.ensure_ext(bpy.path.abspath(self.filepath), self.filename_ext))
+            for source in (context.scene.bem_motion_map, context.scene.bem_cloth_source):
+                if source and output.resolve() == Path(bpy.path.abspath(source)).resolve():
+                    _fail("Keep the exported plan separate from the source JSON and bone map")
+            plan, added, chains, notices = cloth_plan(context, _motion_armature(context))
+            _write_json(output, plan, pretty=True)
+            for note in notices:
+                self.report({"WARNING"}, note)
+            self.report({"INFO"}, f"Exported {chains} chains and {added} new nodes to {output}")
             return {"FINISHED"}
         except Exception as error:
             self.report({"ERROR"}, str(error))
@@ -531,6 +749,20 @@ class BEM_PT_exporter(bpy.types.Panel):
         layout.prop(scene, "bem_option_groups_json"); layout.prop(scene, "bem_component_rules_json")
         layout.prop(scene, "bem_selection_constraints_json"); layout.prop(scene, "bem_deformations_path")
         layout.operator(BEM_OT_export_project.bl_idname)
+        rig = layout.box()
+        rig.label(text="BEM 2.0 • Rig coordinates", icon="ARMATURE_DATA")
+        rig.prop(scene, "bem_motion_basis")
+        rig.prop(scene, "bem_motion_units")
+        rig.prop(scene, "bem_motion_prefix")
+        rig.prop(scene, "bem_motion_map")
+        cloth = layout.box()
+        cloth.label(text="Bone physics", icon="BONE_DATA")
+        cloth.prop(scene, "bem_cloth_source")
+        cloth.prop(scene, "bem_cloth_target")
+        cloth.prop(scene, "bem_cloth_id")
+        cloth.prop(scene, "bem_cloth_preset")
+        cloth.prop(scene, "bem_cloth_roots_only")
+        cloth.operator(BEM_OT_export_cloth.bl_idname, icon="EXPORT")
         motion = layout.box()
         motion.label(text="Motion samples", icon="ACTION")
         motion.prop(scene, "bem_motion_selected")
@@ -545,14 +777,10 @@ class BEM_PT_exporter(bpy.types.Panel):
             source = "Preview range" if scene.use_preview_range else "Timeline"
             motion.label(text=f"{source} {start} – {end}")
         motion.prop(scene, "bem_motion_step")
-        motion.prop(scene, "bem_motion_basis")
-        motion.prop(scene, "bem_motion_units")
-        motion.prop(scene, "bem_motion_prefix")
-        motion.prop(scene, "bem_motion_map")
         motion.operator(BEM_OT_export_motion.bl_idname, icon="EXPORT")
 
 
-_CLASSES = (BEM_OT_export_project, BEM_OT_export_motion, BEM_PT_exporter)
+_CLASSES = (BEM_OT_export_project, BEM_OT_export_motion, BEM_OT_export_cloth, BEM_PT_exporter)
 
 
 def register():
@@ -585,6 +813,18 @@ def register():
         description="Optional target path before the first bone, relative to the Prefab root")
     bpy.types.Scene.bem_motion_map = StringProperty(name="Bone map JSON", subtype="FILE_PATH",
         description="Optional JSON object mapping Blender bone names to full relative paths")
+    bpy.types.Scene.bem_cloth_source = StringProperty(name="Base JSON", subtype="FILE_PATH",
+        description="Optional project.json, manifest.json or plan. Reuse its skeleton and keep existing entries")
+    bpy.types.Scene.bem_cloth_target = EnumProperty(name="Target", items=(
+        ("world", "World", "In-world model"), ("ui", "UI", "Character detail model"),
+        ("both", "World + UI", "Same selection with separate paths and skeleton checks for each model")))
+    bpy.types.Scene.bem_cloth_id = StringProperty(name="Group ID", default="swing",
+        description="Use a new ID for a separate group. A matching group keeps its other settings")
+    bpy.types.Scene.bem_cloth_preset = EnumProperty(name="Preset", default="accessory", items=(
+        ("accessory", "Accessory", ""), ("long_hair", "Long hair", ""), ("short_hair", "Short hair", ""),
+        ("tail", "Tail", ""), ("skirt", "Skirt", ""), ("cloth", "Cloth", "")))
+    bpy.types.Scene.bem_cloth_roots_only = BoolProperty(name="Roots only",
+        description="Reference existing chains without adding any bone nodes")
 
 
 def unregister():
@@ -594,7 +834,8 @@ def unregister():
                  "bem_option_groups_json", "bem_component_rules_json", "bem_selection_constraints_json",
                  "bem_deformations_path", "bem_motion_selected", "bem_motion_custom",
                  "bem_motion_start", "bem_motion_end", "bem_motion_step", "bem_motion_basis",
-                 "bem_motion_units", "bem_motion_prefix", "bem_motion_map"):
+                 "bem_motion_units", "bem_motion_prefix", "bem_motion_map", "bem_cloth_source",
+                 "bem_cloth_target", "bem_cloth_id", "bem_cloth_preset", "bem_cloth_roots_only"):
         if hasattr(bpy.types.Scene, name): delattr(bpy.types.Scene, name)
     for cls in reversed(_CLASSES): bpy.utils.unregister_class(cls)
 

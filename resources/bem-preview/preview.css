@@ -2,6 +2,20 @@
 
 .setting{display:block;margin:14px 0}.setting>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.slider{display:flex;gap:8px;align-items:center;margin:8px 0}.slider input{min-width:0;flex:1}.slider output{min-width:52px;text-align:right;font-variant-numeric:tabular-nums}#saveStatus{font-size:12px;color:#aeb6c4;margin:10px 0;overflow-wrap:anywhere}#save:not(:disabled){background:#225ba5}details{margin:14px 0}summary{cursor:pointer}aside{width:300px}@media(max-width:650px){aside{width:100%;max-height:38vh}header{gap:8px;padding:8px}header strong{flex-basis:100%}}
 
+#status:empty { display:none; }
+#previewScope:not([hidden]) {
+  position:absolute; top:12px; left:12px; max-width:calc(100% - 24px);
+  display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline;
+  padding:7px 10px; border-radius:6px; pointer-events:none;
+  background:#181a22dc; color:#fff; font-size:13px; line-height:1.5;
+}
+#runtimeParts { color:#cad2df; font-size:12px; }
+#previewScope[data-empty="true"] {
+  left:50%; top:50%; transform:translate(-50%,-50%); width:max-content;
+  flex-direction:column; align-items:center; text-align:center;
+  padding:14px 20px; font-size:16px;
+}
+
 /* The WPF host opts in. Other hosts keep their existing preview palette. */
 html[data-theme] { --ink:#253a51; --line:#d5e1eb; --accent:#187bab; --paper:#fff; --muted:#536a80; }
 html[data-theme] body { background:#f4f8fb; color:var(--ink); accent-color:var(--accent); }

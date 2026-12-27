@@ -13,6 +13,7 @@ from pathlib import Path
 import bem_v1 as bem
 import bem_v11
 import bem_v15
+import bem_projects
 from test_bem_v11 import fixture as composable_fixture
 from bem_tool import main, TOOL_VERSION
 
@@ -52,6 +53,13 @@ class Bem15Tests(unittest.TestCase):
         self.assertTrue(report['success'])
         self.assertEqual(report['format_version'], '1.5')
         self.assertEqual(report['tool_version'], TOOL_VERSION)
+        upgraded = bem_projects.upgrade(self.path, self.root/'material-2.bem')
+        self.assertEqual(upgraded['inactive_legacy_fields'], ['root_offset'])
+        self.assertNotIn('root_offset', upgraded['package'])
+        self.assertNotIn('root-offset-v1', upgraded['package']['required_capabilities'])
+        self.assertEqual(upgraded['package']['meshes'], manifest['meshes'])
+        self.assertEqual(bem.read_package(self.path)[0], manifest)
+        self.assertEqual(bem_projects.prefab_manifest(manifest, (1, 6))['root_offset'], manifest['root_offset'])
 
     def test_material_overrides_require_their_capability(self):
         m = copy.deepcopy(self.b.m)

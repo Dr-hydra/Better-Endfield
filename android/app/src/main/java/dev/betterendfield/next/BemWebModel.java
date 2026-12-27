@@ -34,9 +34,16 @@ final class BemWebModel {
     }
 
     static JSONObject snapshot(JSONObject entry, JSONObject metadata, String appearanceLabel) throws Exception {
+        JSONArray declared = metadata.optJSONArray("required_capabilities"), required = new JSONArray();
+        if (declared != null) for (int i = 0; i < declared.length(); i++)
+            if (declared.opt(i) instanceof String) required.put(declared.opt(i));
         JSONObject info = new JSONObject().put("name", entry.getString("name"))
                 .put("author", metadata.optString("author")).put("version", metadata.optString("version"))
-                .put("targetId", BemOptions.targetId(entry));
+                .put("targetId", BemOptions.targetId(entry)).put("targetKind", BemOptions.targetKind(entry))
+                .put("formatVersion", entry.optInt("bem_major", 1) + "." + entry.optInt("bem_minor", 0))
+                .put("platform", "android-arm64").put("requiredCapabilities", required)
+                .put("hostCapabilities", new JSONObject().put("options", true).put("parameters", true)
+                        .put("liveDrivers", false));
         Map<String, String> selected = options(entry);
         JSONArray groups = new JSONArray(), parameters = new JSONArray();
         JSONArray visible = new JSONArray(), visibleParameters = new JSONArray();

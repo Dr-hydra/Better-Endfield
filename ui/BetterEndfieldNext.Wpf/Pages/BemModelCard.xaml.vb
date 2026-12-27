@@ -22,14 +22,8 @@ Partial Public Class BemModelCard
             AuthorBadge.Visibility = Visibility.Visible
         End If
         OpenDetails.ToolTip = ModelName.Text & " · " & targetName
-        Dim tags As New List(Of String)
-        If DesktopRpc.Field(item, "hasGlobalScope").ValueKind = JsonValueKind.True Then tags.Add(TrSource("全局修改"))
-        If DesktopRpc.Field(item, "isAttachment").ValueKind = JsonValueKind.True Then
-            tags.Add(TrSource(If(DesktopRpc.Field(item, "stackPaused").ValueKind = JsonValueKind.True,
-                "叠加已暂停", "附加包")))
-        End If
-        If tags.Count > 0 Then
-            ScopeCaption.Text = String.Join(" · ", tags)
+        If DesktopRpc.Field(item, "hasGlobalScope").ValueKind = JsonValueKind.True Then
+            ScopeCaption.Text = TrSource("全局修改")
             ScopeBadge.Visibility = Visibility.Visible
             OpenDetails.ToolTip = CStr(OpenDetails.ToolTip) & " · " & ScopeCaption.Text
         End If

@@ -5,8 +5,18 @@ using ScenePlan=Prefab::Scene::Plan;
 using Action=Prefab::Events::Action;
 using Paths=std::unordered_map<std::string,void*>;
 std::unordered_map<std::string,std::shared_ptr<const ScenePlan>> plans;
+#include "model_prefab_context.inc"
 BE_ResolvedClassV1 light_class{};
 std::vector<WeakObject> templates;
+// Only call this for a GameObject explicitly created by this layer. The
+// current construction scope may belong to a later tick, so its list of
+// brand-new assets cannot be used to release a prior instance's nodes.
+void DiscardNode(void* node) {
+    if (!IsGameObjectResource(node) || !IsNativeObjectAlive(node)) return;
+    bool off=false;void* inactive[]{&off};void* destroy[]{node};
+    InvokeVoid(Contract("prefab.set_active"),node,inactive);
+    InvokeVoid(Contract("object.destroy"),nullptr,destroy);
+}
 void Track(void* asset) {
     if (!asset || plans.empty() || std::any_of(templates.begin(),templates.end(),
         [&](const WeakObject& ref){return ref.Is(asset);})) return;
@@ -15,6 +25,7 @@ void Track(void* asset) {
 
 void Compile(const ModRegistry& registry) {
     plans.clear();
+    event_observations.clear();
     std::vector<std::string> warnings;
     for (const auto& mod:registry.enabled) if (mod.adapter && mod.adapter->bem2) {
         for (const auto* role:{mod.adapter->world_resource,mod.adapter->ui_resource}) {
@@ -25,6 +36,7 @@ void Compile(const ModRegistry& registry) {
             } catch (const std::exception& e) {Log("Optional prefab scene "+std::string(role)+" "+e.what());}
         }
     }
+    Battle::Enable(std::any_of(plans.begin(),plans.end(),[](const auto& item){return item.second->has_battle;}));
     for (const auto& warning:warnings) Log("Prefab rule skipped "+warning);
 }
 
@@ -68,6 +80,7 @@ struct Change {
 };
 
 #include "model_prefab_motion.inc"
+#include "model_prefab_effects.inc"
 
 BE_ResolvedClassV1 particle_class{};
 std::optional<int32_t> particle_stop_mode;
@@ -101,15 +114,19 @@ bool StopParticle(void* object) {
 
 struct Layer {
     const Prefab::Scene::Entry* entry{};
+    std::optional<EventOwner> owner;
     std::unique_ptr<MotionBinding> motion;
     Prefab::Events::Instance events;
-    std::unordered_map<std::string,std::string> aliases;
+    Prefab::Scene::Aliases aliases;
+    std::string resource;
     std::unordered_map<std::string,WeakObject> transforms;
     std::vector<Change> edits;
-    std::unordered_set<std::string> missing;
+    std::vector<SlotBlock> materialBlocks;
+    std::unordered_map<std::string,uint64_t> missing;
     std::vector<WeakObject> created;
     std::vector<WeakObject> startedParticles;
-    explicit Layer(const Prefab::Scene::Entry& spec):entry(&spec),events(spec.events) {}
+    explicit Layer(const Prefab::Scene::Entry& spec,std::string name={}):
+        entry(&spec),events(spec.events),resource(std::move(name)) {}
 
     bool Put(void* object,const char* getter,const char* setter,Field value,size_t width,bool flag=false) {
         const auto* contract=Contract(setter);
@@ -132,23 +149,74 @@ struct Layer {
         return true;
     }
     std::string Path(const std::string& name) const {
-        if (name==".") return {};
-        const auto it=aliases.find(name);
-        return it==aliases.end()?name:it->second;
+        auto path=Prefab::Scene::Relative(name,resource);
+        if (auto it=aliases.find(path);it!=aliases.end()) return it->second;
+        if (auto slash=path.find('/');slash!=path.npos) {
+            if (auto it=aliases.find(path.substr(0,slash));it!=aliases.end()) return it->second+path.substr(slash);
+        }
+        return path;
     }
-    bool Act(void* root,const Action& action) {
-        const auto path=Path(action.path);
-        if (missing.contains(path)) return false;
+    static void* UniqueHost(const Paths& paths,const std::string& name) {
+        const auto suffix="/"+name;
+        void* match=nullptr;
+        for (const auto& [key,node]:paths) if (key==name || key.ends_with(suffix)) {
+            if (!node || match) return nullptr;
+            match=node;
+        }
+        return match;
+    }
+    void BindVisuals(const Paths& paths) {
+        // All entries on this clone already share a hierarchy index. Keep
+        // only the transforms touched by compiled actions. Late attachments
+        // can still resolve on the first event after they appear.
+        const auto* targets=events.Targets();
+        if (!targets) return;
+        for (const auto& target:targets->paths) {
+            auto path=Path(target);
+            if (auto at=paths.find(path);at!=paths.end() && at->second) transforms[path].Set(at->second);
+        }
+        for (const auto& group:targets->cloth_groups)
+            if (auto* tr=UniqueHost(paths,group)) transforms[group].Set(tr);
+    }
+    bool Act(void* root,const Action& action,const Paths* index=nullptr) {
+        const auto path=action.cloth_group.empty()?Path(action.path):"BE_Cloth_"+action.cloth_group;
+        if (auto at=missing.find(path);at!=missing.end()) {
+            if (!index && GetTickCount64()<at->second) return false;
+            missing.erase(at);
+        }
         auto& target=transforms[path];
         void* tr=target.Get();
         if (!tr) {
             Paths current;
-            if (!ReadResourceTransforms(root,current)) return false;
-            auto found=current.find(path);
-            if (found==current.end() || !found->second) {missing.insert(path);return false;}
-            tr=found->second;target.Set(tr);
+            if (!index) {
+                if (!ReadResourceTransforms(root,current)) return false;
+                index=&current;
+            }
+            if (action.cloth_group.empty()) {
+                auto found=index->find(path);
+                if (found!=index->end()) tr=found->second;
+            } else {
+                tr=UniqueHost(*index,path);
+            }
+            if (!tr) {missing[path]=GetTickCount64()+500;return false;}
+            target.Set(tr);
         }
         bool changed=false;
+        if (action.kind==Action::Kind::Material) return ApplyProperty(materialBlocks,tr,action);
+        if (action.kind==Action::Kind::Cloth || action.kind==Action::Kind::Trail) {
+            const bool cloth=action.kind==Action::Kind::Cloth;
+            void* args[]{cloth?ClassType(cloth_class,"BeyondBoneCloth",true):ClassType(trail_class,"TrailRenderer")};
+            void* item=args[0]?Invoke(Contract("component.get_component"),tr,args,false):nullptr;
+            if (!item || !IsNativeObjectAlive(item)) return false;
+            if (cloth) return action.enabled && Put(item,"prefab.light_enabled","prefab.light_set_enabled",
+                {*action.enabled?1.f:0.f},1,true);
+            if (action.enabled) changed|=Put(item,"renderer.get_enabled","renderer.set_enabled",
+                {*action.enabled?1.f:0.f},1,true);
+            if (action.trail_time) changed|=Put(item,"prefab.get_trail_time","prefab.trail_time",{*action.trail_time},1);
+            if (action.start_width) changed|=Put(item,"prefab.get_start_width","prefab.start_width",{*action.start_width},1);
+            if (action.end_width) changed|=Put(item,"prefab.get_end_width","prefab.end_width",{*action.end_width},1);
+            return changed;
+        }
         if (action.kind==Action::Kind::Active && action.active) {
             void* object=Invoke(Contract("component.get_game_object"),tr,nullptr,false);
             // Do not let a visual action deactivate the entire native entity.
@@ -227,29 +295,42 @@ struct Layer {
         paths[path]=tr;
         own.published=true;
     }
-    void Bind(void* root,Paths& paths,bool assembled) {
+    bool AddNode(const Prefab::Scene::Node& node,Paths& paths,bool assembled) {
+        const auto parent=Path(node.parent);
+        const auto found=paths.find(parent);
+        if (found==paths.end() || !found->second) return false;
+        const auto path=parent.empty()?node.name:parent+"/"+node.name;
+        if (!assembled && !paths.contains(path)) Create(node,found->second,path,paths);
+        if (auto at=paths.find(path);at!=paths.end() && at->second) {
+            if (!node.id.empty()) aliases.try_emplace(node.id,path);
+            transforms[path].Set(at->second);
+            return true;
+        }
+        return false;
+    }
+    void Bind(void* root,Paths& paths,bool assembled,bool nodesOnly=false) {
         std::vector<const Prefab::Scene::Node*> pending;
         for (const auto& n:entry->nodes) pending.push_back(&n);
         while (!pending.empty()) {
             const auto before=pending.size();
             std::erase_if(pending,[&](const auto* node) {
-                const auto parent=Path(node->parent);
-                const auto found=paths.find(parent);
-                if (found==paths.end() || !found->second) return false;
-                const auto path=parent.empty()?node->name:parent+"/"+node->name;
-                if (!assembled && !paths.contains(path)) Create(*node,found->second,path,paths);
-                if (paths.contains(path) && paths.at(path)) {
-                    aliases.try_emplace(node->id,path);
-                    transforms[path].Set(paths.at(path));
-                }
-                return true;
+                return AddNode(*node,paths,assembled);
             });
             if (before==pending.size()) break;
         }
-        if (!assembled) for (const auto& action:entry->operations) {
+        if (nodesOnly) return;
+        for (const auto& op:entry->operations) {
+            if (op.kind=="create" || (assembled && op.kind=="copy")) {
+                using Prefab::Scene::Text;
+                auto name=Text(op.data,"name");
+                if (!name.empty() && name.find('/')==name.npos)
+                    AddNode({Text(op.data,"id",name),name,Text(op.data,"parent"),Prefab::Scene::Pose(op.data)},paths,assembled);
+            }
+            if (assembled || !op.action) continue;
+            const auto& action=*op.action;
             const auto path=Path(action.path);
             if (auto found=paths.find(path);found!=paths.end()) transforms[path].Set(found->second);
-            Act(root,action);
+            Act(root,action,&paths);
         }
     }
     void BindMotion(void* asset,const Paths& paths) {
@@ -267,14 +348,18 @@ struct Layer {
     void Animate(void* asset,uint64_t now) {
         auto* source=events.Motion();
         if (!source || !motion) return;
-        auto sample=motion->Sample(asset,Path(source->animator),source->layer,now);
+        auto sample=motion->Sample(asset,Path(source->animator),source->layer,now,!source->loop.has_value());
         events.Animate(sample,now,[&](const Action& a){return Act(asset,a);},
             [&](const Action& a){return motion->Apply(asset,Path(a.path),a);});
     }
     void Restore(size_t keep=0) {
         while (edits.size()>keep) {edits.back().Restore();edits.pop_back();}
     }
-    void Clear() {
+    void Clear(bool keepAliases=false) {
+        if (motion) {motion->Restore();motion.reset();}
+        owner.reset();
+        for (auto it=materialBlocks.rbegin();it!=materialBlocks.rend();++it) it->Restore();
+        materialBlocks.clear();
         for (const auto& p:startedParticles) if (auto* particle=p.Get()) {
             uint8_t playing=0;
             if (Unbox(Invoke(Contract("prefab.particle_playing"),particle,nullptr,false),playing) && playing)
@@ -283,18 +368,59 @@ struct Layer {
         startedParticles.clear();
         Restore();
         for (auto it=created.rbegin();it!=created.rend();++it)
-            if (void* live=it->Get()) DestroyUnityObject(live);
-        created.clear();transforms.clear();aliases.clear();
+            if (void* live=it->Get()) DiscardNode(live);
+        created.clear();transforms.clear();missing.clear();
+        if (!keepAliases) aliases.clear();
     }
 };
 
 struct Instance {
     WeakObject root;
     std::string resource;
+    Battle::Identity battle;
     std::shared_ptr<const ScenePlan> plan;
     std::vector<Layer> layers;
     bool awake{},running{},animated{};
     uint64_t next_visibility=0;
+    void Enter(Layer& layer,void* asset,const Paths& paths,uint64_t now) {
+        layer.BindVisuals(paths);
+        layer.BindMotion(asset,paths);
+        layer.events.Enter(now,[&](const Action& a){return layer.Act(asset,a,&paths);},plan->choices);
+        if (layer.owner && layer.events.Active()) {
+            auto& sample=event_observations[resource];
+            sample.last_activation=now;
+            sample.entry=layer.entry->id;
+            ++sample.activations;
+        }
+        animated|=bool(layer.motion);
+        running|=layer.events.HasTimers();
+    }
+    void Rebind(void* asset,uint64_t now,const Paths* paths=nullptr) {
+        Paths fresh;
+        // Release obsolete scopes before any new entry writes the same
+        // property. A pool handoff must not fire exit actions on a new owner.
+        for (auto it=layers.rbegin();it!=layers.rend();++it) {
+            if (!it->entry->scope || !it->owner) continue;
+            if (it->owner==MatchEventOwner(*it->entry->scope,asset,battle)) continue;
+            it->events.Exit(now,[](const Action&){return false;});
+            it->Clear(true);
+        }
+        animated=running=false;
+        for (auto& layer:layers) {
+            if (layer.entry->scope && !layer.owner) {
+                auto owner=MatchEventOwner(*layer.entry->scope,asset,battle);
+                if (!owner) continue;
+                if (!paths) {
+                    if (!ReadResourceTransforms(asset,fresh)) continue;
+                    paths=&fresh;
+                }
+                layer.owner=owner;
+                Enter(layer,asset,*paths,now);
+            }
+            animated|=bool(layer.motion);
+            running|=layer.events.HasTimers();
+        }
+    }
     void RestoreMotion() {
         if (animated) for (auto it=layers.rbegin();it!=layers.rend();++it)
             if (it->motion) it->motion->Restore();
@@ -314,7 +440,10 @@ struct Instance {
     void End(void* asset,uint64_t now) {
         RestoreMotion();
         for (auto it=layers.rbegin();it!=layers.rend();++it) {
-            if (it->events.Active()) it->events.Exit(now,[&](const Action& a){return it->Act(asset,a);});
+            if (it->events.Active()) it->events.Exit(now,[&](const Action& a){
+                return (!it->entry->scope || it->owner==MatchEventOwner(*it->entry->scope,asset,battle)) &&
+                       it->Act(asset,a);
+            });
             it->Clear();
         }
         layers.clear();running=false;awake=false;animated=false;
@@ -332,19 +461,26 @@ struct Instance {
                 if (!ReadResourceTransforms(asset,paths)) return;
                 // A matching route is only an offer. If a bundle failed to
                 // open, a native clone can still use its local scene edits.
-                const bool assembled=std::any_of(g_completed.begin(),g_completed.end(),[&](const auto& record) {
+                const auto prepared=std::find_if(g_completed.begin(),g_completed.end(),[&](const auto& record) {
                     return record.private_prefab && record.selection_key==plan->selection && record.root.Is(asset);
                 });
+                const bool assembled=prepared!=g_completed.end() &&
+                    (!prepared->runtime_template || prepared->prefab_aliases);
+                Prefab::Scene::Aliases aliases;
+                if (assembled && prepared->prefab_aliases) aliases=*prepared->prefab_aliases;
                 for (const auto& entry:plan->entries) {
-                    auto& layer=layers.emplace_back(entry);
-                    layer.Bind(asset,paths,assembled);
-                    layer.BindMotion(asset,paths);
-                    animated|=bool(layer.motion);
-                    layer.events.Enter(now,[&](const Action& a){return layer.Act(asset,a);},plan->choices);
-                    running|=layer.events.HasTimers();
+                    if (assembled && prepared->prefab_aliases && !entry.events) continue;
+                    auto& layer=layers.emplace_back(entry,resource);
+                    layer.aliases=aliases;
+                    if (!assembled || !prepared->prefab_aliases) {
+                        layer.Bind(asset,paths,assembled);
+                        aliases=layer.aliases;
+                    }
+                    if (!entry.scope) Enter(layer,asset,paths,now);
                 }
+                if (plan->has_scopes) Rebind(asset,now,&paths);
                 awake=true;
-            }
+            } else if (plan->has_scopes) Rebind(asset,now);
         }
         if (awake && running) {
             running=false;
@@ -357,16 +493,57 @@ struct Instance {
 };
 
 std::vector<Instance> instances;
-void Observe(void* asset,std::string_view resource) {
+void Observe(void* asset,std::string_view resource,bool battle=false) {
     if (!asset || plans.empty()) return;
     const auto found=plans.find(std::string(resource));
     if (found==plans.end()) return;
+    // Battle-only programs start through the effect owner's callback. Do
+    // not scan or poll every unclaimed copy held by the visual object pool.
+    if (!battle && found->second->OnlyBattleEvents()) return;
+    // An assembled static hierarchy belongs to Unity. Do not re-index it or
+    // start a visibility poll just to repeat edits on its clones. A real
+    // native fallback can still use the instance-only pose/visibility edits.
+    if (!found->second->has_events && (found->second->entries.empty() ||
+        std::any_of(g_completed.rbegin(),g_completed.rend(),[&](const auto& record) {
+            return record.private_prefab && (!record.runtime_template || record.prefab_aliases) &&
+                record.selection_key==found->second->selection && record.root.Is(asset);
+        }))) return;
     auto at=std::find_if(instances.begin(),instances.end(),[&](const Instance& entry){return entry.root.Is(asset);});
     if (at!=instances.end()) return;
     Instance item;
     if (!item.root.Set(asset)) return;
     item.resource=resource;item.plan=found->second;
     instances.emplace_back(std::move(item));
+}
+void Battle::Publish(void* asset,const std::string& nativeName,const Identity& identity) {
+    if (!asset) return;
+    const auto name=ResourceBaseName(nativeName);
+    auto find=[&] {return std::find_if(instances.begin(),instances.end(),[&](const Instance& row) {
+        return row.root.Is(asset);
+    });};
+    auto it=find();
+    if (identity.uid && Matches(name)) {
+        auto& sample=event_observations[std::string(name)];
+        sample.last_change=GetTickCount64();
+        sample.caster=identity.caster;
+        sample.target=identity.target;
+        ++sample.changes;
+        if (it!=instances.end() && it->resource!=name) {
+            it->battle={};
+            it->End(asset,GetTickCount64());
+            instances.erase(it);
+            it=instances.end();
+        }
+        if (it==instances.end()) {Observe(asset,name,true);it=find();}
+    }
+    if (it==instances.end() || it->resource!=name || it->battle==identity) return;
+    it->battle=identity;
+    if (!identity.uid && it->plan->OnlyBattleEvents()) {
+        it->End(asset,GetTickCount64());
+        instances.erase(it);
+        return;
+    }
+    it->next_visibility=0;
 }
 // On both platforms the native PlayerLoop runs the old pose cleanup
 // before animation, and the new pose after retargeting, before skinning.

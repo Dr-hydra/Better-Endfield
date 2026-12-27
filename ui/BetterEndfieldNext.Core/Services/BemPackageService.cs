@@ -82,21 +82,18 @@ internal sealed class BemPackage
     public string TargetKey => TargetKind + ":" + TargetId;
     public ushort FormatMajor { get; init; } = 1;
     public ushort FormatMinor { get; init; }
+    public string[] RequiredCapabilities { get; init; } = [];
     internal bool PreparePrefab { get; init; }
     internal bool HasPrefabPhysics { get; init; }
     internal string[] PrefabReferences { get; init; } = [];
-    internal bool CanStack { get; init; }
-    public bool IsAttachment { get; init; }
+    internal bool IsAttachment { get; init; }
     public bool HasGlobalScope { get; init; }
-    public bool StackPaused { get; internal set; }
     public IReadOnlySet<string> ResourceKeys { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     private bool LegacyRoots => FormatMajor == 1 && FormatMinor < 4;
     public bool SupportsCurrentPlatform => LegacyRoots || ResourceKeys.Any(key => key.StartsWith("windows-x64:", StringComparison.Ordinal));
     public bool ConflictsWith(BemPackage other)
     {
         if (Id.Length > 0 && Id == other.Id) return true;
-        // Pausing automatic stacking keeps the enabled choices. Only the primary package runs.
-        if (CanStack && other.CanStack && TargetKey == other.TargetKey && (IsAttachment || other.IsAttachment)) return false;
         return (LegacyRoots && other.LegacyRoots && TargetKey == other.TargetKey) ||
             (ResourceKeys.Count > 0 && other.ResourceKeys.Count > 0 ? ResourceKeys.Any(key => key.StartsWith("windows-x64:", StringComparison.Ordinal) && other.ResourceKeys.Contains(key)) : TargetKey == other.TargetKey);
     }
@@ -238,9 +235,7 @@ internal sealed class BemPackageService
     // Packages live beside the program when its directory is writable; settings stay in the profile.
     public string PackageDirectory { get; private set; } = Path.Combine(ConfigurationService.SettingsDirectory, "catalog", "custom-model", "packages");
     public List<BemPackage> Packages { get; } = [];
-    private static IOrderedEnumerable<BemPackage> ByName(IEnumerable<BemPackage> packages) =>
-        packages.OrderBy(p => p.Name).ThenBy(p => p.Id, StringComparer.Ordinal);
-    internal IEnumerable<BemPackage> LibraryOrder => ByName(Packages);
+    internal IEnumerable<BemPackage> LibraryOrder => Packages.OrderBy(p => p.Name).ThenBy(p => p.Id, StringComparer.Ordinal);
     private readonly List<Func<string>> _notices = [];
     public IReadOnlyList<string> Notices => _notices.Select(notice => notice())
         .Concat(Packages.Select(BemPrefabCache.Notice).OfType<string>()).ToArray();
@@ -248,7 +243,7 @@ internal sealed class BemPackageService
     public bool SkipValidation { get; set; }
     public bool ForceApply { get; set; }
     public bool HotSwitch { get; set; }
-    public bool AutoStack { get; set; } = true;
+    public bool CompatibilityMode { get; set; }
     public bool CloneSupport { get; set; }
     public bool ReleaseRetiredResources { get; set; }
     public bool FastLoading { get; set; } = true;
@@ -284,7 +279,7 @@ internal sealed class BemPackageService
         SkipValidation = common?.GetValueOrDefault("skip_validation") is "true" or "1";
         ForceApply = common?.GetValueOrDefault("force_apply") is "true" or "1";
         HotSwitch = common?.GetValueOrDefault("hot_switch") is "true" or "1";
-        AutoStack = common?.GetValueOrDefault("auto_stack") is not ("false" or "0");
+        CompatibilityMode = common?.GetValueOrDefault("compatibility_mode") is "true" or "1";
         CloneSupport = common?.GetValueOrDefault("clone_support") is "true" or "1";
         ReleaseRetiredResources = common?.GetValueOrDefault("release_retired_resources") is "true" or "1";
         SplitUpload = common?.GetValueOrDefault("fast_loading") is "false" or "0";
@@ -483,14 +478,13 @@ internal sealed class BemPackageService
         var plan = v2 ? BemPrefabCache.Inspect(m) : default;
         bool hasModel = fixedLayout || composable ||
             (m.TryGetProperty("meshes", out var geometry) && geometry.ValueKind == JsonValueKind.Array && geometry.GetArrayLength() != 0);
-        bool stackable = v2 && !plan.Bundle && target.Kind == "character" && (hasModel || plan.Local || plan.Events);
         var package = new BemPackage
         {
             HasPanelAssets = hasAssets,
-            PreparePrefab = v2 && (hasModel || plan.Local),
+            PreparePrefab = hasModel || plan.Local,
             HasPrefabPhysics = plan.Cloth && !plan.Bundle,
             PrefabReferences = v2 ? BemPrefabCache.ReferenceSources(m) : [],
-            CanStack = stackable, IsAttachment = stackable && !hasModel, HasGlobalScope = plan.Global,
+            IsAttachment = !hasModel && !plan.Bundle && (plan.Local || plan.Events), HasGlobalScope = plan.Global,
             FileGeneration = FileGeneration(path),
             HasPreview = m.TryGetProperty("preview", out _),
             HasAuthorPage = m.TryGetProperty("ui", out _),
@@ -498,6 +492,10 @@ internal sealed class BemPackageService
             Author = m.GetProperty("author").GetString() ?? "", Version = m.GetProperty("version").GetString() ?? "",
             Revision = revision, GameBaseline = ReadGameBaseline(m),
             Character = target.Id, TargetKind = target.Kind, FormatMajor = major, FormatMinor = fileMinor, ResourceKeys = target.Resources, File = path, Size = stream.Length,
+            RequiredCapabilities = m.TryGetProperty("required_capabilities", out var capabilities) &&
+                capabilities.ValueKind == JsonValueKind.Array
+                ? capabilities.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.String).Select(c => c.GetString()!).ToArray()
+                : [],
             Appearances = appearances, DefaultAppearance = def, SelectedAppearance = def,
             IsComposable = composable, OptionGroups = groups, Components = BemOptionBindings.Components(m), Parameters = parameters, Drivers = drivers,
             SelectionConstraints = composable && m.TryGetProperty("selection_constraints", out var constraints)
@@ -602,8 +600,7 @@ internal sealed class BemPackageService
             }
             throw;
         }
-        foreach (var move in moves)
-            if (move.Package.FormatMajor == 2) BemPrefabCache.Remove(move.Source, move.Package.Id);
+        foreach (var move in moves) BemPrefabCache.Remove(move.Source, move.Package.Id);
         return moves.Count;
     }
 
@@ -763,6 +760,15 @@ internal sealed class BemPackageService
         }
     }
 
+    // Older profiles could enable a model and a separate extension on one
+    // root. Prefer the model. Equal claims require a fresh selection.
+    private static IEnumerable<BemPackage> Superseded(IEnumerable<BemPackage> enabled)
+    {
+        var active = enabled.ToArray();
+        return active.Where(p => active.Any(other => p != other &&
+            (p.IsAttachment || !other.IsAttachment) && p.ConflictsWith(other)));
+    }
+
     public void Load()
     {
         Packages.Clear(); _notices.Clear(); StandaloneLod = false; SkipValidation = false;
@@ -800,22 +806,13 @@ internal sealed class BemPackageService
             p.Enabled = false;
             _notices.Add(() => BemText.Format("{0}：模型包没有 Windows 资源目标，已停用。", p.Name));
         }
-        var enabledPackages = Packages.Where(p => p.Enabled).ToArray();
-        foreach (var p in enabledPackages.Where(p => enabledPackages.Any(other => other != p && p.ConflictsWith(other))))
+        foreach (var p in Superseded(Packages.Where(p => p.Enabled)))
         {
             p.Enabled = false;
             _notices.Add(() => BemText.Format("{0}：资源目标与其他启用包重叠，已在界面停用，请重新选择。", p.Name));
         }
         _baseline = BuildDesiredSettings();
         _settingsStamp = stamp;
-    }
-
-    private static void WriteStackOrder(Dictionary<string, Dictionary<string, string>> settings, IEnumerable<BemPackage> packages)
-    {
-        string order = string.Join(",", ByName(packages.Where(p => p.CanStack)).Select(p => p.Id));
-        if (order.Length == 0) { settings.GetValueOrDefault("CustomModel")?.Remove("stack_order"); return; }
-        if (!settings.TryGetValue("CustomModel", out var common)) settings["CustomModel"] = common = new(StringComparer.Ordinal);
-        common["stack_order"] = order;
     }
 
     private Dictionary<string, Dictionary<string, string>> BuildDesiredSettings()
@@ -826,8 +823,7 @@ internal sealed class BemPackageService
         common["skip_validation"] = SkipValidation ? "true" : "false";
         common["force_apply"] = ForceApply ? "true" : "false";
         common["hot_switch"] = HotSwitch ? "true" : "false";
-        common["auto_stack"] = AutoStack ? "true" : "false";
-        WriteStackOrder(settings, Packages);
+        common["compatibility_mode"] = CompatibilityMode ? "true" : "false";
         common["clone_support"] = CloneSupport ? "true" : "false";
         common["release_retired_resources"] = ReleaseRetiredResources ? "true" : "false";
         common["fast_loading"] = FastLoading ? "true" : "false";
@@ -837,6 +833,8 @@ internal sealed class BemPackageService
         common["probe_level"] = ProbeLevel.ToString(System.Globalization.CultureInfo.InvariantCulture);
         common["probe_hotkey"] = HotkeyService.TryNormalize(ProbeHotkey, out string probeKey) ? probeKey : "CTRL+SHIFT+F9";
         common.Remove("loading_optimization");
+        common.Remove("auto_stack");
+        common.Remove("stack_order");
         foreach (var p in Packages)
         {
             if (!settings.TryGetValue("Mod." + p.Id, out var values)) settings["Mod." + p.Id] = values = new(StringComparer.Ordinal);
@@ -868,28 +866,10 @@ internal sealed class BemPackageService
     public async Task EnsurePrefabCachesAsync(CancellationToken token = default, bool retryFailures = true,
         bool checkFiles = true)
     {
-        foreach (var package in Packages.Where(p => (p.PreparePrefab || p.CanStack) && !p.Enabled))
+        foreach (var package in Packages)
         {
-            package.StackPaused = false;
-            BemPrefabCache.Forget(package);
-        }
-        foreach (var group in LibraryOrder.Where(p => (p.PreparePrefab || p.CanStack) && p.Enabled).GroupBy(p => p.TargetKey))
-        {
-            // The main model leads even if it sorts after an attachment. Without one,
-            // choose the first structural add-on before any event-only add-on. Events run on
-            // the instantiated object and never change the local prefab cache.
-            var primary = group.FirstOrDefault(p => p.CanStack && !p.IsAttachment)
-                ?? group.FirstOrDefault(p => p.IsAttachment && p.PreparePrefab)
-                ?? group.FirstOrDefault(p => p.IsAttachment);
-            var overlays = group.Where(p => p != primary && p.IsAttachment && p.PreparePrefab).ToArray();
-            foreach (var package in group)
-            {
-                bool secondary = package != primary && package.IsAttachment;
-                package.StackPaused = secondary && !AutoStack;
-                if (secondary || !package.PreparePrefab) { BemPrefabCache.Forget(package); continue; }
-                await BemPrefabCache.EnsureAsync(package, _installRoot, package == primary && AutoStack ? overlays : [],
-                    token, retryFailures, checkFiles);
-            }
+            if (CompatibilityMode && package.FormatMajor == 1) BemPrefabCache.Forget(package);
+            else await BemPrefabCache.EnsureAsync(package, _installRoot, token, retryFailures, checkFiles);
         }
     }
 
@@ -964,7 +944,7 @@ internal sealed class BemPackageService
         if (Changed("CustomModel", "skip_validation")) SkipValidation = common["skip_validation"] == "true";
         if (Changed("CustomModel", "force_apply")) ForceApply = common["force_apply"] == "true";
         if (Changed("CustomModel", "hot_switch")) HotSwitch = common["hot_switch"] == "true";
-        if (Changed("CustomModel", "auto_stack")) AutoStack = common["auto_stack"] == "true";
+        if (Changed("CustomModel", "compatibility_mode")) CompatibilityMode = common["compatibility_mode"] == "true";
         if (Changed("CustomModel", "clone_support")) CloneSupport = common["clone_support"] == "true";
         if (Changed("CustomModel", "release_retired_resources")) ReleaseRetiredResources = common["release_retired_resources"] == "true";
         if (Changed("CustomModel", "fast_loading")) FastLoading = common["fast_loading"] == "true";
@@ -1241,7 +1221,7 @@ internal sealed class BemPackageService
     {
         string assets = PanelDirectory(package.File);
         File.Delete(package.File);
-        if (package.FormatMajor == 2) BemPrefabCache.Remove(package.File, package.Id);
+        BemPrefabCache.Remove(package.File, package.Id);
         if (OwnsPanel(assets, package.Id)) Directory.Delete(assets, true);
     }
 
@@ -1316,6 +1296,12 @@ internal sealed class BemPackageService
         if (latest.GetValueOrDefault(section)?.GetValueOrDefault("package") !=
             _settings.GetValueOrDefault(section)?.GetValueOrDefault("package"))
             throw new InvalidOperationException("Model list changed. Refresh and try again.");
+        // Removing or updating the active model must not turn a superseded
+        // extension back on. Evaluate the current file inside the same lock.
+        foreach (var p in Superseded(Packages.Where(p => p.SupportsCurrentPlatform &&
+            latest.TryGetValue("Mod." + p.Id, out var state) && state.GetValueOrDefault("enabled") is "true" or "1" &&
+            state.GetValueOrDefault("package") == _settings.GetValueOrDefault("Mod." + p.Id)?.GetValueOrDefault("package"))))
+            latest["Mod." + p.Id]["enabled"] = "false";
         return latest;
     }
 
@@ -1342,7 +1328,6 @@ internal sealed class BemPackageService
                 latest.GetValueOrDefault("Mod." + p.Id)?.GetValueOrDefault("enabled") is "true" or "1"))
                 next.Enabled = false;
             WritePackageSettings(next, state);
-            WriteStackOrder(latest, Packages.Where(p => p != old).Append(next));
             PublishPackage(temp, target, next.Id, staged, () => BemRuntimeSettings.Write(SettingsPath, latest), replace);
             return true;
         });
@@ -1397,7 +1382,7 @@ internal sealed class BemPackageService
                 && (p.HasPanelAssets || old == null || !old.File.Equals(target, StringComparison.OrdinalIgnoreCase)))
                 target = Path.Combine(dir, Path.GetFileNameWithoutExtension(target) + "-" + Guid.NewGuid().ToString("N")[..8] + ".bem");
             await InstallWithAssetsAsync(p, temp, target, old, installRoot, token, notices: importNotices);
-            if (old?.FormatMajor == 2 && old.File.Equals(p.File, StringComparison.OrdinalIgnoreCase))
+            if (old != null && old.File.Equals(p.File, StringComparison.OrdinalIgnoreCase))
                 BemPrefabCache.Remove(old.File, old.Id);
             Load();
             _notices.AddRange(importNotices);
@@ -1414,13 +1399,11 @@ internal sealed class BemPackageService
             string section = "Mod." + package.Id;
             var latest = CurrentSettingsFor(section);
             latest.Remove(section);
-            WriteStackOrder(latest, Packages.Where(p => p != package));
             Retire(latest, package);
             BemRuntimeSettings.Write(SettingsPath, latest);
             return true;
         }));
         Load();
-        if (package.CanStack && package.Enabled) await EnsurePrefabCachesAsync(retryFailures: false);
     }
 
     public async Task SetEnabledAsync(BemPackage package, bool enabled)
@@ -1448,7 +1431,10 @@ internal sealed class BemPackageService
             foreach (var other in Packages.Where(p => !ids.Contains(p.Id) && chosen.Any(p.ConflictsWith)))
             {
                 if (approved.Contains(other.Id)) affected.Add(other.Id);
-                else protectedIds.Add(other.Id);
+                // A superseded choice is already inactive in the runtime and
+                // picker. The normal save will persist that state.
+                else if (other.Enabled || _settings.GetValueOrDefault("Mod." + other.Id)?.GetValueOrDefault("enabled") is not ("true" or "1"))
+                    protectedIds.Add(other.Id);
             }
         }
         foreach (var package in Packages.Where(p => affected.Contains(p.Id)))

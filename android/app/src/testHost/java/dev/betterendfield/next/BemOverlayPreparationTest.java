@@ -24,6 +24,12 @@ public final class BemOverlayPreparationTest {
         BemInstalledResources.Source source = name -> { throw new AssertionError("Recopied an installed generation"); };
         String config = BemInstalledResources.prepare(context, new JSONArray().put(entry).toString(), source, value -> {}, true, true, true);
         check(config.contains("skip_validation=1;hot_switch=1;fast_loading=1;clone_support=0"), "latched developer mode dropped");
+        check(config.contains(";compatibility_mode=0;"), "old packages must try the new runtime by default");
+        String legacy=BemInstalledResources.prepare(context,
+                new BemHotSwitchUpdate.Selection(new JSONArray().put(entry).toString(),true),source,value->{},
+                true,true,true,false,false,false,false,0);
+        check(legacy.equals(config.replace(";compatibility_mode=0;", ";compatibility_mode=1;")),
+                "compatibility selection modified the model path, options or other switches");
         String cloneConfig=BemInstalledResources.prepare(context,new JSONArray().put(entry).toString(),source,value->{},false,false,false,false,true);
         check(cloneConfig.contains("hot_switch=0;fast_loading=0;clone_support=1"), "clone support is not independent of hot switch");
         check(config.contains("options=body:on;parameters=shape:700"), "selections dropped");
@@ -90,36 +96,34 @@ public final class BemOverlayPreparationTest {
         config = BemInstalledResources.prepare(context, OverlayWritePolicy.apply(entries, disabled).toString(), source,
                 value -> {}, true, true, true);
         checkConfig(config, installed, new JSONObject[0], "", "");
+        // Legacy metadata must not cause two packages to claim one resource.
         JSONObject main=resourceEntry(installed,6,"character","role","body:off","shape:600","android-arm64:role_postmodel")
-                .put("bem_major",2).put("bem_minor",0).put("name","Main").put("can_stack",true);
-        JSONObject first=resourceEntry(installed,7,"character","role","body:on","shape:700","android-arm64:role_postmodel")
-                .put("bem_major",2).put("bem_minor",0).put("name","Alpha").put("can_stack",true).put("prefab_extension",true);
+                .put("bem_major",2).put("bem_minor",0).put("can_stack",true);
+        JSONObject oldAddon=resourceEntry(installed,7,"character","role","body:on","shape:700","android-arm64:role_postmodel")
+                .put("bem_major",2).put("bem_minor",0).put("can_stack",true).put("prefab_extension",true);
         JSONObject second=resourceEntry(installed,8,"character","role","body:on","shape:800","android-arm64:role_postmodel")
-                .put("bem_major",2).put("bem_minor",0).put("name","Beta").put("can_stack",true).put("prefab_extension",true);
-        JSONArray layered=BemOptions.exclusive(new JSONArray().put(second).put(main).put(first));
-        check(BemOptions.pausedExtensions(layered).equals(java.util.Set.of(first.getString("generation"),second.getString("generation"))),
-                "paused stack did not prioritize the model");
-        check(BemOptions.pausedExtensions(new JSONArray().put(second).put(first)).equals(java.util.Set.of(second.getString("generation"))),
-                "extensions without a model did not use shelf order");
-        check(BemOptions.pausedExtensions(new JSONArray().put(second).put(new JSONObject(first.toString()).put("events_only",true)))
-                        .equals(java.util.Set.of(first.getString("generation"))),
-                "an events-only extension displaced an installable add-on");
-        String paused=BemInstalledResources.prepare(context,layered.toString(),source,value->{},false,true,true,false,
-                false,false,false,3,false);
-        check(paused.contains(";options=body:on,body:off,body:on;parameters=shape:800,shape:600,shape:700;") &&
-                paused.endsWith(";probe_level=3;auto_stack=0;stack_order=fixture.7,fixture.8,fixture.6"),
-                "2.0 paused stack lost saved state or stable order");
-        check(BemOptions.conflicts(main,new JSONObject(second.toString()).put("prefab_bundle",true)) &&
-                BemOptions.conflicts(main,new JSONObject(second.toString()).put("prefab_extension",false)),
-                "2.0 stack accepted a second model or a bundle");
-        JSONObject event=new JSONObject(first.toString()).put("events_only",true).put("option_groups",new JSONArray())
-                .put("parameters",new JSONArray()).put("default_options","").put("selected_options","")
-                .put("default_parameters","").put("selected_parameters","");
-        JSONArray eventStack=new JSONArray().put(event).put(main);
-        String eventConfig=BemInstalledResources.prepare(context,eventStack.toString(),source,value->{},false,true,true);
-        check(eventConfig.contains(";appearances=,;options=,body:off;parameters=,shape:600;") &&
-                eventConfig.endsWith(";auto_stack=1;stack_order=fixture.7,fixture.6"),
-                "a leading events-only package shifted the primary model's selections");
+                .put("bem_major",2).put("bem_minor",0);
+        JSONArray restored=BemOptions.exclusive(new JSONArray().put(main).put(oldAddon));
+        check(restored.length()==2 && restored.getJSONObject(0).getBoolean("enabled") && !restored.getJSONObject(1).getBoolean("enabled")
+                        && restored.getJSONObject(1).getString("selected_parameters").equals("shape:700"),
+                "legacy duplicate resource did not keep the primary selection and saved options");
+        String selected=BemInstalledResources.prepare(context,new BemHotSwitchUpdate.Selection(restored.toString(),true),
+                source,value->{},false,true,true,false,false,false,false,3);
+        check(selected.contains(";options=body:off;parameters=shape:600;") && selected.endsWith(";compatibility_mode=1;probe_level=3"),
+                "2.0 resource conflict lost compatibility mode or forwarded a disabled package");
+        JSONArray enabled=OverlayWritePolicy.apply(restored,new JSONArray().put(new JSONObject()
+                .put("generation",oldAddon.getString("generation")).put("enabled",true)));
+        check(!enabled.getJSONObject(0).getBoolean("enabled") && enabled.getJSONObject(1).getBoolean("enabled"),
+                "explicitly selecting the other package did not replace the old model");
+        check(BemOptions.conflicts(main,second) && BemOptions.conflicts(main,oldAddon),
+                "2.0 packages with the same resource did not conflict");
+        JSONObject event=new JSONObject(oldAddon.toString()).put("resource_keys",new JSONArray().put("android-arm64:role_skill"))
+                .put("option_groups",new JSONArray()).put("parameters",new JSONArray())
+                .put("default_options","").put("selected_options","").put("default_parameters","").put("selected_parameters","");
+        JSONArray independent=new JSONArray().put(event).put(main);
+        String eventConfig=BemInstalledResources.prepare(context,independent.toString(),source,value->{},false,true,true);
+        check(eventConfig.contains(";appearances=,;options=,body:off;parameters=,shape:600;"),
+                "an independent plan-only resource shifted the character model's selections");
         File cache=new File(installed,".bem-cache");
         File active=new File(cache,main.getString("generation")+".bem");
         File retired=new File(cache,second.getString("generation")+".bem");
@@ -129,17 +133,17 @@ public final class BemOverlayPreparationTest {
         File stagedBundle=new File(retired,"65-16120740--101.ab.234.tmp");
         File external=new File(retired,"custom.ab");
         for(File f:new File[]{activeBundle,inactiveBundle,stagedBundle,external}) Files.write(f.toPath(),new byte[]{1});
-        BemInstalledResources.prepare(context,eventStack.toString(),source,value->{},false,true,true,false);
+        BemInstalledResources.prepare(context,independent.toString(),source,value->{},false,true,true,false);
         check(inactiveBundle.exists() && stagedBundle.exists(),"hot switch pruned a live reader's bundle");
-        BemInstalledResources.prepare(context,eventStack.toString(),source,value->{},false,true,true,true);
+        BemInstalledResources.prepare(context,independent.toString(),source,value->{},false,true,true,true);
         check(activeBundle.exists() && external.exists() && !inactiveBundle.exists() && !stagedBundle.exists(),
                 "cold-start cleanup crossed generations or removed an unknown file");
         Files.delete(activeBundle.toPath());Files.delete(external.toPath());
-        String probeOnly=BemInstalledResources.prepare(context,"[]",source,value->{},false,false,true,false,
-                false,false,false,2,true);
-        check(probeOnly.contains(";packages=;appearances=;") && probeOnly.contains(";probe_level=2;"),
+        String probeOnly=BemInstalledResources.prepare(context,new BemHotSwitchUpdate.Selection("[]"),source,value->{},
+                false,false,true,false,false,false,false,2);
+        check(probeOnly.contains(";packages=;appearances=;") && probeOnly.endsWith(";probe_level=2"),
                 "probe required a model or hot switching");
-        System.out.println("PASS BEM 2.0 fixed, options, extension-only, paused stack, selection order and probe-only startup");
+        System.out.println("PASS BEM 2.0 fixed, options, single-resource selection, legacy conflicts, independent plans and probe-only startup");
         System.out.println("PASS BEM 1.4 overlay preparation: multi-resource character/forms/weapons, Android conflicts, Windows-only filtering and aligned selections");
     }
 
@@ -167,7 +171,7 @@ public final class BemOverlayPreparationTest {
         String expected = "resource=auto;replace=1;lod_pipeline=1;lod_npc=1;packages=" + String.join(",", paths)
                 + ";appearances=" + String.join(",", appearances) + ";options=" + options + ";parameters=" + parameters
                 + ";skip_validation=1;hot_switch=1;fast_loading=1;clone_support=0;release_retired_resources=0;force_apply=0"
-                + ";probe_level=0;auto_stack=1;stack_order=";
+                + ";compatibility_mode=0;probe_level=0";
         check(expected.equals(actual), "BEM 1.4 runtime configuration differs: " + actual);
     }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }

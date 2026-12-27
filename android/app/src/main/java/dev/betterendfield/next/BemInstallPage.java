@@ -113,10 +113,10 @@ final class BemInstallPage {
         text.append('').append(settings.getString(BemInstaller.INDEX, "[]"))
                 .append('').append(settings.getBoolean(BemInstaller.SKIP_VALIDATION, false))
                 .append(settings.getBoolean(BemInstaller.HOT_SWITCH, false))
+                .append(settings.getBoolean(BemInstaller.COMPATIBILITY_MODE, false))
                 .append(settings.getBoolean(BemInstaller.CLONE_SUPPORT, false))
                 .append(settings.getBoolean(BemInstaller.RELEASE_RETIRED_RESOURCES, false))
                 .append(settings.getBoolean(BemInstaller.FAST_LOADING, true))
-                .append(settings.getBoolean(BemInstaller.AUTO_STACK, true))
                 .append(settings.getInt(BemInstaller.PROBE_LEVEL, 0))
                 .append(settings.getBoolean(BemInstaller.KEEP_LOCAL_COPIES, true))
                 .append(settings.getBoolean(BemInstaller.FORCE_APPLY, false))
@@ -178,6 +178,8 @@ final class BemInstallPage {
             rows.add(new BemCaption("experiment_caption", activity.getString(R.string.library_experimental)));
             experimentRow(rows, "hot_switch", BemInstaller.HOT_SWITCH,
                     activity.getString(R.string.bem_hot_switch), busy);
+            experimentRow(rows, "compatibility_mode", BemInstaller.COMPATIBILITY_MODE,
+                    activity.getString(R.string.bem_compatibility_mode), busy);
             experimentRow(rows, "clone_support", BemInstaller.CLONE_SUPPORT,
                     activity.getString(R.string.bem_clone_support), busy);
             experimentRow(rows, "release_retired", BemInstaller.RELEASE_RETIRED_RESOURCES,
@@ -190,15 +192,6 @@ final class BemInstallPage {
                     activity.getString(R.string.bem_force_apply), busy);
 
             android.content.SharedPreferences settings = FrameworkSettings.open(activity);
-            rows.add(new BemToggle("auto_stack",activity.getString(R.string.bem_auto_stack),
-                    settings.getBoolean(BemInstaller.AUTO_STACK,true),!busy,enabled->{
-                if (!settings.edit().putBoolean(BemInstaller.AUTO_STACK,enabled).commit()) {
-                    saveError(new IllegalStateException(Text.of("实验选项保存失败")));return;
-                }
-                BemInstaller.status=settings.getBoolean(BemInstaller.HOT_SWITCH,false)
-                        ?Text.of("设置已保存。"):Text.of("设置已保存，重启游戏后生效。");
-                render();
-            }));
             String[] levels={activity.getString(R.string.bem_probe_off),activity.getString(R.string.bem_probe_roles),
                     activity.getString(R.string.bem_probe_renderers),activity.getString(R.string.bem_probe_full)};
             int current=Math.max(0,Math.min(3,settings.getInt(BemInstaller.PROBE_LEVEL,0)));
@@ -258,15 +251,20 @@ final class BemInstallPage {
         // Keep the existing preference and runtime flag. The visible control
         // opts into split uploads, the inverse of fast_loading.
         boolean split = BemInstaller.FAST_LOADING.equals(key);
-        boolean visible = settings.getBoolean(key,split) != split;
+        boolean defaultValue = split;
+        boolean live = BemInstaller.COMPATIBILITY_MODE.equals(key);
+        boolean visible = settings.getBoolean(key,defaultValue) != split;
         rows.add(new BemToggle(id, title, visible, !busy, checked -> {
             boolean stored=checked!=split;
-            if (settings.getBoolean(key,split) == stored) return;
-            if (!settings.edit().putBoolean(key,stored).commit()) {
-                saveError(new IllegalStateException(Text.of("实验选项保存失败")));
-                return;
+            synchronized (BemInstaller.class) {
+                if (settings.getBoolean(key,defaultValue) == stored) return;
+                if (!settings.edit().putBoolean(key,stored).commit()) {
+                    saveError(new IllegalStateException(Text.of("实验选项保存失败")));
+                    return;
+                }
             }
-            BemInstaller.status = Text.of("实验设置已保存，重启游戏后生效。");
+            BemInstaller.status = live && settings.getBoolean(BemInstaller.HOT_SWITCH,false)
+                    ? Text.of("设置已保存。") : Text.of("实验设置已保存，重启游戏后生效。");
             render();
         }));
     }

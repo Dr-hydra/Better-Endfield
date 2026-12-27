@@ -12,7 +12,6 @@ final class BemInstalledResources {
     interface Source {InputStream open(String name) throws Exception;}
     static volatile String configuration="";
     static volatile int probeLevel;
-    static volatile boolean autoStack=true;
     static volatile String probeDirectory="";
     static String prepare(Context context,String index,Source source,Consumer<String> log) throws Exception {
         return prepare(context,index,source,log,false);
@@ -39,15 +38,15 @@ final class BemInstalledResources {
     }
     static String prepare(Context context,String index,Source source,Consumer<String> log,
             boolean skipValidation,boolean hotSwitch,boolean fastLoading,boolean pruneUnused,boolean cloneSupport,boolean releaseRetiredResources,boolean forceApply) throws Exception {
-        return prepare(context,index,source,log,skipValidation,hotSwitch,fastLoading,pruneUnused,cloneSupport,
-                releaseRetiredResources,forceApply,0,true);
+        return prepare(context,new BemHotSwitchUpdate.Selection(index),source,log,skipValidation,hotSwitch,
+                fastLoading,pruneUnused,cloneSupport,releaseRetiredResources,forceApply,0);
     }
-    static String prepare(Context context,String index,Source source,Consumer<String> log,
+    static String prepare(Context context,BemHotSwitchUpdate.Selection selected,Source source,Consumer<String> log,
             boolean skipValidation,boolean hotSwitch,boolean fastLoading,boolean pruneUnused,boolean cloneSupport,
-            boolean releaseRetiredResources,boolean forceApply,int probe,boolean stack) throws Exception {
+            boolean releaseRetiredResources,boolean forceApply,int probe) throws Exception {
         if(probe<0 || probe>3) probe=0;
         java.util.Set<String> used=new java.util.HashSet<>();
-        JSONArray entries=BemOptions.exclusive(new JSONArray(index));StringBuilder paths=new StringBuilder(),appearances=new StringBuilder(),options=new StringBuilder(),parameters=new StringBuilder();
+        JSONArray entries=BemOptions.exclusive(new JSONArray(selected.index()));StringBuilder paths=new StringBuilder(),appearances=new StringBuilder(),options=new StringBuilder(),parameters=new StringBuilder();
         File root=new File(context.getFilesDir(),"betterendfieldnext/installed-models");
         if(!root.isDirectory()&&!root.mkdirs()) throw new IOException("Cannot create game model directory");
         for(int i=0;i<entries.length();++i) {
@@ -90,8 +89,8 @@ final class BemInstalledResources {
             +";appearances="+appearances+";options="+options+";parameters="+parameters+";skip_validation="+(skipValidation?"1":"0")
             +";hot_switch="+(hotSwitch?"1":"0")+";fast_loading="+(fastLoading?"1":"0")+";clone_support="+(cloneSupport?"1":"0")
             +";release_retired_resources="+(releaseRetiredResources?"1":"0")
-            +";force_apply="+(forceApply?"1":"0")+";probe_level="+probe
-            +";auto_stack="+(stack?"1":"0")+";stack_order="+BemOptions.stackOrder(entries);
+            +";force_apply="+(forceApply?"1":"0")+";compatibility_mode="+(selected.compatibilityMode()?"1":"0")
+            +";probe_level="+probe;
     }
 
     // FromPayload stages a file only when Unity cannot load from memory.

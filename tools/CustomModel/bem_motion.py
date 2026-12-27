@@ -80,8 +80,12 @@ def _sample(channel, curve, t):
     return _interpolate(channel, a, b, (t-start)/(end-start))
 
 
-def _changes(channel, reference, edited):
+def _changes(channel, reference, edited, mode='delta'):
     a, b = _curve(reference, channel), _curve(edited, channel)
+    if mode == 'override' and (not a or not b):
+        # Absolute keys are meaningful even on a newly added bone. A channel
+        # absent from the edited recording remains under the game's control.
+        return b
     if not a and not b:
         return []
     bem.require(a and b, 'Channel missing from one recording')
@@ -91,6 +95,16 @@ def _changes(channel, reference, edited):
     last = min(curve[-1][0] if len(curve) > 1 else 1 for curve in (a, b))
     bem.require(first < last, 'No common sampling interval')
     times = sorted({first, last, *(t for curve in (a, b) for t, _ in curve if first < t < last)})
+    if mode == 'override':
+        if all(_same(channel, _sample(channel, a, t), _sample(channel, b, t)) for t in times):
+            return []
+        # Use the reference only for change detection. Include the edited
+        # curve's boundary values without computing a ratio or a rest delta.
+        result = [(first, _sample(channel, b, first)), *((t, v) for t, v in b if first < t < last),
+                  (last, _sample(channel, b, last))]
+        if first == 0 and last == 1 and all(_same(channel, v, result[0][1]) for _, v in result):
+            return result[:1]
+        return result
     values = [_delta(channel, _sample(channel, a, t), _sample(channel, b, t)) for t in times]
     bem.require(all(math.isfinite(v) for key in values for v in key), 'Non-finite motion delta')
     changed = [not _same(channel, value, NEUTRAL[channel]) for value in values]
@@ -118,8 +132,10 @@ def _changes(channel, reference, edited):
     return result
 
 
-def export(reference, edited, state_id, target='world', animator='', layer=0, output=None):
+def export(reference, edited, state_id, target='world', animator='', layer=0, output=None, *,
+           mode='delta', weight=1., fade_in=0., fade_out=0., loop=None):
     reference, edited = Path(reference), Path(edited)
+    bem.require(mode in ('delta', 'override'), 'Expected delta or override motion mode')
     bem.require(type(state_id) is int and -(2**31) <= state_id < 2**31, '--state-id requires a signed 32-bit integer')
     bem.require(type(layer) is int and 0 <= layer < 2**31, '--layer requires a nonnegative 32-bit integer')
     bem.require(animator == '' or _path(animator), 'Expected an Animator path relative to the prefab root')
@@ -132,27 +148,41 @@ def export(reference, edited, state_id, target='world', animator='', layer=0, ou
         return raw['bones']
     before, after = bones(reference), bones(edited)
     tracks, warnings = [], []
-    for path in sorted(before.keys() | after.keys()):
+    options = {} if mode == 'delta' else {'mode': mode}
+    for key, value, default in (('weight', weight, 1), ('fade_in', fade_in, 0), ('fade_out', fade_out, 0)):
+        if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):
+            warnings.append(f'{key}: expected a finite number, using {default}')
+            continue
+        if not 0 <= value <= 1:
+            warnings.append(f'{key}: clamped to [0,1]')
+            value = min(1, max(0, value))
+        if value != default:
+            options[key] = value
+    for path in sorted(after if mode == 'override' else before.keys() | after.keys()):
         if not _path(path):
             warnings.append(f'{path}: expected a child path relative to the prefab root')
             continue
-        if not all(isinstance(data.get(path), list) and data[path] for data in (before, after)):
+        base = before.get(path, [])
+        if (not isinstance(base, list) or (not base and mode != 'override') or
+                not isinstance(after.get(path), list) or not after[path]):
             warnings.append(f'{path}: missing or empty bone recording')
             continue
         keys = {}
         for channel in NEUTRAL:
             try:
-                changes = _changes(channel, before[path], after[path])
+                changes = _changes(channel, base, after[path], mode)
             except (ValueError, ArithmeticError) as exc:
                 warnings.append(f'{path}.{channel}: {exc}')
                 continue
             for t, value in changes:
                 keys.setdefault(t, {'t': t})[channel] = [0 if v == 0 else v for v in value]
         if keys:
-            tracks.append(dict(state_id=state_id, path=path, keys=[keys[t] for t in sorted(keys)]))
+            tracks.append(dict(state_id=state_id, path=path, keys=[keys[t] for t in sorted(keys)], **options))
     if not tracks:
         warnings.append('No changed motion channels')
     motion = dict(animator=animator, layer=layer, tracks=tracks)
+    if isinstance(loop, bool):
+        motion['loop'] = loop
     entry = dict(id=f'motion.{target}.{state_id}.{layer}', target=target, events=dict(motion=motion))
     plan = dict(version=1, entries=[entry])
     if output:

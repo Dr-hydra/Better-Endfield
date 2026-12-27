@@ -1,4 +1,5 @@
 #include "delivery.h"
+#include "serialized_layout.h"
 #include "../bem_package_reader.h"
 #include <algorithm>
 #include <array>
@@ -106,6 +107,46 @@ Method setRootName{{Core,"UnityEngine","Object","set_name","System.String","Syst
 Method objectType{{Managed,"System","Object","GetType",nullptr,"System.Type",0}};
 BE_ResolvedClassV1 gameObject{}, byteType{};
 bool ready{};
+Layout::RenderHelper runtimeLayout=Layout::RenderHelper::Unknown;
+
+Layout::RenderHelper ResolveRenderHelperLayout() {
+    using Layout::RenderHelper;
+    if (!host || !host->resolve_field) return RenderHelper::Unknown;
+    const auto field=[](const char* name) {
+        const BE_FieldDescriptorV1 desc{"Gameplay.Beyond.dll","Beyond.Gameplay.View","EntityRenderHelper",name,nullptr};
+        BE_ResolvedFieldV1 out{};
+        const auto result=host->resolve_field(host->context,&desc,&out);
+        return result==BE_Result_Ok && !out.field_info ? BE_Result_NotReady : result;
+    };
+    if (field("vfxAssets")!=BE_Result_Ok || field("customRenderers")!=BE_Result_Ok ||
+        field("childrenRenderHelperList")!=BE_Result_Ok) return RenderHelper::Unknown;
+    const auto result=field("persistentAddictiveMaterials");
+    if (result==BE_Result_Ok) return RenderHelper::PersistentMaterials;
+    return result==BE_Result_NotFound ? RenderHelper::Original : RenderHelper::Unknown;
+}
+
+// Unity raises a fatal native signal on a mismatched array layout. Checking
+// the result of LoadAsset or catching an IL2CPP exception would be too late.
+void CheckLayout(Layout::RenderHelper stored,bool& mismatch) {
+    if (stored==Layout::RenderHelper::Unknown || runtimeLayout==Layout::RenderHelper::Unknown ||
+        stored==runtimeLayout) return;
+    mismatch=true;
+    throw std::runtime_error("EntityRenderHelper.persistentAddictiveMaterials layout differs; rebuild this prefab from current game files");
+}
+
+void CheckLayout(const fs::path& path,bool& mismatch) {
+    if (runtimeLayout==Layout::RenderHelper::Unknown) return;
+    std::ifstream file(path,std::ios::binary|std::ios::ate);
+    const auto size=file.tellg();
+    if (size<=0) return;
+    std::string buffer;
+    CheckLayout(Layout::Inspect(static_cast<uint64_t>(size),[&](size_t start,size_t length)->std::string_view {
+        buffer.resize(length);
+        if (!file.seekg(static_cast<std::streamoff>(start)) ||
+            !file.read(buffer.data(),static_cast<std::streamsize>(length))) return {};
+        return buffer;
+    }),mismatch);
+}
 
 bool Live(void* object) {
     if(!object) return false;
@@ -131,7 +172,7 @@ void* FromFile(const fs::path& path) {
 
 // No user-supplied path becomes an installation destination. A compiled
 // payload may be a ZIP member or a Zstd-compressed binary directory entry.
-void* FromPayload(const EnabledMod& mod,uint32_t id) {
+void* FromPayload(const EnabledMod& mod,uint32_t id,bool& mismatch) {
     const auto root=mod.package.parent_path()/".bem-cache"/mod.package.filename();
     const auto stamp=fs::last_write_time(mod.package);
     const auto size=fs::file_size(mod.package);
@@ -141,6 +182,7 @@ void* FromPayload(const EnabledMod& mod,uint32_t id) {
     std::error_code ec;
     const bool linked=fs::is_symlink(root.parent_path(),ec) || fs::is_symlink(root,ec);
     if(!linked && fs::is_regular_file(path,ec) && !fs::is_symlink(path,ec)) {
+        CheckLayout(path,mismatch);
         if(void* cached=FromFile(path);Live(cached)) return cached;
     }
     BemPackageReader reader;
@@ -153,6 +195,8 @@ void* FromPayload(const EnabledMod& mod,uint32_t id) {
         throw std::runtime_error(error);
     Require(fs::last_write_time(mod.package)==stamp && fs::file_size(mod.package)==size,
             "package changed during delivery");
+    if (!bytes.empty() && runtimeLayout!=Layout::RenderHelper::Unknown)
+        CheckLayout(Layout::Inspect(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size())),mismatch);
     if(loadMemory.found.method_info && byteType.type_object && arrayCreate.found.method_info && arrayCopy.found.method_info) {
         int n=static_cast<int>(bytes.size()),zero=0;
         Held array;
@@ -230,6 +274,7 @@ bool Resolve() {
         m->Resolve();
     ready=(loadFile.found.method_info || loadMemory.found.method_info) &&
           (loadId.found.method_info || loadPath.found.method_info);
+    if (ready) runtimeLayout=ResolveRenderHelperLayout();
     return ready;
 }
 } // namespace
@@ -306,11 +351,12 @@ void Shutdown() {
     light::Reset();
 #endif
     ready=false;
+    runtimeLayout=Layout::RenderHelper::Unknown;
     uploads={};
     host=nullptr;
 }
 bool HasRoute(const EnabledMod& mod,std::string_view resource) noexcept {
-    if (!mod.adapter || !mod.adapter->bem2 || resource.empty()) return false;
+    if (!mod.UsesPrefab() || resource.empty()) return false;
     try {
         const auto name=ResourceBaseName(resource);
         if (!mod.prefab_plan_json.empty()) {
@@ -348,8 +394,9 @@ void Transfer::Commit() noexcept {
 #endif
 }
 
-void* Transfer::Prepare(void* original,const EnabledMod& mod,std::string_view resource,bool fastLoading) noexcept {
-    if(state_ || !original || !mod.adapter || !mod.adapter->bem2 || resource.empty()) return nullptr;
+void* Transfer::Prepare(void* original,const EnabledMod& mod,std::string_view resource,bool fastLoading,
+        Pass pass,bool deferCache) noexcept {
+    if(state_ || !original || !mod.UsesPrefab() || resource.empty()) return nullptr;
     try {
         if(!Resolve()) return nullptr;
         const auto name=ResourceBaseName(resource);
@@ -365,7 +412,7 @@ void* Transfer::Prepare(void* original,const EnabledMod& mod,std::string_view re
                     const bool localFirst=priority!=bundle->end() && priority->is_number() && priority->get<double>()<0;
                     if(localFirst==first) continue;
                     auto tx=std::make_unique<State>();
-                    tx->Load(FromPayload(mod,bundle->at("payload").get<uint32_t>()),original,*bundle,name);
+                    tx->Load(FromPayload(mod,bundle->at("payload").get<uint32_t>(),layout_mismatch_),original,*bundle,name);
                     tx->bind_model=bundle->contains("bind_model") && bundle->at("bind_model")==true;
                     state_=std::move(tx);
                     return true;
@@ -375,11 +422,12 @@ void* Transfer::Prepare(void* original,const EnabledMod& mod,std::string_view re
             }
             return false;
         };
-        if(prebuilt(true)) return state_->asset.value;
+        if(pass!=Pass::AfterLocal && prebuilt(true)) return state_->asset.value;
 #if defined(_WIN32)
-        if(!mod.prefab_cache.empty()) try {
+        if((pass==Pass::All || (pass==Pass::AfterLocal)==deferCache) && !mod.prefab_cache.empty()) try {
             auto selected=light::FindEntry(mod,name);
             if(selected) {
+                CheckLayout(selected->path,layout_mismatch_);
                 auto tx=std::make_unique<State>();
                 tx->Load(FromFile(selected->path),original,selected->row,name);
                 if(selected->row.contains("light"))
@@ -393,9 +441,9 @@ void* Transfer::Prepare(void* original,const EnabledMod& mod,std::string_view re
             Log("BEM assembled "+std::string(name)+": "+e.what());
         }
 #else
-        (void)fastLoading;
+        (void)fastLoading;(void)deferCache;
 #endif
-        if(prebuilt(false)) return state_->asset.value;
+        if(pass!=Pass::BeforeLocal && prebuilt(false)) return state_->asset.value;
     } catch(...) { /* The original delivery remains available. */ }
     return nullptr;
 }

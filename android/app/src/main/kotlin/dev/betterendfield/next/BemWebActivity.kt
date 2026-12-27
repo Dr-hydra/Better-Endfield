@@ -70,7 +70,7 @@ internal class BemWebActivity : ModuleActivity() {
                 withContext(Dispatchers.IO) {
                     val entry = installed()
                     directory = BemPackageAssets.webRoot(this@BemWebActivity, entry) ?: error("Missing page")
-                    metadata = BemPackageAssets.metadata(this@BemWebActivity, entry)
+                    metadata = BemPackageAssets.authorMetadata(this@BemWebActivity, entry)
                     files = BemWebContent(assets, directory, AppTheme.skin(this@BemWebActivity))
                 }
                 if (isFinishing) return@launch

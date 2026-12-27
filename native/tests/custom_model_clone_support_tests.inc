@@ -242,6 +242,55 @@ void CloneSupportTests() {
             "unchanged native transforms were not pruned independently of follow_source sampling");
         Check(native_clone->added_roots.size()==1 && native_clone->added_roots[0].Get()==added->game_object,
             "legacy BEM 1.6 retirement did not isolate the added subtree from native bones");
+
+        // The private version shares the compiled map only. The clone has
+        // lost a secondary source, but the independent pelvis still moves.
+        const auto& mod=g_registry.enabled.back();
+        asset->name=mod.adapter->world_resource;
+        CompletedResource staged;
+        staged.adapter=mod.adapter;staged.selection_key=mod.selection_key;
+        staged.private_prefab=true;
+        staged.prefab_aliases=std::make_shared<Prefab::Scene::Aliases>();
+        Check(staged.root.Set(asset),"private rig setup failed");
+        auto* grip=Make("wep_R");grip->parent=sourceBone;
+        SkeletonPaths paths;
+        Check(ReadResourceTransforms(asset,paths),"private rig paths unavailable");
+        BemPocData compact;
+        compact.skeletons.push_back(*native_clone->description);
+        compact.skeletons.back().resource_id=PackageResourceId(*mod.adapter,asset);
+        const bool order=std::exchange(g_skeleton_valid_order,true);
+        const bool hooks=g_skeleton_clone_hooks;
+        auto early=std::exchange(g_original_skeleton_early,+[](){});
+        auto skinning=std::exchange(g_original_skeleton_skinning,+[](){});
+        BindPrefabRig(staged,asset,compact,paths);
+        Check(staged.animated_skeleton && staged.animated_skeleton->has_weapon_offsets &&
+            !staged.animated_skeleton->declared_prop_count,"light prefab lost automatic weapon grip compensation");
+        g_original_skeleton_early=early;g_original_skeleton_skinning=skinning;g_skeleton_clone_hooks=hooks;
+        g_completed.push_back(std::move(staged));
+        auto lineage=CaptureModelCloneLineage(asset);
+        auto* live=GameObject(asset->name+"(Clone)");
+        auto* liveAnchor=Make("ActorRoot");liveAnchor->parent=live;
+        auto* liveRig=Make("Bip001");liveRig->parent=liveAnchor;
+        auto* pelvis=Make("Bip001_Pelvis");pelvis->parent=liveRig;
+        auto* liveGrip=Make("wep_R");liveGrip->parent=pelvis;
+        auto* skirt=Make("Skirt");skirt->parent=pelvis;
+        std::string why;
+        Check(lineage && AdoptObservedModelClone(live,mod,*lineage,why,true),
+            "private clone rejected an unrelated missing source");
+        const auto& adopted=g_completed.back();
+        Check(adopted.prefab_instance && adopted.prefab_aliases && adopted.prefab_aliases==lineage->prefab_aliases &&
+            adopted.animated_skeleton->driven[0].transform.Is(pelvis) && adopted.animated_skeleton->added_roots.empty() &&
+            adopted.animated_skeleton->prop_writes.at(0).anchor.Is(liveGrip),
+            "private clone lost aliases or retained template-owned bones");
+        live->name=asset->name;
+        Check(FindOwnerReloadTemplate(live->name)==asset,"renamed scene instance became the next template");
+        const auto thread=g_pump_thread.exchange(GetCurrentThreadId());
+        TickAnimatedSkeletons(true);TickAnimatedSkeletons(false);
+        Check(std::abs(pelvis->localPosition.y-.1f)<.00001f && sourceBone->localPosition.y==0.f &&
+            !lineage->animated_skeleton->driven[0].applied,"private pose wrote to its template or froze unrelated channels");
+        TickAnimatedSkeletons(true);
+        Check(pelvis->localPosition.y==0.f,"private pose did not restore the live instance");
+        g_pump_thread=thread;g_skeleton_early_pending=false;g_skeleton_valid_order=order;
     }
     snapshot.reset();DisableModelCloneHooks();g_model_targets.clear();g_model_jobs.clear();g_model_deliveries.clear();
     g_completed.clear();g_original_mesh_pins.clear();g_model_loader.reset();g_texture_streamer.reset();

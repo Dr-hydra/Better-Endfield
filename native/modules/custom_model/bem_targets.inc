@@ -19,6 +19,44 @@ bool RendererStatic(const J& node) {
     Check(kind=="skinned" || kind=="static","Invalid renderer kind");
     return kind=="static";
 }
+#if defined(__ANDROID__)
+constexpr auto kPrefabPlatform="android-arm64";
+#else
+constexpr auto kPrefabPlatform="windows-x64";
+#endif
+bool PrefabOnDevice(const J& row) {
+    if (!row.is_object() || (row.contains("platform") && row["platform"]!=kPrefabPlatform)) return false;
+    auto targets=row.find("platforms");
+    return targets==row.end() || (targets->is_array() &&
+        std::find(targets->begin(),targets->end(),kPrefabPlatform)!=targets->end());
+}
+// A visual effect prefab may be shared by unrelated actions. Only
+// events.scope is checked at instance time. Editing its cached hierarchy
+// still affects every consumer even when some events are scoped.
+bool SharedEffectEdits(const J& manifest,const BemPackageInfo& info) {
+    auto plan=manifest.find("prefab_plan");
+    for (const auto& resource:info.resources) {
+        if (info.target_kind!="effect" && resource.asset_path.find("/gameplay/effects/")==std::string::npos) continue;
+        if (std::find(resource.platforms.begin(),resource.platforms.end(),kPrefabPlatform)==resource.platforms.end()) continue;
+        if (!resource.component_ids.empty()) return true;
+        if (plan==manifest.end() || !plan->is_object()) continue;
+        const auto rows=plan->find("entries");
+        if (rows==plan->end() || !rows->is_array()) continue;
+        for (const auto& entry:*rows) {
+            if (!PrefabOnDevice(entry) || !entry.contains("target") ||
+                (entry["target"]!=resource.id && entry["target"]!=resource.name)) continue;
+            if (entry.contains("bundle") && PrefabOnDevice(entry["bundle"])) return true;
+            for (auto key:{"nodes","operations","cloth"}) {
+                auto items=entry.find(key);
+                if (items!=entry.end() && items->is_array() && std::any_of(items->begin(),items->end(),PrefabOnDevice))
+                    return true;
+            }
+            const auto events=entry.find("events");
+            if (events!=entry.end() && events->is_object() && !events->contains("scope")) return true;
+        }
+    }
+    return false;
+}
 void ReadResourceTargets(const J& target,BemPackageInfo& info,bool runtime) {
     info.target_kind=S(target.at("kind"));
     const auto& kind=info.target_kind;

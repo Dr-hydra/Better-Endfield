@@ -18,6 +18,8 @@ struct ModelCloneLineage {
     std::string resource,selection_key;
     int32_t receiver_id=0;
     bool private_prefab=false;
+    bool runtime_template=false;
+    std::shared_ptr<const Prefab::Scene::Aliases> prefab_aliases;
     std::shared_ptr<const PrefabTargets> prefab_targets;
     std::vector<ModelCloneLineageBinding> bindings;
     std::shared_ptr<AnimatedSkeleton> animated_skeleton;
@@ -34,8 +36,32 @@ std::shared_ptr<const ModelCloneLineage> CaptureModelCloneLineage(void* delivere
     if (!completed) return {};
     if (completed->private_prefab) {
         auto observed=std::make_shared<ModelCloneLineage>();
-        observed->prefab_targets=completed->prefab_targets;
-        observed->private_prefab=true;observed->adapter=completed->adapter;observed->owner=completed->adapter_owner;
+        observed->prefab_aliases=completed->prefab_aliases;
+        // Static appearances already inherited their mesh, palette, materials
+        // and selected slider values. Keep the weak root for reloads, but do
+        // not make every clone rediscover all renderer slots for an idle clock.
+        const bool needsTargets=mod->has_drivers || ModelRuntimeDiagnosticsEnabled();
+        if (needsTargets) observed->prefab_targets=completed->prefab_targets;
+        // Runtime-bound templates (legacy and bind_model archives) carry
+        // normal binding records, not the light archive's driver table.
+        // Transfer only target identities, never the template's Transforms.
+        if (needsTargets && !observed->prefab_targets && !completed->bindings.empty()) {
+            auto targets=std::make_shared<PrefabTargets>();
+            for (const auto& binding:completed->bindings) {
+                auto& t=targets->emplace_back();
+                t.path=binding.receiver_key.path;t.component=binding.component_id;t.mesh_id=binding.mesh.instance_id;
+                t.overrides=binding.material_overrides;
+                if (const auto morph=g_dynamic_meshes.find(t.mesh_id);morph!=g_dynamic_meshes.end())
+                    t.morph=morph->second.morph;
+                for (size_t slot=0;slot<binding.materials.size();++slot) {
+                    const auto id=binding.materials[slot].instance_id;
+                    if (id) t.materials.emplace_back(static_cast<uint32_t>(slot),id);
+                }
+            }
+            observed->prefab_targets=std::move(targets);
+        }
+        observed->private_prefab=true;observed->runtime_template=completed->runtime_template;
+        observed->adapter=completed->adapter;observed->owner=completed->adapter_owner;
         observed->receiver_id=ModelInstanceId(asset);observed->animated_skeleton=completed->animated_skeleton;
         observed->selection_key=completed->selection_key;observed->resource=ResourceBaseName(ObjectName(asset));
         return observed;
@@ -89,14 +115,31 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
         if (lineage.selection_key!=mod.selection_key) return refuse("private prefab generation changed");
         CompletedResource record;
         record.adapter=mod.adapter;record.adapter_owner=OwnAdapter(*mod.adapter);
-        record.private_prefab=true;record.selection_key=mod.selection_key;
+        record.private_prefab=true;record.prefab_instance=true;record.selection_key=mod.selection_key;
+        record.runtime_template=lineage.runtime_template;
+        record.prefab_aliases=lineage.prefab_aliases;
         if (!record.root.Set(asset)) return refuse("missing clone identity");
-        if (lineage.prefab_targets) BindPrefabDriverTargets(record,asset,lineage.prefab_targets,true);
-        if (lineage.animated_skeleton) {
-            record.animated_skeleton=BindClonedAnimatedSkeleton(asset,*lineage.animated_skeleton);
-            if (record.animated_skeleton) record.animated_skeleton->added_roots.clear();
+        // Mesh, material and rig bindings refer to the same clone. Index its
+        // hierarchy once and never carry the template's Transform handles over.
+        if (lineage.prefab_targets || lineage.animated_skeleton) {
+            std::unordered_map<std::string,void*> paths;
+            if (ReadResourceTransforms(asset,paths)) {
+                if (lineage.prefab_targets) BindPrefabDriverTargets(record,asset,lineage.prefab_targets,true,&paths);
+                if (lineage.animated_skeleton)
+                    record.animated_skeleton=BindClonedAnimatedSkeleton(asset,*lineage.animated_skeleton,&paths);
+            } else {
+                record.prefab_targets=lineage.prefab_targets;
+                Log("Prefab instance paths unavailable; retaining inherited assets resource="+lineage.resource);
+            }
         }
+        if (requireAnimatedOutput && !record.animated_skeleton)
+            return refuse("private prefab pose binding unavailable");
         g_completed.push_back(std::move(record));
+        if (ModelRuntimeDiagnosticsEnabled()) {
+            auto plan=LivePrefab::plans.find(lineage.resource);
+            if (plan!=LivePrefab::plans.end() && !plan->second->cloth.empty())
+                ObserveLocalClothInstance(asset,lineage.resource);
+        }
         return true;
     }
     std::vector<GenericRendererCandidate> index;

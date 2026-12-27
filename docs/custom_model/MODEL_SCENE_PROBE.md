@@ -49,17 +49,27 @@ Android 的「角色列表」「角色与渲染器」「完整骨骼与材质」
 完整诊断增加两项实例信息。
 
 - `characters[].private_prefab` 为 `true` 时，当前根登记为独立的装配或预编译模型。即使 `published_bindings` 是零，归档中的网格也可能已生效。
-- `characters[].animation` 在活动实例上读取第 0 层 Animator。`state_id` 是当前状态的有符号整数标识，`normalized_time` 是原始归一化时间，`loop` 表示能否确认循环。找不到唯一 Animator、读取失败或实例未激活时为 `null`。游戏裁掉循环标志接口时按非循环处理。
+- `characters[].animation` 在活动实例上读取 Animator。`state_id`、`normalized_time`、`loop` 保留第 0 层结果。`loop_known=false` 和 `loop=null` 表示无法从原生接口或类型可确认的字段取到循环信息。找不到唯一 Animator 时整个 `animation` 可以是 `null`。
+- `animation.animator_id`、`controller`、`has_bound_playables` 和 `layer_count` 可用来对照播放器。`layers[]` 列出每层的 `name`、`weight`、`in_transition`、`current` 以及过渡时的 `next`。每个可读取状态都有 `state_id`、`full_path_hash`、`normalized_time`、`length`、`loop` 和 `clips`。剪辑条目提供名称、实例编号及权重。`clips=[]` 是空列表，`null` 表示读不到。实例编号只用于当次核对，同一动作的名称也可能重复。
 
 选角色做出动作，在动作中间抓取完整诊断，用该实例的 `animation.state_id` 设置 BEM 2.0 的动作差量或 `animation_id` 事件条件。重复抓取核对状态和时间，避免把过渡前的状态当成目标动作。该标识只描述 Animator 状态，不代表某次攻击命中、技能结算或特定动画文件。
+
+### 查看实例限定事件
+
+完整档顶层 `event_scopes` 只记录当前启用的、带 `events.scope` 的计划。按 `resource` 找对应资源。重读配置并重新编译计划时，计数会重置。
+
+- `identity_updates` 统计战斗特效实例开始或归属改变的次数。`last_caster` 和 `last_target` 为最近一次读到的实体模板 ID，未确认时为 `null`。`last_identity_ms_ago` 是距离这次记录的毫秒数。纯挂点规则无需战斗上下文，计数可以是零。
+- `activations` 统计符合条件并进入事件程序的次数。`last_entry` 和 `last_activation_ms_ago` 记录最近启动的条目和距今时间。一次特效可能命中多个条目，最近一次归属更新也可能没有命中。计数不能证明某个粒子或材质已经画出来。
+- 战斗规则一直没有数据时，在日志里找 `BEM battle events`。`start` 与 `clear` 反映开始与清理入口是否可用，`caster`、`target` 和 `templateId` 反映来源、目标和模板信息能否读取。`pooled`、`recycled`、`valid` 用于辅助判断回池。某一项为零时先核对入口，再核对资源名和角色模板。其他特效管线或极短的特效可能没有记录。
 
 ### 观察 BEM 2.0 原生物理
 
 选择完整诊断，角色跑动时触发导出，然后急停或转向。找到顶层 `cloth` 中与 `characters[].instance_id` 相同的记录。装配生成的 `BE_Cloth_` 组件按 `group` 区分，第三方预制资源采用其他节点名时可能无法列出。
 
 - `solver.running` 表示游戏当前是否运行这组求解。结合 `skip_writing`、`lod_culled`、`distance_culled` 和 `camera_culled` 查看是否跳过写回或受剔除影响。`solver` 为空或某个字段缺失表示未读到该项。
+- `enabled` 是原生组件的开关。完整档的 `configuration` 来自游戏实例。`roots` 是实际链根名称，`parameters` 包含数值和可读曲线，`colliders` 列出碰撞体名称、形状、中心和尺寸等。自动日志用 `root_count`、`collider_count` 表示数量。读到配置后还要核对求解器有没有运行。
 - 能匹配骨链时，探针会额外观测约 1.5 秒。它以链根的父节点为参照，按约 50 毫秒的间隔读取链末端位置。`tip_from_first_mm` 是相对首次采样的最大位移，`tip_step_mm` 是相邻采样的最大位移，`samples` 小于 2 时不填位移值。数值按 1 个本地单位等于 1 米换算，父节点缩放会影响与实际世界尺寸的对应。
-- 默认每组取第一条能定位的链。为物理组写 `"observe_all":true` 后分别记录该组可定位的链，便于对照左右铃铛。使用相对根的完整骨骼路径，节点别名可能只能读到求解器记录。
+- 默认每组取第一条能定位的链。为物理组写 `"observe_all":true` 后分别记录该组可定位的链，便于对照左右铃铛。优先写相对根的完整路径。新增节点可用计划内的 ID。修改原生组时，用 `set_cloth` 的 `template` 定位宿主。
 
 位置变化可以说明骨链相对挂点发生运动。还需结合求解状态、蒙皮权重及实际画面判断衣服或饰品的表现。该功能只做读取，不会推动求解器或关闭剔除。
 

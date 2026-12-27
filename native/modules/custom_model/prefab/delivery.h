@@ -39,20 +39,25 @@ public:
 
     // Keep this object alive until the game has accepted the result. nullptr
     // leaves normal resource delivery in the caller's hands.
+    enum class Pass { All, BeforeLocal, AfterLocal };
     void* Prepare(void* original, const EnabledMod& mod, std::string_view resource,
-                  bool fastLoading) noexcept;
+                  bool fastLoading,Pass pass=Pass::All,bool deferCache=false) noexcept;
     // Available only for a successfully filled light root. Geometry and
     // texture payloads are already gone. Lifetime ends at ~Transfer.
     const BemPocData* Bindings() const noexcept;
     // The archive supplies the rig and native components; bind the appearance
     // from the installed BEM using this platform's regular mesh path.
     bool BindModel() const noexcept;
+    // A known incompatible component cannot be deserialized safely. The
+    // caller can still bind the portable geometry to the current game root.
+    bool LayoutMismatch() const noexcept { return !state_ && layout_mismatch_; }
     std::vector<DriverTarget> TakeTargets() noexcept;
     void Commit() noexcept;
 
 private:
     struct State;
     std::unique_ptr<State> state_;
+    bool layout_mismatch_=false;
 };
 
 } // namespace BetterEndfieldNext::CustomModel::Prefab

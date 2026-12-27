@@ -493,9 +493,18 @@ void MaterialCacheSyncTests() {
         ConstructionScope scope;CacheActiveTestFixture f;f.added->array={Make("driver-effect-0"),Make("driver-effect-1")};f.Compose();
         auto binding=f.ActiveBinding(2);
         Check(PrepareRendererMaterialCache(binding) && ApplyPreparedBinding(binding),"active driver fixture could not commit");
-        CompletedBinding owned;Check(owned.renderer.Set(f.renderer) && owned.mesh.Set(f.renderer->mesh),"active driver receiver identity could not be recorded");
-        for(int i=0;i<2;++i) {owned.materials.emplace_back();Check(owned.materials.back().Set(ArrayValue(binding.custom_materials,i)),"active driver source material could not be recorded");}
-        owned.material_overrides.resize(2);owned.material_overrides[0].floats.emplace_back("_TestDriven",.2f);
+        auto* path=Make("body");path->filter=f.renderer;
+        const SkeletonPaths indexed{{"body",path}};
+        auto targets=std::make_shared<PrefabTargets>();
+        auto& target=targets->emplace_back();target.path="body";target.mesh_id=ModelInstanceId(f.renderer->mesh);
+        for(int i=0;i<2;++i) target.materials.emplace_back(i,ModelInstanceId(ArrayValue(binding.custom_materials,i)));
+        target.overrides.resize(2);target.overrides[0].floats.emplace_back("_TestDriven",.2f);
+        CompletedResource instance;
+        BindPrefabDriverTargets(instance,GameObject("cached(Clone)"),targets,true,&indexed);
+        Check(instance.prefab_drivers.size()==1,"active driver receiver identity could not be recorded");
+        auto& owned=instance.prefab_drivers.front();
+        for(int i=0;i<2;++i) Check(owned.materials.at(i).Is(ArrayValue(binding.custom_materials,i)),
+            "prefab lost its source material beneath the game's live VFX copy");
         void* source=ArrayValue(binding.custom_materials,0);void* live=ArrayValue(f.renderer->materials,0);
         auto sampled=[](void* material) {float result=0;const uint32_t bits=static_cast<uint32_t>(static_cast<Fake*>(material)->props["_TestDriven"]);std::memcpy(&result,&bits,sizeof(result));return result;};
         std::vector<void*> visited;

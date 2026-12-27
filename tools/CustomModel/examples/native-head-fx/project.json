@@ -1,0 +1,33 @@
+{
+  "manifest": {
+    "schema": 2,
+    "package_id": "example.bem2.aurora-head-fx",
+    "name": "昼雪 · 头部特效挂载测试",
+    "author": "Better Endfield",
+    "version": "0.1.0",
+    "target": { "character_id": "chr_0014_aurora" },
+    "prefab_plan": {
+      "version": 1,
+      "resources": [
+        {
+          "id": "head-fx",
+          "kind": "native-node",
+          "source": "chr_0036_jsspsi",
+          "resource": "ui",
+          "path": "Mesh_all/lod0/S_actor_jsspsi_vfxpart_07_lod0"
+        }
+      ],
+      "entries": [
+        {
+          "id": "detail",
+          "target": "ui",
+          "operations": [
+            { "op": "copy", "source": "head-fx", "id": "glow", "name": "BE_HeadFX", "parent": "Mesh_all/lod0", "active": true },
+            { "op": "set_property", "path": "glow", "component": "SkinnedMeshRenderer", "field": "m_Enabled", "value": true },
+            { "op": "set_material", "path": "glow", "slot": 0, "values": { "floats": { "_Intensity": 0.4 } } }
+          ]
+        }
+      ]
+    }
+  }
+}

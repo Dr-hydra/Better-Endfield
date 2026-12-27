@@ -27,6 +27,19 @@ struct Metadata {
     Json manifest,groups,parameters;
     std::string error;
 };
+// Only these fields cross the sandbox boundary. No package identity, paths,
+// original manifest or references to the donor characters are included.
+inline Json AuthorInfo(const Metadata& metadata) {
+    const auto& info=metadata.info;
+    Json required=Json::array();
+    const auto it=metadata.manifest.find("required_capabilities");
+    if(it!=metadata.manifest.end() && it->is_array())
+        for(const auto& cap:*it) if(cap.is_string()) required.push_back(cap);
+    return {{"name",info.name},{"author",info.author},{"version",info.version},{"targetId",info.target_id},
+        {"targetKind",info.target_kind},{"formatVersion",std::to_string(info.major)+"."+std::to_string(info.minor)},
+        {"platform","windows-x64"},{"requiredCapabilities",std::move(required)},
+        {"hostCapabilities",{{"options",true},{"parameters",true},{"liveDrivers",true}}}};
+}
 #if defined(_WIN32)
 // Match BemPackageService.RetirementKey. Keep delayed readers' generations
 // off the picker without suppressing a different file copied to the same path.
@@ -46,7 +59,6 @@ struct Package {
     std::string error;
     std::string options_source,parameters_source;
     mutable std::map<std::pair<std::string,std::string>,bool> choice_available;
-    bool stack_paused=false;
     bool NeedsApproval() const {return metadata->info.HasGlobalScope() && !metadata->global_approved;}
 };
 inline bool CanChoose(const Package& package,const std::string& group,const std::string& choice) {
@@ -58,23 +70,17 @@ inline bool CanChoose(const Package& package,const std::string& group,const std:
         Settings::PatchPairs(package.selection.options,group,choice),package.selection.parameters_saved,next,error);
     package.choice_available.emplace(key,valid);return valid;
 }
-enum class ActionKind {Enable,Disable,DisableAll,Option,Appearance,Parameter,Defaults,Patch,AutoStack};
+enum class ActionKind {Enable,Disable,DisableAll,Option,Appearance,Parameter,Defaults,Patch,CompatibilityMode};
 struct Action {ActionKind kind;std::string section,id,value;};
 inline std::string TargetKey(const BemPackageInfo& info) {return info.target_kind+":"+info.target_id;}
 inline bool SupportsWindows(const BemPackageInfo& info) {
     return info.resources.empty() || std::any_of(info.resource_keys.begin(),info.resource_keys.end(),[](const auto& key){return key.starts_with("windows-x64:");});
-}
-inline bool CanStack(const BemPackageInfo& info) {
-    return info.major==2 && info.target_kind=="character" && !info.HasPrefabBundle() &&
-        (info.IsPrefabOverlay() || !info.component_names.empty());
 }
 inline bool NeedsLocalPreparation(const BemPackageInfo& info) {
     return info.major==2 && !info.events_only && !info.HasPrefabBundle();
 }
 inline bool Conflicts(const BemPackageInfo& first,const BemPackageInfo& second) {
     if(!first.package_id.empty() && first.package_id==second.package_id) return true;
-    if(CanStack(first)&&CanStack(second)&&TargetKey(first)==TargetKey(second)&&
-       (first.IsPrefabOverlay()||second.IsPrefabOverlay())) return false;
     // Before 1.4 the character ID alone was exclusive. Newer assets can target distinct roots.
     if(first.major==1 && second.major==1 && first.minor<4 && second.minor<4 &&
         !first.character_id.empty() && first.character_id==second.character_id) return true;
@@ -127,7 +133,7 @@ public:
     std::filesystem::path root,installed_directory;
     std::vector<Package> packages;
     size_t metadata_reads=0;
-    bool auto_stack=true;
+    bool compatibility_mode=false;
     void Refresh(const Settings::Ini& ini) {
         previous_=std::move(packages);packages.clear();const bool unchecked=ini.Flag("CustomModel","skip_validation");
         std::set<std::filesystem::path> used;
@@ -155,51 +161,25 @@ public:
                 Add(ini,metadata->error.empty()?section:"File."+PathUtf8(path.filename()),metadata);
             }
         }
-        const auto setting=ini.Get("CustomModel","auto_stack");
-        auto_stack=setting!="false" && setting!="0";
-        std::map<std::string,size_t> order;
-        const auto encoded=ini.Get("CustomModel","stack_order");
-        for(std::string_view rest=encoded;!rest.empty();) {
-            const auto end=rest.find(',');
-            order.emplace(Settings::Trim(rest.substr(0,end)),order.size());
-            if(end==rest.npos) break;
-            rest.remove_prefix(end+1);
-        }
-        const auto rank=[&](const BemPackageInfo& info) {
-            const auto it=order.find(info.package_id);
-            return it==order.end()?order.size():it->second;
-        };
-        std::sort(packages.begin(),packages.end(),[&](const auto& a,const auto& b) {
-            const auto& first=a.metadata->info;
-            const auto& second=b.metadata->info;
-            if(first.target_kind==second.target_kind && first.target_id==second.target_id && rank(first)!=rank(second))
-                return rank(first)<rank(second);
+        const auto compatibility=ini.Get("CustomModel","compatibility_mode");
+        compatibility_mode=compatibility=="true" || compatibility=="1";
+        std::sort(packages.begin(),packages.end(),[](const auto& a,const auto& b) {
             return std::tie(a.metadata->info.target_kind,a.metadata->info.target_id,a.metadata->info.name,a.section)<
                 std::tie(b.metadata->info.target_kind,b.metadata->info.target_id,b.metadata->info.name,b.section);
         });
-        // Keep the desktop order, including temporarily unavailable entries. Append
-        // files the player copied directly in the same order as the picker.
-        stack_order_=encoded;
-        for(const auto& p:packages) {
-            const auto& info=p.metadata->info;
-            if(!CanStack(info) || !order.emplace(info.package_id,order.size()).second)continue;
-            if(!stack_order_.empty())stack_order_+=",";
-            stack_order_+=info.package_id;
-        }
-        if(!auto_stack) {
-            // Use the same primary as the native registry. Keep every secondary selection on disk.
-            std::map<std::string,Package*> primary;
-            const auto priority=[](const Package& p) {
-                const auto& info=p.metadata->info;
-                return !info.IsPrefabOverlay()?0:info.events_only?2:1;
-            };
-            for(auto& p:packages) if(p.enabled && CanStack(p.metadata->info)) {
-                auto& owner=primary[p.metadata->info.target_id];
-                if(!owner || priority(p)<priority(*owner)) owner=&p;
-            }
-            for(auto& p:packages) if(p.enabled && p.metadata->info.IsPrefabOverlay() && CanStack(p.metadata->info))
-                p.stack_paused=primary[p.metadata->info.target_id]!=&p;
-        }
+        // Match the runtime for older profiles. A model takes precedence
+        // over an extension. Equal claims stay inactive until a user picks one.
+        std::vector<Package*> conflicts;
+        for(auto& p:packages) if(p.enabled && p.metadata->error.empty() &&
+            std::any_of(packages.begin(),packages.end(),[&](const auto& other) {
+                return &p!=&other && other.enabled && other.metadata->error.empty() &&
+                    (p.metadata->info.IsPrefabOverlay() || !other.metadata->info.IsPrefabOverlay()) &&
+                    Conflicts(p.metadata->info,other.metadata->info);
+            })) conflicts.push_back(&p);
+        for(auto* p:conflicts) p->enabled=false;
+        for(auto& p:packages)
+            if(!p.enabled && p.metadata->global_approved && std::any_of(previous_.begin(),previous_.end(),
+                [&](const auto& old){return old.section==p.section && old.enabled;})) p.metadata->global_approved=false;
         std::erase_if(cache_,[&](const auto& item){return !used.contains(item.first);});
     }
     const Package* Find(const std::string& section) const {
@@ -213,11 +193,9 @@ public:
         return true;
     }
     void Apply(Settings::Ini& ini,const Action& action) {
-        if(action.kind==ActionKind::AutoStack) {
-            if(action.value!="true" && action.value!="false")throw std::runtime_error("Invalid stacking preference");
-            Refresh(ini);
-            if(!stack_order_.empty())ini.Set("CustomModel","stack_order",stack_order_);
-            ini.Set("CustomModel","auto_stack",action.value);return;
+        if(action.kind==ActionKind::CompatibilityMode) {
+            if(action.value!="true" && action.value!="false")throw std::runtime_error("Invalid compatibility preference");
+            ini.Set("CustomModel","compatibility_mode",action.value);return;
         }
         if(action.kind==ActionKind::DisableAll) {
             std::vector<std::string> mods;
@@ -225,8 +203,11 @@ public:
             for(const auto& package:packages) if(package.section.starts_with("Mod.")) mods.push_back(package.section);
             for(const auto& section:mods) ini.Set(section,"enabled","false");return;
         }
-        if(action.kind==ActionKind::Disable) {ini.Set(action.section,"enabled","false");return;}
         Refresh(ini); // called outside the cross-process mutex by optimistic Update
+        if(action.kind==ActionKind::Disable) {
+            ClearSuperseded(ini);
+            ini.Set(action.section,"enabled","false");return;
+        }
         const auto* package=Find(action.section);
         if(!package) throw std::runtime_error("Package changed or was removed; refresh and retry");
         if(!package->metadata->error.empty()) throw std::runtime_error(package->metadata->error);
@@ -262,8 +243,8 @@ public:
                 if(peer.enabled && Conflicts(info,other))
                     ini.Set(peer.section,"enabled","false");
             }
+            ClearSuperseded(ini);
             ini.Set(action.section,"enabled","true");
-            if(CanStack(info))ini.Set("CustomModel","stack_order",stack_order_);
         }
         // Write complete author-default-filled values, retaining dormant sliders.
         ini.Set(action.section,"package",ini.Get(action.section,"package",PathUtf8(package->metadata->path)));
@@ -273,7 +254,12 @@ public:
         ini.Set(action.section,"parameters_saved",next.parameters_saved);
     }
 private:
-    std::string stack_order_;
+    // Disabling a main model must not silently activate an older hidden selection.
+    void ClearSuperseded(Settings::Ini& ini) const {
+        for(const auto& p:packages)
+            if(!p.enabled && p.metadata->error.empty() && SupportsWindows(p.metadata->info) && ini.Flag(p.section,"enabled"))
+                ini.Set(p.section,"enabled","false");
+    }
     std::map<std::filesystem::path,std::shared_ptr<Metadata>> cache_;
     std::vector<Package> previous_;
     std::shared_ptr<const Metadata> Get(const std::filesystem::path& path,bool unchecked) {
@@ -296,8 +282,6 @@ private:
     }
     void Add(const Settings::Ini& ini,const std::string& section,std::shared_ptr<const Metadata> metadata) {
         Package package{section,std::move(metadata)};package.enabled=ini.Flag(section,"enabled") && SupportsWindows(package.metadata->info);
-        if(!package.enabled && package.metadata->global_approved && std::any_of(previous_.begin(),previous_.end(),
-            [&](const auto& old){return old.section==section && old.enabled;})) package.metadata->global_approved=false;
         const auto& info=package.metadata->info;
         package.options_source=ini.Get(section,info.UsesOptions()?"options":"appearance");
         package.parameters_source=ini.Get(section,"parameters_saved",ini.Get(section,"parameters"));

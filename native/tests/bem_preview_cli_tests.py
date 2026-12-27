@@ -92,6 +92,39 @@ class PreviewTests(unittest.TestCase):
   b=options();b.m['textures'][0].update(width=4096,height=4096,mips=1,payload=b.payload(bytes([1])*8388608));caps=self.native(b);caps['maxTextureSize']=4096;scene,_=self.preview(b,gpu=caps);native=next(m for m in scene['meshes'] if m.get('native'));self.assertIsNotNone(scene['textures'][native['draws'][0]['textures'][0]]['blob']);self.assertFalse(scene['warnings'])
  def test_legacy(self):
   scene,_=self.preview(fixture());self.assertEqual(len(scene['meshes']),1)
+  self.assertNotIn('prefabSummary',scene)
+ def test_prefab_summary_filters_target_and_platform(self):
+  b=example.fixture()
+  b.m['target']['resources'][0].update(name='body_root',asset_path='assets/synthetic/body_root.prefab')
+  b.m.update(schema=2,prefab_plan=dict(version=1,entries=[
+    dict(id='body',target='body_root',nodes=[dict(id='base',name='Base'),
+        dict(id='phone',name='Phone',platforms=['android-arm64'])],cloth=[dict(id='bell',roots=['base'])]),
+    dict(id='extra',target='body',operations=[dict(op='set_transform',path='base',position=[0,1,0])]),
+    dict(id='other',target='weapon',nodes=[dict(id='weapon',name='Weapon')])]))
+  scene,_=self.preview(b,resource='body',gpu={'desktop':True})
+  self.assertEqual(len(scene['meshes']),1)
+  self.assertEqual(scene['prefabSummary'],dict(mode='static',platform='windows-x64',targets=['body'],nodes=1,
+    operations=1,cloth=1,nativeSources=0,eventRules=0,motionTracks=0,bundles=0))
+ def test_prefab_plan_only(self):
+  b=fixture();b.payloads=[]
+  b.m=dict(schema=2,package_id='preview.props',name='Props',author='Tests',version='1',target=dict(character_id='chr_test'),
+   prefab_plan=dict(version=1,resources=[dict(id='bell',kind='native-node',source='chr_other',path='Bell')],
+    entries=[dict(id='world',target='world',operations=[dict(op='copy',source='bell',name='Bell')]),
+             dict(id='ui',target='chr_test_uimodel',events=dict(rules=[dict(on='enter',actions=[])],
+                  motion=dict(tracks=[dict(state_id=1,path='Root',keys=[dict(t=0,position=[0,0,0])])])))]))
+  scene,_=self.preview(b,zip=True)
+  self.assertFalse(scene['meshes'])
+  self.assertEqual(scene['prefabSummary'],dict(mode='game-only',platform='android-arm64',targets=['ui','world'],
+    nodes=0,operations=1,cloth=0,nativeSources=1,eventRules=1,motionTracks=1,bundles=0))
+ def test_preview_does_not_load_platform_bundle(self):
+  b=fixture();b.payloads=[b'not a Unity archive']
+  b.m=dict(schema=2,package_id='preview.archive',name='Archive',author='Tests',version='1',target=dict(character_id='chr_test'),
+   prefab_plan=dict(version=1,entries=[dict(id='skin',target='ui',bundle=dict(payload=0,
+        platform='android-arm64',asset_path='assets/ui.prefab'))]))
+  for desktop,mode,count in [(True,'other-platform',0),(False,'game-only',1)]:
+   self.root=self.root/str(desktop);self.root.mkdir()
+   scene,_=self.preview(b,gpu={'desktop':desktop})
+   self.assertEqual((scene['prefabSummary']['mode'],scene['prefabSummary']['bundles']),(mode,count))
  def test_controls_legacy(self):
   scene,_=self.preview(fixture());c=scene['controls'];self.assertFalse(c['composable']);self.assertTrue(c['appearances']);self.assertEqual(c['optionGroups'],[])
  def test_controls_hidden_memory(self):

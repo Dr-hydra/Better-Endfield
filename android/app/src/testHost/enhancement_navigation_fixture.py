@@ -33,7 +33,7 @@ def main():
     render = models[models.index("private void render()"):models.index("state.submit(rows);")]
     settings, listing = render.split("packageRows(rows, busy);")
     assert 'new BemToggle("keep_local_copies"' in settings and "experimentRow(rows," not in listing
-    for key in ("HOT_SWITCH", "CLONE_SUPPORT", "RELEASE_RETIRED_RESOURCES", "FAST_LOADING", "SKIP_VALIDATION", "FORCE_APPLY"):
+    for key in ("HOT_SWITCH", "COMPATIBILITY_MODE", "CLONE_SUPPORT", "RELEASE_RETIRED_RESOURCES", "FAST_LOADING", "SKIP_VALIDATION", "FORCE_APPLY"):
         assert f"BemInstaller.{key}," in settings
     pages = activity[activity.index("private static final int HOME_PAGE"):activity.index("private static final int VOICE_PACKAGE_PICK")]
     route = activity[activity.index("String requestedPage ="):activity.index("View bemContent =")]

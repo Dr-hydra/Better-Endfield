@@ -70,15 +70,15 @@ Partial Public Class AppearancePage
 
         Dim forcedLod = DesktopRpc.Items(Library, "packages").Any(Function(item) item.GetProperty("enabled").GetBoolean())
         SettingsPanel.Children.Add(ToggleSetting(preferences, "standaloneLod", "锁定高精度 LOD",
-            If(forcedLod, "已启用模型，自动锁定高精度 LOD。全部停用后恢复原设置。", Nothing), forcedOn:=forcedLod))
+            "启用过模型后，高精度 LOD 会保持到游戏退出。下次启动若未启用模型，则使用此开关。", forcedOn:=forcedLod))
         ExperimentalPanel.Children.Add(ToggleSetting(preferences, "hotSwitch", "模型热切换",
             "更改后需重启游戏。开启后可实时新增、更新、移除和切换模型。新包需手动启用。"))
         ExperimentalPanel.Children.Add(ToggleSetting(preferences, "releaseRetiredResources", "释放旧模型资源",
             "更改后需重启游戏。模型切换后，Unity 会在空闲时异步回收未使用的资源。"))
         SettingsPanel.Children.Add(ToggleSetting(preferences, "splitUpload", "分片上传",
             "分批上传贴图，降低内存和显存峰值。画质不变，加载可能稍慢。重启游戏后生效。"))
-        SettingsPanel.Children.Add(ToggleSetting(preferences, "autoStack", "自动叠加附加包",
-            "同角色的 BEM 2.0 主模型优先，附加包按列表顺序叠加。关闭后暂停叠加，保留启用记录和选项。含预编译资源包的模型不参与叠加。"))
+        SettingsPanel.Children.Add(ToggleSetting(preferences, "compatibilityMode", "旧包兼容模式（BEM 1.x）",
+            "BEM 1.0–1.6 默认优先使用 2.0 运行时。旧包显示异常时可开启此项，改用旧运行时。BEM 2.0 包不受影响。"))
         ExperimentalPanel.Children.Add(ToggleSetting(preferences, "skipValidation", "关闭模型校验",
             "跳过兼容性和容量校验可能导致崩溃或模型错乱。已开启热切换的游戏会实时更新。"))
         ExperimentalPanel.Children.Add(ToggleSetting(preferences, "forceApply", "强制应用模型修改",
@@ -154,7 +154,7 @@ Partial Public Class AppearancePage
         Await Backend.RunAsync(Async Function()
             Try
                 Await Backend.CallAsync("model.setSetting", New With {.key = key, .value = value})
-                If key = "autoStack" Then Await LoadAsync()
+                If key = "compatibilityMode" Then Await LoadAsync()
             Catch
                 revert()
                 Throw

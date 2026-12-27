@@ -1,0 +1,7 @@
+{
+  "name": "dev.betterendfield.bem-exporter",
+  "version": "0.1.0",
+  "displayName": "Better Endfield BEM Exporter",
+  "description": "Editor-only BEM 2.0 hierarchy plans and platform-specific Prefab exports. Development preview.",
+  "unity": "2021.3"
+}

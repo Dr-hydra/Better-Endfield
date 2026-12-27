@@ -66,6 +66,11 @@ class Assembly:
         self.skipped = []
         self.tolerant = manifest.get("schema") == 2
         self.rig_id = next((key for key in ids if key in target.get("skeletons", {})), resource)
+        role = ("ui" if target.get("ui_resource") == resource or "ui" in ids or resource.endswith("_uimodel")
+                else "world" if target.get("world_resource") == resource or "world" in ids or resource.endswith("_postmodel")
+                else None)
+        self.bone_aliases = {(c["id"], a["index"]): a["name"] for c in components
+                             for a in c.get("bone_name_aliases", []) if a["resource"] == role}
         self.rows = select_renderers(database, resource, components, self.skipped if self.tolerant else None)
         donors = self.rows.values() if self.rows else (
             row for row in database["renderers"] if row["resource_root"] == resource)
@@ -189,8 +194,15 @@ class Assembly:
             require(row["transform_ids"][:-1] == donor["transform_ids"][:-1]
                     and row["transform"] == donor["transform"], "Different donor mesh spaces")
             i = ref["index"]
+            # A 1.2 alias applies to a slot on the donor, not the output
+            # palette. Keep the native transform, hash and bind pose together.
+            aliases = (ref["name"], self.bone_aliases.get((ref["component"], i), ref["name"]))
+            if self.tolerant and (i >= len(donor["bones"]) or donor["bones"][i]["name"] not in aliases):
+                matches = [j for j, b in enumerate(donor["bones"]) if b["name"] in aliases]
+                require(len(matches) == 1, f"Missing or ambiguous bone: {ref['name']}")
+                i = matches[0]
             bone = donor["bones"][i]
-            require(bone["name"] == ref["name"], f"Bone slot changed: {ref['name']}")
+            require(bone["name"] in aliases, f"Bone slot changed: {ref['name']}")
             cab, number = split_id(bone["id"])
             require(cab == self.prefab.name and self.prefab.original.objects[number].class_id == 4,
                     "Bone is not a local Transform")

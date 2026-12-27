@@ -14,6 +14,9 @@ BE_ResolvedClassV1 g_object_mono_class{};
 BE_ResolvedFieldV1 g_object_mono_entity_field{};
 BE_ResolvedFieldV1 g_game_instance_model_manager_field{};
 BE_ResolvedClassV1 g_bundle_asset_proxy_class{};
+BE_ResolvedFieldV1 g_bundle_asset_field{};
+using SetBundleAssetFn=void(*)(void*,const void*,void*);
+SetBundleAssetFn g_set_bundle_asset=nullptr;
 
 bool ModelOwnerReloadContractsResolved() {
     return g_base_model_component_class.class_info && g_base_model_component_class.type_object &&
@@ -28,9 +31,16 @@ bool ModelOwnerReloadContractsResolved() {
 void ResolveModelOwnerReloadClass() {
     g_base_model_component_class={};g_object_mono_class={};g_object_mono_entity_field={};
     g_game_instance_model_manager_field={};g_bundle_asset_proxy_class={};
+    g_bundle_asset_field={};g_set_bundle_asset=nullptr;
     if (!g_host || !g_host->resolve_class) return;
     g_host->resolve_class(g_host->context,"Common.Beyond.dll","Beyond.Resource.Runtime",
         "BundleLoader.AssetProxy",&g_bundle_asset_proxy_class);
+    const BE_FieldDescriptorV1 asset{"Common.Beyond.dll","Beyond.Resource.Runtime",
+        "BundleLoader.AssetProxy","m_asset","UnityEngine.Object"};
+    if (g_bundle_asset_proxy_class.class_info && g_host->resolve_field && g_host->field_get_value_object &&
+        g_host->resolve_field(g_host->context,&asset,&g_bundle_asset_field)==BE_Result_Ok && g_bundle_asset_field.field_info)
+        g_set_bundle_asset=reinterpret_cast<SetBundleAssetFn>(
+            GetProcAddress(GetModuleHandleW(L"GameAssembly.dll"),"il2cpp_field_set_value_object"));
     BE_ResolvedClassV1 resolved{};
     if (g_host->resolve_class(g_host->context,"Gameplay.Beyond.dll","Beyond.Gameplay.View",
             "BaseModelComponent",&resolved)==BE_Result_Ok && resolved.class_info && resolved.type_object)
@@ -72,6 +82,8 @@ void LogOwnerReloadApiState() {
         " discardPoolUnload="+resolved("model_manager.discard_pool_unload")+
         " prefabProxyUnload="+resolved("prefab_proxy.try_unload")+
         " prefabProxyHook="+resolved("prefab_proxy.preload_hook")+
+        " prefabSource="+(g_set_bundle_asset?"1":"0")+
+        " prefabInstance="+resolved("prefab_proxy.instance")+
         " proxyPathHash="+resolved("asset_proxy.path_hash")+
         " managerField="+(g_game_instance_model_manager_field.field_info?"1":"0"));
 }
@@ -108,8 +120,72 @@ bool ReadPrefabProxy(void* proxy,uint32_t& uid,int64_t& hash) {
         InvokeValue(Contract("asset_proxy.path_hash"),asset,nullptr,hash);
 }
 
+// _PreloadPrefab obtains its input from IAssetProxy.Get<GameObject>(). The
+// synchronous Beyond branch can clone straight through an internal call.
+// Borrow this one slot only while the original preload runs. Never change
+// proxy identity, ref counts, callback lists or the persistent asset cache.
+struct PrefabProxyInput {
+    void* proxy=nullptr;
+    void* saved=nullptr;
+    void* input=nullptr;
+    bool changed=false;
+    void* Read() const {
+        return g_host->field_get_value_object(g_host->context,g_bundle_asset_field.field_info,proxy);
+    }
+    void Select(void* self,OwnerPrefabRequest* request) {
+        if (request) ++request->proxy_calls;
+        if (!g_object_class || !g_bundle_asset_field.field_info || !g_host->field_get_value_object) return;
+        proxy=Invoke(Contract("prefab_proxy.asset_handles"),self,nullptr,false);
+        if (!proxy || g_object_class(proxy)!=g_bundle_asset_proxy_class.class_info) return;
+        saved=RootTemporary(Read());
+        if (!IsGameObjectResource(saved)) return;
+        if (!request && !g_has_template_inputs.load(std::memory_order_relaxed)) {
+            input=saved;
+            return;
+        }
+        if (!IsNativeObjectAlive(saved)) return;
+        input=request?request->Select(saved):SelectTemplateInput(saved);
+        if (!input || (request && input!=request->selected) || input==saved) return;
+        if (!g_set_bundle_asset) {input=nullptr;return;}
+        // Preparing a template can itself load donors. Recheck ownership.
+        if (Read()!=saved) {input=nullptr;return;}
+        changed=true;
+        g_set_bundle_asset(proxy,g_bundle_asset_field.field_info,input);
+        if (Read()!=input) {
+            Log("Prefab proxy did not accept the selected template resource="+ObjectName(saved));
+            input=nullptr;
+        }
+    }
+    ~PrefabProxyInput() {
+        if (!changed) return;
+        // A nested unload or recycle owns the slot if its value changed.
+        try {
+            if (input && Read()==input) g_set_bundle_asset(proxy,g_bundle_asset_field.field_info,saved);
+        } catch (...) {}
+    }
+};
+
 void __fastcall PrefabProxyPreloadHook(void* self,bool asynchronous,void* method) {
-    if (g_prefab_proxy_preload_original) g_prefab_proxy_preload_original(self,asynchronous,method);
+    auto* request=g_owner_prefab_request;
+    if (g_enabled.load() && !g_stopping.load() && ((request && g_in_delivery) ||
+        (!g_in_delivery && (g_has_template_inputs.load(std::memory_order_relaxed) ||
+            (g_has_prefab_routes.load() && g_model_clone_watch_size.load(std::memory_order_relaxed))) &&
+            g_pump_thread.load()==GetCurrentThreadId()))) {
+        ConstructionScope roots;
+        PrefabProxyInput scope;
+        try {scope.Select(self,request);} catch (...) {Log("Hot switch prefab proxy source unavailable");}
+        if (g_prefab_proxy_preload_original) g_prefab_proxy_preload_original(self,asynchronous,method);
+        bool observe=request && scope.input && scope.input==request->selected;
+        if (!request && scope.input) {
+            std::lock_guard lock(g_model_clone_watch_mutex);
+            observe=g_model_clone_watch.contains(scope.input);
+        }
+        if (observe) {
+            void* instance=Invoke(Contract("prefab_proxy.instance"),self,nullptr,false);
+            if (request) request->Observe(scope.input,instance);
+            else NoteModelClone(scope.input,instance,"prefab_proxy");
+        }
+    } else if (g_prefab_proxy_preload_original) g_prefab_proxy_preload_original(self,asynchronous,method);
     if (!g_enabled.load() || g_stopping.load() || !g_owner_reload_runtime.load() ||
         g_pump_thread.load()!=GetCurrentThreadId()) return;
     try {
@@ -122,7 +198,7 @@ void __fastcall PrefabProxyPreloadHook(void* self,bool asynchronous,void* method
 }
 
 void InstallOwnerReloadProxyHooks() {
-    if (!g_owner_reload_runtime.load()) return;
+    if (!g_owner_reload_runtime.load() && !g_model_clone_hooks_requested) return;
     const auto* preload=Contract("prefab_proxy.preload_hook");
     if (preload && preload->resolved && preload->pointer &&
         g_host->create_hook(g_host->context,kModuleId,preload->pointer,
@@ -167,9 +243,11 @@ void InvalidateOwnerPrefabProxies(void* raw_path) {
 }
 
 struct OwnerReloadTask {
-    StrongReference root,component,entity;
+    StrongReference root,component,entity,source;
+    int32_t observed_instance=0;
     uint32_t entity_uid=0;
     std::string resource;
+    std::string loaded_selection;
     uint64_t revision=0,ready_ms=0,wait_started_ms=0;
     int32_t old_root_id=0;
     bool waiting_logged=false;
@@ -259,6 +337,7 @@ bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& r
 void* FindOwnerReloadTemplate(const std::string& resource) {
     const auto* active=g_registry.Match(resource);
     for (auto it=g_completed.rbegin();it!=g_completed.rend();++it) {
+        if (it->prefab_instance) continue; // A pooled clone may have lost the "(Clone)" suffix.
         if (it->private_prefab && (!active || active->selection_key!=it->selection_key)) continue;
         void* root=it->root.Get();
         if (root && IsNativeObjectAlive(root) && ObjectName(root)==resource) return root;
@@ -277,6 +356,7 @@ bool QueueOwnerInPlace(void* root,const std::string& resource) {
     for (const auto& request:g_instance_rebind_queue) if (ModelInstanceId(request->Get())==id) return true;
     auto pending=std::make_unique<PendingInstanceRebind>();
     if (const auto* mod=g_registry.Match(resource)) {
+        if (mod->PreparedFor(resource)) return false;
         pending->adapter=mod->adapter;
         pending->adapter_owner=OwnAdapter(*mod->adapter);
         pending->selection_key=mod->selection_key;
@@ -337,6 +417,16 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
         if (g_registry.Match(current_name)) RegisterModelDelivery(new_root);
         return;
     }
+    const auto* active=g_registry.Match(task.resource);
+    if (task.step==2 && task.loaded_selection!=(active?active->selection_key:std::string{})) {
+        // A different selection became active between the native load and
+        // GetModelGo. Finish the latest choice on the now-confirmed owner.
+        std::string reason;
+        if (QueueModelOwnerReload(new_root,task.resource,reason)) {
+            Log("Hot switch owner selection changed during load; requeued resource="+task.resource);
+            return;
+        }
+    }
     Log("Hot switch owner reload new root resource="+task.resource+
         " root="+(new_root?ObjectName(new_root):std::string("<none>")));
     if (const auto* get_animator=Contract("entity.get_animator_com");
@@ -354,20 +444,40 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
             } else Log("Hot switch owner reload animation data unavailable resource="+task.resource);
         } else Log("Hot switch owner reload animation contracts unavailable resource="+task.resource);
     }
-    if (const auto* active=g_registry.Match(task.resource);active && active->attachment && !active->PreparedFor(task.resource)) {
+    if (active && active->attachment && !active->PreparedFor(task.resource)) {
         LivePrefab::Observe(new_root,task.resource);
         WatchModelCloneSource(new_root);
         return;
     }
-    if (!g_registry.Match(task.resource)) {
-        if (!QueueOwnerInPlace(new_root,task.resource))
-            Log("Hot switch owner reload no active replacement resource="+task.resource);
+    const int32_t new_id=ModelInstanceId(new_root);
+    void* observed=task.observed_instance==new_id?task.source.Get():nullptr;
+    if (observed && !IsNativeObjectAlive(observed)) observed=nullptr;
+    if (!active) {
+        if (QueueOwnerInPlace(new_root,task.resource)) return;
+        if (observed && !PrivatePrefabRecord(observed)) {
+            Log("Hot switch owner native instance confirmed resource="+task.resource+
+                " newRootId="+std::to_string(new_id));
+            return;
+        }
+        Log("Hot switch owner native source unobserved resource="+task.resource);
         return;
     }
     if (new_root && IsNativeObjectAlive(new_root)) {
-        const int32_t new_id=ModelInstanceId(new_root);
         bool registered=false;
-        void* template_root=FindOwnerReloadTemplate(task.resource);
+        // A new root ID alone cannot prove which prefab was cloned. Never
+        // attribute a retired same-name template to a private generation.
+        if (active->PreparedFor(task.resource)) {
+            const auto* actual=PrivatePrefabRecord(observed);
+            if (!actual || actual->selection_key!=active->selection_key) {
+                const auto* delivered=PrivatePrefabRecord(new_root);
+                if (!delivered || delivered->selection_key!=active->selection_key)
+                    Log("Hot switch owner prefab source unconfirmed resource="+task.resource+
+                        " newRootId="+std::to_string(new_id)+" observedId="+std::to_string(task.observed_instance));
+                return;
+            }
+            if (PrivatePrefabRecord(new_root)) return;
+        }
+        void* template_root=observed?observed:FindOwnerReloadTemplate(task.resource);
         if (template_root) {
             auto lineage=CaptureModelCloneLineage(template_root);
             if (lineage) {
@@ -387,11 +497,19 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
     }
 }
 
+std::string OwnerModelPath(void* component) {
+    std::string path;
+    if (const auto* active=Contract("model.active_visual_path"); active && active->resolved)
+        path=ManagedString(Invoke(active,component,nullptr));
+    const auto* get_path=Contract("model.get_model_path");
+    if (path.empty() && get_path && get_path->resolved) path=ManagedString(Invoke(get_path,component,nullptr));
+    return path;
+}
+
 // Drop the game's pooled instances for this model path before reloading, the
 // same way the game's own model switch does; otherwise the reload can hand
 // back a recycled instance from an earlier generation.
 void DiscardOwnerModelPool(void* component,const std::string& resource) {
-    const auto* get_path=Contract("model.get_model_path");
     const auto* to_hash=Contract("path_hash.from_string");
     const auto* create_hash=Contract("path_hash.create");
     const auto* get_instance=Contract("game_instance.get_instance");
@@ -399,10 +517,7 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
     const auto* discard_unload=Contract("model_manager.discard_pool_unload");
     const bool has_discard=discard && discard->resolved;
     const bool has_discard_unload=discard_unload && discard_unload->resolved;
-    std::string path;
-    if (const auto* active=Contract("model.active_visual_path"); active && active->resolved)
-        path=ManagedString(Invoke(active,component,nullptr));
-    if (path.empty() && get_path && get_path->resolved) path=ManagedString(Invoke(get_path,component,nullptr));
+    std::string path=OwnerModelPath(component);
     if (path.empty()) path=resource;
     if ((!to_hash || !to_hash->resolved) && (!create_hash || !create_hash->resolved)) {
         Log("Hot switch owner reload pool discard skipped: path hash contracts unavailable resource="+resource);
@@ -567,11 +682,18 @@ void PumpOwnerReload() {
         Log("Hot switch owner reload step=load resource="+task->resource);
         if (!task->load_attempts) DiscardOwnerModelPool(component,task->resource);
         ++task->load_attempts;
-        struct Request {
-            explicit Request(const std::string& name) {g_owner_prefab_request=name;}
-            ~Request() {g_owner_prefab_request={};}
-        } request(task->resource);
-        if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {
+        const auto* active_mod=g_registry.Match(task->resource);
+        task->loaded_selection=active_mod?active_mod->selection_key:std::string{};
+        OwnerPrefabRequest request(task->resource,component);
+        const bool loaded=InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr);
+        task->observed_instance=request.instance_id;
+        task->source.Set(request.instance_id?request.selected:nullptr);
+        if (ModelRuntimeDiagnosticsEnabled() || !request.instance_id)
+            Log("Hot switch owner load source resource="+task->resource+
+                " proxyCalls="+std::to_string(request.proxy_calls)+
+                " selectedId="+std::to_string(ModelInstanceId(request.selected))+
+                " instanceId="+std::to_string(request.instance_id));
+        if (!loaded) {
             Log("Hot switch native load refused, checking owner state resource="+task->resource);
             task->ready_ms=now+250;
             if (task->load_attempts<3) {g_owner_reload_tasks.push_back(std::move(task));return;}
@@ -608,6 +730,6 @@ void PumpOwnerReload() {
         return;
     }
     FinishOwnerReload(*task,component);
-    Log("Hot switch owner reload committed resource="+task->resource+" revision="+std::to_string(task->revision)+
+    Log("Hot switch owner root changed resource="+task->resource+" revision="+std::to_string(task->revision)+
         " oldRootId="+std::to_string(task->old_root_id)+" newRootId="+std::to_string(new_id));
 }

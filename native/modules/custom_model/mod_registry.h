@@ -22,6 +22,9 @@ struct ComponentIdentity {
     uint32_t indices;
     const char* receiver_path = "";
     bool static_mesh = false;
+    // Resources compact their component lists independently; driver bindings
+    // still address the package-wide target.components table.
+    uint32_t manifest_id = UINT32_MAX;
 };
 // Authored distribution identity (BEM section 15). An absent label is a current
 // package, never a request to infer an old version from the mesh or filename.
@@ -44,12 +47,10 @@ struct CharacterAdapter {
     bool explicit_resource = false;
     PackageBaseline baseline{};
     bool bem2 = false;
-};
-struct PrefabOverlay {
-    std::string package_id;
-    std::filesystem::path package;
-    std::string plan;
-    bool events_only=false;
+    uint32_t ManifestComponent(uint32_t local) const {
+        return local<components.size() && components[local].manifest_id!=UINT32_MAX?
+            components[local].manifest_id:local;
+    }
 };
 struct EnabledMod {
     const CharacterAdapter* adapter = nullptr;
@@ -64,15 +65,28 @@ struct EnabledMod {
     std::string package_id; // Conflict/reload identity independent of owner ID.
     std::string section;
     std::string prefab_plan_json;
-    bool can_stack=false, attachment=false, events_only=false;
-    std::vector<PrefabOverlay> overlays;
+    bool attachment=false;
     bool prepared_world=false, prepared_ui=false;
-    bool PreparedFor(std::string_view resource) const {
+    // Keep the adapter's source format intact. A failed private build can
+    // still use the original package reader and platform donor mapping.
+    bool migrate_legacy=false;
+    bool weapon=false;
+    bool runtime_world=false, runtime_ui=false;
+    bool UsesPrefab() const { return adapter && (adapter->bem2 || migrate_legacy); }
+    bool HasArchive(std::string_view resource) const {
         return adapter && ((prepared_world && resource==adapter->world_resource) ||
             (prepared_ui && resource==adapter->ui_resource));
     }
+    bool PreparedFor(std::string_view resource) const {
+        return HasArchive(resource) || BuildsLocally(resource);
+    }
+    bool BuildsLocally(std::string_view resource) const {
+        return adapter && ((runtime_world && resource==adapter->world_resource) ||
+            (runtime_ui && resource==adapter->ui_resource));
+    }
     std::filesystem::file_time_type prefab_stamp{};
     std::filesystem::path prefab_cache; // current.json, adjacent to the installed BEM unless overridden.
+    bool has_drivers=true; // Unknown until manifest metadata is available.
 };
 struct OwnedCharacterAdapter {
     std::string id, world, ui;
@@ -87,7 +101,7 @@ struct ModRegistry {
     bool standalone_lod = false;
     bool skip_validation = false;
     bool hot_switch = false;
-    bool auto_stack = true;
+    bool compatibility_mode = false;
     bool force_apply = false; // Experimental runtime force apply, latched at game startup.
     bool clone_support = false; // Experimental, latched at game startup.
     bool release_retired_resources = false; // Experimental delayed cleanup, latched at startup.

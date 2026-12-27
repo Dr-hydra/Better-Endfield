@@ -753,25 +753,15 @@ struct Container {
                     return entry.is_object() && entry.contains("scope") && entry.at("scope")=="global";
                 };
                 info.global_scope=global(*plan);
-                const auto onDevice=[](const J& row) {
-#if defined(__ANDROID__)
-                    constexpr auto platform="android-arm64";
-#else
-                    constexpr auto platform="windows-x64";
-#endif
-                    if (!row.is_object() || (row.contains("platform") && row.at("platform")!=platform)) return false;
-                    const auto list=row.find("platforms");
-                    return list==row.end() || (list->is_array() && std::find(list->begin(),list->end(),platform)!=list->end());
-                };
                 bool local=false,events=false;
                 for (const auto& entry:plan->at("entries")) if (entry.is_object()) {
                     info.global_scope|=global(entry);
                     info.prefab_bundle|=entry.contains("bundle") && entry.at("bundle").is_object();
-                    if (!onDevice(entry)) continue;
+                    if (!PrefabOnDevice(entry)) continue;
                     events|=entry.contains("events") && entry.at("events").is_object();
                     for (auto key:{"nodes","operations","cloth"}) {
                         if (auto changes=entry.find(key);changes!=entry.end() && changes->is_array())
-                            local|=std::any_of(changes->begin(),changes->end(),onDevice);
+                            local|=std::any_of(changes->begin(),changes->end(),PrefabOnDevice);
                     }
                 }
                 info.prefab_extension=(local || events) && !info.prefab_bundle;
@@ -800,6 +790,8 @@ struct Container {
     void Metadata() {
         const auto& m=manifest;
         info.manifest_json=m.dump();
+        const auto drivers=m.find("drivers");
+        info.has_drivers=drivers!=m.end() && drivers->is_array() && !drivers->empty();
         Check(U(m.at("schema"))==major,"Unknown manifest schema");
         info.major=major;
         if(major==2) ReadPrefabPlan();
@@ -847,6 +839,7 @@ struct Container {
         if(explicit_targets) {
             Check(major==2 || declared.contains("multi-resource-targets"),"Multi-resource capability is required");
             ReadResourceTargets(t,info,runtime);
+            if (major==2 && !info.global_scope) info.global_scope=SharedEffectEdits(m,info);
             const bool hasStatic=std::any_of(info.component_static.begin(),info.component_static.end(),[](bool value){return value;});
             Check(!hasStatic || declared.contains("static-meshes"),"Static mesh capability is required");
         } else {

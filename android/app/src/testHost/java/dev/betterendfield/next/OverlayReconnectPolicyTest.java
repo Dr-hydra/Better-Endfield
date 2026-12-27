@@ -6,7 +6,7 @@ public final class OverlayReconnectPolicyTest {
         ++checks; if (!value) throw new AssertionError(reason);
     }
     public static void main(String[] args) {
-        for (String operation : new String[] {"edit_models", "disable_models", "edit_fov", "unknown", "read_unknown"}) {
+        for (String operation : new String[] {"edit_models", "disable_models", "edit_model_compatibility", "edit_fov", "unknown", "read_unknown"}) {
             for (String reason : new String[] {"caller_rejected", "transport_IllegalArgumentException", "transport_DeadObjectException"}) {
                 check(!new OverlayReconnectPolicy().begin(operation, reason, true, 100), "mutation/unknown operation triggered recovery: " + operation);
             }

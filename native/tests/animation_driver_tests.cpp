@@ -395,6 +395,29 @@ void PrefabMotion() {
     Check(!deltas[3].position && deltas[3].scale && Near((*deltas[3].scale)[1],1.5f) &&
           deltas[4].position && Near((*deltas[4].position)[0],4) && !deltas[4].rotation && !deltas[4].scale,
           "sparse channels, duplicate times, track boundaries or single-key constants changed");
+    warnings.clear();deltas.clear();
+    Instance blend(Compile(J::parse(R"({"motion":{"tracks":[
+      {"state_id":7,"path":"Hand","mode":"override","weight":0.6,"fade_in":0.25,"fade_out":0.25,
+       "keys":[{"t":0.25,"position":[1,2,3]},{"t":0.75,"position":[3,4,5]}]},
+      {"state_id":7,"path":"Muted","weight":0,"keys":[{"t":0,"scale":[2,2,2]}]},
+      {"state_id":9,"path":"Hand","weight":"bad","fade_in":-1,"keys":[{"t":0,"scale":[2,2,2]}]}
+    ]}})"),&warnings));
+    blend.Enter(0,{});
+    for(float phase:{.25f,.375f,.5f,1.625f,1.75f}) blend.Animate(MotionSample{7,phase,true},1,{},delta);
+    blend.Animate(MotionSample{9,.5f,false},2,{},delta);
+    Check(deltas.size()==4 && deltas[0].motion_override && Near(deltas[0].motion_weight,.3f) &&
+          Near(deltas[1].motion_weight,.6f) && Near(deltas[2].motion_weight,.3f) &&
+          !deltas[3].motion_override && Near(deltas[3].motion_weight,1) && warnings.size()==2,
+          "weighted motion lost its sparse interval, loop fades, mute or optional field defaults");
+    auto explicitLoop=J::parse(R"({"motion":{"tracks":[{"state_id":7,"path":"Hand",
+        "keys":[{"t":0,"position":[0,0,0]},{"t":1,"position":[1,0,0]}]}]}})");
+    for (bool repeat:{false,true}) {
+        explicitLoop["motion"]["loop"]=repeat;
+        Instance local(Compile(explicitLoop));local.Enter(0,{});deltas.clear();
+        local.Animate(MotionSample{7,1.25f,!repeat},1,{},delta);
+        Check(deltas.size()==1 && deltas[0].position && Near((*deltas[0].position)[0],repeat?.25f:1.f),
+            "explicit loop policy was ignored or leaked into a different motion entry");
+    }
 }
 
 }  // namespace

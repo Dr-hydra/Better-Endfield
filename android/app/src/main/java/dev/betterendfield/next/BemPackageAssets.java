@@ -110,9 +110,35 @@ final class BemPackageAssets {
             if (cached != null) result = cached;
         }
         try {
-            for (String field : new String[]{"author", "version", "appearance_names"})
+            for (String field : new String[]{"author", "version", "appearance_names", "required_capabilities"})
                 if (entry.has(field)) result.put(field, entry.opt(field));
         } catch (JSONException ignored) {}
+        return result;
+    }
+
+    /** Called on the page's IO dispatcher, never when binding a library card.
+     * Older indexes lack capability labels. Read just their original manifest,
+     * without extracting the page again or copying a framework-only package. */
+    static JSONObject authorMetadata(Context context, JSONObject entry) {
+        JSONObject result = metadata(context, entry);
+        if (result.has("required_capabilities")) return result;
+        File dir = directory(context, entry);
+        if (dir == null) return result;
+        try {
+            File local = new File(dir, "installed.bem");
+            if (regular(local)) readPackage(local, null, result, () -> {});
+            else if (FrameworkSettings.isConnected()) {
+                try (InputStream input = FrameworkSettings.openBem("bem-" + dir.getName() + ".bem")) {
+                    if (input instanceof FileInputStream) {
+                        try (ParcelFileDescriptor fd = ParcelFileDescriptor.dup(((FileInputStream) input).getFD())) {
+                            readPackage(new File("/proc/self/fd/" + fd.getFd()), null, result, () -> {});
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // A missing optional label must not disable a previously installed page.
+        }
         return result;
     }
 
@@ -172,6 +198,8 @@ final class BemPackageAssets {
             Object value = manifest.opt(field);
             if (value instanceof String) report.put(field, value);
         }
+        JSONArray required = manifest.optJSONArray("required_capabilities");
+        report.put("required_capabilities", required == null ? new JSONArray() : required);
         JSONArray appearances = manifest.optJSONArray("appearances");
         if (appearances != null) {
             JSONObject names = new JSONObject();
@@ -184,24 +212,31 @@ final class BemPackageAssets {
         }
     }
 
+    // With no destination, read only metadata. Both containers use the same
+    // manifest checks as the normal import path.
+    private static void readPackage(File source, File assets, JSONObject report, BemImportStream.Checkpoint check)
+            throws IOException, JSONException {
+        try (RandomAccessFile input = new RandomAccessFile(source, "r")) {
+            byte[] magic = new byte[8];
+            input.readFully(magic);
+            if (BemImportStream.matchesHeader(magic)) binary(source, input, assets, report, check);
+            else if (magic[0] == 'P' && magic[1] == 'K') archive(source, assets, report, check);
+            else throw new IOException("Unknown BEM container");
+        }
+    }
+
     /** Called only on a fresh install stage. Display data is optional, cancellation is not. */
     static void extract(File source, File stage, JSONObject report, BemImportStream.Checkpoint check) throws IOException {
         check.check();
         File assets = new File(stage, ASSETS);
         try {
             Files.createDirectory(assets.toPath());
-            try (RandomAccessFile input = new RandomAccessFile(source, "r")) {
-                byte[] magic = new byte[8];
-                input.readFully(magic);
-                if (BemImportStream.matchesHeader(magic)) binary(source, input, assets, report, check);
-                else if (magic[0] == 'P' && magic[1] == 'K') archive(source, assets, report, check);
-                else throw new IOException("Unknown BEM container");
-            }
+            readPackage(source, assets, report, check);
             check.check();
             if (regular(new File(assets, "preview.png"))) report.put("has_preview", true);
             if (regular(new File(assets, "ui/index.html"))) report.put("has_ui", true);
             JSONObject info = new JSONObject();
-            for (String key : new String[]{"author", "version", "appearance_names", "has_preview", "has_ui"})
+            for (String key : new String[]{"author", "version", "appearance_names", "required_capabilities", "has_preview", "has_ui"})
                 if (report.has(key)) info.put(key, report.opt(key));
             Files.write(new File(assets, META).toPath(), info.toString().getBytes(StandardCharsets.UTF_8),
                     StandardOpenOption.CREATE_NEW);
@@ -228,6 +263,7 @@ final class BemPackageAssets {
         input.readFully(json);
         JSONObject manifest = new JSONObject(new String(json, StandardCharsets.UTF_8));
         labels(manifest, report);
+        if (assets == null) return;
         for (String field : new String[]{"preview", "ui"}) {
             if (!manifest.has(field)) continue;
             check.check();
@@ -309,6 +345,7 @@ final class BemPackageAssets {
                 ByteArrayOutputStream json = new ByteArrayOutputStream();
                 readZip(zip, files.get(found[0]), json, MANIFEST_LIMIT, check);
                 labels(new JSONObject(new String(json.toByteArray(), StandardCharsets.UTF_8)), report);
+                if (assets == null) return;
                 ZipArchiveEntry preview = files.get(found[1] + "preview.png");
                 if (preview != null) {
                     File target = new File(assets, "preview.png");

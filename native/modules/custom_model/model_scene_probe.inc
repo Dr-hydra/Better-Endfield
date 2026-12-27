@@ -39,6 +39,84 @@ std::string SceneRendererPath(void* renderer,int32_t root_id) {
 
 #include "model_scene_cloth.inc"
 
+// A full capture is the only place we ask Unity for controller, layer and
+// clip details. Clip info arrays can be empty during a transition, and a
+// blend tree can contribute several clips to the same state.
+namespace SceneAnimation {
+using Json=nlohmann::json;
+template<class T> Json Number(const char* key,void* object,void** args=nullptr) {
+    T value{};
+    if (!object || !Unbox(Invoke(Contract(key),object,args,false),value)) return nullptr;
+    if constexpr (std::is_floating_point_v<T>) if (!std::isfinite(value)) return nullptr;
+    return value;
+}
+Json Identity(void* object) {
+    const auto id=ModelInstanceId(object);
+    if (!id) return nullptr;
+    const auto name=ObjectName(object);
+    return {{"instance_id",id},{"name",name.empty()?Json(nullptr):Json(name)}};
+}
+Json Clips(void* animator,void** args,bool next) {
+    auto* list=Invoke(Contract(next?"scene.animation.next_clips":"scene.animation.current_clips"),animator,args,false);
+    int32_t axis=0,count=0;void* dimension[]{&axis};
+    if (!list || !Unbox(Invoke(Contract("array.get_length"),list,dimension,false),count) || count<0)
+        return nullptr;
+    Json clips=Json::array();
+    for (int32_t i=0;i<count;++i) {
+        auto* box=ArrayValue(list,i);
+        auto* info=box?g_host->object_unbox(g_host->context,box):nullptr;
+        if (!info) {clips.push_back(nullptr);continue;}
+        auto item=Identity(Invoke(Contract("scene.animation.clip"),info,nullptr,false));
+        if (item.is_null()) item={{"instance_id",nullptr},{"name",nullptr}};
+        item["weight"]=Number<float>("scene.animation.clip_weight",info);
+        clips.push_back(std::move(item));
+    }
+    return clips;
+}
+Json State(void* animator,void** args,bool next) {
+    auto* box=Invoke(Contract(next?"scene.animation.next":"prefab.animator_state"),animator,args,false);
+    auto* raw=box?g_host->object_unbox(g_host->context,box):nullptr;
+    auto clips=Clips(animator,args,next);
+    if (!raw && clips.is_null()) return nullptr;
+    const auto loop=LivePrefab::animator_loop_field.Read(box,raw);
+    return {{"state_id",Number<int32_t>("prefab.state_id",raw)},
+            {"full_path_hash",Number<int32_t>("scene.animation.full_hash",raw)},
+            {"normalized_time",Number<float>("prefab.state_time",raw)},
+            {"length",Number<float>("scene.animation.length",raw)},
+            {"loop",loop?Json(*loop):Json(nullptr)},{"clips",std::move(clips)}};
+}
+std::string Read(void* root) {
+    auto* animator=LivePrefab::FindAnimator(root);
+    if (!animator || !g_host || !g_host->object_unbox) return "null";
+    const auto id=ModelInstanceId(animator);
+    auto count=Number<int32_t>("prefab.animator_layers",animator);
+    if (!count.is_null() && count.get<int32_t>()<0) count=nullptr;
+    // Preserve the original layer-zero fields for existing probe readers.
+    Json result={{"state_id",nullptr},{"layer",0},{"normalized_time",nullptr},{"loop",nullptr},{"loop_known",false},
+                 {"animator_id",id?Json(id):Json(nullptr)},{"layer_count",count},{"layers",Json::array()},
+                 {"controller",Identity(Invoke(Contract("scene.animation.controller"),animator,nullptr,false))}};
+    uint8_t flag{};
+    result["has_bound_playables"]=Unbox(Invoke(Contract("scene.animation.playables"),animator,nullptr,false),flag)?
+        Json(flag!=0):Json(nullptr);
+    const int32_t layers=count.is_null()?1:count.get<int32_t>();
+    for (int32_t layer=0;layer<layers;++layer) {
+        void* args[]{&layer};
+        const auto name=ManagedString(Invoke(Contract("scene.animation.layer_name"),animator,args,false));
+        const bool known=Unbox(Invoke(Contract("scene.animation.transition"),animator,args,false),flag);
+        auto state=State(animator,args,false);
+        if (!layer && !state.is_null()) {
+            for (const char* field:{"state_id","normalized_time","loop"}) result[field]=state[field];
+            result["loop_known"]=!state["loop"].is_null();
+        }
+        result["layers"].push_back({{"layer",layer},{"name",name.empty()?Json(nullptr):Json(name)},
+            {"weight",Number<float>("scene.animation.layer_weight",animator,args)},
+            {"in_transition",known?Json(flag!=0):Json(nullptr)},{"current",std::move(state)},
+            {"next",known && flag?State(animator,args,true):Json(nullptr)}});
+    }
+    return result.dump(-1,' ',false,Json::error_handler_t::replace);
+}
+} // namespace SceneAnimation
+
 // Keep only the user's requested observation alive between frames. In
 // particular, never use a raw managed pointer from the preceding callback.
 struct SceneCapture {
@@ -118,12 +196,12 @@ struct SceneCapture {
                 try {cloth.Inspect(root,roots[current].instance_id,base,*mod);}
                 catch (...) {Log("Scene probe: optional cloth data unavailable for "+std::string(base));}
             }
-            auto state=active=="false"?std::optional<LivePrefab::MotionSample>{}:
-                LivePrefab::ReadMotion(LivePrefab::FindAnimator(root));
-            row+=",\"animation\":";
-            if (state) row+="{\"state_id\":"+std::to_string(state->id)+",\"layer\":0,\"normalized_time\":"+
-                std::to_string(state->normalized)+",\"loop\":"+ProbeBool(state->loop)+"}";
-            else row+="null";
+            std::string animation="null";
+            if (active!="false") {
+                try {animation=SceneAnimation::Read(root);}
+                catch (...) {Log("Scene probe: optional animation data unavailable for "+std::string(base));}
+            }
+            row+=",\"animation\":"+animation;
             row+=",\"building\":"+ProbeBool(std::any_of(g_model_jobs.begin(),g_model_jobs.end(),
                 [root](const auto& job){return job->target.Is(root);}));
         }
@@ -205,6 +283,7 @@ struct SceneCapture {
             ",\"disappeared\":"+std::to_string(disappeared)+",\"lod_lock_applied\":"+ProbeBool(g_lod.applied);
         if (level==3) {
             result+=cloth.Report();
+            result+=",\"event_scopes\":"+LivePrefab::EventReport();
             const auto loader=g_model_loader?g_model_loader->Snapshot():AsyncBemLoader::Counters{};
             const auto stream=g_texture_streamer?g_texture_streamer->Snapshot():TexturePayloadStreamer::Counters{};
             const auto& upload=g_upload_stats;

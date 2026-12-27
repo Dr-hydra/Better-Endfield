@@ -89,6 +89,17 @@ def main():
         with zipfile.ZipFile(staged_archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             z.write(terminal, 'BEM-Tools/' + terminal.name)
             names = {terminal.name.casefold(), 'readme.md'}
+            # Editor sources are optional author tools. Keep them out of the
+            # player's converter directory and exclude local Unity imports.
+            editor = repo/'tools/CustomModel/unity_editor'
+            for pattern in ('package.json', 'README.md', 'Editor.meta', 'package.json.meta', 'README.md.meta',
+                            'Editor/**/*.asmdef', 'Editor/**/*.asmdef.meta', 'Editor/**/*.cs', 'Editor/**/*.cs.meta'):
+                for file in sorted(editor.glob(pattern)):
+                    if not file.is_file() or file.is_symlink():
+                        continue
+                    name = 'unity_editor/' + file.relative_to(editor).as_posix()
+                    names.add(name.casefold())
+                    z.write(file, 'BEM-Tools/' + name)
             for file in sorted(target.rglob('*')):
                 if not file.is_file() or file.name in ('.bem-cli.local', 'prefab-tools.json'): continue
                 name = file.relative_to(target).as_posix()

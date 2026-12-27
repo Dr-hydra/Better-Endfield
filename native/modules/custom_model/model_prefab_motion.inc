@@ -28,7 +28,53 @@ void* FindAnimator(void* root,void* explicitTransform=nullptr) {
     }
     return only;
 }
-std::optional<MotionSample> ReadMotion(void* animator,int32_t layer=0) {
+// Some game builds strip AnimatorStateInfo.get_loop. The Android host resolves
+// fields by name, so a successful lookup alone cannot establish the value
+// type. Read the boxed state using metadata, then verify the boxed field too.
+struct AnimatorLoopField {
+    bool attempted=false;
+    const void* field=nullptr;
+    const void* integer=nullptr;
+    const void* boolean=nullptr;
+    void Resolve() {
+        attempted=true;
+        if (!g_host || !g_host->resolve_class || !g_host->resolve_field ||
+            !g_host->field_get_value_object || !g_object_class) return;
+        for (const char* type:{"System.Int32","System.Boolean"}) {
+            const BE_FieldDescriptorV1 key{"UnityEngine.AnimationModule.dll","UnityEngine",
+                "AnimatorStateInfo","m_Loop",type};
+            BE_ResolvedFieldV1 slot{};
+            if (g_host->resolve_field(g_host->context,&key,&slot)==BE_Result_Ok && slot.field_info && slot.offset>=0) {
+                field=slot.field_info;
+                break;
+            }
+        }
+        if (!field) return;
+        const auto system=[](const char* name)->const void* {
+            BE_ResolvedClassV1 type{};
+            return g_host->resolve_class(g_host->context,"mscorlib.dll","System",name,&type)==BE_Result_Ok?
+                type.class_info:nullptr;
+        };
+        integer=system("Int32");boolean=system("Boolean");
+        if (!integer && !boolean) field=nullptr;
+    }
+    std::optional<bool> Read(void* boxed,void* state) {
+        if (!boxed || !state) return {};
+        uint8_t flag{};
+        if (Unbox(Invoke(Contract("prefab.state_loop"),state,nullptr,false),flag)) return flag!=0;
+        if (!attempted) Resolve();
+        if (!field) return {};
+        auto* result=RootTemporary(g_host->field_get_value_object(g_host->context,field,boxed));
+        const auto* type=result?g_object_class(result):nullptr;
+        if (!type) return {};
+        if (type==boolean && Unbox(result,flag)) return flag!=0;
+        int32_t value{};
+        if (type==integer && Unbox(result,value)) return value!=0;
+        return {};
+    }
+} animator_loop_field;
+
+std::optional<MotionSample> ReadMotion(void* animator,int32_t layer=0,bool readLoop=true) {
     if (!animator || !g_host || !g_host->object_unbox || layer<0) return {};
     int32_t count=0;
     if (Unbox(Invoke(Contract("prefab.animator_layers"),animator,nullptr,false),count) && layer>=count) return {};
@@ -41,13 +87,11 @@ std::optional<MotionSample> ReadMotion(void* animator,int32_t layer=0) {
     if (!state || !Unbox(Invoke(Contract("prefab.state_id"),state,nullptr,false),result.id) ||
         !Unbox(Invoke(Contract("prefab.state_time"),state,nullptr,false),result.normalized) ||
         !std::isfinite(result.normalized)) return {};
-    uint8_t looping=0;
-    if (Unbox(Invoke(Contract("prefab.state_loop"),state,nullptr,false),looping))
-        result.loop=looping!=0;
+    if (readLoop) result.loop=animator_loop_field.Read(boxed,state).value_or(false);
     return result;
 }
 
-// Additive channels have a lifetime of one rendered pose. They are restored
+// Motion channels have a lifetime of one rendered pose. They are restored
 // before the next native animation update, in reverse layer order, so a static
 // channel cannot drift and later game writes always take precedence.
 struct MotionChannel {
@@ -61,18 +105,25 @@ struct MotionChannel {
         for (size_t i=0;i<4;++i) if (!(std::abs(a[i]-sign*b[i])<=0.000002f)) return false;
         return true;
     }
-    static std::optional<Field> Compose(const Field& base,const Field& delta,size_t kind) {
+    static std::optional<Field> Compose(const Field& base,const Field& value,size_t kind,
+                                        float weight,bool absolute) {
         Field result{};
         if (kind==1) {
-            const auto [x,y,z,w]=base;
-            const auto [dx,dy,dz,dw]=delta;
-            result={w*dx+x*dw+y*dz-z*dy,w*dy+y*dw+z*dx-x*dz,
-                    w*dz+z*dw+x*dy-y*dx,w*dw-x*dx-y*dy-z*dz};
+            // Delta rotations are applied on the right. Fading from the
+            // identity preserves this order even for a moving native bone.
+            result=weight<1.f?BlendSkeletonRotation(absolute?base:Field{0,0,0,1},value,weight):value;
+            if (!absolute) {
+                const auto [x,y,z,w]=base;
+                const auto [dx,dy,dz,dw]=result;
+                result={w*dx+x*dw+y*dz-z*dy,w*dy+y*dw+z*dx-x*dz,
+                        w*dz+z*dw+x*dy-y*dx,w*dw-x*dx-y*dy-z*dz};
+            }
             float length=std::hypot(std::hypot(result[0],result[1]),std::hypot(result[2],result[3]));
             if (!(length>0) || !std::isfinite(length)) return {};
             for (auto& v:result) v/=length;
         } else for (size_t i=0;i<3;++i) {
-            result[i]=kind==0?base[i]+delta[i]:base[i]*delta[i];
+            const double goal=absolute?value[i]:kind==0?double(base[i])+value[i]:double(base[i])*value[i];
+            result[i]=static_cast<float>(weight<1.f?(1.-weight)*base[i]+weight*goal:goal);
             if (!std::isfinite(result[i])) return {};
         }
         return result;
@@ -100,11 +151,12 @@ struct MotionTarget {
         }
     }
     bool Apply(void* tr,const Action& action) {
+        if (!(action.motion_weight>0.f)) return false;
         const auto write=[&](size_t i,const Field& offset) {
             auto accessor=Access(i);
             Field current{};
             if (!accessor.Read(tr,current)) return false;
-            auto result=MotionChannel::Compose(current,offset,i);
+            auto result=MotionChannel::Compose(current,offset,i,action.motion_weight,action.motion_override);
             if (!result) return false;
             auto& c=channels[i];
             if (!accessor.Write(tr,*result)) return false;
@@ -152,7 +204,7 @@ struct MotionBinding {
         if (std::find(changed.begin(),changed.end(),&target)==changed.end()) changed.push_back(&target);
         return true;
     }
-    std::optional<MotionSample> Sample(void* asset,const std::string& path,int32_t layer,uint64_t now) {
+    std::optional<MotionSample> Sample(void* asset,const std::string& path,int32_t layer,uint64_t now,bool readLoop=true) {
         void* source=animator.Get();
         if (!source && now>=retry) {
             retry=now+500;
@@ -166,6 +218,6 @@ struct MotionBinding {
             }
             if (source) animator.Set(source);
         }
-        return ReadMotion(source,layer);
+        return ReadMotion(source,layer,readLoop);
     }
 };

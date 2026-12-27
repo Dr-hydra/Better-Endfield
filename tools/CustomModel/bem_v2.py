@@ -152,6 +152,11 @@ def validate_manifest(m, payload_count, payload_lengths=None):
         bem.require(isinstance(m.get(field, []), list), f'{field} must be an array')
 
 
+def matches_platform(item, platform):
+    return not platform or (item.get('platform', platform) == platform and
+                            ('platforms' not in item or platform in item['platforms']))
+
+
 def select_entries(m, resource=None, platform=None):
     """Report target applicability. Actual attachment is resolved on the player's machine."""
     target = m['target']
@@ -162,10 +167,6 @@ def select_entries(m, resource=None, platform=None):
     available = {key for r in resources if not platform or platform in r['platforms']
                  for key in (r['id'], r['name'])}
 
-    def matches_platform(item):
-        return (not platform or (item.get('platform', platform) == platform and
-                ('platforms' not in item or platform in item['platforms'])))
-
     def applicable(entry):
         key = entry['target']
         if resource and names.get(key, key) != names.get(resource, resource):
@@ -173,7 +174,114 @@ def select_entries(m, resource=None, platform=None):
         if resources and platform and key not in available:
             return False
         if 'bundle' in entry and not any(entry.get(field) for field in ('nodes', 'cloth', 'operations', 'events')):
-            return matches_platform(entry) and matches_platform(entry['bundle'])
-        return matches_platform(entry)
+            return matches_platform(entry, platform) and matches_platform(entry['bundle'], platform)
+        return matches_platform(entry, platform)
 
-    return [item for item in m.get('prefab_plan', {}).get('entries', []) if applicable(item)]
+    def selected(entry):
+        if not platform:
+            return entry
+        row = dict(entry)
+        for key in ('cloth', 'operations', 'nodes'):
+            if key in row:
+                row[key] = [x for x in row[key] if matches_platform(x, platform)]
+        if 'bundle' in row and not matches_platform(row['bundle'], platform):
+            del row['bundle']
+        return row
+
+    return [selected(item) for item in m.get('prefab_plan', {}).get('entries', []) if applicable(item)]
+
+
+def event_scopes(m, entries, platform=None, resource=None):
+    """Report scope separately for live actions and shared template edits."""
+    plan, target = m.get('prefab_plan', {}), m['target']
+    effects, shared, scopes, warnings = {}, set(), [], []
+    for row in target.get('resources', []):
+        if (target.get('kind') != 'effect' and '/gameplay/effects/' not in row['asset_path']):
+            continue
+        if not matches_platform(row, platform) or (resource and resource not in (row['id'], row['name'])):
+            continue
+        effects[row['id']] = effects[row['name']] = row['name']
+    for part in target.get('components', []):
+        key = part.get('resource')
+        if key in effects:
+            shared.add(effects[key])
+    for entry in entries:
+        events = entry.get('events')
+        limited = isinstance(events, dict) and 'scope' in events
+        if limited:
+            scope = events['scope']
+            label = dict(entry=entry['id'], target=entry['target'])
+            if (isinstance(scope, dict) and scope and
+                    scope.keys() <= {'caster', 'target', 'attached_to', 'mount'} and
+                    all(isinstance(value, str) and value for value in scope.values()) and
+                    ('mount' not in scope or 'attached_to' in scope)):
+                scopes.append(dict(label, scope=scope))
+            else:
+                warnings.append(dict(label, reason='invalid_event_scope'))
+        if entry['target'] not in effects:
+            continue
+        template = any(entry.get(k) for k in ('nodes', 'operations', 'cloth', 'bundle'))
+        if template or (isinstance(events, dict) and not limited):
+            shared.add(effects[entry['target']])
+        if template and limited:
+            warnings.append(dict(label, reason='scope_only_applies_to_events'))
+    declared = plan.get('scope') == 'global' or any(e.get('scope') == 'global' for e in plan.get('entries', []))
+    return dict(global_scope=declared or bool(shared), shared_effects=sorted(shared), event_scopes=scopes,
+                scope_warnings=warnings)
+
+
+def native_sources(m, entries, platform=None):
+    """Describe the dependencies actually referenced by this selection.
+
+    Missing optional sources are reported, never used to reject the rest of
+    the plan. No attempt is made to load an installed game from the CLI.
+    """
+    target = m['target']
+    catalog = {item['id']: item for item in m.get('prefab_plan', {}).get('resources', [])}
+    targets = {r['id']: r['name'] for r in target.get('resources', [])}
+    if not targets:
+        targets.update({role: target.get(role + '_resource', role) for role in ('world', 'ui')})
+    refs, notes = [], []
+    needs_game = False
+    for entry in entries:
+        receiver = targets.get(entry['target'], entry['target'])
+        for op in entry.get('operations', []) + entry.get('cloth', []):
+            kind = op.get('op', 'cloth')
+            if kind in ('set_light', 'set_particle', 'set_trail'):
+                needs_game = True
+            if kind == 'copy' and 'source' in op:
+                ref, expected = op['source'], 'native-node'
+                needs_game = True
+            elif kind in ('set_material', 'cloth', 'set_cloth') and 'profile' in op:
+                ref = op['profile']
+                expected = 'native-material' if kind == 'set_material' else 'native-cloth'
+            else:
+                continue
+            spec = catalog.get(ref) if isinstance(ref, str) else None
+            label = dict(entry=entry['id'], id=ref, kind=expected, target=receiver)
+            if not spec or spec.get('kind') != expected or not isinstance(spec.get('source'), str) or not spec['source']:
+                notes.append(dict(label, reason='missing_or_mismatched_source'))
+                continue
+            if not matches_platform(spec, platform):
+                notes.append(dict(label, reason='source_on_other_platform'))
+                continue
+            source = spec['source']
+            role = spec.get('resource', 'auto' if expected == 'native-node' else 'world')
+            if role in ('', 'auto'):
+                role = 'ui' if receiver == 'ui' or receiver.endswith('_uimodel') else 'world'
+            if role in ('ui', 'world'):
+                role = source + ('_uimodel' if role == 'ui' else '_postmodel')
+            row = dict(label, source=source, resource=role)
+            if expected == 'native-node':
+                row['path'] = op.get('path', spec.get('path'))
+                if not row['path']:
+                    notes.append(dict(label, reason='source_node_path_missing'))
+            if expected == 'native-cloth' and not spec.get('name'):
+                notes.append(dict(label, reason='source_template_missing'))
+            if expected == 'native-material' and not (spec.get('name') or spec.get('path')):
+                notes.append(dict(label, reason='source_material_missing'))
+            if expected == 'native-material' and (spec.get('textures') or spec.get('path')):
+                needs_game = True
+            if row not in refs:
+                refs.append(row)
+    return dict(native_sources=refs, source_warnings=notes, requires_game_assembly=needs_game)

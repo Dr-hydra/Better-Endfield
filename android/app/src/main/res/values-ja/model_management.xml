@@ -11,7 +11,7 @@
     <string name="bem_backfill_baseline">バージョン情報を補完</string>
     <string name="bem_clone_support">実験：複製モデル対応</string>
     <string name="bem_release_retired_resources">実験：旧モデルリソースの解放</string>
-    <string name="bem_auto_stack">追加パックを自動適用</string>
+    <string name="bem_compatibility_mode">旧パッケージ互換モード（BEM 1.x）</string>
     <string name="bem_probe">シーンプローブ</string>
     <string name="bem_probe_off">オフ</string>
     <string name="bem_probe_roles">キャラクター一覧</string>
@@ -20,8 +20,6 @@
     <string name="bem_global_changes">全体への変更</string>
     <string name="bem_enable_global">全体への変更を有効化</string>
     <string name="bem_global_warning">次のモデルは全体への変更を含み、他のキャラクターや共有リソースに影響する場合があります。</string>
-    <string name="bem_stack_paused">追加適用を一時停止中</string>
-    <string name="bem_extension">追加パック</string>
     <string name="bem_enable">有効にする</string>
     <string name="bem_global_imported">全体への変更をインポートしました。有効にすると適用されます。</string>
 </resources>

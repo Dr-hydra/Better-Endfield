@@ -41,8 +41,13 @@ public final class BemPackageStateTest {
         for (String kind:new String[]{"npc","enemy","effect","scene","object"}) {
             JSONObject explicit=resourceEntry(kind,"fixture","android-arm64","fixture_root",true)
                     .put("bem_major",2).put("bem_minor",0);
-            check(BemOptions.targetKey(explicit).equals(kind+":fixture") && BemOptions.supportsAndroid(explicit)
-                    && !BemOptions.canStack(explicit),"Explicit 2.0 target failed: "+kind);
+            check(BemOptions.targetKey(explicit).equals(kind+":fixture") && BemOptions.supportsAndroid(explicit),
+                    "Explicit 2.0 target failed: "+kind);
+            JSONObject other=resourceEntry(kind,"fixture","android-arm64","fixture_root",true)
+                    .put("bem_major",2).put("bem_minor",0);
+            check(BemOptions.conflicts(explicit,other),"Two packages claimed the same 2.0 resource: "+kind);
+            other.put("resource_keys",new JSONArray().put("android-arm64:another_root"));
+            check(!BemOptions.conflicts(explicit,other),"Rejected an independent 2.0 resource: "+kind);
             explicit.put("bem_major",1).put("bem_minor",4);
             try {BemOptions.targetKind(explicit);throw new AssertionError("Legacy target extended to "+kind);}
             catch(IOException expected) { /* Explicit non-character targets start at 2.0. */ }

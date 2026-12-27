@@ -133,11 +133,12 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
         deps = os.pathsep.join((str(jar.resolve()), archive_classpath(build)))
         runtime = os.pathsep.join((str(classes), deps))
         subprocess.run(['javac', '--release', '17', '-encoding', 'UTF-8', '-cp', deps, '-d', str(classes), *map(str, sources)], check=True)
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemImportArchiveTest'], check=True)
+        java_command = ['java', f'-Djava.io.tmpdir={build.resolve()}', '-cp', runtime]
+        subprocess.run([*java_command, 'dev.betterendfield.next.BemImportArchiveTest'], check=True)
         fixture_args = [] if args.bem_fixture is None else [str(args.bem_fixture.resolve())]
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemPackageStateTest', *fixture_args], check=True)
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemHotSwitchUpdateTest'], check=True)
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.OverlayWritePolicyTest'], check=True)
+        subprocess.run([*java_command, 'dev.betterendfield.next.BemPackageStateTest', *fixture_args], check=True)
+        subprocess.run([*java_command, 'dev.betterendfield.next.BemHotSwitchUpdateTest'], check=True)
+        subprocess.run([*java_command, 'dev.betterendfield.next.OverlayWritePolicyTest'], check=True)
 
 
 if __name__ == '__main__':

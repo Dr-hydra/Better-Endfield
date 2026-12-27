@@ -15,6 +15,7 @@ import bem_v11
 import bem_v13
 import bem_v14
 import bem_projects
+import prepare_prefab_cache as cache
 from bem_tool import check_geometry, main
 
 spec = importlib.util.spec_from_file_location('multi_resource_example',
@@ -66,6 +67,18 @@ class Bem14Tests(unittest.TestCase):
         self.assertEqual(platform['resources'], ['body', 'weapon'])
         with self.assertRaisesRegex(ValueError, 'unavailable'):
             bem_v14.selection_plan(m, resource='ultimate', platform='android-arm64')
+        self.assertEqual(cache.static_morph_meshes(m), {2})
+        self.assertFalse(any(op.get('mesh') in cache.static_morph_meshes(m) for op in hidden['components']))
+
+        def mobile_ids(model):
+            view = cache.assembly_manifest(model, 'android-arm64')
+            return [key for key, _ in cache.resources(view, 'android-arm64')]
+
+        self.assertEqual(mobile_ids(m), ['body', 'weapon'])
+        for root in m['target']['resources']:
+            root['platforms'] = ['windows-x64']
+        self.assertEqual(mobile_ids(m), [r['id'] for r in m['target']['resources']])
+        self.assertEqual(mobile_ids(bem_projects.prefab_manifest(m)), [])
 
     def test_resource_contract_rejections(self):
         changes = [

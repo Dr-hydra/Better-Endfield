@@ -166,6 +166,13 @@ Public Partial Class FormMain
         If Backend.Connected Then Await Backend.RunAsync(AddressOf Appearance.LoadAsync)
     End Sub
 
+    ' The in-game overlay can change model settings while this page is in the background.
+    Private Async Sub RefreshModelSettings(sender As Object, e As EventArgs) Handles Me.Activated
+        If Primary = 1 AndAlso AppearanceMenu?.Selected = "model-settings" AndAlso Backend.Connected Then
+            Await Backend.RunAsync(AddressOf Appearance.LoadAsync)
+        End If
+    End Sub
+
     Private Async Function RefreshCurrentAsync() As Task
         Await Backend.RunAsync(Async Function()
             Select Case Primary

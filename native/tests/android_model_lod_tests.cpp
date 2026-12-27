@@ -81,33 +81,41 @@ int main() {
             const std::array<ComponentIdentity,1> identities{{{"synthetic_mobile_lod1",6,"Mesh_all/lod1/part",static_mesh}}};
             CharacterAdapter adapter{"synthetic","synthetic_mobile","synthetic_mobile","",false,identities,
                 "mobile","assets/synthetic_mobile.prefab",1,explicit_resource};
-            ModRegistry registry;EnabledMod enabled;enabled.adapter=&adapter;registry.enabled.push_back(enabled);
+            ModRegistry registry;EnabledMod enabled;enabled.adapter=&adapter;
             Pipeline pipeline;current_pipeline=&pipeline;pipeline_config=true;LodState lod;
-            Check(lod.MaintainAndroid(false,registry) && lod.active && lod.applied && g_lod_bias_locked &&
+            Check(lod.Maintain(false,registry) && !lod.active && !pipeline.enables,"empty session acquired a model LOD lock");
+            registry.enabled.push_back(enabled);
+            Check(lod.Maintain(false,registry) && lod.active && lod.applied && g_lod_bias_locked &&
                 pipeline.enables==1 && pipeline.bias==1e-7f,"enabled legacy or explicit LOD1 model lost pipeline bias");
-            Check(lod.MaintainAndroid(false,registry) && pipeline.enables==1,"stable Android pipeline was needlessly reapplied");
+            Check(lod.Maintain(false,registry) && pipeline.enables==1,"stable Android pipeline was needlessly reapplied");
             pipeline_config=false;
-            Check(lod.MaintainAndroid(false,registry) && !lod.active && !g_lod_bias_locked && pipeline.disables==1 &&
+            Check(lod.Maintain(false,registry) && !lod.active && !g_lod_bias_locked && pipeline.disables==1 &&
                 pipeline.bias==1.0f,"configuration off did not restore original Android pipeline state");
-            pipeline_config=true;Check(lod.MaintainAndroid(false,registry),"configuration on failed to restore bias");
+            pipeline_config=true;Check(lod.Maintain(false,registry),"configuration on failed to restore bias");
             registry.enabled.clear();
-            Check(lod.MaintainAndroid(false,registry) && !lod.active && pipeline.disables==2,"disabling all packages did not release bias");
-            registry.enabled.push_back(enabled);Check(lod.MaintainAndroid(false,registry),"reenabling model failed");
-            Check(lod.MaintainAndroid(true,registry) && !lod.active && pipeline.disables==3 && !g_lod_bias_locked,
+            Check(lod.Maintain(false,registry) && lod.applied && g_lod_bias_locked && pipeline.disables==1 &&
+                pipeline.bias==1e-7f,"last model disabled the session bias");
+            registry.enabled.push_back(enabled);
+            Check(lod.Maintain(false,registry) && pipeline.enables==2,"reenabling model reapplied the session bias");
+            Check(lod.Maintain(true,registry) && !lod.active && pipeline.disables==2 && !g_lod_bias_locked,
                 "module stop did not release bias for an enabled model");
+            registry.enabled.clear();
+            Check(lod.Maintain(false,registry) && !lod.active && pipeline.enables==2,"model bias carried into next session");
             Check(!quality_reads && !quality_writes && !static_accesses,"Android LOD1 maintenance touched QualitySettings or disabled NPC overrides");
         }
         {
             CharacterAdapter adapter{"synthetic","mobile","mobile","",false,{},"mobile","",1,true};
             ModRegistry registry;EnabledMod enabled;enabled.adapter=&adapter;registry.enabled.push_back(enabled);
             Pipeline first,second;current_pipeline=&first;pipeline_config=true;LodState lod;
-            Check(lod.MaintainAndroid(false,registry),"initial pipeline setup failed");
+            Check(lod.Maintain(false,registry),"initial pipeline setup failed");
+            registry.enabled.clear();
             current_pipeline=&second;
-            Check(lod.MaintainAndroid(false,registry) && first.disables==1 && first.bias==1.0f && second.enables==1,
+            Check(lod.Maintain(false,registry) && first.disables==1 && first.bias==1.0f && second.enables==1,
                 "new Android pipeline did not restore the previous instance and adopt the bias");
-            Check(lod.MaintainAndroid(true,registry),"new pipeline stop failed");
+            Check(lod.Maintain(true,registry) && second.disables==1,"new pipeline stop failed");
+            registry.enabled.push_back(enabled);
             second.reject_enable=true;
-            Check(!lod.MaintainAndroid(false,registry) && !lod.active && !g_lod_bias_locked && second.bias==1.0f,
+            Check(!lod.Maintain(false,registry) && !lod.active && !g_lod_bias_locked && second.bias==1.0f,
                 "failed pipeline contract left an active bias lock");
         }
         Check(!quality_reads && !quality_writes && !static_accesses,"Android LOD maintenance escaped its pipeline-only contract");

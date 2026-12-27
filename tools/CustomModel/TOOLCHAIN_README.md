@@ -10,6 +10,8 @@
 
 请保留同目录的命令行程序和支持文件。主程序的「角色外观 → 设置 → 打开创作者工具终端」会在转换器所在目录打开命令提示符。完整流程见[创作者指南](docs/BEM_CREATOR_GUIDE.md)。
 
+**BEM 2.0 开发预览。** 字段及行为可能调整。请先确认 `--version` 列出 `2.0`，再看[创作与装配](docs/BEM_V2_AUTHORING.md)。`examples/native-head-fx/project.json` 是只引用本机资源的跨角色挂件示例。`examples/scoped-hit-fx/project.json` 演示只在匹配施放者时调整特效实例。`blender_addon` 可导出骨链计划及动作采样。有 Unity 工程的作者可按[可选编辑器插件说明](unity_editor/README.md)导出层级或平台专用的 Prefab。玩家无需安装 Unity。
+
 工具包提供外观组合 CLI，原生引擎随 Windows 工具包提供。可运行
 `BetterEndfieldNext.BemConverter.exe compose plan --request request.json --json plan.json`，
 也可由 agent 调用 `skills/bem-creator/scripts/bem_compose.py`。
@@ -28,3 +30,5 @@
 Extract the full archive and open **BetterEndfieldNext.BemTools.exe**. Drop a `.bemproj.json` file into the terminal to build it, or a `.bem` file to inspect it. Press Enter on an empty line to quit.
 
 Keep the converter and support folders together. Run `BetterEndfieldNext.BemTools.exe --help` for all commands and `BetterEndfieldNext.BemConverter.exe --version` for supported formats. See the [Creator Guide](docs/BEM_CREATOR_GUIDE.en.md).
+
+**Experimental BEM 2.0.** The schema and behavior may change. The standalone tools include a reference-only accessory project in `examples/native-head-fx`, a caster-specific effect example in `examples/scoped-hit-fx`, a Blender exporter for cloth plans and animation samples, and an [optional Unity Editor package](unity_editor/README.md). Players do not need Unity.

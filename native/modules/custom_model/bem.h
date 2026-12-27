@@ -286,6 +286,7 @@ struct BemPackageInfo {
     bool HasPrefabPlan() const { return !prefab_plan_json.empty(); }
     bool UsesOptions() const { return major==1 ? minor!=0 : !option_groups_json.empty(); }
     bool prefab_extension=false, global_scope=false, prefab_bundle=false, events_only=false;
+    bool has_drivers=false;
     bool IsPrefabOverlay() const { return prefab_extension; }
     bool HasGlobalScope() const { return global_scope; }
     bool HasPrefabBundle() const { return prefab_bundle; }

@@ -74,7 +74,7 @@ void PrefabTests(const std::filesystem::path& root,const BemPackageInfo& fixture
         else change["nodes"]=Json::array({{{"id","added"},{"name",id}}});
         Json target={{"character_id",fixture.character_id},{"world_resource",fixture.world_resource},{"ui_resource",fixture.ui_resource}};
         if(id=="fx") {
-            change["target"]="spark";change["scope"]="global";
+            change["target"]="spark"; // no declaration: shared nodes still affect all emitters
             target={{"kind","effect"},{"id","fx_spark"},{"resources",Json::array({
                 {{"id","spark"},{"name","fx_spark"},{"asset_path","assets/fx_spark.prefab"},{"lod",0},{"platforms",Json::array({"windows-x64"})}}})}};
         }
@@ -82,14 +82,23 @@ void PrefabTests(const std::filesystem::path& root,const BemPackageInfo& fixture
             {"version","1"},{"target",target},{"prefab_plan",{{"version",1},{"entries",Json::array({change})}}}});
     }
     Management::Library library;library.root=root;
-    Settings::Ini ini("[CustomModel]\nstack_order=event,second,first,base\n");
+    Settings::Ini ini("[CustomModel]\nauto_stack=true\nstack_order=event,second,first,base\n");
     library.Refresh(ini);
     auto find=[&](const std::string& id)->const Management::Package& {
         const auto* p=library.Find("Mod."+id);Check(p && p->error.empty(),"Unreadable BEM 2.0 picker row "+id+(p?p->error:""));return *p;
     };
-    Check(library.auto_stack && find("base").NeedsApproval() && find("fx").NeedsApproval(),"Global scope missing");
-    Check(find("event").metadata->info.events_only && !Management::CanStack(find("fx").metadata->info),
-          "Events or explicit non-character targets classified incorrectly");
+    Check(find("base").NeedsApproval() && find("fx").NeedsApproval(),"Global scope missing");
+    auto author=Management::AuthorInfo(*find("fx").metadata);
+    Check(author.size()==9 && author["targetKind"]=="effect" && author["targetId"]=="fx_spark" &&
+          author["formatVersion"]=="2.0" && author["version"]=="1" && author["platform"]=="windows-x64" &&
+          author["hostCapabilities"]["liveDrivers"]==true && author["requiredCapabilities"]==Json::array(),
+          "Author page received an incorrect standalone 2.0 target or host capability");
+    Check(Management::AuthorInfo(*find("base").metadata)["requiredCapabilities"]==main.at("required_capabilities"),
+          "Author page lost the package's required capabilities");
+    Check(!library.compatibility_mode,"Compatibility mode must opt in to the old runtime");
+    Check(!Management::NeedsLocalPreparation(find("event").metadata->info) &&
+          Management::NeedsLocalPreparation(find("first").metadata->info),
+          "Events and structural edits need different preparation");
     const auto revision=std::to_string(find("base").metadata->revision);
     auto rejected=[&](Kind kind,const std::string& patch={}) {
         auto before=ini.Text();bool blocked=false;
@@ -99,23 +108,43 @@ void PrefabTests(const std::filesystem::path& root,const BemPackageInfo& fixture
     };
     rejected(Kind::Enable);rejected(Kind::Patch,R"({"options":{"style":"off"}})");rejected(Kind::Defaults);
     Check(!library.Approve("Mod.base","stale") && library.Approve("Mod.base",revision),"Global review did not track the displayed file");
-    for(const auto* name:{"base","first","event","second"})library.Apply(ini,{Kind::Enable,std::string("Mod.")+name,{},{}});
+    library.Apply(ini,{Kind::Enable,"Mod.base",{},{}});
     library.Apply(ini,{Kind::Patch,"Mod.base",{},R"({"options":{"style":"off"}})"});
-    library.Apply(ini,{Kind::AutoStack,{},{}, "false"});
+    // Migrate simultaneous selections from earlier 2.0 profiles. The model
+    // keeps its root even when another package sorted ahead of it.
+    for(const auto* name:{"first","event","second"}) {
+        ini.Set(std::string("Mod.")+name,"enabled","true");
+        ini.Set(std::string("Mod.")+name,"package",Management::PathUtf8(dir/(std::string(name)+".bem")));
+    }
+    ModRegistry runtime;
+    std::string error;
+    Check(ParseModRegistry(ini.Text(),root,runtime,error) && runtime.enabled.size()==1 &&
+          runtime.enabled.front().package_id=="base" && runtime.rejected_sections.size()==3,
+          "Runtime did not keep the primary model on an old profile with overlapping packages");
+    library.Apply(ini,{Kind::CompatibilityMode,{},{}, "true"});
     library.Refresh(ini);
-    Check(!find("base").stack_paused && find("first").stack_paused && find("event").stack_paused &&
-          find("second").stack_paused && ini.Get("Mod.base","options")=="style:off&accessory:hide",
-          "Pausing stacking lost the main model or its web preset");
+    Check(library.compatibility_mode && ini.Flag("CustomModel","compatibility_mode"),"Compatibility mode did not persist");
+    Check(find("base").enabled && !find("first").enabled && !find("event").enabled && !find("second").enabled &&
+          ini.Get("Mod.base","options")=="style:off&accessory:hide","Old profile lost the model or its web preset");
     library.Apply(ini,{Kind::Disable,"Mod.base",{},{}});
     library.Refresh(ini);
-    Check(find("base").NeedsApproval() && !find("second").stack_paused && find("event").stack_paused &&
-          find("first").stack_paused,"An event or alphabetic order displaced a structural add-on");
-    library.Apply(ini,{Kind::AutoStack,{},{}, "true"});library.Refresh(ini);
-    Check(find("second").enabled && find("first").enabled && find("event").enabled && !find("event").stack_paused &&
-          ini.Get("CustomModel","stack_order")=="event,second,first,base","Resuming dropped a layer or reordered the desktop list");
+    Check(find("base").NeedsApproval() && !find("second").enabled && !find("event").enabled && !find("first").enabled,
+          "Disabling the model activated a hidden selection");
+    ini.Set("CustomModel","compatibility_mode","0"); // Desktop edit while the overlay is open.
+    for(const auto* name:{"first","event","second"}) {
+        library.Apply(ini,{Kind::Enable,std::string("Mod.")+name,{},{}});library.Refresh(ini);
+        for(const auto* peer:{"first","event","second"})
+            Check(find(peer).enabled==(std::string_view(peer)==name),"Two packages own the same Windows root");
+    }
+    Check(!library.compatibility_mode && !ini.Flag("CustomModel","compatibility_mode"),
+          "Overlay ignored an external compatibility setting");
     Check(library.Approve("Mod.fx",std::to_string(find("fx").metadata->revision)),"Entry-scoped review missing");
     library.Apply(ini,{Kind::Enable,"Mod.fx",{},{}});
-    Check(ini.Flag("Mod.fx","enabled"),"Explicit 2.0 effect resource rejected");
+    Check(ini.Flag("Mod.fx","enabled") && ini.Flag("Mod.second","enabled"),"Independent 2.0 effect resource rejected");
+    Check(ParseModRegistry(ini.Text(),root,runtime,error) && runtime.enabled.size()==2 &&
+          runtime.Match(fixture.world_resource) && runtime.Match(fixture.world_resource)->package_id=="second" &&
+          runtime.Match("fx_spark") && runtime.Match("fx_spark")->package_id=="fx",
+          "An independent effect or the standalone scene edit lost its runtime route");
     const auto time=std::filesystem::last_write_time(dir/"fx.bem");
     std::filesystem::last_write_time(dir/"fx.bem",time+std::chrono::seconds(3));library.Refresh(ini);
     Check(find("fx").NeedsApproval(),"Stale author page consent survived package replacement");
@@ -324,6 +353,6 @@ int main() {try {
     bool duplicate=false;try {Settings::Ini invalid("[CustomModel]\nx=1\nx=2\n");}catch(...) {duplicate=true;}Check(duplicate,"Duplicate INI keys silently accepted");
     ResourceTargetTests(temp.root);
     PrefabTests(temp.root/"prefab",info);
-    std::cout<<"PASS model overlay: "<<checks<<" checks (panel startup, selection, availability, constraints, step, resource/platform and legacy conflicts, defaults, unknown fields, conflict rebase, atomic writers, metadata cache, OEM hotkeys, retirement, 2.0 stacking and global review)\n";
+    std::cout<<"PASS model overlay: "<<checks<<" checks (panel startup, selection, availability, constraints, step, resource/platform and legacy conflicts, defaults, unknown fields, conflict rebase, atomic writers, metadata cache, OEM hotkeys, retirement, 2.0 resource ownership and global review)\n";
     return 0;
 } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}}

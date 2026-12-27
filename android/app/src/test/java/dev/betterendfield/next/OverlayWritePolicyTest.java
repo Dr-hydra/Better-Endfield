@@ -34,6 +34,12 @@ public final class OverlayWritePolicyTest {
         OverlayWritePolicy.requireRevision(OverlayWritePolicy.revision("[]"), "[]");
         rejected(() -> OverlayWritePolicy.requireRevision(OverlayWritePolicy.revision("[]"), "[{}]"));
         rejected(() -> OverlayWritePolicy.requireRevision(null, "[]"));
+        String oldRevision = OverlayWritePolicy.revision(OverlayWritePolicy.modelState("[]", false));
+        rejected(() -> OverlayWritePolicy.requireRevision(oldRevision, OverlayWritePolicy.modelState("[]", true)));
+        check(OverlayWritePolicy.compatibilityMode("{\"compatibility_mode\":true}") &&
+                !OverlayWritePolicy.compatibilityMode("{\"compatibility_mode\":false}"), "compatibility write");
+        rejected(() -> OverlayWritePolicy.compatibilityMode("{\"compatibility_mode\":\"false\"}"));
+        rejected(() -> OverlayWritePolicy.compatibilityMode("{\"compatibility_mode\":true,\"enabled\":true}"));
         rejected(() -> OverlayWritePolicy.patch("{\"generation\":\"../../pkg\",\"enabled\":true}", false));
         rejected(() -> OverlayWritePolicy.patch("{\"generation\":\"" + A + "\",\"enabled\":\"true\"}", false));
         rejected(() -> OverlayWritePolicy.patch("{\"generation\":\"" + A + "\",\"remote\":\"replacement.bem\"}", false));
@@ -117,6 +123,22 @@ public final class OverlayWritePolicyTest {
                 "legacy snapshot");
         check("alt".equals(BemWebModel.change(legacy, "apply", new JSONObject().put("options",
                 new JSONObject().put("appearance", "alt"))).getString("appearance")), "legacy change");
+        JSONObject portable = fixture(A, "demo", false).put("name", "Lamp").put("bem_major", 2).put("bem_minor", 0)
+                .put("target_kind", "effect").put("target_id", "fx_lamp").put("default_options", "body:on");
+        JSONObject metadata = new JSONObject().put("version", "0.4.1")
+                .put("required_capabilities", new JSONArray().put("prefab-assembly-v1"));
+        JSONObject info = BemWebModel.snapshot(portable, metadata, "Appearance").getJSONObject("info");
+        check(info.length() == 9 && "0.4.1".equals(info.getString("version")) && "2.0".equals(info.getString("formatVersion"))
+                && "effect".equals(info.getString("targetKind")) && "fx_lamp".equals(info.getString("targetId"))
+                && "android-arm64".equals(info.getString("platform")) && !info.getJSONObject("hostCapabilities").getBoolean("liveDrivers")
+                && "prefab-assembly-v1".equals(info.getJSONArray("requiredCapabilities").getString(0)), "2.0 author metadata");
+        check("body:off".equals(BemWebModel.change(portable, "apply", new JSONObject().put("options",
+                new JSONObject().put("body", "off"))).getString("options")), "2.0 option change");
+        portable.put("option_groups", new JSONArray()).put("default_options", "").put("selected_options", "")
+                .put("parameters", new JSONArray()).put("selected_parameters", "");
+        snapshot = BemWebModel.snapshot(portable, metadata, "Appearance");
+        check(snapshot.getJSONObject("schema").getJSONArray("groups").length() == 0
+                && snapshot.getJSONObject("state").getJSONObject("options").length() == 0, "empty plan gained a fake appearance");
     }
     private static JSONObject fixture(String generation, String character, boolean enabled) throws Exception {
         return new JSONObject().put("generation", generation).put("character_id", character).put("enabled", enabled).put("bem_minor", 3)

@@ -33,9 +33,7 @@ std::string Avatar(std::string id){
 void Details(Json& item,const Management::Package& p){
     const auto& m=*p.metadata;
     if(!m.error.empty())return;
-    item["author"]=m.info.author;
-    item["version"]=m.info.version;
-    item["targetId"]=m.info.target_id;
+    item["authorInfo"]=Management::AuthorInfo(m);
     if(p.error.empty()&&!p.NeedsApproval()&&panel.authorSupported&&!AuthorFile(m.path,L"index.html").empty()){
         static unsigned generation=0;
         if(panel.authorBase.empty()||panel.authorPackage!=m.path||authorRevision!=m.revision){
@@ -73,7 +71,8 @@ void Details(Json& item,const Management::Package& p){
 }
 void Publish(){
     const auto status=save_failed||message=="已保存 · 运行时拒绝变更"?StatusText():std::wstring{};
-    Json state={{"items",Json::array()},{"message",NarrowText(status.c_str(),status.size())},{"autoStack",library.auto_stack},
+    Json state={{"items",Json::array()},{"message",NarrowText(status.c_str(),status.size())},
+        {"compatibilityMode",library.compatibility_mode},{"hotSwitch",shared->runtime_hot_switch!=0},
         {"zoom",window.zoom},{"en",IsEnglish()},{"failed",save_failed},{"vertex",shared->vertex_upload_mode!=0}};
     panel.images.clear();
     if(!library.Find(detailSection))panel.authorBase.clear();
@@ -88,7 +87,7 @@ void Publish(){
         Json item={{"name",info.name.empty()?Management::PathUtf8(m.path.stem()):info.name},
             {"role",NarrowText(role.c_str(),role.size())},{"id",p.section},{"enabled",p.enabled},
             {"globalScope",info.HasGlobalScope()},{"review",p.NeedsApproval()},{"revision",std::to_string(m.revision)},
-            {"attachment",Management::CanStack(info)&&info.IsPrefabOverlay()},{"paused",p.stack_paused},{"prepare",Management::NeedsLocalPreparation(info)},
+            {"prepare",Management::NeedsLocalPreparation(info)},
             {"invalid",!m.error.empty()},{"error",m.error.empty()?p.error:m.error},
             {"image",image.empty()?avatar:image},{"avatar",avatar},
             {"groups",Json::array()},{"params",Json::array()},{"drivers",Json::array()}};
@@ -169,7 +168,7 @@ void DispatchPanel(const wchar_t* raw){
     else if(cmd=="retry")SavePending();
     else if(cmd=="undo"){save_failed=false;pending.reset();Refresh();message="未保存的修改已撤销";}
     else if(cmd=="all")Save({ActionKind::DisableAll,{},{},{}});
-    else if(cmd=="autoStack")Save({ActionKind::AutoStack,{},{},value});
+    else if(cmd=="compatibilityMode")Save({ActionKind::CompatibilityMode,{},{},value});
     else if(const auto* p=library.Find(id)){
         if(cmd=="approve"&&id==detailSection&&window.visible&&IsWindowVisible(window.handle)){
             if(library.Approve(id,value)&&key=="enable")Save({ActionKind::Enable,id,{},{}});

@@ -68,7 +68,8 @@ public final class OverlaySettingsProvider extends ContentProvider {
                 result.putParcelable("file",android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY));
                 result.putString("version",snapshot.version());result.putLong("length",file.length());result.putBoolean("success",true);return result;
             }
-            boolean models = "read_models".equals(method) || "edit_models".equals(method) || "disable_models".equals(method);
+            boolean editCompatibility = "edit_model_compatibility".equals(method);
+            boolean models = "read_models".equals(method) || "edit_models".equals(method) || "disable_models".equals(method) || editCompatibility;
             if (!models && !"read_fov".equals(method) && !"edit_fov".equals(method))
                 throw new IllegalArgumentException("Unknown settings operation");
             boolean read = method.startsWith("read_");
@@ -79,9 +80,18 @@ public final class OverlaySettingsProvider extends ContentProvider {
             if (models) synchronized (BemInstaller.class) {
                 // Normalize once through the installer, then compare under the very same lock as every writer.
                 JSONArray current = BemInstaller.index(app);
-                if (current.toString().length() > 200_000) throw new java.io.IOException(Text.of("模型列表超出桥接大小限制"));
-                if (!read) {
-                    OverlayWritePolicy.requireRevision(extras.getString("expected"), current.toString());
+                String index = current.toString();
+                if (index.length() > 200_000) throw new java.io.IOException(Text.of("模型列表超出桥接大小限制"));
+                android.content.SharedPreferences settings = FrameworkSettings.open(app);
+                boolean compatibility = settings.getBoolean(BemInstaller.COMPATIBILITY_MODE, false);
+                if (!read) OverlayWritePolicy.requireRevision(extras.getString("expected"),
+                        OverlayWritePolicy.modelState(index, compatibility));
+                if (editCompatibility) {
+                    if (BemInstaller.busy) throw new java.io.IOException(Text.of("请等待当前操作完成后修改"));
+                    compatibility = OverlayWritePolicy.compatibilityMode(extras.getString("patch"));
+                    if (!settings.edit().putBoolean(BemInstaller.COMPATIBILITY_MODE, compatibility).commit())
+                        throw new java.io.IOException(Text.of("实验选项保存失败"));
+                } else if (!read) {
                     JSONArray changes = new JSONArray();
                     boolean disable = "disable_models".equals(method);
                     if (disable) {
@@ -91,10 +101,11 @@ public final class OverlaySettingsProvider extends ContentProvider {
                     if (OverlayWritePolicy.apply(current, changes).toString().length() > 200_000)
                         throw new java.io.IOException(Text.of("模型列表超出桥接大小限制"));
                     if (disable) BemInstaller.disableAll(app); else BemInstaller.saveAll(app, changes);
-                    current = BemInstaller.index(app);
+                    index = BemInstaller.index(app).toString();
                 }
-                String index = current.toString();
-                result.putString("index", index); result.putString("revision", OverlayWritePolicy.revision(index));
+                result.putString("index", index);
+                result.putBoolean("compatibility_mode", compatibility);
+                result.putString("revision", OverlayWritePolicy.revision(OverlayWritePolicy.modelState(index, compatibility)));
                 result.putBoolean("busy", BemInstaller.busy);
             } else synchronized (ModuleSettings.class) {
                 if (!read) {
@@ -121,6 +132,7 @@ public final class OverlaySettingsProvider extends ContentProvider {
     }
     private static String diagnosticOperation(String method) {
         return "read_models".equals(method) || "edit_models".equals(method) || "disable_models".equals(method)
+                || "edit_model_compatibility".equals(method)
                 || "read_fov".equals(method) || "edit_fov".equals(method) ? method : "unknown";
     }
     private static String fovState(Context app) {

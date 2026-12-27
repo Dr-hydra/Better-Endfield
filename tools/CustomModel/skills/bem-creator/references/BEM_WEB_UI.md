@@ -129,6 +129,15 @@ interface ModelInfo {
   author: string;
   version: string;
   targetId: string;
+  formatVersion?: string;
+  targetKind?: "character" | "weapon" | "npc" | "enemy" | "effect" | "scene" | "object";
+  platform?: "windows-x64" | "android-arm64";
+  requiredCapabilities?: string[];
+  hostCapabilities?: {
+    options: boolean;
+    parameters: boolean;
+    liveDrivers: boolean;
+  };
 }
 
 interface OptionGroup {
@@ -153,7 +162,19 @@ interface ModelSchema {
 }
 ```
 
-`ModelInfo.version` 为模型包版本。`targetId` 为替换目标的标识。`ModelSchema` 包含全部控件定义，包括当前不可用的选项组和参数。BEM 1.0 的外观列表映射为 ID 为 `appearance` 的单个选项组。
+**区分三个版本号。** `window.bem.version` 是 SDK 接口版本，当前为数字 `1`。`ModelInfo.version` 是作者填写的作品版本，例如 `0.4.1`。`formatVersion` 是加载的 BEM 格式版本，例如 `"1.6"` 或 `"2.0"`。
+
+| `getInfo()` 字段 | 含义 |
+| --- | --- |
+| `targetKind`、`targetId` | 当前作品的目标类别和标识。跨角色取材时，返回接收修改的角色或资源，来源角色不会成为可编辑对象 |
+| `platform` | 打开网页的宿主平台。作品也可以同时支持另一平台 |
+| `requiredCapabilities` | 清单 `required_capabilities` 声明的能力名称。未声明或旧安装记录无法读取时返回空数组。此列表不反映物理求解器、材质或借用资源的实际加载结果 |
+| `hostCapabilities.options`、`hostCapabilities.parameters` | 当前宿主是否提供选项和参数写入接口。实际控件定义由 `getSchema()` 提供，可用性由 `getState()` 提供 |
+| `hostCapabilities.liveDrivers` | 仅 Windows 游戏悬浮窗为 `true`。还需用 `getDrivers()` 核对本次会话中可以控制的驱动器 |
+
+从 `formatVersion` 起的五个字段是 2.0 开发版对 SDK v1 的只读补充，旧版宿主可能不返回这些字段。网页应逐项判断字段是否存在。兼容旧版时，仍可通过 `getSchema()`、`getState()` 和 `getDrivers()` 决定显示哪些控件。预览阶段的字段和实现可能调整。
+
+`ModelSchema` 包含所有控件定义，包括当前不可用的选项组和参数。固定外观布局（包括保留该布局的 2.0 作品）映射为一个 ID 为 `appearance` 的选项组。仅由 [Prefab 计划](BEM_V2_AUTHORING.md) 组成的独立作品也可以声明 `option_groups`。没有外观和选项时，`groups` 为 `[]`，`options` 为 `{}`，无需添加占位外观。跨角色借用和物理配置仍由计划描述，网页只能提交当前作品已定义的选项和参数。
 
 参数采用 BEM 整数刻度。`min` 和 `max` 为闭区间边界，`step` 为刻度间隔。合法值 `v` 应满足 `min ≤ v ≤ max` 且 `(v - min) % step === 0`。`default` 表示恢复默认配置时使用的值，`neutral` 表示参数不可用时参与模型求值的中性值。
 
@@ -296,5 +317,6 @@ WPF 和 Android 管理器只编辑已保存的模型配置。两者的 `getDrive
 - 逐项确认上游选项变化后，下游选项组、候选项和参数的可用性与标准页一致。检查隐藏控件重新出现时能否恢复保存值。
 - 验证批量修改的成功与拒绝路径，确认失败后页面显示与已保存状态一致。
 - 对包含动态驱动器的模型，分别验证驱动器列表为空、播放、暂停、结束及停止时的交互行为。
+- 兼容旧版 SDK v1 宿主时，检查新增信息字段缺失的情况。仅包含独立装配计划的作品还应验证无控件时的页面显示。
 
 **阅读完毕**

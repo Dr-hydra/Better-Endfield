@@ -78,12 +78,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemInstaller_i
             {"target_kind",info.target_kind},{"target_id",info.target_id},{"resource_keys",info.resource_keys},
             {"bytes",std::filesystem::file_size(input.data)},{"bem_major",info.major},{"bem_minor",info.minor}};
         if(info.major>=2) {
-            report["prefab_extension"]=info.IsPrefabOverlay();
-            report["events_only"]=info.events_only;
             report["global_scope"]=info.HasGlobalScope();
             report["prefab_bundle"]=info.HasPrefabBundle();
-            report["can_stack"]=info.target_kind=="character" && !info.HasPrefabBundle() &&
-                (info.IsPrefabOverlay() || !info.component_names.empty());
         }
         // Section 15. Absent for packages built before the field existed.
         if(!info.baseline_windows.empty())

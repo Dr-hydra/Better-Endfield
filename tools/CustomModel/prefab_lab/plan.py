@@ -223,7 +223,8 @@ def compile_entries(assembly, entries, platform, profiles=None):
     graph = None
     for entry in entries:
         def enabled(table):
-            return [item for item in entry.get(table, []) if platform in item.get("platforms", [platform])]
+            return [item for item in entry.get(table, []) if platform in item.get("platforms", [platform])
+                    and item.get("platform", platform) == platform]
         nodes, operations, cloth = (enabled(t) for t in ("nodes", "operations", "cloth"))
         if nodes or operations:
             graph = graph or Hierarchy(assembly)
@@ -245,6 +246,11 @@ def compile_entries(assembly, entries, platform, profiles=None):
             pending = unresolved
         for op in operations:
             try:
+                # A native-node reference is never a local path, even if a
+                # sibling with the same name happens to exist in the snapshot.
+                if (op["op"] == "copy" and "source" in op) or op["op"] in ("set_light","set_trail","set_particle"):
+                    skipped.append(dict(id=op.get("id", op["op"]), reason="Applied during in-memory assembly"))
+                    continue
                 if op["op"] == "set_cloth":
                     from .physics import edit_native_group
                     notes = edit_native_group(assembly, parameters(op))

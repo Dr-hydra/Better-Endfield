@@ -5,7 +5,7 @@
 
 This guide describes how the `dev/bem-2.0` development branch handles 1.x packages. **Package format, application release and game resource versions are independent.** Check your installed build’s controls and logs. Section 12 lists the checks that still need an in-game run.
 
-**For 2.0**, check resource name, platform, appearance and layer order in the [authoring guide (Chinese)](BEM_V2_AUTHORING.md). For local assembly, compare `index.json` with `report.json`. Windows fills compact meshes and textures before delivery. A failed texture can use its original texture or material. An unresolved placeholder can cause that resource to fall back to another available path.
+**For 2.0**, use the [authoring guide (Chinese)](BEM_V2_AUTHORING.md) to check the platform, target resource, active package and appearance. Only one package can be active for a given resource. For local assembly, compare `index.json` with `report.json`. Windows fills compact meshes and textures before delivery. A failed texture can use its original texture or material. An unresolved placeholder can cause that resource to fall back to another available path.
 
 Start with the [Creator guide](BEM_CREATOR_GUIDE.en.md) for a first package. Use the [Format specification](BEM_FORMAT_SPEC.en.md) for fields, versions and capabilities, or the [Source mod conversion guide](BEM_SOURCE_MOD_CONVERSION.en.md) when working from an existing mod.
 
@@ -63,17 +63,26 @@ Distinguish character details, world, weapon and ultimate resources. The title s
 
 | Where to look | Windows | Android |
 | --- | --- | --- |
-| Legacy character details | UI LOD0 | UI LOD0 supplies the original meshes, materials and bones for legacy packages |
+| Legacy character details | UI LOD0 | UI LOD0 can also supply original meshes, materials and bones to the legacy World binding path |
 | Legacy world character | World LOD0 | World has no LOD0. It uses LOD1 receivers and the world skeleton |
 | Explicit target | LOD0 declarations | Sources come from the declared resource itself. Exact paths are tried first, then compatible LODs of that slot when needed |
 
-**Windows** retains the existing LOD0 lock whenever a package is enabled, including `EnableForceLOD0`, `QualitySettings.maximumLODLevel=0` and crowd LOD distance adjustments. With all packages disabled, the separate high-detail LOD setting applies. For `LOD prerequisite unavailable`, check the application build against the game version first.
+**Windows** locks LOD0 when you first enable a model, using `EnableForceLOD0`, `QualitySettings.maximumLODLevel=0` and crowd LOD distance adjustments. The lock lasts until you exit the game, even if you switch models or disable them all. The standalone high-detail LOD setting applies until the first model is enabled in each session. For `LOD prerequisite unavailable`, check the application build against the game version first.
 
-**Android** uses the existing `lod_pipeline` bias by default, including for explicit targets. The `EnableForceLOD0` method requests the highest available detail and leaves the game’s `QualitySettings.maximumLODLevel` unchanged. Explicit resources use their own bone indices. When a slot requires a sibling LOD, the runtime prefers the highest-detail verifiable match. A tie at that level leaves the slot unchanged.
+**Android** uses the existing `lod_pipeline` bias by default, including for explicit targets. Once you enable a model, the bias remains in effect until you exit the game, even if you disable all models. The `EnableForceLOD0` method requests the highest available detail and leaves the game’s `QualitySettings.maximumLODLevel` unchanged. Explicit resources use their own bone indices. When a slot requires a sibling LOD, the runtime prefers the highest-detail verifiable match. A tie at that level leaves the slot unchanged.
+
+### Checking on-device assembly for BEM 2.0 on Android
+
+Install the BEM or ZIP with its model, rig and assembly plan. The LSPosed module builds a private copy of the current game template when the game requests that resource. It leaves the game installation unchanged. The game can request World and UI in either order. Enabling a package records the selection without creating instances of characters the game has yet to load.
+
+- `BEM 2.0 local runtime prefab prepared` confirms in-memory assembly on the device. A World-only cloth group normally gives `nativeCloth=0` in UI.
+- `BEM 2.0 native structure with runtime geometry` denotes a preassembled structure. To test portable assembly, use a package without a `bundle` entry.
+- `BEM local cloth attached` reports a group on the template. Developer diagnostics log solver status and relative motion on the live instance under `BEM local cloth instance`. Check `running`, `skip_writing` and culling before assessing the visual result.
+- `EntityRenderHelper.persistentAddictiveMaterials layout differs` identifies a known game field mismatch. Rebuild from a current native snapshot for that platform or use the portable package. Disabling model validation cannot repair a serialized object layout.
 
 ### Details work but the Android world model does not
 
-**Check the format first.** A 2.0 character may provide a rig for one root only. Enter the world without opening details first. Check World bone paths, `bind_space`, materials and mobile shadows. Do not carry its bone indices over to UI. The UI donor procedure below applies to 1.x legacy characters.
+**Check the delivery path first.** A 2.0 character may provide a rig for one root only. Older packages also try independent World assembly by default. Enter the world without opening details first. Check World bone paths, `bind_space`, materials and mobile shadows. Do not carry its bone indices over to UI. The UI donor procedure below applies to 1.x characters using compatibility mode or the legacy binding fallback.
 
 1. For a legacy package, verify that UI LOD0 builds with the same selection. The runtime first checks verified UI-to-world entries for the current resource snapshot. A confirmed `_8` or `_20` Mesh suffix can work with validation on.
 2. Without a verified entry, a common mapping is `Mesh_all/lod0/X_lod0` to `Mesh_all/lod1/X_lod1`. Check the actual renderer paths and Mesh names. Some LOD1 directories still have an `_lod0` leaf. Replacing digits alone can produce the wrong pair.
@@ -173,11 +182,20 @@ Keep the scene, camera, team and quality settings fixed. Record memory after fir
 
 ## 8. Selection timing and hot switching
 
+### Compatibility mode for BEM 1.x
+
+**Install BEM 1.0–1.6 packages directly.** The global setting is available in Appearance → Settings on Windows, Third-party models on Android and the in-game overlay. It defaults to off. Native BEM 2.0 packages keep their own delivery path.
+
+- **Off** lets Windows reuse a matching compact Prefab cache for the selected appearance and resource. Without a usable cache, both platforms try to bind the old package to an inactive copy of the native template in memory. The game creates the live instances from this copy. A failed resource can use the original binding path independently.
+- **On** routes legacy packages through the previous runtime. Compare the same appearance and slider values when diagnosing materials, bones or mobile World and UI differences. Files, package IDs, parameters and existing caches are preserved. Validation and force apply remain independent controls.
+
+If hot switching was active at launch, changing this setting refreshes affected legacy packages. Otherwise it applies at the next launch. Switching runtimes preserves the package format and its existing physics capabilities.
+
 ### Run a round trip in the game
 
 1. On Windows, turn on “Hot swapping” under Appearance → Settings → Experimental. On Android, turn on “Experimental: model hot switch” under Third-party models. Restart the game once. You can do this with an empty library. Hot switching defaults to off. You can still install, update and remove packages during play with it off, but selection changes normally apply at the next launch.
 2. Keep the target character on screen. New Windows packages start disabled, so enable the package manually. New Android packages start enabled. Check which conflicting packages were disabled during import. When updating a package, also check whether its previous options still exist.
-3. With normal validation, test A → B → A, disable, re-enable and remove the last package. Apply a new slider value if available. Active hot switching refreshes the affected resources without requiring a team change or reopening details. Preparation and publication span frames. The previous result can remain visible until publication.
+3. With normal validation, test original → A → B → A → original and re-enable the package. Apply a new slider value if available. The character component reloads the world model. The previous result can remain visible during preparation. An open details page may keep its old instance. Reopen the page to check the new hierarchy.
 4. Compare details and the world. If you make another selection during a switch, use the latest confirmed configuration for comparison. When an original mesh or material cannot be restored, save the relevant logs before re-entering the scene or restarting the game.
 
 **Did a specific character switch?** Enable the [developer scene probe](MODEL_SCENE_PROBE.md), restart the game and export Full diagnostics before and after the change. The Windows default is `Ctrl+Shift+F9`. Android also offers export in the in-game model panel. Compare `resource` and `instance_id` first, then `selection_current`, `partial` and `building`. A newly published selection can still retain earlier results for individual parts.
@@ -275,6 +293,8 @@ The tables use searchable message fragments. The number following `C` is a compo
 | `Android world bone path missing` / `Android world bone name differs from package` | World bone path or alias mismatch | Check the complete path and aliases under the actual parent |
 | `LOD prerequisite unavailable` | The Windows LOD0 prerequisite was unavailable | Verify application and game compatibility and save startup logs |
 | `Model Job failed` / `Resource preparation failed` | A build stage failed | Read `phase`, `component`, `reason` and adjacent messages, then check fallback results |
+| `BEM legacy runtime prefab prepared` / `Private prefab unavailable` | A legacy template was prepared in memory or a resource needs direct binding | Check World and UI separately by `resource` and compare compatibility mode |
+| `Hot switch owner load source` / `Hot switch owner prefab source unconfirmed` | Source and instance for a world reload, or missing evidence of the source | Compare `instanceId` and `newRootId` with the probe. A changed instance ID alone cannot confirm the appearance |
 | `Model component retained after unsuccessful publication C` / `Keeping previous renderer` | A specific part kept its previous state | Trace the first error by component and path and check other parts separately |
 | `Model stale Job cancelled` | Target expired or the selection changed | This can be normal during rapid changes. Check publication of the final selection |
 | `Hot switch discovery refused` / `Experimental clone refused` | Unverified live object or clone source | Compare instance, original mesh and current root. Save `reason` |

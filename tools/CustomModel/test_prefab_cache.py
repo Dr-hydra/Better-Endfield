@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import bem_projects
 import prepare_prefab_cache as cache
 from test_bem_v1 import fixture
 
@@ -55,6 +56,23 @@ class PrefabCacheTests(unittest.TestCase):
             self.assertEqual(cache.prepare(args)[0], "hit")
             cache.write(args.cloth_plan, {"resources": {"world": [{"roots": ["Arm/Cuff"]}]}})
             self.assertEqual(cache.prepare(args)[0], "built")
+
+            # A ZIP installed under a .bem name must keep its own cache
+            # identity, including when the selected appearance is unchanged.
+            archive = folder/"copy.zip"
+            bem_projects.pack_zip(args.package, archive)
+            archive.replace(args.package)
+            original = args.package.read_bytes()
+            status, zipped = cache.prepare(args)
+            self.assertEqual("built", status)
+            self.assertEqual(("hit", zipped), cache.prepare(args))
+            inputs = cache.read(zipped/"inputs.json")
+            self.assertEqual(inputs["package_stamp"], cache.stamp(args.package))
+            self.assertNotIn("overlays", inputs)
+            # A previous build may contain edits from a second, now inactive package.
+            cache.write(zipped/"inputs.json", dict(inputs, overlays=[{"source": "old.bem", "stamp": [1, 2]}]))
+            self.assertEqual("built", cache.prepare(args)[0])
+            self.assertEqual(original, args.package.read_bytes())
 
     def test_compact_rotation_preserves_source_and_unexpected_files(self):
         with tempfile.TemporaryDirectory() as tmp:

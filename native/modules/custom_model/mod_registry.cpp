@@ -79,17 +79,7 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
         ModRegistry parsed;
         // A typo in the optional probe must not block loading the model library.
         const auto& common = sections["CustomModel"];
-        if (auto i=common.find("auto_stack"); i!=common.end()) Boolean(i->second,parsed.auto_stack);
-        std::map<std::string,size_t> stackOrder;
-        if (auto i=common.find("stack_order");i!=common.end()) {
-            std::string_view rest=i->second;
-            while (!rest.empty()) {
-                const auto end=rest.find(',');
-                stackOrder.emplace(Trim(rest.substr(0,end)),stackOrder.size());
-                if (end==rest.npos) break;
-                rest.remove_prefix(end+1);
-            }
-        }
+        if (auto i=common.find("compatibility_mode"); i!=common.end()) Boolean(i->second,parsed.compatibility_mode);
         if (auto i=common.find("probe_level"); i!=common.end() && i->second.size()==1 &&
             i->second.front()>='1' && i->second.front()<='3') parsed.probe_level=i->second.front()-'0';
         if (auto i=common.find("probe_hotkey"); i!=common.end() && !i->second.empty())
@@ -118,7 +108,7 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
         }
         if(parsed.skip_validation) parsed.diagnostics.push_back("Developer mode: model validation disabled; crashes and incorrect rendering are possible.");
         if(parsed.force_apply) parsed.diagnostics.push_back("Developer mode: force apply tolerates runtime readback differences independently of package validation.");
-        std::map<std::string,std::string> legacyRoles,resourceOwners;
+        std::map<std::string,const EnabledMod*> legacyRoles,resourceOwners;
         std::set<std::string> packageIds,conflicts;
 #if defined(__ANDROID__)
         constexpr std::string_view platform="android-arm64";
@@ -173,7 +163,8 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
             std::filesystem::path cache;
             std::filesystem::file_time_type cacheStamp{};
             std::string prefabVersion;
-            if (info.major>=2) {
+            const bool migrateLegacy=info.major<2 && !parsed.compatibility_mode;
+            if (info.major>=2 || migrateLegacy) {
                 const auto configured=get("prefab_cache");
                 cache=configured.empty()?std::filesystem::path(canonical).concat(".prefab")/"current.json":
                     std::filesystem::path(std::u8string(configured.begin(),configured.end()));
@@ -182,6 +173,7 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
                 const auto written=std::filesystem::last_write_time(cache,ec);
                 if (!ec) { cacheStamp=written; prefabVersion="\nprefab:"+FileTimeIdentity(written); }
             }
+            if (migrateLegacy) prefabVersion+="\nroute:prefab";
             const auto utf8=canonical.u8string();
             const std::string key=std::string(utf8.begin(),utf8.end())+"\n"+appearance+"\n"+parameters+"\n"+
                 (parsed.skip_validation?"unchecked":"checked")+"\n"+
@@ -207,7 +199,7 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
                 for(size_t local=0;local<ids.size();++local) {
                     const auto id=ids[local];
                     own->components.push_back({own->names[local].c_str(),info.original_counts.at(id),
-                        own->receiver_paths[local].c_str(),resource && info.component_static.at(id)});
+                        own->receiver_paths[local].c_str(),resource && info.component_static.at(id),id});
                 }
                 own->baseline_windows=info.baseline_windows;own->baseline_android=info.baseline_android;
                 own->adapter={own->id.c_str(),own->world.c_str(),own->ui.c_str(),"",false,own->components,
@@ -221,50 +213,35 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
                 mod.skip_validation=parsed.skip_validation; mod.loading_optimization=parsed.loading_optimization;
                 mod.selection_key=resourceKey; mod.parameters=parameters; mod.drivers=drivers;
                 mod.resource_id=own->resource_id; mod.package_id=info.package_id; mod.section=name;
-                mod.attachment=info.IsPrefabOverlay();mod.events_only=info.events_only;
-                mod.can_stack=info.major>=2 && info.target_kind=="character" && !info.HasPrefabBundle() &&
-                    (mod.attachment || !info.component_names.empty());
+                mod.attachment=info.IsPrefabOverlay();
                 mod.prefab_plan_json=info.prefab_plan_json; mod.prefab_cache=cache; mod.prefab_stamp=cacheStamp;
+                mod.migrate_legacy=migrateLegacy;
+                mod.weapon=info.target_kind=="weapon";
+                mod.has_drivers=info.has_drivers;
                 parsed.enabled.push_back(std::move(mod));
                 parsed.owned_adapters.push_back(std::move(own));
             }
         }
-        // Collect layers before testing resource ownership. Only the primary
-        // gets a delivery route. Secondary preferences survive a pause.
-        std::map<std::string,std::vector<EnabledMod*>> stacks;
-        for (auto& mod:parsed.enabled)
-            if (mod.can_stack && !conflicts.contains(mod.package_id))
-                stacks[mod.adapter->id].push_back(&mod);
-        std::set<std::string> attached;
-        for (auto& [owner,mods]:stacks) {
-            const auto rank=[&](const auto* m) {
-                const auto at=stackOrder.find(m->package_id);
-                return at==stackOrder.end()?stackOrder.size():at->second;
-            };
-            std::stable_sort(mods.begin(),mods.end(),[&](const auto* a,const auto* b) {
-                if (a->attachment!=b->attachment) return !a->attachment;
-                return a->events_only!=b->events_only ? !a->events_only : rank(a)<rank(b);
-            });
-            const std::string primary=mods.front()->package_id;
-            for (const auto* layer:mods) {
-                if (!layer->attachment || layer->package_id==primary || !attached.insert(layer->package_id).second) continue;
-                if (!parsed.auto_stack) continue;
-                for (auto* host:mods) if (host->package_id==primary) {
-                    host->overlays.push_back({layer->package_id,layer->package,layer->prefab_plan_json,layer->events_only});
-                    host->selection_key+="\noverlay:"+layer->selection_key;
-                }
+        // Older settings may enable a model and an accessory on one root.
+        // Keep the model in that case. Disjoint roots remain independent.
+        const auto claim=[&](auto& owners,const std::string& key,const EnabledMod& mod) {
+            auto [old,inserted]=owners.emplace(key,&mod);
+            if (inserted || old->second->package_id==mod.package_id) return;
+            if (old->second->attachment==mod.attachment) {
+                conflicts.insert(old->second->package_id);
+                conflicts.insert(mod.package_id);
+            } else if (mod.attachment) {
+                conflicts.insert(mod.package_id);
+            } else {
+                conflicts.insert(old->second->package_id);
+                old->second=&mod;
             }
-        }
-        std::erase_if(parsed.enabled,[&](const auto& m) {return attached.contains(m.package_id);});
-        const auto claim=[&](auto& owners,const std::string& key,const std::string& id) {
-            auto [old,inserted]=owners.emplace(key,id);
-            if (!inserted && old->second!=id) {conflicts.insert(old->second);conflicts.insert(id);}
         };
         for (const auto& mod:parsed.enabled) {
             auto& adapter=*mod.adapter;
-            if (!adapter.explicit_resource) claim(legacyRoles,adapter.id,mod.package_id);
-            claim(resourceOwners,adapter.world_resource,mod.package_id);
-            claim(resourceOwners,adapter.ui_resource,mod.package_id);
+            if (!adapter.explicit_resource) claim(legacyRoles,adapter.id,mod);
+            claim(resourceOwners,adapter.world_resource,mod);
+            claim(resourceOwners,adapter.ui_resource,mod);
         }
         for(const auto& id:conflicts) parsed.diagnostics.push_back("Conflicting enabled package: "+id);
         std::erase_if(parsed.enabled,[&](const auto& m){

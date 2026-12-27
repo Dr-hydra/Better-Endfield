@@ -38,6 +38,81 @@ constexpr uint32_t Sizes[]{4,2,1,1,2,2,1,1,2,2,4,4};
 void Require(bool value,const std::string& message) {if(!value) throw std::runtime_error(message);}
 #include "bem_preview_native.h"
 #include "bem_preview_cache.h"
+
+// The offline scene contains only decoded meshes and preview textures. Report
+// what this selection also asks the game to assemble, without opening donor
+// assets or deserializing the author's platform-specific AssetBundle.
+void DescribePrefab(J& scene,const J& manifest,const BemPackageInfo& info,const BemResourceInfo* active,bool desktop) {
+    if (info.major!=2 || !info.HasPrefabPlan()) return;
+    const char* platform=desktop?"windows-x64":"android-arm64";
+    const auto& plan=manifest.at("prefab_plan");
+    const auto& entries=plan.at("entries");
+    auto applies=[&](const J& row) {
+        if (!row.is_object() || (row.contains("platform") && row["platform"]!=platform)) return false;
+        const auto list=row.find("platforms");
+        return list==row.end() || (list->is_array() && std::find(list->begin(),list->end(),platform)!=list->end());
+    };
+    const auto field=[](const J& row,const char* key)->std::string_view {
+        auto it=row.find(key);
+        return it!=row.end() && it->is_string()?std::string_view(it->get_ref<const std::string&>()):std::string_view{};
+    };
+    const bool targetPlatform=!active ||
+        std::find(active->platforms.begin(),active->platforms.end(),platform)!=active->platforms.end();
+    std::set<std::string_view> declared,used,targets;
+    if (const auto resources=plan.find("resources");resources!=plan.end() && resources->is_array())
+        for (const auto& row:*resources) if (applies(row) && field(row,"kind").starts_with("native-") && !field(row,"id").empty())
+            declared.insert(field(row,"id"));
+    size_t nodes=0,operations=0,cloth=0,rules=0,tracks=0,bundles=0;
+    bool otherPlatform=false;
+    for (const auto& entry:entries) {
+        const auto target=field(entry,"target");
+        if (target.empty()) continue;
+        // Implicit character layouts share one preview across World and UI.
+        // Explicit layouts have a picker and must not inherit another row.
+        const std::string_view role=active ?
+            (target==active->id || target==active->name?std::string_view(active->id):"") :
+            (target=="world" || target==info.world_resource?"world":target=="ui" || target==info.ui_resource?"ui":"");
+        if (role.empty()) continue;
+        const bool enabled=targetPlatform && applies(entry);
+        const size_t before=nodes+operations+cloth+rules+tracks+bundles;
+        for (const char* key:{"nodes","operations","cloth"}) {
+            const auto rows=entry.find(key);
+            if (rows==entry.end() || !rows->is_array()) continue;
+            for (const auto& row:*rows) {
+                if (!row.is_object()) continue;
+                if (!enabled || !applies(row)) {otherPlatform=true;continue;}
+                const auto op=field(row,"op");
+                if (std::string_view(key)=="nodes") {++nodes;continue;}
+                if (std::string_view(key)=="cloth" || op=="set_cloth") ++cloth;
+                else ++operations;
+                auto id=field(row,op=="copy"?"source":"profile");
+                if (declared.contains(id)) used.insert(id);
+            }
+        }
+        if (const auto events=entry.find("events");events!=entry.end() && events->is_object()) {
+            const auto count=[](const J& data,const char* key)->size_t {
+                const auto list=data.find(key);
+                return list!=data.end() && list->is_array()?list->size():0;
+            };
+            const size_t actions=count(*events,"rules");
+            const auto motion=events->find("motion");
+            const size_t curves=motion==events->end()?0:count(*motion,"tracks");
+            if (enabled) {rules+=actions;tracks+=curves;}
+            else if (actions || curves) otherPlatform=true;
+        }
+        if (const auto bundle=entry.find("bundle");bundle!=entry.end() && bundle->is_object()) {
+            if (enabled && applies(*bundle)) ++bundles;
+            else otherPlatform=true;
+        }
+        if (nodes+operations+cloth+rules+tracks+bundles!=before) targets.insert(role);
+    }
+    const bool empty=scene.at("meshes").empty();
+    if (targets.empty() && (!otherPlatform || !empty)) return;
+    scene["prefabSummary"]={{"mode",targets.empty()?"other-platform":empty?"game-only":"static"},
+        {"platform",platform},{"targets",targets},{"nodes",nodes},{"operations",operations},
+        {"cloth",cloth},{"nativeSources",used.size()},{"eventRules",rules},{"motionTracks",tracks},{"bundles",bundles}};
+}
+
 float Half(uint16_t value) {
     const unsigned sign=value>>15,exp=(value>>10)&31,mantissa=value&1023;
     const float result=exp==0?std::ldexp(float(mantissa),-24):exp==31?INFINITY:std::ldexp(float(1024+mantissa),int(exp)-25);
@@ -426,6 +501,7 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
         }
         if(manifest.contains("drivers") && !manifest["drivers"].empty()) scene["warnings"].push_back("Driver animations are not played in preview");
         if(manifest.contains("root_offset")) scene["warnings"].push_back("Game root offset is not applied in preview");
+        DescribePrefab(scene,manifest,info,active,gpu.desktop);
         scene["stats"]={{"bytes",bytes},{"meshes",scene["meshes"].size()},{"textures",usedTextures.size()}};
         std::ofstream json(output/"scene.json",std::ios::binary);json<<scene.dump();json.close();Require(bool(json),"Cannot write preview scene");
         report={{"meshes",scene["meshes"].size()},{"bytes",bytes},{"resource",resourceId},{"texture_cache_hits",cacheHits},{"scene_budget_bytes",Budget},{"timings_ms",{{"load",loadedMs},{"geometry",geometryMs-loadedMs},{"textures",elapsed()-geometryMs},{"total",elapsed()}}}};return true;

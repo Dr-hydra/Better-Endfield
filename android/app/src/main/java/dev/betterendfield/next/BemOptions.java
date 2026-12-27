@@ -122,58 +122,8 @@ final class BemOptions {
         return keys;
     }
 
-    static boolean canStack(JSONObject entry) {
-        return entry.optInt("bem_major",1)>=2 && "character".equals(entry.optString("target_kind","character")) &&
-                entry.optBoolean("can_stack") && !entry.optBoolean("prefab_bundle");
-    }
-
-    static boolean attachment(JSONObject entry) {
-        return canStack(entry) && entry.optBoolean("prefab_extension");
-    }
-
-    static java.util.Comparator<JSONObject> stackOrder() {
-        java.text.Collator names=java.text.Collator.getInstance();
-        return java.util.Comparator.comparing((JSONObject p)->p.optString("name"),names)
-                .thenComparing(p->p.optString("package_id"));
-    }
-
-    static String stackOrder(JSONArray entries) throws Exception {
-        ArrayList<JSONObject> models=new ArrayList<>();
-        for(int i=0;i<entries.length();++i) if(canStack(entries.getJSONObject(i))) models.add(entries.getJSONObject(i));
-        models.sort(stackOrder());
-        java.util.LinkedHashSet<String> ids=new java.util.LinkedHashSet<>();
-        for(JSONObject entry:models) {
-            String id=entry.optString("package_id");
-            if(!id.isEmpty() && id.indexOf(',')<0 && id.indexOf(';')<0 && id.indexOf('\n')<0 && id.indexOf('\r')<0) ids.add(id);
-        }
-        return String.join(",",ids);
-    }
-
-    // Ordering is shared by the model shelf, hot switch snapshot and registry.
-    // Pausing a layer must leave its enabled flag and saved options untouched.
-    static Set<String> pausedExtensions(JSONArray entries) throws Exception {
-        java.util.Comparator<JSONObject> order=java.util.Comparator
-                .comparing((JSONObject p)->p.optBoolean("events_only")).thenComparing(stackOrder());
-        HashSet<String> paused=new HashSet<>();
-        Map<String,JSONObject> primary=new LinkedHashMap<>();
-        for(int i=0;i<entries.length();++i) {
-            JSONObject entry=entries.getJSONObject(i);
-            if(!canStack(entry) || !entry.optBoolean("enabled",true)) continue;
-            String target=targetKey(entry);
-            JSONObject first=primary.get(target);
-            if(first==null) {primary.put(target,entry);continue;}
-            if(attachment(first) && (!attachment(entry) || order.compare(entry,first)<0)) {
-                paused.add(first.getString("generation"));
-                primary.put(target,entry);
-            } else if(attachment(entry)) paused.add(entry.getString("generation"));
-        }
-        return paused;
-    }
-
     static boolean conflicts(JSONObject first,JSONObject second) throws Exception {
         if(first.has("package_id") && second.has("package_id") && first.getString("package_id").equals(second.getString("package_id"))) return true;
-        if(canStack(first) && canStack(second) && targetKey(first).equals(targetKey(second)))
-            return !attachment(first) && !attachment(second);
         if(!hasResourceTargets(first) && !hasResourceTargets(second) && targetKey(first).equals(targetKey(second))) return true;
         Set<String> a=resourceKeys(first),b=resourceKeys(second);
         if(a.isEmpty() || b.isEmpty()) return targetKey(first).equals(targetKey(second));
@@ -210,20 +160,29 @@ final class BemOptions {
         if(!supportsAndroid(entry)) throw new IOException(Text.of("此模型包没有 Android 资源目标，无法在当前平台导入或启用"));
     }
 
-    /** Newest enabled entry wins for legacy/corrupt snapshots; keep every package. */
+    /** Resolve old selections by resource without deleting packages or saved settings. */
     static JSONArray exclusive(JSONArray entries) throws Exception {
         JSONArray result=new JSONArray(entries.toString());
         HashSet<String> generations=new HashSet<>();
-        ArrayList<JSONObject> active=new ArrayList<>();
+        ArrayList<JSONObject> candidates=new ArrayList<>();
         for(int i=result.length()-1;i>=0;--i) {
             JSONObject entry=result.getJSONObject(i);
             if(!generations.add(entry.getString("generation"))) throw new IOException(Text.of("重复的模型包版本"));
             targetKey(entry);resourceKeys(entry);
             if(entry.has("enabled") && !(entry.get("enabled") instanceof Boolean)) throw new IOException(Text.of("无效的启用状态"));
             boolean enabled=entry.optBoolean("enabled",true) && supportsAndroid(entry);
-            if(enabled) for(JSONObject other:active) if(conflicts(entry,other)) {enabled=false;break;}
             entry.put("enabled",enabled);
+            if(enabled) candidates.add(entry);
+        }
+        // Older libraries could enable an add-on and a main model on the same
+        // resource. Prefer the main model, then the newest enabled entry.
+        candidates.sort(java.util.Comparator.comparing(entry -> entry.optBoolean("prefab_extension")));
+        ArrayList<JSONObject> active=new ArrayList<>();
+        for(JSONObject entry:candidates) {
+            boolean enabled=true;
+            for(JSONObject other:active) if(conflicts(entry,other)) {enabled=false;break;}
             if(enabled) active.add(entry);
+            else entry.put("enabled",false);
         }
         return result;
     }

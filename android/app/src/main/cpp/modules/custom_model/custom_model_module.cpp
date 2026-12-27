@@ -47,11 +47,10 @@ std::string SharedRegistryText(std::string_view config,const std::vector<std::fi
     std::string result="[CustomModel]\nstandalone_lod=false\nskip_validation="+
         std::string(ConfigValue(config,"skip_validation")=="1"?"true":"false")+
         "\nhot_switch="+(ConfigValue(config,"hot_switch")=="1"?"true":"false")+
+        "\ncompatibility_mode="+(ConfigValue(config,"compatibility_mode")=="1"?"true":"false")+
         "\nforce_apply="+(ConfigValue(config,"force_apply")=="1"?"true":"false")+
         "\nfast_loading="+(ConfigValue(config,"fast_loading")=="0"?"false":"true")+
         "\nprobe_level="+(probe=="1" || probe=="2" || probe=="3"?probe:"0")+
-        "\nauto_stack="+(ConfigValue(config,"auto_stack")=="0"?"false":"true")+
-        "\nstack_order="+ConfigValue(config,"stack_order")+
         "\nclone_support="+(ConfigValue(config,"clone_support")=="1"?"true":"false")+
         "\nrelease_retired_resources="+(ConfigValue(config,"release_retired_resources")=="1"?"true":"false")+"\n";
     const auto appearances=ConfigStrings(ConfigValue(config,"appearances"));

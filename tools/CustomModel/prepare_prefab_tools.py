@@ -68,9 +68,9 @@ def check(folder, config, package):
     probe = run('-c', '''
 import json, sys
 from importlib.metadata import version
-import bem_tool, bem_v1, prepare_prefab_cache
+import bem_tool, bem_projects, prepare_prefab_cache
 from prefab_lab import assemble, compact, delivery, physics, plan, verify
-target = bem_v1.read_package(sys.argv[1], decode=False)[0]['target'] if sys.argv[1] else {}
+target = bem_projects.read_model(sys.argv[1], decode=False)[0]['target'] if sys.argv[1] else {}
 print(json.dumps(dict(target=target.get('character_id') or target.get('id'),
                       libraries={name: version(name) for name in ('UnityPy','lz4','numpy')})))
 ''', str(package) if package else '')

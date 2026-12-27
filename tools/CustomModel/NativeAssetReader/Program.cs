@@ -179,7 +179,10 @@ static class Program
             var destination=Path.GetFullPath(args[3]);
             Directory.CreateDirectory(destination);
             foreach (var file in manager.assetsFileList) {
-                if (!file.m_Objects.Any(o=>o.classID is 137 or 43 or 21 or 28)) continue;
+                // Static weapon prefabs can keep every mesh and material in external CABs.
+                if (!file.m_Objects.Any(o=>(ClassIDType)o.classID is ClassIDType.SkinnedMeshRenderer
+                    or ClassIDType.MeshRenderer or ClassIDType.MeshFilter or ClassIDType.Mesh
+                    or ClassIDType.Material or ClassIDType.Texture2D)) continue;
                 if (!Regex.IsMatch(file.fileName, @"^CAB-[a-f0-9]{32}$", RegexOptions.IgnoreCase))
                     throw new InvalidDataException("Unexpected serialized member name: "+file.fileName);
                 var source=file.reader.BaseStream;
