@@ -13,40 +13,33 @@
 
 客户端仅接受本仓库固定资源 Release 的下载地址。索引 404 时，软件检查回到原 Releases API；资源更新保留原资源并报错。网络错误不改变已启用版本。
 
-## 四类资源
+## 双端基础资源
 
-| 类型 | 平台 | 本次版本 | 来源 |
-| --- | --- | --- | --- |
-| core | windows | 1.6.3.3 | 当前 Windows 客户端的有效 VFS，基础战斗/图标/姿态维护输入 |
-| core | android | 1.6.4.4 | ADB 读取手机当前 VFS、AudioDialog、PrefabInfo 和四语言音频索引 |
-| preview | windows | 1.6.3.3 | 一次提取当前 Windows 全角色几何，保留原 BC7 mip，最高 2048 |
-| preview | android | 1.6.4.3 | 同一套 Windows 几何，开发机离线转码 ASTC 6×6，最高 2048 |
+| 类型 | 平台 | 4.4.5 随附版本 |
+| --- | --- | --- |
+| core | windows | 1.7.2.4 |
+| core | android | 1.7.2.5 |
 
-预览源只提取一份，不重复提取/比对 Android 角色模型。两份预览包的前三位分别属于各平台目标游戏基线；source 另外记录 Windows 来源版本、manifest 身份、角色数和纹理编码方式。桌面和手机不需要安装 Python、Pillow、astcenc 或新的客户端运行时。
-
-当前覆盖 35 个可玩角色/模型变体。明河只保留 `chr_0037_minghe` 单一模型，热更新为它补上了独立 UI prefab 和 4 个装饰部件，旧的 `minghe02` / `minghe03` 变体不再随包分发。按当前 manifest 中实际存在的 world/UI 资源生成。导出完整最高细节层角色几何和主要色贴，不限于头部。材质、骨骼和 prefab 身份保留；运行时继续按 keep/hide/replace 补齐，缺少/不匹配的原生资源保持降级。
-
-本次生成和清单检查不等于所有角色均已在设备上验收。特殊游戏 shader、动画、灯光和非底色纹理不属于静态预览包。
+角色预览从本机游戏中读取模型与动作，参见[本地预览](../custom_model/BEM_PREVIEW.md)。
 
 ## 自动更新、导入和回退
 
 - Windows WPF 的启动软件检查与资源自动更新分别设置。旧配置沿用原开关。软件检查读取正式版信息并提供发布页入口，安装包由用户手动安装。资源检查只比较版本，点击更新只处理对应类型。
-- Windows 根据平台和资源 API 选择最新的四段版本。基础资源默认参与自动更新，预览资源首次按需下载，已安装后才参与。固定的版本跳过自动更新，手动更新仍保留固定状态。Android 仍按游戏版本选择基线。
+- Windows 根据平台和资源 API 选择最新的四段版本。基础资源默认参与自动更新。固定的版本跳过自动更新，手动更新仍保留固定状态。Android 仍按游戏版本选择基线。
 - Windows 每类只保留当前版本。回退请从「关于项目」导入旧版资源 ZIP，导入后自动固定该版本。如需重新参与自动更新，取消该包的「固定版本」。有显式版本、没有 auto 标记的旧配置仍按固定处理。
 - 下载使用临时 .part 文件，在 staging 中验证平台、清单、文件路径和长度，同版本不同内容拒绝覆盖。写入新版本并提交 state.json 后，才清理该类型的旧版本。异常、额外文件、目录链接和占用中的文件会使对应目录跳过清理。下次启动时重试，包括关闭在线更新时。
-- 软件安装包最后写入 .bundled 标记。首次运行校验随包基础资源并重置基础包的固定状态，预览包独立保留。导入或更新替换了随包基础资源后，清理时一并移除过期标记。基础资源变更后应重启程序及游戏。
-- Android 通过系统文件选择器导入。已打开的预览继续使用原快照。
+- 软件安装包最后写入 .bundled 标记。首次运行校验随包基础资源并重置基础包的固定状态。导入或更新替换了随包基础资源后，清理时一并移除过期标记。基础资源变更后应重启程序及游戏。
+- Android 通过系统文件选择器导入。
 
 ZIP 根包含 manifest.json 和 payload。Windows 也可解压到 resources/<类型>/windows/<版本>/；Android 使用导入入口。不要解压覆盖不同版本目录。
 
 ## 可复现生成
 
-1. 用 RefreshEndfieldResourceInputs.py 明确传入 G 盘 --game-path 和新的 --output，得到当前 Windows manifest / PrefabInfo / AudioDialog。
+1. 用 RefreshEndfieldResourceInputs.py 通过 `--game-path` 传入本机游戏路径 和新的 --output，得到当前 Windows manifest / PrefabInfo / AudioDialog。
 2. 用 ExportDeviceResources.py --serial <设备> --output <新目录> 重新取得 Android 输入。只读取当前 BLC 引用的 CHK；音频仅保留 PCK header 和 Bank 数据作为忽略的生成输入，不复制 stream 音频，不随资源包分发音频。
 3. 复用 ScanCharacterAssets.py、GenerateModCharacterPresets.py、GenerateResourceManifests.py、GenerateVoiceCatalogIndex.py 生成平台基础输入。版本来自实际来源，第四位在 config/resource-packs.json 维护。
-4. 用 BuildPreviewResources.py --game-path <G盘游戏> --manifest <当前Windows manifest> --prefabs <当前PrefabInfo目录> --output <新目录> --astcenc <开发机编码器> 生成全角色。默认 scope=character；--character 仅供诊断。输出逐角色日志、可恢复缓存、report.json 和 BC7/ASTC 两份归档。
-5. 用 BuildResourcePacks.py --type preview --platform windows/android --preview-report <report.json> 封装。存在任何失败或角色遗漏则拒绝打包；基础包继续使用 --type core。
-6. PublishResourceRelease.py --archives <四类ZIP目录> --output <目录>/distribution-index.json 默认只校验并生成索引，显式 --publish 才上传。
+4. 分别用 `BuildResourcePacks.py --type core --platform windows` 和 `BuildResourcePacks.py --type core --platform android` 封装两端基础包。
+5. PublishResourceRelease.py --archives <基础包目录> --output <目录>/distribution-index.json 默认只校验并生成索引，显式 --publish 才上传。
 
 发布先完成不可变 ZIP 上传及字节数验证，再替换索引，最后公开初始草稿。同名资产用 GitHub 已存的 SHA-256（asset `digest`）与本地归档比对：相同则复用、不同则要求升 revision，不再把归档下载回来逐字节比较；只有早于 digest 的旧资产退化为大小比对并打印提示。后续软件发布（GitHub workflow 或本地 PublishRelease.py）成功后刷新索引中的软件/工具版本，保留资源历史。
 

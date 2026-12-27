@@ -11,7 +11,7 @@ window.BemGltf = (() => {
   }
   const natural = n => Number.isSafeInteger(n) && n >= 0;
   async function bytes(id, blob) {
-    check(/^(?:game|motion)-\d+\.bin$/.test(blob), 'invalid session entry');
+    check(blob === 'game-0.bin', 'invalid session entry');
     const response = await fetch('/data/'+encodeURIComponent(id)+'/'+blob);
     check(response.ok, 'missing file');
     return new Uint8Array(await response.arrayBuffer());
@@ -72,26 +72,12 @@ window.BemGltf = (() => {
 
   class BinaryModel {
     static async open(id, file) {
-      const model = new BinaryModel(id, file, await bytes(id,file.blob));
-      // Geometry and tracks can occupy separate local buffers. Texture-only
-      // buffers are left cold until a material actually references them.
-      let total=0;
-      for (const a of model.doc.accessors || []) {
-        const buffer = model.doc.bufferViews?.[a.bufferView]?.buffer;
-        if (buffer == null || model.buffers.has(buffer)) continue;
-        const length=model.doc.buffers[buffer]?.byteLength;
-        check(natural(length) && (total+=length)<=256*1024*1024,'geometry size');
-        const data=await bytes(id,file.buffers?.[buffer]);
-        check(data.length===length,'geometry length');
-        model.buffers.set(buffer,data);
-      }
-      return model;
+      return new BinaryModel(id, file, await bytes(id,file.blob));
     }
 
     constructor(id, file, raw) {
       check(raw.byteLength>=24 && raw.byteLength<=256*1024*1024,'file size');
       this.id=id;
-      this.file=file;
       const view=new DataView(raw.buffer,raw.byteOffset,raw.byteLength);
       const u32=i=>view.getUint32(i,true);
       check(u32(0)===0x46546c67 && u32(4)===2 && u32(8)===raw.byteLength,'GLB header');
@@ -156,14 +142,9 @@ window.BemGltf = (() => {
       const image=this.doc.images?.[index];
       if (!image) return null;
       const view=this.doc.bufferViews?.[image.bufferView];
-      const embedded=view && this.buffers.has(view.buffer);
-      const blob=view ? this.file.buffers?.[view.buffer] : this.file.images?.[index];
-      if (!embedded && !/^(?:game)-\d+\.bin$/.test(blob)) return null;
-      const offset=view?.byteOffset ?? 0, size=view?.byteLength;
-      check(natural(offset) && (size===undefined || natural(size)), 'image extent');
+      if (!view || !this.buffers.has(view.buffer)) return null;
       return {source:index,name:String(image.name || ''),family:'image',srgb:true,
-              blob:embedded ? this.view(image.bufferView) : blob,
-              offset:embedded ? 0 : offset,size,mime:image.mimeType};
+              blob:this.view(image.bufferView),mime:image.mimeType};
     }
 
     skin(index) {

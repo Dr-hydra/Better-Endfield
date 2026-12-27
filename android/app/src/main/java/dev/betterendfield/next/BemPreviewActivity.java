@@ -278,18 +278,16 @@ public final class BemPreviewActivity extends ModuleActivity {
     }
     /** local-files.json is native-only metadata. The page can request only its public blob IDs. */
     static BemPreviewFiles sceneFiles(File output,JSONObject capabilities) throws IOException {
-        BemPreviewFiles files=new BemPreviewFiles(output,capabilities.optString("gameRoot"),capabilities.optString("localAssets"),capabilities.optString("gameAssets"));
+        BemPreviewFiles files=new BemPreviewFiles(output,capabilities.optString("gameAssets"));
         try {
             File index=GameResourceStore.inside(output,"local-files.json");
             if(!index.isFile())return files;
             JSONObject entries=GameResourceStore.json(index);
-            for(var keys=entries.keys();keys.hasNext();) {
-                String name=keys.next();
-                JSONObject entry=entries.optJSONObject(name);
-                if(entry==null || !(entry.opt("path") instanceof String path))continue;
+            JSONObject entry=entries.optJSONObject(BemPreviewFiles.MODEL);
+            if(entries.length()==1 && entry!=null && entry.opt("path") instanceof String path) {
                 Object bytes=entry.opt("size");
                 if(bytes instanceof Integer || bytes instanceof Long)
-                    files.register(name,entry.optString("root"),path,((Number)bytes).longValue());
+                    files.register(entry.optString("root"),path,((Number)bytes).longValue());
             }
         } catch(Exception invalid) {
             // Missing optional game data must not disable a self-contained BEM.
@@ -305,31 +303,7 @@ public final class BemPreviewActivity extends ModuleActivity {
         gpu.put("bc7",reported!=null && reported.optBoolean("bc7"));
         gpu.put("maxTextureSize",reported==null?0:reported.optInt("maxTextureSize"));
         gpu.put("textureCache",new File(context.getCacheDir(),"bem-preview-textures").getAbsolutePath());
-        String assets="",game="";
-        try {
-            File files=context.getExternalFilesDir(null);
-            if(files!=null)assets=new File(files,"models/assets").getAbsolutePath();
-        } catch(SecurityException unavailable) { /* A BEM can still supply all its own meshes. */ }
-        try {
-            game=readableGameRoot(context);
-        } catch(SecurityException unavailable) { /* Respect scoped storage. */ }
-        GameResourceStore.Snapshot legacy=GameResourceStore.resolveLegacyPreview(context);
-        if(legacy!=null)gpu.put("nativeAssets",legacy.root().getAbsolutePath());
-        return gpu.put("localAssets",assets).put("gameRoot",game);
-    }
-
-    private static String readableGameRoot(Context context) {
-        File storage=android.os.Environment.getExternalStorageDirectory();
-        for(String name:NativePreviewExtractor.gamePackages(FrameworkSettings.scope(),context.getPackageName())) {
-            try {
-                context.getPackageManager().getApplicationInfo(name,0);
-                File files=new File(storage,"Android/data/"+name+"/files");
-                if(files.isDirectory() && files.canRead())return files.getAbsolutePath();
-            } catch(android.content.pm.PackageManager.NameNotFoundException | SecurityException unavailable) {
-                // An installed channel can be invisible or inaccessible to this user.
-            }
-        }
-        return "";
+        return gpu;
     }
 
     private void script(String script){runOnUiThread(()->{if(!closed && web!=null)web.evaluateJavascript(script,null);});}

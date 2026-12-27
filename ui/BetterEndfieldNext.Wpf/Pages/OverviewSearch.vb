@@ -72,7 +72,8 @@ Friend Module OverviewSearch
             {"settings", "设置"}, {"about", "关于"}
         }
         Dim aliases As New Dictionary(Of String, String) From {
-            {"packages", "第三方模型 模型管理 皮肤 mods BEM"}, {"sources", "下载模型 模型下载 夸克网盘 百度网盘 quark baidu"},
+            {"packages", "第三方模型 模型管理 模型预览 动作预览 皮肤 mods BEM preview modelpreview animationpreview"},
+            {"sources", "下载模型 模型下载 夸克网盘 百度网盘 quark baidu"},
             {"visual", "去虚化 去模糊 透明 blur dither"}, {"outline", "轮廓 边线"},
             {"free", "相机 摄像机 镜头 视野 freecam camera"}, {"motion", "运镜 关键帧 keyframe"},
             {"mmd", "跳舞 舞蹈 动作播放 dance"}, {"model", "登录界面 标题画面 启动画面 splash login"},
@@ -120,7 +121,6 @@ Friend Module OverviewSearch
         ("model-settings", "SettingsPanel", "模型加载", "锁定高精度LOD 模型精度 加载速度优先 模型加载优化 loading speed"),
         ("model-settings", "OverlayPanel", "模型悬浮窗", "浮窗 快捷键 overlay hotkey"),
         ("model-settings", "ExperimentalPanel", "实验功能", "模型热切换 热更新 克隆模型支持 关闭模型校验 释放旧模型资源 强制应用模型修改 hotswap hotswapping hotswitch clone validation"),
-        ("model-settings", "ComposeButton", "组合已安装包", "模型组合 外观组合 合并模型"),
         ("model-settings", "BackfillButton", "补全版本信息", "补全模型版本"),
         ("model-settings", "CreatorButton", "模型工具", "创作者工具 creator"),
         ("free", "PauseGameToggle", "启用时间冻结功能", "时停 暂停游戏 freeze"),

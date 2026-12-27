@@ -6,4 +6,14 @@ Windows 和 Android 共用 `native/modules/custom_model/bem_preview.cpp` 和 `re
 - [原生场景协议](bem-scene.md)
 - [独立 Android 实机验证](android-lab/README.md)
 
-原生导出器选定 BEM 目标后，在 `scene.local.model` 和 `scene.local.clips` 中传递可选的本地 GLB 引用。每个文件分配会话内的 `game-N.bin` 或 `motion-N.bin`，只有宿主能读取 `local-files.json` 中对应的根目录标记、相对路径、长度。页面只请求当前模型用到的贴图和所选动作。
+原生导出器用 `scene.local.model.blob` 标识当前会话的 `game-0.bin`。宿主通过私有的 `local-files.json` 核对模型路径和长度。模型、贴图和全部动作内嵌在同一个 GLB，页面按需解析选中的动作。
+
+## 游戏资源提取器
+
+Windows 使用管理器保存的游戏目录，Android 应用使用独立 Mono 进程读取游戏 APK 与对应的 `files/VFS`。两端都从游戏中的角色界面模型导出网格、骨架、贴图和动作。Windows 使用 `bem_acl.exe` 采样 ACL 动作，Android 使用 `libbem_acl.so`。
+
+在 Windows 上可单独运行 `BetterEndfield.NativePreview.exe --export-glb chr_0012_avywen --output-glb model.glb --game "D:\Arknights Endfield"`。
+
+## 导出回归测试
+
+同一平台、游戏版本和角色分别用逐帧导出器与优化后的导出器生成 GLB，在本目录运行 `node test_glb.cjs before.glb after.glb`。测试使用预览页的 glTF 读取器和骨骼采样器，检查网格、蒙皮、PNG 解压数据、全部轨道和多个时间点的姿势。

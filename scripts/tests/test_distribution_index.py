@@ -1,8 +1,8 @@
-import importlib.util
 import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
@@ -10,6 +10,37 @@ sys.path.insert(0,str(ROOT/'scripts'))
 import PublishResourceRelease as publish
 
 class DistributionTests(unittest.TestCase):
+    def test_refresh_legacy_index_keeps_core_and_does_not_delete_retired_archives(self):
+        core = [dict(packageType='core',platform=p,version='1.7.2.1',asset=f'BE-Core-{p.title()}-1.7.2.1.zip')
+                for p in ('windows','android')]
+        retired = dict(packageType='preview',platform='android',version='1.7.2.1',asset='BE-Preview-Android-1.7.2.1.zip')
+        for resources in (core, core+[retired], core[:1]+[retired]):
+            with self.subTest(resources=resources), tempfile.TemporaryDirectory() as temporary:
+                root=Path(temporary)
+                software=root/'software.json'
+                software.write_text('{"version":"4.4.5"}',encoding='utf-8')
+                output=root/'distribution-index.json'
+                old=publish.build_index([],{'version':'4.4.4'})
+                old['resources']=resources
+                assets=[dict(name=e['asset'],id=i+1) for i,e in enumerate(resources)]
+                assets.append(dict(name=output.name,id=10,browser_download_url='fixture'))
+                argv=['publish','--refresh-software','--publish','--prune-assets',
+                      '--software-index',str(software),'--output',str(output)]
+                with patch.object(publish,'GitHub') as client, patch.object(sys,'argv',argv):
+                    api=client.return_value
+                    api.request.side_effect=[{'id':42},assets,None,None]
+                    api.download.return_value=json.dumps(old).encode()
+                    if len(core) != sum(e['packageType']=='core' for e in resources):
+                        with self.assertRaisesRegex(ValueError,'Windows and Android core'):publish.main()
+                        api.upload.assert_not_called()
+                        continue
+                    publish.main()
+                    index=json.loads(output.read_text(encoding='utf-8'))
+                    self.assertEqual(index['software']['version'],'4.4.5')
+                    self.assertEqual(index['resources'],core)
+                    self.assertEqual([call.args[0] for call in api.request.call_args_list
+                                      if call.kwargs.get('method') == 'DELETE'],['releases/assets/10'])
+
     def test_archive_identity_and_inventory(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);archive=root/'BE-Core-Windows-1.6.3.2.zip'

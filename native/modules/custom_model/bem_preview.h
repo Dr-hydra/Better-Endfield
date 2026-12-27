@@ -8,13 +8,10 @@ struct BemPreviewGpu {
     bool bc7 = false;
     uint32_t max_texture_size = 0;
     bool astc = false;
-    std::filesystem::path native_assets; // Host-owned resources, never package-controlled.
     std::filesystem::path texture_cache; // Private, host-owned preview-session cache.
     bool composition_draft = false;
     bool desktop = false;
-    // Host-owned fallback roots for original game assets. Never package-controlled.
-    std::filesystem::path game_root, local_assets;
-    // Session cache produced from the installed PC/Android game, without a preview pack.
+    // Host-owned cache containing the GLB extracted from the installed game.
     std::filesystem::path game_assets;
 };
 // Read-only export for manager WebViews; output must be a new session directory.

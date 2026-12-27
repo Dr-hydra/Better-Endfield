@@ -1247,7 +1247,7 @@ public final class MainActivity extends ModuleActivity {
                         this::openModelPage), () -> ModuleSettings.isModelEnabled(this)),
                 new Enhancement(GROUP_INDEX_MODELS, new FeatureSearch(getString(R.string.custom_model_page),
                         labels(R.string.library_models, R.string.library_favorites, R.string.library_new_group),
-                        "第三方模型 模型包 安装 导入 分组 收藏 自定义模型 mod bem import custom model library favorites",
+                        "第三方模型 模型包 模型预览 动作预览 安装 导入 分组 收藏 自定义模型 mod bem import custom model library favorites preview animation",
                         this::openCustomModelPage), null),
                 new Enhancement(GROUP_INDEX_MODELS, new FeatureSearch(getString(R.string.appearance_card_title),
                         labels(R.string.appearance_weapon_section_title, R.string.appearance_character_unmasked,

@@ -32,7 +32,8 @@ internal static class Program
                 ("xInPuT", "loader#ModeXInput"), ("帧率", "display#OptOptions"), ("媒体屏", "media-screen"),
                 ("模型校验", "model-settings#ExperimentalPanel"),
                 ("战斗 悬浮窗", "combat#OverlayToggle"), ("相机", "free"), ("overlay", "model-settings#OverlayPanel"),
-                ("合并模型", "model-settings#ComposeButton") })
+                ("模型预览", "packages"), ("动作预览", "packages"), ("model preview", "packages"),
+                ("animation preview", "packages") })
             {
                 search.Text = query;
                 if (results.SelectedItem == null || Route(results.SelectedItem) != expected)
@@ -40,6 +41,8 @@ internal static class Program
             }
             search.Text = "nonexistent_setting_12345";
             if (results.Items.Count != 0) throw new Exception("Stale search results");
+            search.Text = "合并模型";
+            if (results.Items.Count != 0) throw new Exception("Removed composer is still searchable");
             search.Clear();
 
             var index = typeof(FormMain).Assembly.GetType("BetterEndfieldNext.Wpf.OverviewSearch")!;

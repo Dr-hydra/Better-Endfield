@@ -885,17 +885,6 @@ public sealed partial class BeRpcDispatcher
         await service.SaveAsync();
     }
 
-    // Old installations may still have an offline pack. Keep it available for native fallback only.
-    private static FileStream? HoldLegacyPreview()
-    {
-        try { return GameResourceStore.Resolve("preview")?.Hold(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
-        {
-            Trace.TraceWarning(error.Message);
-            return null;
-        }
-    }
-
     // Keep the UTF-8 command line compact even when paths contain non-ASCII characters.
     private static readonly JsonSerializerOptions PreviewJson = new()
     {
@@ -929,12 +918,6 @@ public sealed partial class BeRpcDispatcher
         string gamePath = (app.GameExecutablePath ?? "").Trim().Trim('"');
         string gameRoot = RuntimePathDiscoveryService.IsGameExecutable(gamePath)
             ? Path.GetDirectoryName(Path.GetFullPath(gamePath)) ?? "" : "";
-        string localAssets = Path.Combine(installRoot, "models", "assets");
-        string userAssets = Path.Combine(ConfigurationService.SettingsDirectory, "models", "assets");
-        if (!Directory.Exists(localAssets) && Directory.Exists(userAssets)) localAssets = userAssets;
-        using var legacy = HoldLegacyPreview();
-        // Read original UI model, skeleton and clips straight from the installed
-        // PC game or an Android device instead of a separately downloaded preview pack.
         string gameAssets = await ProvideGameModelAsync(
             package.TargetKind == "character" ? package.Character : "", gamePath, gameRoot, installRoot, ct);
         string capabilities = JsonSerializer.Serialize(new
@@ -944,10 +927,7 @@ public sealed partial class BeRpcDispatcher
             maxTextureSize = caps.TryGetProperty("maxTextureSize", out var size) && size.TryGetUInt32(out uint pixels) ? pixels : 0,
             desktop = true,
             textureCache = OptionalText(parameters, "textureCache") ?? "",
-            gameRoot,
-            localAssets,
-            gameAssets,
-            nativeAssets = string.IsNullOrEmpty(gameAssets) && legacy is not null ? Path.GetDirectoryName(legacy.Name) : ""
+            gameAssets
         }, PreviewJson);
 
         var startInfo = new ProcessStartInfo(ResolvePreviewExecutable(installRoot))
@@ -1012,8 +992,6 @@ public sealed partial class BeRpcDispatcher
             parameters = sceneDocument.RootElement.TryGetProperty("parameters", out var sceneParameters)
                 ? sceneParameters.GetString() ?? "" : "",
             packagePath = package.File,
-            gameRoot,
-            localAssets,
             gameAssets
         });
     }
@@ -1037,8 +1015,8 @@ public sealed partial class BeRpcDispatcher
     /// <summary>
     /// Exports a self-contained glTF for the target character's UI prefab. The
     /// source is the configured Windows game, or an Android device reached by
-    /// ADB when no PC installation is available. Returns the local-assets root
-    /// to expose to the preview page, or an empty string to fall back.
+    /// ADB when no PC installation is available. Returns the private cache root
+    /// for the extracted GLB, or an empty string for a BEM-only scene.
     /// </summary>
     private async Task<string> ProvideGameModelAsync(string character, string gamePath, string gameRoot,
                                                      string installRoot, CancellationToken ct)
@@ -1077,8 +1055,7 @@ public sealed partial class BeRpcDispatcher
             byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity));
             stamp = "windows-" + Convert.ToHexString(hash.AsSpan(0, 6)).ToLowerInvariant();
         }
-        string cacheRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "BetterEndfieldNext", "NativePreview", "Models");
+        string cacheRoot = Path.Combine(ConfigurationService.SettingsDirectory, "NativePreview", "Models");
         string root = Path.Combine(cacheRoot, stamp + "-" + character);
         string modelFile = Path.Combine(root, "models", character + ".glb");
         if (File.Exists(modelFile) && new FileInfo(modelFile).Length > 24) return root;
@@ -1130,7 +1107,8 @@ public sealed partial class BeRpcDispatcher
             {
                 throw;
             }
-            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
+                or System.ComponentModel.Win32Exception)
             {
                 Trace.TraceWarning("Native preview extraction failed: " + error.Message);
             }

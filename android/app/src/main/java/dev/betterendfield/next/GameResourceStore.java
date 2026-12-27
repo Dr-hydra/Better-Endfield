@@ -87,29 +87,20 @@ final class GameResourceStore {
     }
     static boolean version(String s) { return s.matches("[0-9]{1,9}(\\.[0-9]{1,9}){3}"); }
     static Snapshot resolveCore(Context context) {
-        return resolveInstalled(context,"core");
-    }
-    /** Older installs may already have a local preview. Never fetch or activate one here. */
-    static Snapshot resolveLegacyPreview(Context context) {
-        return resolveInstalled(context,"preview");
-    }
-    private static Snapshot resolveInstalled(Context context,String type) {
         try {
-            File base=new File(root(context),type+"/android");
+            File base=new File(root(context),"core/android");
             File[] dirs=base.listFiles(File::isDirectory);if(dirs==null)return null;
             dirs=Arrays.stream(dirs).filter(d->version(d.getName())).toArray(File[]::new);
             String selected=null;File state=new File(root(context),"state.json");
-            if(state.isFile())selected=json(state).optString(type+".android",null);
+            if(state.isFile())selected=json(state).optString("core.android",null);
             Arrays.sort(dirs,(a,b)->-compare(a.getName(),b.getName()));
             for(File dir:dirs) {
                 if(!version(dir.getName()) || (selected!=null && !selected.equals(dir.getName())))continue;
                 try {
                     JSONObject m=json(new File(dir,"manifest.json"));
-                    validateIdentity(m,type);
+                    validate(m);
                     if(!dir.getName().equals(m.getString("version")))continue;
-                    Snapshot installed=new Snapshot(dir,dir.getName(),m);
-                    if(type.equals("preview"))installed.file("characters.json");
-                    return installed;
+                    return new Snapshot(dir,dir.getName(),m);
                 }catch(Exception invalid){}
             }
         }catch(Exception invalid){}
@@ -128,12 +119,9 @@ final class GameResourceStore {
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException(error);}
     }
     static void validate(JSONObject m) throws Exception {
-        validateIdentity(m,"core");
-    }
-    private static void validateIdentity(JSONObject m,String type) throws Exception {
         if(m.getInt("schemaVersion")!=1 || !"betterendfield-resource-pack".equals(m.getString("kind")) ||
                 !"android".equals(m.getString("platform")) || !version(m.getString("version")) ||
-                !type.equals(m.getString("packageType")))throw new IOException(Text.of("请选择 Android 基础资源包。"));
+                !"core".equals(m.getString("packageType")))throw new IOException(Text.of("请选择 Android 基础资源包。"));
         m.getJSONObject("files");
     }
 

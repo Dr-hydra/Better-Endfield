@@ -72,7 +72,7 @@ window.BemGame = (() => {
             draws:[{indicesBlob:indices,count:indices.length,first:0,textures:[]}]};
   }
 
-  function build(scene,model,id) {
+  function build(scene,model) {
     const bem=scene.bem,rig=new BemRig(bem,model);
     const parts=sources(model,bem), donors=new Map(), operations=new Map();
     for (const c of bem.components) {
@@ -101,7 +101,7 @@ window.BemGame = (() => {
       return {index:imageIds.get(image.source),local:true};
     };
 
-    const supplied=new Set(), original=[];
+    const original=[];
     const missing=new Set(bem.components.filter(c=>c.operation==='keep' && !projected(c.name)).map(c=>c.id));
     for (const src of parts) {
       const component=operations.get(src);
@@ -133,7 +133,6 @@ window.BemGame = (() => {
           original.push({...mesh,name:src.name,component:component?.id,native:true,local:true});
           seen.add(key);
           if (component) {
-            supplied.add(component.id);
             missing.delete(component.id);
           }
         } catch (e) { scene.warnings.push('Local mesh omitted · '+e.message); }
@@ -141,51 +140,38 @@ window.BemGame = (() => {
     }
     const replacements=[];
     for (const current of scene.meshes) {
-      if (current.native && supplied.has(current.component)) continue;
-      if (current.native) missing.delete(current.component);
       const donor=donors.get(current.component);
       const mesh={...current};
-      if (!current.native) {
-        mesh.skin=rig.bind(mesh.bemSkin,donors);
-        if (!mesh.skin && donor && !mesh.bemSkin) mesh.skin=BemRig.rigid(donor.node,mesh.vertexCount);
-        mesh.draws=mesh.draws.map(draw=>{
-          if (!model) return draw;
-          const source=donors.get(draw.materialComponent);
-          const selected=texture(source,draw.materialSlot,draw.textureRefs);
-          if (!selected) return draw;
-          return {...draw,textures:[selected.index],uvTransform:selected.local ? flip : draw.uvTransform};
-        });
-      }
+      mesh.skin=rig.bind(mesh.bemSkin,donors);
+      if (!mesh.skin && donor && !mesh.bemSkin) mesh.skin=BemRig.rigid(donor.node,mesh.vertexCount);
+      if (model) mesh.draws=mesh.draws.map(draw=>{
+        const source=donors.get(draw.materialComponent);
+        const selected=texture(source,draw.materialSlot,draw.textureRefs);
+        if (!selected) return draw;
+        return {...draw,textures:[selected.index],uvTransform:selected.local ? flip : draw.uvTransform};
+      });
       replacements.push(mesh);
     }
     const meshes=[...replacements,...original].map((m,index)=>({...m,index}));
     const bound=meshes.filter(m=>m.skin).length;
-    const clips=[];
-    if (bound) {
-      const embedded=model?.doc.animations || [];
-      for (const [animation,clip] of embedded.entries())
-        clips.push({name:clip.name || 'Animation '+(animation+1),animation,embedded:true});
-      clips.push(...(scene.local?.clips || []));
-    }
+    const clips=(model?.doc.animations || []).map((clip,animation)=>({
+      name:clip.name || 'Animation '+(animation+1),animation
+    }));
     const partial=missing.size>0;
     if (!bound) return {...scene,partial};
-    const openEmbedded=model?.doc.animations?.length ? model : null;
     return {...scene,meshes,textures,partial,skeleton:rig.nodes,skeletonMirrored:true,
       nativeGame:true,initialPose:rig.evaluate(rig.rest.slice()),clips,
-      loadAnimation:async clip=>{
-        const source=clip.embedded ? openEmbedded : await BemGltf.open(id,clip);
-        return rig.animation(source,clip.animation ?? 0);
-      }};
+      loadAnimation:async clip=>rig.animation(model,clip.animation)};
   }
 
   async function prepare(scene,id) {
     if (scene.bem?.schema!==1) return scene;
     scene.warnings ??= [];
     if (scene.local?.model) {
-      try { return build(scene,await BemGltf.open(id,scene.local.model),id); }
+      try { return build(scene,await BemGltf.open(id,scene.local.model)); }
       catch (e) { scene.warnings.push('Base model omitted · '+e.message); }
     }
-    try { return build(scene,null,id); }
+    try { return build(scene,null); }
     catch (e) {
       scene.warnings.push('Rig omitted · '+e.message);
       return {...scene,partial:true};

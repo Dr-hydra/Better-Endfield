@@ -768,15 +768,7 @@ class Stage {
       const texture = scene.textures[index]
       try {
         if (texture.family === 'image') {
-          let data = texture.blob
-          if (typeof data === 'string') {
-            const response = await fetch('/data/'+this.sceneId+'/'+data)
-            if (!response.ok) throw new Error('Missing local image')
-            data = new Uint8Array(await response.arrayBuffer())
-          }
-          const start = texture.offset ?? 0, end = start + (texture.size ?? data.byteLength)
-          if (start < 0 || end > data.byteLength || end <= start) throw new Error('Invalid image extent')
-          const image = new Blob([data.subarray(start, end)], { type: texture.mime || '' })
+          const image = new Blob([texture.blob], { type: texture.mime || '' })
           const bitmap = await createImageBitmap(image, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
           try {
             if (this.running && this.scene === scene) this.uploadTexture(index, texture, bitmap)

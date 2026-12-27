@@ -11,57 +11,43 @@ public sealed class BemPreviewFiles
 {
     private const long MaxSourceBytes = 256L * 1024 * 1024;
     private readonly string directory;
-    private readonly Dictionary<string, Source> sources = new(StringComparer.Ordinal);
+    private readonly Source? model;
     private sealed record Source(string Root, string Relative, long Size);
 
-    public BemPreviewFiles(string directory, string gameRoot, string localAssets, string? gameAssets = null)
+    public BemPreviewFiles(string directory, string gameAssets)
     {
         this.directory = Path.GetFullPath(directory);
+        if (!Path.IsPathFullyQualified(gameAssets)) return;
         try
         {
             using var index = OpenChecked(this.directory, "local-files.json");
             if (index is null) return;
             using var doc = JsonDocument.Parse(index);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in doc.RootElement.EnumerateObject())
-            {
-                if (!MappedName(item.Name)) continue;
-                if (!seen.Add(item.Name)) { sources.Remove(item.Name); continue; }
-                var entry = item.Value;
-                if (entry.ValueKind != JsonValueKind.Object ||
-                    !entry.TryGetProperty("root", out var root) || root.ValueKind != JsonValueKind.String ||
-                    !entry.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
-                    !entry.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
-                    !size.TryGetInt64(out long length) || length is <= 0 or > MaxSourceBytes) continue;
-                string folder = root.GetString() switch
-                {
-                    "gameRoot" => gameRoot, "localAssets" => localAssets,
-                    "gameAssets" => gameAssets ?? "", _ => ""
-                };
-                string relative = path.GetString()!;
-                if (!Path.IsPathFullyQualified(folder) ||
-                    Path.GetExtension(relative).ToLowerInvariant() is not (".glb" or ".bin" or ".webp" or ".jpg" or ".jpeg" or ".png"))
-                    continue;
-                sources.Add(item.Name, new(folder, relative, length));
-            }
+            var entries = doc.RootElement.EnumerateObject();
+            if (!entries.MoveNext() || !entries.Current.NameEquals("game-0.bin")) return;
+            var entry = entries.Current.Value;
+            if (entries.MoveNext() || entry.ValueKind != JsonValueKind.Object ||
+                !entry.TryGetProperty("root", out var root) || root.ValueKind != JsonValueKind.String || !root.ValueEquals("gameAssets") ||
+                !entry.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
+                !entry.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
+                !size.TryGetInt64(out long length) || length is <= 0 or > MaxSourceBytes) return;
+            string relative = path.GetString()!;
+            if (Regex.IsMatch(relative, @"\Amodels/chr_[0-9]{4}_[a-z0-9_]+\.glb\z"))
+                model = new(gameAssets, relative, length);
         }
         catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
         {
             // A damaged optional index must not hide the BEM's own meshes.
-            sources.Clear();
         }
     }
-
-    private static bool MappedName(string name) => Regex.IsMatch(name, @"\A(?:game|motion)-[0-9]+\.bin\z");
 
     public FileStream? Open(string name)
     {
         if (name == "scene.json" || Regex.IsMatch(name, @"\A[0-9]+\.bin\z")) return OpenChecked(directory, name);
-        if (!MappedName(name)) return null;
-        return sources.TryGetValue(name, out var file)
-            ? OpenChecked(file.Root, file.Relative, file.Size)
-            : OpenChecked(directory, name);
+        return name == "game-0.bin" && model is not null
+            ? OpenChecked(model.Root, model.Relative, model.Size)
+            : null;
     }
 
     private static FileStream? OpenChecked(string root, string relative, long? expected = null)

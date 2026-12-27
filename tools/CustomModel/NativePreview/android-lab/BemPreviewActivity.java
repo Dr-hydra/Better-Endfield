@@ -25,14 +25,14 @@ public final class BemPreviewActivity {
         File input = new File(root, "sample.bem");
         if (!input.isFile() || !input.equals(input.getCanonicalFile()))
             throw new IOException("未找到应用私有目录中的 files/sample.bem。");
-        File assets = new File(root, "assets");
+        File assets = new File(root, "game");
         if (!assets.equals(assets.getCanonicalFile())) throw new IOException("Invalid local asset directory.");
         JSONObject reported = request.optJSONObject("gpu");
         JSONObject caps = new JSONObject()
                 .put("bc7", reported != null && reported.optBoolean("bc7"))
                 .put("astc", reported != null && reported.optBoolean("astc"))
                 .put("maxTextureSize", reported == null ? 0 : reported.optInt("maxTextureSize"))
-                .put("localAssets", assets.getAbsolutePath());
+                .put("gameAssets", assets.getAbsolutePath());
         // Only GPU capabilities and BEM selections cross from the page. No host path
         // or input asset root is accepted from JavaScript or an Activity extra.
         System.loadLibrary("betterendfieldnext_installer");
@@ -40,22 +40,18 @@ public final class BemPreviewActivity {
                 request.optString("parameters"), request.optString("resource"), cancel.getAbsolutePath(),
                 caps.toString());
 
-        files = new BemPreviewFiles(output, "", assets.getAbsolutePath());
+        files = new BemPreviewFiles(output, assets.getAbsolutePath());
         File index = new File(output, "local-files.json");
         int registered = 0;
         if (index.isFile()) {
             if (!index.equals(index.getCanonicalFile())) throw new IOException("Invalid scene index.");
             JSONObject entries = new JSONObject(new String(Files.readAllBytes(index.toPath()), StandardCharsets.UTF_8));
-            for (var keys = entries.keys(); keys.hasNext();) {
-                String name = keys.next();
-                JSONObject entry = entries.getJSONObject(name);
-                Object bytes = entry.opt("size");
-                if (!(bytes instanceof Integer || bytes instanceof Long) ||
-                        !files.register(name, entry.optString("root"), entry.getString("path"),
-                                ((Number) bytes).longValue()))
-                    throw new IOException("Invalid local asset mapping for " + name);
-                registered++;
-            }
+            JSONObject entry = entries.getJSONObject(BemPreviewFiles.MODEL);
+            Object bytes = entry.opt("size");
+            if (entries.length() != 1 || !(bytes instanceof Integer || bytes instanceof Long) ||
+                    !files.register(entry.optString("root"), entry.getString("path"), ((Number) bytes).longValue()))
+                throw new IOException("Invalid game model mapping.");
+            registered = 1;
         }
         mapped = registered;
     }

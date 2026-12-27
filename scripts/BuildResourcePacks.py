@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage external core / preview packs. No game extraction, upload, or hashes."""
+"""Stage core resource packs. No game extraction, upload, or hashes."""
 import argparse
 import json
 import re
@@ -26,7 +26,7 @@ def relative(name):
 
 def verify(root):
     m = read(root/'manifest.json')
-    if m['schemaVersion'] != 1 or m['kind'] != 'betterendfield-resource-pack' or m['platform'] not in ('windows','android') or m['packageType'] not in ('core','preview') or not re.fullmatch(r'[0-9]{1,9}([.][0-9]{1,9}){3}',m['version']):
+    if m['schemaVersion'] != 1 or m['kind'] != 'betterendfield-resource-pack' or m['platform'] not in ('windows','android') or m['packageType'] != 'core' or not re.fullmatch(r'[0-9]{1,9}([.][0-9]{1,9}){3}',m['version']):
         raise ValueError('Unsupported resource manifest')
     actual = {}
     for f in root.rglob('*'):
@@ -36,54 +36,18 @@ def verify(root):
         relative(name)
         if not isinstance(size,int) or size < 0: raise ValueError('Invalid file size')
     if actual != m['files']: raise ValueError('Resource inventory mismatch')
-    if m['packageType']=='preview':
-        index=read(root/'characters.json')
-        if index['schemaVersion'] != 1: raise ValueError('Unsupported character index')
-        identities=set()
-        for entry in index['characters']:
-            folder=root/relative(entry['path']); pack=read(folder/'pack.json')
-            if pack['character']!=entry['character']: raise ValueError('Wrong character')
-            for binding in entry['assetPaths']+entry['resourceRoots']:
-                key=(entry['character'],binding)
-                if key in identities: raise ValueError('Ambiguous preview identity')
-                identities.add(key)
-            for mesh in pack['meshes']:
-                for name in mesh['payloads'].values():
-                    if not (folder/relative(name)).is_file(): raise ValueError('Missing mesh payload')
-            for t in pack['textures']:
-                if not (folder/relative(t['payload'])).is_file(): raise ValueError('Missing texture payload')
-                if m['platform']=='android' and t['format'] not in ('ASTC_6x6','RGBA32'): raise ValueError('Expected ASTC Android textures')
-                if m['platform']=='windows' and t['format'] not in ('BC7','RGBA32'): raise ValueError('Expected BC7 Windows textures')
     return m
 
-def stage(output, platform, package_type, version, files, source, preview_archives=()):
+def stage(output, platform, version, files, source):
     if not re.fullmatch(r'[0-9]{1,9}([.][0-9]{1,9}){3}',version): raise ValueError('Four-part resource version required')
-    parent=output/package_type/platform; parent.mkdir(parents=True,exist_ok=True)
+    parent=output/'core'/platform; parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.staging-', dir=parent) as temporary:
         root=Path(temporary)
         for name, origin in files.items():
             target=root/relative(name);target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(origin,target)
-        entries=[]
-        for archive in preview_archives:
-            with zipfile.ZipFile(archive) as z:
-                pack=json.loads(z.read('pack.json')); char=pack['character']
-                if not re.fullmatch(r'[A-Za-z0-9_-]+',char): raise ValueError('Invalid character ID')
-                folder=root/'characters'/char/'default'
-                if folder.exists(): raise ValueError('Duplicate character; use explicit variant indices')
-                for item in z.infolist():
-                    if item.is_dir(): continue
-                    target=folder/relative(item.filename);target.parent.mkdir(parents=True,exist_ok=True)
-                    if target.exists(): raise ValueError('Duplicate preview payload')
-                    with z.open(item) as src,target.open('wb') as dst: shutil.copyfileobj(src,dst)
-                entries.append(dict(character=char,variant='default',path=folder.relative_to(root).as_posix(),sourceSnapshot=pack.get('snapshot'),
-                    resourceRoots=sorted({r['resource_root'] for r in pack['renderers']}),
-                    assetPaths=sorted({p for r in pack['renderers'] for p in r.get('resource_asset_paths',[])})))
-        if package_type=='preview':
-            if not entries: raise ValueError('No preview entries')
-            write(root/'characters.json',dict(schemaVersion=1,characters=entries))
         inventory={f.relative_to(root).as_posix():f.stat().st_size for f in sorted(root.rglob('*')) if f.is_file()}
-        write(root/'manifest.json',dict(schemaVersion=1,kind='betterendfield-resource-pack',packageType=package_type,
+        write(root/'manifest.json',dict(schemaVersion=1,kind='betterendfield-resource-pack',packageType='core',
             platform=platform,version=version,gameVersion='.'.join(version.split('.')[:3]),source=source,files=inventory))
         verify(root)
         target=parent/version
@@ -124,15 +88,13 @@ def core_files(platform, outputs):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--platform',choices=['windows','android'],required=True)
-    ap.add_argument('--type',choices=['core','preview'],required=True)
+    ap.add_argument('--type',choices=['core'],default='core')
     ap.add_argument('--output',type=Path,required=True)
     ap.add_argument('--version',help='Four parts; defaults to the confirmed platform input version plus .1')
     ap.add_argument('--workspace-config',type=Path)
     ap.add_argument('--character-presets',type=Path)
     ap.add_argument('--voice-index',type=Path)
     ap.add_argument('--combat-dictionary',type=Path)
-    ap.add_argument('--preview-archive',action='append',type=Path,default=[])
-    ap.add_argument('--preview-report',type=Path,help='Complete BuildPreviewResources.py report; fails closed on missing characters')
     ap.add_argument('--archives',type=Path,help='Optionally write a distributable ZIP alongside staged resources')
     ap.add_argument('--bundled',action='store_true',help='Mark this core pack as the single bundled baseline in output')
     args=ap.parse_args()
@@ -148,39 +110,14 @@ def main():
     if revisions['schemaVersion']!=1: raise ValueError('Unsupported resource revision registry')
     revision=revisions['revisions'].get(args.type,{}).get(args.platform,{}).get(game,1)
     version=args.version or game+'.'+str(revision)
-    files=core_files(args.platform,outputs) if args.type=='core' else {}
-    if args.type == 'core':
-        from GenerateCustomVoices import FILE, for_core
-        custom = for_core(ws, args.platform, game, source, files['voice/voice-catalog-index.json'])
-        if custom is not None:
-            files['voice/' + FILE] = custom
-    archives=args.preview_archive
-    preview_report=None
-    if args.preview_report:
-        if args.type!='preview' or archives:raise ValueError('Use one preview input mode')
-        preview_report=read(args.preview_report)
-        completed=preview_report['completed']
-        if preview_report['failures'] or not completed or {e['character'] for e in completed}!=set(preview_report['requested']):
-            raise ValueError('Preview generation is incomplete; resolve every character before packaging')
-        archives=[Path(e[args.platform]) for e in completed]
-    if args.type=='preview' and not archives:
-        # The single-character prototype archives used to live in resources/bem-preview
-        # and were extracted game geometry. They are gone, so preview packaging must be
-        # told explicitly what to pack instead of silently falling back to a fixture.
-        raise ValueError('Preview packaging requires --preview-report or --preview-archive')
-    # Preserve complete provenance on disk, but never ship local machine paths.
+    files=core_files(args.platform,outputs)
+    from GenerateCustomVoices import FILE, for_core
+    custom = for_core(ws, args.platform, game, source, files['voice/voice-catalog-index.json'])
+    if custom is not None:
+        files['voice/' + FILE] = custom
     provenance=dict(gameVersion=game,platform=args.platform,generator='BuildResourcePacks.py',coverage='existing inputs')
-    if args.type=='preview':
-        provenance=dict(generator='BuildResourcePacks.py',coverage='explicit archive contents',
-            sourceSnapshots='recorded per character',targetCompatibility='exact identity matching required; not a full-platform validation claim')
-        if preview_report:
-            provenance.update(coverage='all playable characters in current source manifest',characterCount=len(preview_report['requested']),
-                geometrySource='Windows',sourceGameVersion=preview_report.get('sourceGameVersion'),
-                manifestVersion=preview_report['manifestVersion'],geometryScope=preview_report['scope'],
-                textureEncoding='BC7 authored mips' if args.platform=='windows' else 'offline ASTC 6x6 transcoding from Windows textures')
-    target=stage(args.output,args.platform,args.type,version,files,provenance,archives)
+    target=stage(args.output,args.platform,version,files,provenance)
     if args.bundled:
-        if args.type!='core':raise ValueError('--bundled only applies to core resource packs')
         mark_bundled(target)
     if args.archives:
         args.archives.mkdir(parents=True,exist_ok=True)

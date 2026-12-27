@@ -25,7 +25,7 @@ import java.util.zip.ZipInputStream;
  * Extracts the original character UI model (skeleton, skinned meshes, textures
  * and clips) directly from the installed game on this device. The extractor is
  * a self-contained .NET payload shipped inside this APK and runs as the
- * superuser so it can read the game's private VFS without a preview pack.
+ * superuser so it can read the game's private VFS.
  */
 final class NativePreviewExtractor {
     private static final String TAG = "BetterEndfieldNext.Preview";

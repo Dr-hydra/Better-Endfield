@@ -64,16 +64,13 @@ public final class BemInstallerTest extends Instrumentation {
         JSONObject gpu=BemPreviewActivity.previewCapabilities(app,page);
         assertTrue(gpu.getBoolean("astc"));
         assertEquals(4096,gpu.getInt("maxTextureSize"));
-        assertFalse(gpu.optString("nativeAssets").equals("/untrusted"));
-        assertFalse(gpu.has("gameAssets"));
-        assertFalse(gpu.getString("gameRoot").equals("/untrusted"));
+        for(String key:java.util.List.of("gameAssets","nativeAssets","gameRoot","localAssets"))
+            assertFalse(gpu.has(key));
         assertTrue(gpu.getString("textureCache").equals(new File(app.getCacheDir(),"bem-preview-textures").getAbsolutePath()));
-        File external=app.getExternalFilesDir(null);
-        assertTrue(gpu.getString("localAssets").equals(external==null?"":new File(external,"models/assets").getAbsolutePath()));
         File sandbox=Files.createTempDirectory(directory.toPath(),"preview-files-").toFile().getCanonicalFile();
         try {
-            File scene=new File(sandbox,"scene"),assets=new File(sandbox,"assets");
-            assertTrue(scene.mkdir() && assets.mkdir());
+            File scene=new File(sandbox,"scene");
+            assertTrue(scene.mkdir());
             // Exercise a noncanonical cache prefix even on devices without /data/user/0 aliasing.
             var context=new android.content.ContextWrapper(app) {
                 @Override public File getCacheDir(){return new File(sandbox,".");}
@@ -86,22 +83,21 @@ public final class BemInstallerTest extends Instrumentation {
             Files.write(new File(models,character+".glb").toPath(),model);
             String root=NativePreviewExtractor.ensure(context,new JSONObject().put("character_id",character));
             assertTrue(models.getParent().equals(root));
-            Files.write(new File(assets,"track.bin").toPath(),new byte[]{7,8});
-            JSONObject entry=new JSONObject().put("root","localAssets").put("path","track.bin").put("size",2);
-            JSONObject index=new JSONObject().put("motion-4.bin",entry)
-                    .put("game-0.bin",new JSONObject().put("root","gameAssets")
-                            .put("path","models/"+character+".glb").put("size",model.length))
-                    .put("motion-5.bin",new JSONObject(entry.toString()).put("size",2.5));
-            Files.write(new File(scene,"local-files.json").toPath(),index.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            BemPreviewFiles files=BemPreviewActivity.sceneFiles(scene,new JSONObject()
-                    .put("localAssets",assets.getAbsolutePath()).put("gameAssets",root));
-            try(InputStream in=files.open("game-0.bin")) {
+            JSONObject entry=new JSONObject().put("root","gameAssets")
+                    .put("path","models/"+character+".glb").put("size",model.length);
+            JSONObject index=new JSONObject().put("game-0.bin",entry);
+            File metadata=new File(scene,"local-files.json");
+            Files.write(metadata.toPath(),index.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            gpu.put("gameAssets",root);
+            try(InputStream in=BemPreviewActivity.sceneFiles(scene,gpu).open("game-0.bin")) {
                 for(byte value:model)assertEquals(value,in.read());
                 assertEquals(-1,in.read());
             }
-            try(InputStream in=files.open("motion-4.bin")) {assertEquals(7,in.read());assertEquals(8,in.read());assertEquals(-1,in.read());}
-            try(InputStream ignored=files.open("motion-5.bin")) {fail("Accepted a non-integral size");}
-            catch(IOException expected){}
+            entry.put("size",model.length+0.5);
+            Files.write(metadata.toPath(),index.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try(InputStream ignored=BemPreviewActivity.sceneFiles(scene,gpu).open("game-0.bin")) {
+                fail("Accepted a non-integral size");
+            } catch(IOException expected){}
         } finally {BemInstaller.deleteOwned(sandbox);}
     }
     public void testPreviewGameScope() {
@@ -128,12 +124,11 @@ public final class BemInstallerTest extends Instrumentation {
         GameResourceStore.validate(core);
         try {GameResourceStore.validate(preview);fail("Accepted legacy preview pack");}
         catch(IOException expected){}
-        File sandbox=Files.createTempDirectory(directory.toPath(),"legacy-preview-").toFile();
+        File sandbox=Files.createTempDirectory(directory.toPath(),"core-eligibility-").toFile();
         var app=new android.content.ContextWrapper(getTargetContext()) {
             @Override public File getFilesDir(){return sandbox;}
         };
         try {
-            assertTrue(GameResourceStore.resolveLegacyPreview(app)==null);
             ByteArrayOutputStream archive=new ByteArrayOutputStream();
             try(var zip=new java.util.zip.ZipOutputStream(archive)) {
                 zip.putNextEntry(new java.util.zip.ZipEntry("manifest.json"));
@@ -142,17 +137,7 @@ public final class BemInstallerTest extends Instrumentation {
             try {GameResourceStore.install(app,new ByteArrayInputStream(archive.toByteArray()));fail("Installed preview pack");}
             catch(IOException expected){}
             assertFalse(new File(GameResourceStore.root(app),"state.json").exists());
-            File root=new File(GameResourceStore.root(app),"preview/android/1.7.2.9");
-            assertTrue(root.mkdirs());
-            File index=new File(root,"characters.json");
-            Files.writeString(index.toPath(),"{}");
-            preview.getJSONObject("files").put("characters.json",index.length());
-            Files.writeString(new File(root,"manifest.json").toPath(),preview.toString());
-            assertTrue(GameResourceStore.resolveLegacyPreview(app).root().equals(root));
             assertTrue(GameResourceStore.resolveCore(app)==null);
-            assertTrue(BemPreviewActivity.previewCapabilities(app,null).getString("nativeAssets").equals(root.getAbsolutePath()));
-            assertTrue(index.delete());
-            assertFalse(BemPreviewActivity.previewCapabilities(app,null).has("nativeAssets"));
         } finally {BemInstaller.deleteOwned(sandbox);}
     }
     public void testAstcConversionAndOverwriteRejection() throws Exception {

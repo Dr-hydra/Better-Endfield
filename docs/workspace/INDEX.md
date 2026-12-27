@@ -9,7 +9,7 @@
 - [配置与日常入口](CONFIGURATION.md)
 - [工作区构建](BUILDING.md)
 - [测试规范](TESTING.md)
-- [双端资源解耦与预览资源包方案（分阶段实施）](RESOURCE_PACK_DECOUPLING_PLAN.md)
+- [本地模型和动作预览](../custom_model/BEM_PREVIEW.md)
 - [外置资源读取接口与基础资源迁移（已实施范围）](RESOURCE_PACKS.md)
 
 ## 研究与阶段记录
@@ -26,6 +26,7 @@
 
 | 文档 | 用途 | 状态 | 游戏版本 |
 | --- | --- | --- | --- |
+| [Better Endfield Next 4.4.5](releases/4.4.5/RELEASE_4_4_5.md) | 本机模型与动作预览、双端搜索、安卓悬浮窗和 BEM Tools / DSH 1.7.6 | 发布记录 | 1.7.2 |
 | [Better Endfield Next 4.1.8](releases/4.1.8/RELEASE_4_1_8.md) | 模型包可读文件名、阴影接管降级与代理归属放宽、Tools/DSH 1.6.7 与发布脚本改进 | 发布记录 | 未变（同 4.1.7） |
 | [Better Endfield Next 4.1.7](releases/4.1.7/RELEASE_4_1_7.md) | Windows 世界模型阴影恢复、跨包还原、祀与明河模型资源更新与 Tools 1.6.6 | 发布记录 | Windows 1.6.3 / Android 1.6.4 |
 | [Better Endfield Next 4.1.6](releases/4.1.6/RELEASE_4_1_6.md) | 预览资源缺失提示、寻访导出崩溃（#36）与导出异常处理 | 发布记录 | 未变（同 4.1.5） |
@@ -56,4 +57,4 @@
 | [Task C handoff (2026-10-03)](../../native/tests/async_loading/README.md) | Request/Poll/Cancel、所有权/预算接口及独立验证目标 | 维护参考 | not_applicable |
 | [研究归档](../../research/README.md) | 轻量研究范围、postmodel结论名、旧实现与生产边界 | 历史过程 | 1.5.3 |
 
-- [统一分发、双端资源更新与全角色预览生成](DISTRIBUTION.md)
+- [统一分发与双端基础资源更新](DISTRIBUTION.md)

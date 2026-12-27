@@ -41,4 +41,6 @@
 
 ## 宿主输入
 
-可选的 `gameRoot`、`localAssets`、`nativeAssets` 和 `textureCache` 由宿主提供。客户端应在传入原生层前覆盖或移除来自页面的同名字段。CLI 的 `--gpu` 与 Android 预览 JNI 允许最大 32 KiB 的能力参数，以容纳本机路径。旧预览资源包作为兼容输入保留。
+宿主从游戏提取角色模型，将缓存目录作为 `gameAssets` 传给原生导出器。`textureCache` 用于 BEM 贴图缓存。两条路径均由宿主决定。CLI 的 `--gpu` 与 Android 预览 JNI 允许最大 32 KiB 的能力参数。
+
+原生导出器只登记 `models/<targetId>.glb`，对应 `scene.local.model.blob` 中的 `game-0.bin`。宿主用私有的 `local-files.json` 核对根目录、相对路径和文件长度。GLB 内嵌网格、贴图、骨架和动作。加载失败时保留 BEM 自带内容。

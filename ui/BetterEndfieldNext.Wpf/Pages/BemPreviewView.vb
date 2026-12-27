@@ -338,7 +338,6 @@ Friend Class BemPreviewView
                 If IsClosed OrElse View Is Nothing Then Return
 
                 Dim localFiles = Await Task.Run(Function() New BemPreviewFiles(destination,
-                    DesktopRpc.ValueText(result, "gameRoot"), DesktopRpc.ValueText(result, "localAssets"),
                     DesktopRpc.ValueText(result, "gameAssets")))
                 If IsClosed OrElse View Is Nothing Then Return
                 Dim resolved = DesktopRpc.ValueText(result, "packagePath")

@@ -54,17 +54,15 @@ internal static class GameResourceStore
         ResolveRoot(Environment.ProcessPath, AppContext.BaseDirectory);
     public static Snapshot? Resolve(string type, string? resourceRoot = null)
     {
+        if (type != "core") return null;
         string baseRoot = resourceRoot ?? Root;
         string directory = Path.Combine(baseRoot, type, "windows");
         if (!Directory.Exists(directory)) return null;
         string? selected = null;
         string state = Path.Combine(baseRoot, "state.json");
-        (string Version, string? Token)? bundled = null;
-        if (type == "core")
-        {
-            try { bundled = ReadBundledMarker(directory); }
-            catch (Exception ex) when (ex is IOException or InvalidDataException) { return null; }
-        }
+        (string Version, string? Token)? bundled;
+        try { bundled = ReadBundledMarker(directory); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException) { return null; }
         if (System.IO.File.Exists(state))
         {
             try
@@ -100,6 +98,7 @@ internal static class GameResourceStore
 
     internal static IEnumerable<Snapshot> Installed(string type, string? resourceRoot = null, string? selected = null)
     {
+        if (type != "core") yield break;
         string directory = Path.Combine(resourceRoot ?? Root, type, "windows");
         if (!Directory.Exists(directory)) yield break;
         var candidates = Directory.GetDirectories(directory)

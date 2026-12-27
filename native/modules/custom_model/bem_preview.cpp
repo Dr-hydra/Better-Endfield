@@ -37,7 +37,6 @@ uint64_t SceneBudget(bool desktop) {
 }
 constexpr uint32_t Sizes[]{4,2,1,1,2,2,1,1,2,2,4,4};
 void Require(bool value,const std::string& message) {if(!value) throw std::runtime_error(message);}
-#include "bem_preview_native.h"
 #include "bem_preview_cache.h"
 #include "bem_preview_bindings.h"
 #include "bem_local_preview.h"
@@ -279,43 +278,14 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
         target=PreviewTarget(manifest,info,active,resourceId,data);
         const auto& contracts=manifest.at("target").at("components");
         std::vector<std::pair<size_t,const BemComponent*>> skinned;
-        NativePreviewHead head;head.Load(gpu.native_assets,info,active,resourceId,data,gpu.desktop);
-        scene["nativeCompletion"]={{"status",head.diagnostic},{"reason",head.reason},{"resourceVersion",head.version},{"meshes",0},{"textures",head.textures.size()}};
         auto globalId=[&](uint32_t id){return active && id<active->component_ids.size()?active->component_ids[id]:id;};
         for(const auto& c:data.components) {
             checkpoint();
-            const auto nativeGlobal=globalId(c.info.component_id);
-            target["components"].push_back(PreviewComponent(contracts.at(nativeGlobal),info,target,c,nativeGlobal,usedTextures));
-            if(c.info.flags&kComponentFlagHidden)continue;
-            const auto nativeRenderer=head.Renderer(nativeGlobal);
-            if(c.info.flags&kComponentFlagNoGeometry) {
-                if(!nativeRenderer || head.Projected(*nativeRenderer))continue;
-                try {
-                    const auto& mesh=head.pack.at("meshes").at(nativeRenderer->at("previewMesh").get<size_t>());
-                    const auto vertices=mesh.at("vertex_count").get<size_t>();Require(vertices && vertices<=1048576,"Invalid native preview vertices");
-                    auto positions=head.Read(mesh.at("payloads").at("positions"),vertices*12);
-                    auto uvs=head.Read(mesh.at("payloads").at("uvs"),vertices*8);
-                    size_t count=0;for(const auto& sub:mesh.at("submeshes"))count+=sub.at("index_count").get<size_t>();
-                    Require(count && count<=16777216 && count%3==0,"Invalid native preview indices");
-                    auto indices=head.Read(mesh.at("payloads").at("indices"),count*4);
-                    for(size_t i=0;i<indices.size();i+=4){uint32_t index;std::memcpy(&index,indices.data()+i,4);Require(index<vertices,"Native preview index outside mesh");}
-                    for(size_t v=0;v<positions.size();v+=4){float f;std::memcpy(&f,positions.data()+v,4);Require(std::isfinite(f),"Nonfinite native preview position");const auto k=(v/4)%3;minimum[k]=std::min(minimum[k],f);maximum[k]=std::max(maximum[k],f);}
-                    J item={{"index",scene["meshes"].size()},{"name",info.component_names[nativeGlobal]},{"component",nativeGlobal},{"native",true},
-                        {"vertexCount",vertices},{"indexSize",4},{"positionsBlob",blob(positions.data(),positions.size())},{"uvsBlob",blob(uvs.data(),uvs.size())},{"draws",J::array()}};
-                    const auto indexBlob=blob(indices.data(),indices.size());size_t first=0,slot=0;
-                    for(const auto& sub:mesh.at("submeshes")) {
-                        uint64_t mask=0;for(const auto& override:c.keep_material_overrides)if(override.material_slot==slot)mask=override.textures;
-                        const int texture=head.Texture(nativeRenderer,uint32_t(slot),mask,data);J refs=J::array();if(texture>=0){refs.push_back(texture);usedTextures.insert(size_t(texture));}
-                        item["draws"].push_back({{"indicesBlob",indexBlob},{"indexSize",4},{"first",first},{"count",sub.at("index_count")},{"textures",refs},{"uvTransform",head.Uv(nativeRenderer,uint32_t(slot))},{"when",true}});
-                        first+=sub.at("index_count").get<size_t>();++slot;
-                    }
-                    scene["meshes"].push_back(std::move(item));scene["nativeCompletion"]["meshes"]=scene["nativeCompletion"]["meshes"].get<int>()+1;
-                }catch(const std::exception&){scene["nativeCompletion"]["status"]="partial";}
-                continue;
-            }
+            const auto global=globalId(c.info.component_id);
+            target["components"].push_back(PreviewComponent(contracts.at(global),info,target,c,global,usedTextures));
+            if(c.info.flags&(kComponentFlagHidden|kComponentFlagNoGeometry))continue;
             auto positions=Attribute(c,0,3),uv=Attribute(c,4,2);
             for(size_t v=0;v<positions.size();v+=3)for(size_t k=0;k<3;++k) {minimum[k]=std::min(minimum[k],positions[v+k]);maximum[k]=std::max(maximum[k],positions[v+k]);}
-            const auto global=nativeGlobal;
             std::string name=global<info.component_names.size()?info.component_names[global]:"component "+std::to_string(global);
             J mesh={{"index",scene["meshes"].size()},{"name",name},{"component",global},
                 {"vertexCount",c.info.vertex_count},{"indexSize",c.info.index_element_size},{"positionsBlob",blob(positions.data(),positions.size()*4)},
@@ -328,11 +298,9 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
                 for(size_t t=0;t<data.textures.size() && t<64;++t) if(draw.textures&(uint64_t(1)<<t)) {
                     const auto candidate=AlbedoScore(data.textures[t]);if(candidate>score) {best=int(t);score=candidate;}
                 }
-                const auto donor=head.Renderer(globalId(draw.material_component));
-                if(donor && head.Base(*donor,draw.material_slot))best=head.Texture(donor,draw.material_slot,draw.textures,data);
                 if(best>=0) {textures.push_back(best);usedTextures.insert(size_t(best));}
                 mesh["draws"].push_back({{"indicesBlob",indices},{"indexSize",c.info.index_element_size},
-                    {"first",draw.start},{"count",draw.count},{"textures",textures},{"uvTransform",head.Uv(donor,draw.material_slot)},{"when",true},
+                    {"first",draw.start},{"count",draw.count},{"textures",textures},{"uvTransform",J::array({1.f,1.f,0.f,0.f})},{"when",true},
                     {"materialComponent",globalId(draw.material_component)},{"materialSlot",draw.material_slot},
                     {"materialName",c.material_names.at(drawIndex)},{"textureRefs",PreviewTextureRefs(draw.textures,usedTextures)},
                     {"segment",drawSegments.contains(global) && drawIndex<drawSegments.at(global).size()?drawSegments.at(global)[drawIndex]:std::string{}}});

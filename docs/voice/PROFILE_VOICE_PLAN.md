@@ -39,7 +39,7 @@ Windows 和 Android 共用一个自定义语音包入口。每个包只有一份
 
 ## 分发顺序
 
-1. 分别构建 Windows 和 Android 的 core ZIP。两个包分别维护 `voice/voice-catalog-index.json` 和 `voice/custom-voices.json`。Windows 的生成文件位于 `resources/generated/voice/`，Android 位于 `android/resources/`，CI 从对应平台的归档恢复。预览资源无需更新。
+1. 分别构建 Windows 和 Android 的 core ZIP。两个包分别维护 `voice/voice-catalog-index.json` 和 `voice/custom-voices.json`。Windows 的生成文件位于 `resources/generated/voice/`，Android 位于 `android/resources/`，CI 从对应平台的归档恢复。
 2. 先把两个新版本的 ZIP 发布到 `game-resources`，同步刷新 `distribution-index.json`。核对自动更新能选中新版本。保留历史版本，不覆盖同名 ZIP。
 3. 再构建配套软件。发布工作流按 `config/resource-packs.json` 的版本取包。已离线验证无原始数据表时，两端从新包还原后重新构建的文件内容与原包一致。旧包缺少新增索引时仍能恢复原有输入。
 

@@ -23,7 +23,7 @@ $('side').textContent=t('侧面','Side');
 $('back').textContent=t('背面','Back');
 $('textureLabel').textContent=t('贴图','Textures');
 $('texture').setAttribute('aria-label',$('textureLabel').textContent);
-$('resourceLabel').textContent=t('预览资源','Resource');
+$('resourceLabel').textContent=t('预览目标','Preview target');
 $('hint').textContent=window.matchMedia?.('(pointer: coarse)')?.matches?t('单指旋转 · 双指平移或缩放','Drag to orbit · Two fingers to pan or zoom'):t('左键旋转   ·   右键平移   ·   滚轮缩放','Left drag to orbit   ·   Right drag to pan   ·   Scroll to zoom');
 function focusView(on){
  $('layout').classList.toggle('focus',on);

@@ -159,6 +159,7 @@ def check_author_panel(client, install):
     from bem_assets import encode_ui
     model = fixture()
     model.m["package_id"] = "fixture.author"
+    model.m["target"]["character_id"] = "chr_0000_fixture"
     model.m["option_groups"].append(dict(id="extra", name="Extra", default="off",
                                          choices=[dict(id="off", name="Off"), dict(id="on", name="On")]))
     model.m["selection_constraints"] = [{"not": {"all": [{"eq": ["outfit", "b"]}, {"eq": ["extra", "on"]}]}}]
@@ -238,6 +239,66 @@ def check_display_files(client, root):
     assert ini.read_bytes() == b"[GENERAL]\nPerformanceMode=1\n; preserve\n"
 
 
+def check_game_preview(client, install, root, profile):
+    # The GLB has one triangle and an embedded two-key translation track.
+    game = root / "game"
+    target = "chr_0000_fixture"
+    body = struct.pack("<17f", 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0)
+    meta = json.dumps({
+        "asset": {"version": "2.0"}, "nodes": [{"name": "mesh0", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 2}}]}],
+        "buffers": [{"byteLength": len(body)}],
+        "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24},
+                        {"buffer": 0, "byteOffset": 32, "byteLength": 36}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+                      {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+                      {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
+        "animations": [{"samplers": [{"input": 0, "output": 1}],
+                        "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}],
+    }).encode()
+    meta += b" " * (-len(meta) % 4)
+    glb = (struct.pack("<4sIIII", b"glTF", 2, 28 + len(meta) + len(body), len(meta), 0x4E4F534A) +
+           meta + struct.pack("<II", len(body), 0x004E4942) + body)
+
+    def preview():
+        output = root / "preview" / "data" / uuid.uuid4().hex
+        result = client.call("model.previewPackage", packageId="fixture.author", resource="",
+                             outputDirectory=str(output), textureCache=str(root / "preview" / "texture-cache"),
+                             gpu=json.dumps({"gameRoot": str(game), "localAssets": str(game),
+                                             "gameAssets": str(game), "nativeAssets": str(game),
+                                             "bc7": False, "maxTextureSize": 2048}))
+        scene = json.loads((output / "scene.json").read_text(encoding="utf-8"))
+        assert scene["meshes"] and result["selection"] == scene["selection"]
+        assert result["parameters"] == scene["parameters"]
+        assert not {"gameRoot", "localAssets", "nativeAssets"} & result.keys()
+        assert not {"gameRoot", "localAssets", "nativeAssets", "gameAssets", "textureCache"} & scene.keys()
+        return output, result["gameAssets"], scene
+
+    # Neither a page-provided path nor a model in the game or package tree is a valid source.
+    for base in (game, install / "models" / "assets"):
+        (base / "models").mkdir(parents=True)
+        (base / "models" / (target + ".glb")).write_bytes(glb)
+    output, assets, _ = preview()
+    assert not assets and not (output / "local-files.json").exists()
+
+    # A broken extractor still permits the package-only scene. Populate its isolated cache for the next request.
+    helper = install / "tools/BemPreview/NativePreview/BetterEndfield.NativePreview.exe"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.touch()
+    (game / "Endfield_Data").mkdir()
+    output, assets, _ = preview()
+    assert not assets and not (output / "local-files.json").exists()
+    cache, = (profile / "NativePreview" / "Models").glob(f"windows-*-{target}")
+    (cache / "models" / (target + ".glb")).write_bytes(glb)
+    output, assets, scene = preview()
+    assert Path(assets) == cache, assets
+    mapping = json.loads((output / "local-files.json").read_text(encoding="utf-8"))
+    assert mapping == {"game-0.bin": {"root": "gameAssets", "path": f"models/{target}.glb", "size": len(glb)}}
+    assert scene["local"]["model"]["blob"] == "game-0.bin"
+    assert not (output / "game-0.bin").exists()
+    print("Installed BEM preview and isolated extracted game model mapping passed.")
+
+
 def check_xinput_launch_blocked(client, state):
     status = client.call("loader.sync")
     assert status["loaderMode"] == "xinput" and status["xinput"]["state"] == state
@@ -294,7 +355,8 @@ def main():
             # Configuration saves check for the installation layout. No application is launched.
             (install / "runtime/BetterEndfieldNext.Host.dll").touch()
             (install / "loaders/BetterEndfieldNext.Injector.exe").touch()
-        env = dict(os.environ, BE_HUD_SETTINGS_ROOT=str(profile), BE_HUD_INSTALL_ROOT=str(install))
+        env = dict(os.environ, BE_HUD_SETTINGS_ROOT=str(profile), BE_HUD_INSTALL_ROOT=str(install),
+                   BE_PREVIEW_ANDROID="0", BE_PREVIEW_ADB="", BE_NATIVE_PREVIEW="")
         process = subprocess.Popen([host, "--pipe", name], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         clients = []
         try:
@@ -465,41 +527,7 @@ def main():
             check_display_files(desktop, root)
             # A full desktop build has the standalone read-only preview executable.
             if (Path(host).parent / "tools/BemPreview/BetterEndfieldNext.BemPreview.exe").is_file():
-                output = root / "preview" / "data" / uuid.uuid4().hex
-                target = next(p["character"] for p in desktop.call("model.listPackages")["packages"]
-                              if p["id"] == "fixture.author")
-                # Two tiny indexed animations exercise both roots. Neither may be copied into the web scene.
-                body = struct.pack("<8f", 0, 1, 0, 0, 0, 0, 1, 0)
-                meta = json.dumps({
-                    "asset": {"version": "2.0"}, "nodes": [{"name": "joint"}], "buffers": [{"byteLength": len(body)}],
-                    "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24}],
-                    "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
-                                  {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}],
-                    "animations": [{"samplers": [{"input": 0, "output": 1}],
-                                    "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}],
-                }).encode()
-                meta += b" " * (-len(meta) % 4)
-                clip = (struct.pack("<4sIIII", b"glTF", 2, 28 + len(meta) + len(body), len(meta), 0x4E4F534A) +
-                        meta + struct.pack("<II", len(body), 0x004E4942) + body)
-                for base in (root / "game", install / "models" / "assets"):
-                    folder = base / "clips" / target
-                    folder.mkdir(parents=True)
-                    (folder / (base.name + ".glb")).write_bytes(clip)
-                result = desktop.call("model.previewPackage", packageId="fixture.author", resource="",
-                                      outputDirectory=str(output), textureCache=str(root / "preview" / "texture-cache"),
-                                      gpu=json.dumps({"gameRoot": "untrusted", "localAssets": "untrusted",
-                                                      "bc7": False, "maxTextureSize": 2048}))
-                assert Path(result["gameRoot"]) == root / "game"
-                assert Path(result["localAssets"]) == install / "models" / "assets"
-                scene = json.loads((output / "scene.json").read_text(encoding="utf-8"))
-                assert scene["meshes"] and result["selection"] == scene["selection"]
-                assert result["parameters"] == scene["parameters"]
-                assert not {"gameRoot", "localAssets", "textureCache"} & scene.keys()
-                local = json.loads((output / "local-files.json").read_text(encoding="utf-8"))
-                assert {item["root"] for item in local.values()} == {"gameRoot", "localAssets"}
-                assert {item["blob"] for item in scene["local"]["clips"]} == set(local)
-                assert all(item["size"] == len(clip) and not (output / leaf).exists() for leaf, item in local.items())
-                print("Installed-package preview, local animation indexing and host-selected roots passed.")
+                check_game_preview(desktop, install, root, profile)
             # Discover two installations without changing the active game.
             current = root / "game/Endfield.exe"
             other = steam / "steamapps/common/Arknights Endfield/Endfield.exe"
