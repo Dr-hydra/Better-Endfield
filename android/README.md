@@ -331,6 +331,27 @@ and dual-Playable crossfade with editable loop start, loop end, and blend
 duration. Logo and login-band colors can be selected from swatches or entered
 as an exact `#RRGGBB` value.
 
+### Enhancement page regression checks
+
+From Home, search for a disabled feature using `隐藏UID`, `fps`, or `FOV`.
+Open the result and check that it reaches the corresponding settings page
+without enabling the feature. Search for `hot switch` to reach third-party
+model settings. Clear a search with no matches and check that the original
+overview and enabled count return.
+
+Use a test profile. Stay on each page while checking the changes, then reopen
+it to verify that the last saved values match.
+
+- **MMD** — Toggle playback, looping, music, body, face and keyframe looping
+  twice each. Check both switch positions. Terrain following should become
+  available as soon as body motion is enabled and unavailable when disabled.
+- **Media screen** — Toggle the main switch, audio, looping and each screen.
+  Each switch should move on every tap. Enter an invalid volume, then correct
+  it and check that the error clears after the automatic save.
+- **Display** — Enter a valid width and height, then a frame rate. After the
+  400 ms save delay, check that both preset labels show the entered values.
+  Clear the fields and check that both labels return to the default.
+
 ## Localization
 
 The interface ships in Chinese and English; the system language decides which

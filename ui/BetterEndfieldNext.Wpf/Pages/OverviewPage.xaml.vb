@@ -66,6 +66,7 @@ Partial Public Class OverviewPage
     End Sub
 
     Private Sub ToggleSummary(sender As Object, e As RoutedEventArgs) Handles ModelsButton.Click, FeaturesButton.Click
+        FeatureSearch.Clear()
         Dim models = sender Is ModelsButton
         Dim close = Summary.Visibility = Visibility.Visible AndAlso models = (ModelList.Visibility = Visibility.Visible)
         ModelList.Visibility = If(models, Visibility.Visible, Visibility.Collapsed)
@@ -74,7 +75,8 @@ Partial Public Class OverviewPage
         DirectCast(Summary.Child, MyScrollViewer).ScrollToTop()
     End Sub
 
-    Private Sub DismissSummary(sender As Object, e As MouseButtonEventArgs) Handles Me.PreviewMouseDown
+    Private Sub DismissPanels(sender As Object, e As MouseButtonEventArgs) Handles Me.PreviewMouseDown
+        If Not SearchBar.IsMouseOver AndAlso Not SearchPanel.IsMouseOver Then FeatureSearch.Clear()
         If Not Summary.IsMouseOver AndAlso Not ModelsButton.IsMouseOver AndAlso Not FeaturesButton.IsMouseOver Then
             Summary.Visibility = Visibility.Collapsed
         End If
@@ -84,6 +86,9 @@ Partial Public Class OverviewPage
         If e.Key <> Key.Escape Then Return
         If Editor.Visibility = Visibility.Visible Then
             ShowEditor(False)
+        ElseIf FeatureSearch.Text.Length > 0 Then
+            FeatureSearch.Clear()
+            FeatureSearch.Focus()
         ElseIf Summary.Visibility = Visibility.Visible Then
             Summary.Visibility = Visibility.Collapsed
         Else
@@ -93,6 +98,7 @@ Partial Public Class OverviewPage
     End Sub
 
     Private Sub LeavePage(sender As Object, e As RoutedEventArgs) Handles Me.Unloaded
+        FeatureSearch.Clear()
         Summary.Visibility = Visibility.Collapsed
         ShowEditor(False)
     End Sub

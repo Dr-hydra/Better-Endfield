@@ -119,9 +119,7 @@ public final class MediaScreenActivity extends ModuleActivity {
                         dialog.dismiss();
                         if (which == sourceMode) return;
                         sourceMode = which;
-                        refresh();
                         save();
-                        render();
                     })
                     .setNegativeButton(Text.of("取消"), null).show();
         }));
@@ -146,7 +144,6 @@ public final class MediaScreenActivity extends ModuleActivity {
         list.add(new BemToggle("desk", Text.of("小屏投屏（桌面电脑）"), deskScreen, usable, checked -> {
             deskScreen = checked;
             save();
-            render();
         }));
         list.add(new BemChoice("fit", Text.of("小屏画面适配"), fitLabels[fitMode], () -> {
             if (!usable || !deskScreen) return;
@@ -156,7 +153,6 @@ public final class MediaScreenActivity extends ModuleActivity {
                         if (which == fitMode) return;
                         fitMode = which;
                         save();
-                        render();
                     })
                     .setNegativeButton(Text.of("取消"), null).show();
         }));
@@ -175,7 +171,6 @@ public final class MediaScreenActivity extends ModuleActivity {
                             heightField.setText(Integer.toString(RESOLUTIONS[which][1]));
                         }
                         save();
-                        render();
                     })
                     .setNegativeButton(Text.of("取消"), null).show();
         }));
@@ -246,8 +241,9 @@ public final class MediaScreenActivity extends ModuleActivity {
             return true;
         } catch (Exception error) {
             stateText = error.getMessage() == null ? Text.of("设置值无效") : error.getMessage();
-            render();
             return false;
+        } finally {
+            render();
         }
     }
 
@@ -347,8 +343,8 @@ public final class MediaScreenActivity extends ModuleActivity {
                     if (save()) {
                         stateText = Text.of("导入完成");
                         Toast.makeText(this, Text.of("媒体导入完成并已自动保存"), Toast.LENGTH_SHORT).show();
+                        render();
                     }
-                    render();
                 });
             } catch (Exception error) {
                 for (File file : imported) {

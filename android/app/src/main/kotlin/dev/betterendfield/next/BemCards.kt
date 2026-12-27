@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -95,7 +98,7 @@ private fun Browser(library: BemLibraryView) {
             }
     }
     BemCard {
-        Input(library.query, stringResource(R.string.library_search)) { library.query = it }
+        BemTextInput(library.query, stringResource(R.string.library_search)) { library.query = it }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             val targets = linkedMapOf("" to stringResource(R.string.library_targets))
             models.forEach { targets[it.targetKey] = it.target }
@@ -193,7 +196,9 @@ private fun TextAction(label: Int, enabled: Boolean = true, click: () -> Unit) {
 }
 
 @Composable
-private fun Input(text: String, hint: String, change: (String) -> Unit) {
+internal fun BemTextInput(
+    text: String, hint: String, onSearch: (() -> Unit)? = null, change: (String) -> Unit,
+) {
     val p = LocalBemPalette.current
     val clear = stringResource(R.string.library_clear)
     Row(
@@ -204,6 +209,10 @@ private fun Input(text: String, hint: String, change: (String) -> Unit) {
         BasicTextField(
             text, change, Modifier.weight(1f).semantics { contentDescription = hint }.padding(vertical = 11.dp),
             textStyle = TextStyle(color = p.text, fontSize = 14.sp), singleLine = true,
+            keyboardOptions = if (onSearch != null) KeyboardOptions(imeAction = ImeAction.Search)
+                else KeyboardOptions.Default,
+            keyboardActions = if (onSearch != null) KeyboardActions(onSearch = { onSearch() })
+                else KeyboardActions.Default,
             cursorBrush = SolidColor(p.accent),
             decorationBox = { field ->
                 Box {
@@ -432,11 +441,11 @@ private fun EditorDialog(library: BemLibraryView, edit: LibraryEditor) {
             LazyColumn(Modifier.weight(1f, fill = false)) {
                 item { GroupLabel(stringResource(title)) }
                 if (!edit.choosing) item {
-                    Input(name, stringResource(R.string.library_group_name)) { name = it }
+                    BemTextInput(name, stringResource(R.string.library_group_name)) { name = it }
                     if (duplicate) Txt(stringResource(R.string.library_group_duplicate), p.accent, 13)
                 }
                 if (edit.items.isNotEmpty()) {
-                    item { Input(query, stringResource(R.string.library_search)) { query = it } }
+                    item { BemTextInput(query, stringResource(R.string.library_search)) { query = it } }
                     val visible = edit.items.filter { it.matches(query.trim()) }
                     if (visible.isEmpty()) item { Txt(stringResource(R.string.library_none), p.text2) }
                     items(visible, key = { it.id }) { model ->

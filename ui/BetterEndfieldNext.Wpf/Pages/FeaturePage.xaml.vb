@@ -40,6 +40,11 @@ Partial Public Class FeaturePage
         Await LoadActiveAsync()
     End Function
 
+    Friend Function ActiveContent(moduleId As String) As FrameworkElement
+        If moduleId <> ActiveModule Then Return Nothing
+        Return Pages.GetValueOrDefault(moduleId)
+    End Function
+
     ''' <summary>重新加载当前模块的数据。</summary>
     Friend Async Function LoadActiveAsync() As Task
         If ActiveModule Is Nothing Then Return

@@ -1,6 +1,7 @@
 Partial Public Class OverviewPage
     Private HasGamePath, GameRunning, Launching, SavingMode, LoadingMode As Boolean
     Private LastMode As String
+    Private LoaderWarning As String
     Private Declare Function IsIconic Lib "user32" (handle As IntPtr) As Boolean
     Private Declare Function ShowWindowAsync Lib "user32" (handle As IntPtr, command As Integer) As Boolean
 
@@ -11,14 +12,7 @@ Partial Public Class OverviewPage
         SteamLaunch.Visibility = Visibility.Collapsed
         UpdateActions()
         Try
-            Dim status = Await Backend.CallAsync("loader.sync")
-            Dim locked = DesktopRpc.Field(DesktopRpc.Field(status, "xinput"), "locksLoaderMode").ValueKind = JsonValueKind.True
-            LastMode = DesktopRpc.ValueText(status, "loaderMode").ToLowerInvariant()
-            LoaderMode.SelectedValue = LastMode
-            For Each item As MyComboBoxItem In LoaderMode.Items
-                item.IsEnabled = Not locked OrElse CStr(item.Tag) = "xinput"
-            Next
-            LoaderMode.ToolTip = If(locked, TrSource("请先卸载 XInput 自启动，再切换加载方式。"), Nothing)
+            Await SyncLoaderAsync()
             Await RefreshStatusAsync()
         Finally
             LoadingMode = False
@@ -32,6 +26,22 @@ Partial Public Class OverviewPage
         End Try
     End Function
 
+    Private Async Function SyncLoaderAsync() As Task
+        Dim status = Await Backend.CallAsync("loader.sync")
+        Dim locked = DesktopRpc.Field(DesktopRpc.Field(status, "xinput"), "locksLoaderMode").ValueKind = JsonValueKind.True
+        LastMode = DesktopRpc.ValueText(status, "loaderMode").ToLowerInvariant()
+        LoaderWarning = SettingsPage.XInputLaunchWarning(status)
+        LoaderMode.SelectedValue = LastMode
+        For Each item As MyComboBoxItem In LoaderMode.Items
+            item.IsEnabled = Not locked OrElse CStr(item.Tag) = "xinput"
+        Next
+        LoaderMode.ToolTip = If(locked, TrSource("请先卸载 XInput 自启动，再切换加载方式。"), Nothing)
+    End Function
+
+    Private Async Sub OpenLoaderSettings(sender As Object, e As RoutedEventArgs) Handles GoToLoader.Click
+        Await Navigate("loader")
+    End Sub
+
     Friend Async Function RefreshStatusAsync() As Task
         Dim status = Await Backend.CallAsync("game.getStatus")
         GameRunning = DesktopRpc.Field(status, "running").ValueKind = JsonValueKind.True
@@ -40,17 +50,25 @@ Partial Public Class OverviewPage
 
     Private Sub UpdateActions()
         Dim ready = Not (LoadingMode OrElse Launching OrElse SavingMode)
+        Dim blocked = HasGamePath AndAlso Not GameRunning AndAlso LoaderWarning IsNot Nothing
         LoaderMode.IsEnabled = ready
-        SteamLaunch.IsEnabled = ready AndAlso HasGamePath AndAlso Not GameRunning
-        LaunchGame.IsEnabled = ready
-        If PageTheme.UsesTechnicalControls Then
+        SteamLaunch.IsEnabled = ready AndAlso HasGamePath AndAlso Not GameRunning AndAlso Not blocked
+        LaunchGame.IsEnabled = ready AndAlso Not blocked
+        LoaderTitle.Visibility = If(blocked, Visibility.Collapsed, Visibility.Visible)
+        LoaderSettings.Visibility = If(blocked, Visibility.Visible, Visibility.Collapsed)
+        If blocked Then
+            StatusDot.Stroke = Nothing
+            StatusDot.SetResourceReference(Shapes.Shape.FillProperty, "ColorBrushRedDark")
+        ElseIf PageTheme.UsesTechnicalControls Then
             StatusDot.SetResourceReference(Shapes.Shape.FillProperty, If(HasGamePath, "ColorBrush1", "UiSignal"))
             StatusDot.SetResourceReference(Shapes.Shape.StrokeProperty, "ColorBrush1")
         Else
             StatusDot.Stroke = Nothing
             StatusDot.Fill = If(GameRunning, Brushes.DodgerBlue, If(HasGamePath, Brushes.MediumSeaGreen, Brushes.DarkOrange))
         End If
-        StatusText.Text = TrSource(If(Launching, "正在启动…", If(GameRunning, "游戏运行中", If(HasGamePath, "可以启动", "未找到游戏程序"))))
+        StatusText.FontWeight = If(blocked, FontWeights.Bold, FontWeights.Normal)
+        StatusText.Text = If(blocked, LoaderWarning,
+            TrSource(If(Launching, "正在启动…", If(GameRunning, "游戏运行中", If(HasGamePath, "可以启动", "未找到游戏程序")))))
         LaunchLabel.Text = TrSource(If(GameRunning, "返回游戏", If(HasGamePath, "启动游戏", "设置游戏路径")))
     End Sub
 
@@ -62,6 +80,7 @@ Partial Public Class OverviewPage
         Try
             Await Backend.PatchAsync("app.LoaderMode", selection)
             LastMode = selection
+            Await SyncLoaderAsync()
         Catch ex As Exception
             LoaderMode.SelectedValue = LastMode
             If Not Backend.Closing Then Hint(TrSource(ex.Message), HintType.Red)
@@ -81,6 +100,7 @@ Partial Public Class OverviewPage
             Await Navigate("paths")
             Return
         End If
+        If LoaderWarning IsNot Nothing Then Return
         Dim viaSteam = sender Is SteamLaunch
         Launching = True
         UpdateActions()

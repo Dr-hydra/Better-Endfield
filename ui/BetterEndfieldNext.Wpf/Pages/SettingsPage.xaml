@@ -87,8 +87,13 @@
                                 <Button x:Name="UninstallXInputButton" Content="卸载" Style="{DynamicResource UiActionButton}"
                                         Height="34" MinWidth="88" Padding="14,0" IsEnabled="False"/>
                             </StackPanel>
-                            <TextBlock x:Name="XInputStatus" VerticalAlignment="Center" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource ColorBrush2}" FontWeight="SemiBold"/>
+                            <Grid VerticalAlignment="Center">
+                                <TextBlock x:Name="XInputStatus" TextWrapping="Wrap" Foreground="{DynamicResource ColorBrush2}" FontWeight="SemiBold"/>
+                                <Border x:Name="XInputNotice" Visibility="Collapsed" Padding="12,9" Background="#18FF5440"
+                                        BorderThickness="4,0,0,0" BorderBrush="{DynamicResource ColorBrushRedDark}">
+                                    <TextBlock x:Name="XInputWarning" TextWrapping="Wrap" FontWeight="Bold"/>
+                                </Border>
+                            </Grid>
                         </DockPanel>
                     </StackPanel>
                 </local:MyCard>

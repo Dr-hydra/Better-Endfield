@@ -418,7 +418,10 @@
     <sys:String x:Key="Loc.Source.请先卸载 XInput 自启动，再切换加载方式。">Uninstall XInput auto-load before switching modes.</sys:String>
     <sys:String x:Key="Loc.Source.XInput 已安装">XInput installed</sys:String>
     <sys:String x:Key="Loc.Source.XInput 未安装">XInput not installed</sys:String>
-    <sys:String x:Key="Loc.Source.XInput 有可用更新">XInput update available</sys:String>
+    <sys:String x:Key="Loc.Source.XInput 需要更新">XInput update required</sys:String>
+    <sys:String x:Key="Loc.Source.XInput 不可用">XInput unavailable</sys:String>
+    <sys:String x:Key="Loc.Settings.XInputRequired">{0}. Select “Install / Update” before launching the game.</sys:String>
+    <sys:String x:Key="Loc.Overview.LoaderSettings">Open loader settings</sys:String>
     <sys:String x:Key="Loc.Source.游戏目录中已有其他 xinput1_4.dll，无法覆盖或卸载。">A different xinput1_4.dll is installed. It cannot be replaced or removed.</sys:String>
     <sys:String x:Key="Loc.Source.安装或更新">Install / Update</sys:String>
     <sys:String x:Key="Loc.Source.卸载">Uninstall</sys:String>
@@ -938,6 +941,9 @@
     <sys:String x:Key="Loc.Source.组合包已导入。">Composed package imported.</sys:String>
     <sys:String x:Key="Loc.Source.自定义快捷跳转">Customize shortcuts</sys:String>
     <sys:String x:Key="Loc.Overview.Customize">Customize</sys:String>
+    <sys:String x:Key="Loc.Overview.Search">Search features or settings</sys:String>
+    <sys:String x:Key="Loc.Overview.ClearSearch">Clear search</sys:String>
+    <sys:String x:Key="Loc.Overview.SearchEmpty">No matches. Try a different keyword.</sys:String>
     <sys:String x:Key="Loc.Source.已启用功能">Enabled features</sys:String>
     <sys:String x:Key="Loc.Source.启动游戏">Launch game</sys:String>
     <sys:String x:Key="Loc.Source.从 Steam 启动">Launch via Steam</sys:String>

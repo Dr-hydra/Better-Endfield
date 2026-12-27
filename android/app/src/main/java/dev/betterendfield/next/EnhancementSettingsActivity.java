@@ -193,13 +193,13 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
             String height = resolutionHeight.getText().trim();
             if (width.isEmpty() && height.isEmpty()) {
                 ModuleSettings.setDisplayResolution(this, ModuleSettings.DISPLAY_OFF);
-                return;
-            }
-            int parsedWidth = (int) Math.round(ModuleSettings.parse(width, 0));
-            int parsedHeight = (int) Math.round(ModuleSettings.parse(height, 0));
-            if (parsedWidth > 0 && parsedHeight > 0) {
+            } else {
+                int parsedWidth = (int) Math.round(ModuleSettings.parse(width, 0));
+                int parsedHeight = (int) Math.round(ModuleSettings.parse(height, 0));
+                if (parsedWidth <= 0 || parsedHeight <= 0) return;
                 ModuleSettings.setDisplayResolution(this, parsedWidth + "x" + parsedHeight);
             }
+            render();
         };
         displayCommit.postDelayed(pendingResolution, 400);
     }
@@ -210,6 +210,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
             String value = frameRate.getText().trim();
             ModuleSettings.setDisplayFrameRate(this,
                     value.isEmpty() ? ModuleSettings.DISPLAY_OFF : value);
+            render();
         };
         displayCommit.postDelayed(pendingFrameRate, 400);
     }

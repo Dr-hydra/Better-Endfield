@@ -136,6 +136,8 @@
     <sys:String x:Key="Loc.Steam.Filter">Steam 元数据 (*.json)|*.json|所有文件 (*.*)|*.*</sys:String>
     <sys:String x:Key="Loc.Settings.ShortcutCreated">已创建快捷方式：{0}</sys:String>
     <sys:String x:Key="Loc.Settings.XInputError">无法检查 XInput 状态：{0}</sys:String>
+    <sys:String x:Key="Loc.Settings.XInputRequired">{0}。请先“安装或更新”再启动游戏。</sys:String>
+    <sys:String x:Key="Loc.Overview.LoaderSettings">前往加载方式设置</sys:String>
 
     <sys:String x:Key="Loc.About.Downloading">正在下载{0}  {1:P0}</sys:String>
     <sys:String x:Key="Loc.About.Copied">已复制 QQ 群号 {0}</sys:String>
@@ -161,4 +163,7 @@
     <sys:String x:Key="Loc.Compose.Default">默认：{0} · {1} 个选项</sys:String>
     <sys:String x:Key="Loc.Compose.Groups">{0} · 保留 {1} 组选项</sys:String>
     <sys:String x:Key="Loc.Overview.Customize">自定义</sys:String>
+    <sys:String x:Key="Loc.Overview.Search">搜索功能或设置</sys:String>
+    <sys:String x:Key="Loc.Overview.ClearSearch">清空搜索</sys:String>
+    <sys:String x:Key="Loc.Overview.SearchEmpty">未找到匹配的功能，请换个关键词试试。</sys:String>
 </ResourceDictionary>

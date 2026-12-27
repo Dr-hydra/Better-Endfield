@@ -82,6 +82,7 @@ Partial Public Class FeatureSteamPage
     Private Async Function RefreshStatusAsync(Optional preferences As Boolean = False) As Task
         If Loading Then Return
         Loading = True
+        If preferences Then StartButton.IsEnabled = False
         Try
             Dim status = Await Backend.CallAsync("steam.getStatus")
             Dim receipt = DesktopRpc.Field(status, "receipt")
@@ -116,7 +117,13 @@ Partial Public Class FeatureSteamPage
             ApplyButton.IsEnabled = hasMetadata
             PreviewButton.IsEnabled = hasMetadata
             RestoreButton.IsEnabled = Managed
-            StartButton.IsEnabled = CanLaunch(receipt)
+            Dim configured = CanLaunch(receipt)
+            Dim warning As String = Nothing
+            If configured Then
+                warning = SettingsPage.XInputLaunchWarning(Await Backend.CallAsync("loader.sync"))
+                If warning IsNot Nothing Then StatusText.Text &= "  ·  " & warning
+            End If
+            StartButton.IsEnabled = configured AndAlso warning Is Nothing
         Finally
             Loading = False
         End Try
