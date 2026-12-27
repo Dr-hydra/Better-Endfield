@@ -253,6 +253,12 @@ Copy-Item -LiteralPath (Join-Path $nativeStage "payloads") -Destination $publish
 # Creator tools may have compiled BemCompose in this staging tree.
 Copy-Item -LiteralPath (Join-Path $nativeStage "tools\BemPreview") -Destination (Join-Path $publishDir "tools") -Recurse -Force
 
+# Direct game-resource extractor used by the BEM previewer (Windows game or Android ADB).
+$nativePreviewProject = Join-Path $repoRoot "tools\CustomModel\NativePreview\NativePreview.csproj"
+$nativePreviewOut = Join-Path $publishDir "tools\BemPreview\NativePreview"
+& $dotnet publish $nativePreviewProject -c $Configuration -o $nativePreviewOut --no-self-contained
+if ($LASTEXITCODE -ne 0) { throw "Native preview extractor build failed with exit code $LASTEXITCODE." }
+
 $resourceArgs = @((Join-Path $PSScriptRoot 'BuildResourcePacks.py'), '--platform', 'windows', '--type', 'core', '--bundled', '--output', (Join-Path $publishDir 'resources'))
 foreach ($legacyData in @('model-character-names.json','model-character-names-en.json','actions/pose_aglina.bin','actions/pose_liino.bin','combat-semantics.besem','buff-sources.bemap')) {
     $legacyFile = Join-Path (Join-Path $publishDir 'modules') $legacyData
@@ -286,6 +292,7 @@ $requiredReleaseFiles = @(
     "loaders\BetterEndfieldNext.Launcher.exe",
     "tools\BemConverter\BetterEndfieldNext.BemConverter.exe",
     "tools\BemPreview\BetterEndfieldNext.BemPreview.exe",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.exe",
     "docs\BEM_CREATOR_GUIDE.md",
     "docs\BEM_V1_4_SPEC.md",
     "docs\STEAM_CN_LAUNCH.md",

@@ -20,6 +20,7 @@ public sealed partial class BeRpcDispatcher
     };
     private readonly SemaphoreSlim _libraryGate = new(1, 1);
     private readonly SemaphoreSlim _resourceGate = new(1, 1);
+    private static readonly SemaphoreSlim NativePreviewExtractGate = new(1, 1);
     private readonly object _resourceUpdateLock = new();
     private CancellationTokenSource? _resourceUpdate;
     private static readonly HttpClient SteamHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -932,6 +933,10 @@ public sealed partial class BeRpcDispatcher
         string userAssets = Path.Combine(ConfigurationService.SettingsDirectory, "models", "assets");
         if (!Directory.Exists(localAssets) && Directory.Exists(userAssets)) localAssets = userAssets;
         using var legacy = HoldLegacyPreview();
+        // Read original UI model, skeleton and clips straight from the installed
+        // PC game or an Android device instead of a separately downloaded preview pack.
+        string gameAssets = await ProvideGameModelAsync(
+            package.TargetKind == "character" ? package.Character : "", gamePath, gameRoot, installRoot, ct);
         string capabilities = JsonSerializer.Serialize(new
         {
             bc7 = OptionalFlag(caps, "bc7"),
@@ -941,7 +946,8 @@ public sealed partial class BeRpcDispatcher
             textureCache = OptionalText(parameters, "textureCache") ?? "",
             gameRoot,
             localAssets,
-            nativeAssets = legacy is null ? "" : Path.GetDirectoryName(legacy.Name)
+            gameAssets,
+            nativeAssets = string.IsNullOrEmpty(gameAssets) && legacy is not null ? Path.GetDirectoryName(legacy.Name) : ""
         }, PreviewJson);
 
         var startInfo = new ProcessStartInfo(ResolvePreviewExecutable(installRoot))
@@ -1007,8 +1013,137 @@ public sealed partial class BeRpcDispatcher
                 ? sceneParameters.GetString() ?? "" : "",
             packagePath = package.File,
             gameRoot,
-            localAssets
+            localAssets,
+            gameAssets
         });
+    }
+
+    private static string ResolveNativePreviewExtractor(string installRoot)
+    {
+        string? fromEnvironment = Environment.GetEnvironmentVariable("BE_NATIVE_PREVIEW");
+        foreach (string candidate in new[]
+                 {
+                     fromEnvironment ?? "",
+                     Path.Combine(installRoot, "tools", "BemPreview", "NativePreview", "BetterEndfield.NativePreview.exe"),
+                     Path.Combine(AppContext.BaseDirectory, "tools", "BemPreview", "NativePreview", "BetterEndfield.NativePreview.exe"),
+                     Path.Combine(AppContext.BaseDirectory, "tools", "CustomModel", "NativePreview", "bin", "Release", "net10.0-windows", "BetterEndfield.NativePreview.exe")
+                 })
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate)) return candidate;
+        }
+        return "";
+    }
+
+    /// <summary>
+    /// Exports a self-contained glTF for the target character's UI prefab. The
+    /// source is the configured Windows game, or an Android device reached by
+    /// ADB when no PC installation is available. Returns the local-assets root
+    /// to expose to the preview page, or an empty string to fall back.
+    /// </summary>
+    private async Task<string> ProvideGameModelAsync(string character, string gamePath, string gameRoot,
+                                                     string installRoot, CancellationToken ct)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(character, @"\Achr_[0-9]{4}_[a-z0-9_]+\z")) return "";
+        string extractor = ResolveNativePreviewExtractor(installRoot);
+        if (extractor.Length == 0) return "";
+
+        bool windows = !string.IsNullOrWhiteSpace(gameRoot) &&
+                       Directory.Exists(Path.Combine(gameRoot, "Endfield_Data"));
+        string adb = Environment.GetEnvironmentVariable("BE_PREVIEW_ADB") ?? "";
+        string androidPackage = Environment.GetEnvironmentVariable("BE_PREVIEW_PACKAGE") ?? "com.hypergryph.endfield";
+        string androidSerial = Environment.GetEnvironmentVariable("BE_PREVIEW_SERIAL") ?? "";
+        bool android = !windows && (Environment.GetEnvironmentVariable("BE_PREVIEW_ANDROID") == "1" || adb.Length > 0 ||
+            File.Exists(Path.Combine(installRoot, "tools", "android-toolchain", "sdk", "platform-tools", "adb.exe")));
+        if (!windows && !android) return "";
+        if (android)
+        {
+            if (adb.Length == 0)
+            {
+                foreach (string candidate in new[]
+                         {
+                             Path.Combine(installRoot, "tools", "android-toolchain", "sdk", "platform-tools", "adb.exe"),
+                             Path.Combine(AppContext.BaseDirectory, "tools", "android-toolchain", "sdk", "platform-tools", "adb.exe")
+                         })
+                    if (File.Exists(candidate)) { adb = candidate; break; }
+            }
+            if (adb.Length == 0 || !File.Exists(adb)) return "";
+        }
+
+        string stamp = "android-" + androidPackage;
+        if (windows)
+        {
+            var exe = new FileInfo(gamePath);
+            string identity = gameRoot.ToLowerInvariant() + "|" + (exe.Exists ? exe.Length + "|" + exe.LastWriteTimeUtc.Ticks : "");
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity));
+            stamp = "windows-" + Convert.ToHexString(hash.AsSpan(0, 6)).ToLowerInvariant();
+        }
+        string cacheRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BetterEndfieldNext", "NativePreview", "Models");
+        string root = Path.Combine(cacheRoot, stamp + "-" + character);
+        string modelFile = Path.Combine(root, "models", character + ".glb");
+        if (File.Exists(modelFile) && new FileInfo(modelFile).Length > 24) return root;
+
+        await NativePreviewExtractGate.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(modelFile) && new FileInfo(modelFile).Length > 24) return root;
+            Directory.CreateDirectory(Path.GetDirectoryName(modelFile)!);
+            string temporary = modelFile + ".tmp-" + Guid.NewGuid().ToString("N");
+            var startInfo = new ProcessStartInfo(extractor)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8
+            };
+            foreach (string value in new[] { "--export-glb", character, "--output-glb", temporary })
+                startInfo.ArgumentList.Add(value);
+            if (windows)
+            {
+                startInfo.ArgumentList.Add("--game"); startInfo.ArgumentList.Add(gameRoot);
+            }
+            else
+            {
+                foreach (string value in new[] { "--android", "--adb", adb, "--package", androidPackage })
+                    startInfo.ArgumentList.Add(value);
+                if (androidSerial.Length > 0) { startInfo.ArgumentList.Add("--serial"); startInfo.ArgumentList.Add(androidSerial); }
+                if (Environment.GetEnvironmentVariable("BE_PREVIEW_ADB_ROOT") == "1") startInfo.ArgumentList.Add("--adb-root");
+            }
+            try
+            {
+                using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Cannot start native preview extractor.");
+                var stdout = process.StandardOutput.ReadToEndAsync(ct);
+                var stderr = process.StandardError.ReadToEndAsync(ct);
+                await process.WaitForExitAsync(ct);
+                string output = await stdout;
+                string errors = await stderr;
+                if (process.ExitCode == 0 && File.Exists(temporary) && new FileInfo(temporary).Length > 24)
+                {
+                    File.Move(temporary, modelFile, true);
+                    return root;
+                }
+                Trace.TraceWarning("Native preview extraction failed: " + (string.IsNullOrWhiteSpace(errors) ? output : errors));
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning("Native preview extraction failed: " + error.Message);
+            }
+            finally
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); } catch (IOException) { }
+            }
+        }
+        finally
+        {
+            NativePreviewExtractGate.Release();
+        }
+        return "";
     }
 
     private static string ResolvePreviewExecutable(string installRoot)

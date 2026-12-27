@@ -108,7 +108,7 @@ final class BemInstaller {
             if(!entries.toString().equals(stored)) commitIndex(context,stored,entries,Text.of("安装索引迁移保存失败"));
             return entries;
         }
-        catch (Exception e) { throw new IllegalStateException(Text.of("安装索引损坏"),e); }
+        catch (Exception e) { android.util.Log.w("BetterEndfieldNext.Bem","Install index unreadable",e); throw new IllegalStateException(Text.of("安装索引损坏"),e); }
     }
     /** Returns false when another operation owns the worker; never drops a request silently. */
     static synchronized boolean start(Context context, Uri uri) {

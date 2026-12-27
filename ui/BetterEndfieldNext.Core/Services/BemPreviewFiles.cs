@@ -14,7 +14,7 @@ public sealed class BemPreviewFiles
     private readonly Dictionary<string, Source> sources = new(StringComparer.Ordinal);
     private sealed record Source(string Root, string Relative, long Size);
 
-    public BemPreviewFiles(string directory, string gameRoot, string localAssets)
+    public BemPreviewFiles(string directory, string gameRoot, string localAssets, string? gameAssets = null)
     {
         this.directory = Path.GetFullPath(directory);
         try
@@ -34,7 +34,11 @@ public sealed class BemPreviewFiles
                     !entry.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
                     !entry.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
                     !size.TryGetInt64(out long length) || length is <= 0 or > MaxSourceBytes) continue;
-                string folder = root.GetString() switch { "gameRoot" => gameRoot, "localAssets" => localAssets, _ => "" };
+                string folder = root.GetString() switch
+                {
+                    "gameRoot" => gameRoot, "localAssets" => localAssets,
+                    "gameAssets" => gameAssets ?? "", _ => ""
+                };
                 string relative = path.GetString()!;
                 if (!Path.IsPathFullyQualified(folder) ||
                     Path.GetExtension(relative).ToLowerInvariant() is not (".glb" or ".bin" or ".webp" or ".jpg" or ".jpeg" or ".png"))

@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(AndroidArm64)' != 'true'">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(AndroidArm64)' == 'true'">net10.0</TargetFramework>
+    <AssemblyName>BetterEndfield.NativePreview</AssemblyName>
+    <RootNamespace>NativePreview</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <AnimeStudioDir Condition="'$(AnimeStudioDir)' == ''">$(MSBuildThisFileDirectory)..\..\EndfieldUnpacker\AnimeStudio-net10\bin</AnimeStudioDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AndroidArm64)' == 'true'">
+    <RuntimeIdentifier>linux-bionic-arm64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <SelfContained>true</SelfContained>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="AnimeStudio"><HintPath>$(AnimeStudioDir)\AnimeStudio.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="Beyond.ManifestBinary"><HintPath>deps\Beyond.ManifestBinary.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="Texture2DDecoderWrapper"><HintPath>deps\Texture2DDecoderWrapper.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="System.IO.Hashing"><HintPath>deps\System.IO.Hashing.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(AndroidArm64)' != 'true'">
+    <Content Include="$(AnimeStudioDir)\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="deps\Texture2DDecoderNative.dll" Link="Texture2DDecoderNative.dll" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="acl\bem_acl.exe" Link="bem_acl.exe" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AndroidArm64)' == 'true'">
+    <Content Include="$(AnimeStudioDir)\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Exclude="$(AnimeStudioDir)\AnimeStudio.CLI.*;$(AnimeStudioDir)\AnimeStudio.GUI*;$(AnimeStudioDir)\*.pdb" />
+    <Content Include="deps\android-arm64\libTexture2DDecoderNative.so" Link="libTexture2DDecoderNative.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="acl\bem_acl_arm64" Link="bem_acl" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

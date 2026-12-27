@@ -209,7 +209,7 @@ struct Library {
 
 void CompleteLocalPreview(J& scene, const std::filesystem::path& output, const BemPreviewGpu& gpu,
                           const std::function<void()>& checkpoint) {
-    if (gpu.game_root.empty() && gpu.local_assets.empty()) return;
+    if (gpu.game_root.empty() && gpu.local_assets.empty() && gpu.game_assets.empty()) return;
     using namespace LocalPreview;
     const auto& target = scene.at("bem");
     std::vector<std::string> keys;
@@ -232,7 +232,7 @@ void CompleteLocalPreview(J& scene, const std::filesystem::path& output, const B
     }
     if (keys.empty()) return;
     Library library;
-    for (const auto& [base,name] : {std::pair{gpu.game_root,"gameRoot"}, {gpu.local_assets,"localAssets"}}) {
+    for (const auto& [base,name] : {std::pair{gpu.game_assets,"gameAssets"}, {gpu.game_root,"gameRoot"}, {gpu.local_assets,"localAssets"}}) {
         if (base.empty()) continue;
         std::error_code ec;
         Root root{fs::canonical(base,ec),name};

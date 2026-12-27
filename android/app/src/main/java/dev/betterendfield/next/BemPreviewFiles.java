@@ -25,13 +25,18 @@ final class BemPreviewFiles {
     private static final long MAX_BYTES = 256L * 1024 * 1024;
 
     private record Source(File root, String path, long size) {}
-    private final File directory, gameRoot, localAssets;
+    private final File directory, gameRoot, localAssets, gameAssets;
     private final Map<String, Source> sources = new HashMap<>();
 
     BemPreviewFiles(File directory, String gameRoot, String localAssets) throws IOException {
+        this(directory, gameRoot, localAssets, "");
+    }
+
+    BemPreviewFiles(File directory, String gameRoot, String localAssets, String gameAssets) throws IOException {
         this.directory = directory.getCanonicalFile();
         this.gameRoot = root(gameRoot);
         this.localAssets = root(localAssets);
+        this.gameAssets = root(gameAssets);
     }
 
     private static File root(String path) {
@@ -46,7 +51,8 @@ final class BemPreviewFiles {
     /** Called before publishing the scene to the WebView. Never preload file contents. */
     boolean register(String name, String origin, String path, long size) {
         if (!MAPPED.matcher(name).matches() || size <= 0 || size > MAX_BYTES) return false;
-        File root = "gameRoot".equals(origin) ? gameRoot : "localAssets".equals(origin) ? localAssets : null;
+        File root = "gameRoot".equals(origin) ? gameRoot : "localAssets".equals(origin) ? localAssets
+                : "gameAssets".equals(origin) ? gameAssets : null;
         if (root == null || path == null || path.contains("\\") || path.contains(":") || path.indexOf(0) >= 0) return false;
         for (String part : path.split("/", -1))
             if (part.isEmpty() || part.equals(".") || part.equals("..")) return false;

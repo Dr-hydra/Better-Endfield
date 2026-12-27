@@ -23,6 +23,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_betterendfield_next_BemPreviewActi
         gpu.texture_cache=std::filesystem::u8path(json.value("textureCache",std::string{}));
         gpu.game_root=std::filesystem::u8path(json.value("gameRoot",std::string{}));
         gpu.local_assets=std::filesystem::u8path(json.value("localAssets",std::string{}));
+        gpu.game_assets=std::filesystem::u8path(json.value("gameAssets",std::string{}));
         if(gpu.max_texture_size>32768)throw std::runtime_error("Invalid preview texture size");
         auto checkpoint=[&]{if(std::filesystem::exists(cancelPath.value))throw std::runtime_error("Preview cancelled");};
         if(!BetterEndfieldNext::CustomModel::ExportBemPreview(path.value,destination.value,options.value,ticks.value,selectedResource.value,checkpoint,report,error,gpu)) throw std::runtime_error(error);

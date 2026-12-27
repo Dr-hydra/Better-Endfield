@@ -12,8 +12,10 @@ struct BemPreviewGpu {
     std::filesystem::path texture_cache; // Private, host-owned preview-session cache.
     bool composition_draft = false;
     bool desktop = false;
-    // Supplied by the host, never by package metadata or preview controls.
+    // Host-owned fallback roots for original game assets. Never package-controlled.
     std::filesystem::path game_root, local_assets;
+    // Session cache produced from the installed PC/Android game, without a preview pack.
+    std::filesystem::path game_assets;
 };
 // Read-only export for manager WebViews; output must be a new session directory.
 bool ExportBemPreview(const std::filesystem::path& package, const std::filesystem::path& output,

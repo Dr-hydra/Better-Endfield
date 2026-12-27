@@ -257,6 +257,9 @@ public final class BemPreviewActivity extends ModuleActivity {
             if(selection==null)selection=entry.optInt("bem_minor",0)>0?entry.optString("selected_options",entry.optString("default_options")):entry.optString("selected_appearance",entry.optString("default_appearance"));
             if(parameters==null)parameters=entry.optString("remembered_parameters",entry.optString("selected_parameters",entry.optString("default_parameters")));
             JSONObject capabilities=previewCapabilities(this,gpu);
+            // Use the installed game's original character model when it can be extracted on device.
+            String gameAssets=NativePreviewExtractor.ensure(this,entry);
+            if(!gameAssets.isEmpty()) capabilities.put("gameAssets",gameAssets);
             BemInstaller.loadCodec();
             previewNative(input.getAbsolutePath(),output.getAbsolutePath(),selection,parameters,resource,cancelFile.getAbsolutePath(),capabilities.toString());
             if(closed)return;
@@ -276,7 +279,7 @@ public final class BemPreviewActivity extends ModuleActivity {
     }
     /** local-files.json is native-only metadata. The page can request only its public blob IDs. */
     static BemPreviewFiles sceneFiles(File output,JSONObject capabilities) throws IOException {
-        BemPreviewFiles files=new BemPreviewFiles(output,capabilities.optString("gameRoot"),capabilities.optString("localAssets"));
+        BemPreviewFiles files=new BemPreviewFiles(output,capabilities.optString("gameRoot"),capabilities.optString("localAssets"),capabilities.optString("gameAssets"));
         try {
             File index=GameResourceStore.inside(output,"local-files.json");
             if(!index.isFile())return files;

@@ -27,6 +27,7 @@ inline bool PreviewCommand(const std::map<std::string,std::string>& args,
         gpu.texture_cache = u8path(caps.value("textureCache", std::string{}));
         gpu.game_root = u8path(caps.value("gameRoot", std::string{}));
         gpu.local_assets = u8path(caps.value("localAssets", std::string{}));
+        gpu.game_assets = u8path(caps.value("gameAssets", std::string{}));
         gpu.composition_draft = creator && caps.value("compositionDraft", false);
     }
     return ExportBemPreview(u8path(args.at("--package")), u8path(args.at("--output-dir")),
