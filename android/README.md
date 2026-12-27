@@ -57,8 +57,24 @@ artwork. The APK includes fallback icons for Android cores without artwork.
 If the model includes an author page, tapping its card opens it in an isolated
 system WebView. The card menu and the page header both offer standard details.
 Both editors update the same installation. The [BEM Web SDK](../docs/custom_model/BEM_WEB_UI.md)
-exposes the current model's options and parameters. Playback remains a
-runtime operation. Author pages are never loaded in the Android game process.
+exposes the current model's options and parameters.
+
+In the game, drag the title to move the panel. The header can enlarge or
+restore it, collapse it to the handle, or close it for this session. Quick
+controls group HUD visibility, time freeze and free camera. The camera
+joystick and look pad accept simultaneous touches. Game FOV has a slider
+and presets. MMD separates playback, library and keyframes. Media controls
+include seeking for video.
+
+On Android 11 and later, **Models** embeds the manager's card grid in the
+game window. Tap the artwork for details or use the switch to enable the
+package. Search, favorites, group selection, conflict confirmation and
+author pages stay inside the panel. The manager owns the WebView and the
+game supplies live drivers only for the loaded package. The preview in
+settings is read-only. If an author page fails, standard details remain
+available. **Basic** switches to the native list, which is also used on
+Android 10 or if the manager surface is unavailable. **Cards** retries
+embedding without restarting the game.
 
 The header's support button offers WeChat appreciation, Afdian and PayPal.
 
@@ -300,8 +316,9 @@ The manager uses Compose and native Android views. Phones use a bottom
 navigation bar. Wider layouts use a side rail when text size permits.
 **About → Appearance → Personalization** (关于 → 外观 → 个性化) selects
 Original, Blue Archive, Endfield or Rhine Lab. Original retains the existing
-system, light and dark choices. Only the manager reads these settings. The
-in-game overlay keeps its own palette.
+system, light and dark choices. The manager supplies resolved colors and
+control styling to the in-game panel. Wallpapers and startup animations
+stay in the launcher.
 
 A fresh launcher entry draws from the selected themes by default. Each
 theme appears once per round, and consecutive rounds avoid repeating the
@@ -363,10 +380,9 @@ and also runs inside the game process:
   only, never literals.
 - Text assembled in Java goes through `Text.of("中文")` in `Text.java`. It
   returns the English entry when the device language is English, and the
-  source text otherwise. This is the only option for the in-game overlay, which
-  runs in the game process and must not depend on the module's `R` table, and
-  it degrades to readable Chinese instead of a blank label when an entry is
-  missing.
+  source text otherwise. Native overlay controls run in the game process
+  and use this path to avoid depending on the module's resource table.
+  The embedded card view uses the manager's localized resources.
 
 When adding interface text, add an entry to `Text.java` (or a `@string`
 resource for XML layouts). Never leave a Chinese literal in Java: it would stay

@@ -47,6 +47,29 @@ public final class OverlaySettingsProvider extends ContentProvider {
         long identity = Binder.clearCallingIdentity();
         Bundle result = new Bundle();
         try {
+            if ("read_panel_style".equals(method)) {
+                if (extras != null && !extras.isEmpty()) throw new IllegalArgumentException("Unexpected style fields");
+                UiSkin skin = AppTheme.skin(app);
+                Context themed = new android.view.ContextThemeWrapper(AppTheme.wrap(app), skin.style);
+                int[] ids = { R.color.app_background, R.color.surface, R.color.input_background, R.color.surface_border,
+                        R.color.text_primary, R.color.text_secondary, R.color.accent };
+                int[] palette = new int[11];
+                for (int i = 0; i < ids.length; i++) palette[i] = AppTheme.color(themed, ids[i]);
+                palette[7] = AppTheme.signal(themed);
+                palette[8] = skin == UiSkin.DEFAULT ? AppTheme.color(themed, R.color.accent_ink) : palette[4];
+                palette[9] = AppTheme.color(themed, R.color.slider_track);
+                palette[10] = skin == UiSkin.BA ? 6 : skin == UiSkin.DEFAULT ? 9 : 2;
+                result.putIntArray("palette", palette);
+                result.putBoolean("ok", true);
+                return result;
+            }
+            if ("model_panel".equals(method) && android.os.Build.VERSION.SDK_INT >= 30) {
+                if (extras != null && !extras.isEmpty()) throw new IllegalArgumentException("Unexpected panel fields");
+                // Only the already authorized caller can acquire a session. No Activity or
+                // additional exported component is needed to host the manager's UI.
+                result.putBinder("panel", OverlayModelHost.create(app, caller));
+                return result;
+            }
             if ("read_custom_voice_catalog".equals(method)) {
                 if (extras != null && !extras.isEmpty())
                     throw new IllegalArgumentException("Unexpected voice catalog request fields");

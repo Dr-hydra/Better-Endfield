@@ -2,6 +2,7 @@ package dev.betterendfield.next;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ContentProviderClient;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -81,6 +82,44 @@ final class OverlaySettingsClient {
         });
     }
 
+    // An unstable reference keeps the manager important while the panel is visible.
+    // Unlike a stable provider dependency it does not take the game down on owner death.
+    static void openPanel(Context context, java.util.function.BiConsumer<ContentProviderClient, android.os.IBinder> ready) {
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> {
+            ContentProviderClient client = null;
+            android.os.IBinder panel = null;
+            try {
+                Bundle request = new Bundle();
+                authorize(request);
+                client = app.getContentResolver().acquireUnstableContentProviderClient(OverlaySettingsProvider.AUTHORITY);
+                Bundle reply = client == null ? null : client.call("model_panel", null, request);
+                if (reply != null) panel = reply.getBinder("panel");
+            } catch (RuntimeException | android.os.RemoteException unavailable) {
+                OverlaySettingsDiagnostics.record(app, "panel=unavailable type=" + unavailable.getClass().getSimpleName());
+            }
+            ContentProviderClient connection = client;
+            android.os.IBinder endpoint = panel;
+            new Handler(Looper.getMainLooper()).post(() -> ready.accept(connection, endpoint));
+        });
+    }
+
+    // The native driver registry is locked by the render thread during model changes.
+    static void readDrivers(Bundle request, java.util.function.BooleanSupplier active, Consumer<String> callback) {
+        WORKER.execute(() -> {
+            if (!active.getAsBoolean()) return;
+            String data = null;
+            try {
+                if (RuntimeBootstrap.loaded()) {
+                    data = NativeCommandBridge.modelDrivers(request.getString("generation"), request.getString("id"),
+                            request.getInt("state", -1), request.getInt("speed"));
+                }
+            } catch (RuntimeException | LinkageError ignored) { }
+            String result = data;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(result));
+        });
+    }
+
     private static boolean usable(Activity activity) {
         return activity != null && !activity.isFinishing() && !activity.isDestroyed();
     }
@@ -101,18 +140,21 @@ final class OverlaySettingsClient {
         }
     }
 
+    private static String authorize(Bundle request) {
+        Supplier<SharedPreferences> source = frameworkPreferences;
+        if (source == null) return "unavailable";
+        String authorization = source.get().getString(OverlayWriteAuthorization.PREFERENCE, "");
+        if (!OverlayWritePolicy.validToken(authorization)) return "missing_or_invalid";
+        request.putString(OverlayWriteAuthorization.REQUEST, authorization);
+        return "valid";
+    }
+
     private static Exchange invoke(Context app, String method, String revision, String patch) {
         String authorizationState = "unavailable";
         Bundle reply;
         try {
             Bundle request = new Bundle();
-            Supplier<SharedPreferences> source = frameworkPreferences;
-            if (source != null) {
-                String authorization = source.get().getString(OverlayWriteAuthorization.PREFERENCE, "");
-                boolean valid = OverlayWritePolicy.validToken(authorization);
-                authorizationState = valid ? "valid" : "missing_or_invalid";
-                if (valid) request.putString(OverlayWriteAuthorization.REQUEST, authorization);
-            }
+            authorizationState = authorize(request);
             if (revision != null) request.putString("expected", revision);
             if (patch != null) request.putString("patch", patch);
             reply = app.getContentResolver().call(Uri.parse("content://" + OverlaySettingsProvider.AUTHORITY), method, null, request);

@@ -1,7 +1,6 @@
 package dev.betterendfield.next;
 
 import android.app.Activity;
-import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -22,31 +21,31 @@ import java.util.TreeSet;
 import java.util.function.IntConsumer;
 
 /** Two independent tabs, sharing only a settings transport, never package materialization. */
-final class OverlaySettingsPage {
-    private static final int INK = 0xFFF2F2EF, GOLD = 0xFFE6CD82, EDGE = 0xFF3B434A;
+final class OverlaySettingsPage extends OverlayUi {
     // 0 stopped, 1 playing, 2 paused. Mirrors the native DriverState enum.
     private static final Map<String, Integer> driverStates = new java.util.HashMap<>();
     private static final Map<String, Integer> driverSpeedStates = new java.util.HashMap<>();
     final LinearLayout root;
-    private final Activity activity;
     private final boolean models, preview;
     private final Set<String> expanded;
     private final ArrayList<View> mutations = new ArrayList<>();
     private final OverlayModelCatalogState modelCatalog = new OverlayModelCatalogState();
     private String character, revision = "", index = "[]";
-    private boolean closed, reading, writing, busy, tracking, dirty, fovEnabled, updating, fovReady, hot;
+    private boolean closed, reading, writing, busy, tracking, dirty, fovEnabled, updating, fovReady;
     private float fov = 60;
     private float savedFov = 60;
-    private boolean savedFovEnabled, renderedHot;
+    private boolean savedFovEnabled;
     private int render;
     private long sequence;
     private Switch fovSwitch;
     private SeekBar fovSlider;
-    private TextView fovLabel, modelState;
+    private TextView fovLabel, fovStatus;
+    private final ArrayList<TextView> presets = new ArrayList<>();
     private Runnable finishDrag;
 
-    OverlaySettingsPage(Activity activity, boolean models, boolean preview, Set<String> expanded, String character) {
-        this.activity = activity; this.models = models; this.preview = preview;
+    OverlaySettingsPage(Activity activity, Palette style, boolean models, boolean preview, Set<String> expanded, String character) {
+        super(activity, style);
+        this.models = models; this.preview = preview;
         this.expanded = expanded; this.character = character;
         root = column();
         if (models) renderModels(); else buildFov();
@@ -55,17 +54,10 @@ final class OverlaySettingsPage {
     String character() { return character; }
     void runtime(RuntimeSnapshot snapshot) {
         fovReady = snapshot.ready("betterendfieldnext.camera") && snapshot.number("camera.global_fov_ready") == 1;
-        boolean nextHot = BemHotSwitchUpdater.running && snapshot.ready("betterendfieldnext.custom_model");
-        hot = nextHot;
-        if (models) {
-            if (renderedHot != hot && !tracking && !writing) renderModels();
-            if (modelState != null) modelState.setText(preview ? Text.of("预览模式") : hot ? Text.of("热切换：已启用") : Text.of("热切换：未启用"));
-            // The saved enabled switches stay editable when hot switching was not loaded at startup.
-            updateEnabled();
-        } else updateFov();
+        if (models) updateEnabled(); else updateFov();
     }
     void refresh() {
-        if (closed || reading || writing || tracking) return;
+        if (closed || reading || writing || tracking || (!models && preview && !revision.isEmpty())) return;
         reading = true;
         long request = ++sequence;
         if (models) modelCatalog.beginRead(request);
@@ -83,7 +75,7 @@ final class OverlaySettingsPage {
             int previous = modelCatalog.version();
             if (!modelCatalog.succeed(sequence, reply.getString("index"), reply.getString("revision", ""))) return;
             revision = modelCatalog.revision(); index = modelCatalog.index(); busy = reply.getBoolean("busy");
-            if (previous != modelCatalog.version() || root.getChildCount() < 3) renderModels();
+            if (previous != modelCatalog.version()) renderModels();
             updateEnabled();
         } else {
             revision = reply.getString("revision", ""); busy = reply.getBoolean("busy");
@@ -139,28 +131,54 @@ final class OverlaySettingsPage {
         for (View view : mutations) { view.setEnabled(enabled); view.setAlpha(enabled ? 1 : 0.4f); }
     }
     private void buildFov() {
-        fovSwitch = new Switch(activity); fovSwitch.setTextColor(INK); fovSwitch.setTextSize(14);
-        fovSwitch.setMinimumHeight(dp(48)); root.addView(fovSwitch);
+        fovSwitch = toggle(Text.of("全局 FOV"));
+        root.addView(switchRow(Text.of("全局 FOV"), ControlIcon.EYE, fovSwitch));
         fovSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (updating) return;
             fovEnabled = checked;
             applyFov(fovEnabled, fov);
+            if (preview) { updateFov(); return; }
             try { save("edit_fov", new JSONObject().put("enabled", checked)); }
             catch (Exception error) { fail(error); }
         });
-        fovLabel = label(""); root.addView(fovLabel);
-        fovSlider = slider(145, 55); root.addView(fovSlider, height(48));
+        fovLabel = text("", 28, style.accent());
+        fovLabel.setGravity(Gravity.CENTER);
+        root.addView(fovLabel, stacked(14));
+        fovSlider = slider(145, 55);
         fovSlider.setContentDescription(Text.of("全局 FOV"));
+        root.addView(fovSlider, height(46));
         bindSlider(fovSlider, progress -> {
-            fov = 5 + progress; fovLabel.setText(Text.of("全局 FOV  ") + (int) fov + "°");
-            dirty = true; applyFov(fovEnabled, fov);
-        }, () -> {
-            if (!dirty) return; dirty = false;
-            try { save("edit_fov", new JSONObject().put("value", fov)); }
-            catch (Exception error) { fail(error); }
-        });
+            fov = 5 + progress;
+            fovLabel.setText(Math.round(fov) + "°");
+            dirty = true;
+            applyFov(fovEnabled, fov);
+        }, this::commitFov);
+        LinearLayout choices = row();
+        for (int value : new int[]{45, 60, 75, 90, 105}) {
+            TextView preset = action(value + "°", () -> {
+                fov = value;
+                dirty = true;
+                applyFov(fovEnabled, fov);
+                commitFov();
+            });
+            preset.setTag(value);
+            choices.addView(preset, weighted(presets.size()));
+            presets.add(preset);
+        }
+        root.addView(choices, stacked(6));
+        fovStatus = label("");
+        root.addView(fovStatus, stacked(4));
         updateFov();
     }
+
+    private void commitFov() {
+        if (!dirty) return;
+        dirty = false;
+        if (preview) { updateFov(); return; }
+        try { save("edit_fov", new JSONObject().put("value", fov)); }
+        catch (Exception error) { fail(error); }
+    }
+
     private void applyFov(boolean enabled, float value) {
         if (preview || !RuntimeBootstrap.loaded()) return;
         try { NativeCommandBridge.globalFov(enabled, value); }
@@ -171,18 +189,22 @@ final class OverlaySettingsPage {
         updating = true;
         fovSwitch.setChecked(fovEnabled);
         boolean loaded = RuntimeBootstrap.loaded();
-        fovSwitch.setText(preview ? Text.of("全局 FOV（预览）") : !loaded ? Text.of("全局 FOV（运行时未加载）")
-                : fovReady ? Text.of("全局 FOV") : Text.of("全局 FOV（重启后生效）"));
-        boolean editable = !preview && loaded && !writing && !revision.isEmpty();
-        fovSwitch.setEnabled(editable); fovSwitch.setAlpha(editable ? 1 : 0.4f);
-        fovSlider.setEnabled(editable && fovEnabled); fovSlider.setAlpha(editable && fovEnabled ? 1 : 0.4f);
+        fovStatus.setText(preview ? Text.of("预览模式") : !loaded ? Text.of("全局 FOV（运行时未加载）")
+                : fovReady ? "" : Text.of("全局 FOV（重启后生效）"));
+        fovStatus.setVisibility(fovStatus.length() == 0 ? View.GONE : View.VISIBLE);
+        boolean editable = preview || (!writing && !revision.isEmpty());
+        available(fovSwitch, editable);
+        available(fovSlider, editable && fovEnabled);
+        for (TextView preset : presets) {
+            available(preset, editable && fovEnabled);
+            preset.setSelected((int) preset.getTag() == Math.round(fov));
+        }
         if (!tracking) fovSlider.setProgress(Math.round(fov) - 5);
-        fovLabel.setText(Text.of("全局 FOV  ") + Math.round(fov) + "°"); updating = false;
+        fovLabel.setText(Math.round(fov) + "°");
+        updating = false;
     }
     private void renderModels() {
-        renderedHot = hot;
         ++render; mutations.clear(); root.removeAllViews();
-        modelState = label(preview ? Text.of("预览模式") : hot ? Text.of("热切换：已启用") : Text.of("热切换：未启用")); root.addView(modelState);
         if (!modelCatalog.hasCatalog() || modelCatalog.hasError()) {
             root.addView(label(modelCatalog.message()));
             if (modelCatalog.hasError()) addModelReadRetry();
@@ -195,7 +217,8 @@ final class OverlaySettingsPage {
                 enabled |= entry.optBoolean("enabled", true);
             }
             if (!characters.contains(character)) character = "";
-            TextView filter = button(character.isEmpty() ? Text.of("全部模型 ▾") : BemOptions.targetLabel(character) + " ▾"); root.addView(filter, height(44));
+            TextView filter = button(character.isEmpty() ? Text.of("全部模型 ▾") : BemOptions.targetLabel(character) + " ▾"); filter.setSingleLine(true);
+            filter.setEllipsize(android.text.TextUtils.TruncateAt.END);
             filter.setOnClickListener(v -> {
                 String[] ids = new String[characters.size() + 1]; ids[0] = ""; int i = 1;
                 for (String id : characters) ids[i++] = id;
@@ -205,7 +228,8 @@ final class OverlaySettingsPage {
                     character = ids[which]; renderModels();
                 }).show();
             });
-            TextView disable = button(Text.of("关闭全部")); root.addView(disable, height(44));
+            TextView disable = button(Text.of("关闭全部"));
+            root.addView(strip(filter, disable));
             disable.setOnClickListener(v -> save("disable_models", null));
             if (enabled) mutations.add(disable); else { disable.setEnabled(false); disable.setAlpha(0.4f); }
             if (entries.length() == 0) root.addView(label(Text.of("无已安装模型")));
@@ -229,9 +253,12 @@ final class OverlaySettingsPage {
         LinearLayout card = column(); card.setPadding(dp(10), dp(8), dp(10), dp(8)); card.setBackground(background());
         LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, -2); space.topMargin = dp(10); root.addView(card, space);
         card.addView(label(entry.getString("name")));
-        Switch enabled = new Switch(activity); enabled.setTextColor(INK); enabled.setTextSize(13); enabled.setMinimumHeight(dp(48));
-        enabled.setText(BemOptions.targetLabel(BemOptions.targetKey(entry)) + " · " + (hot ? Text.of("启用（热切换）") : Text.of("启用（重启后生效）")));
-        enabled.setChecked(entry.optBoolean("enabled", true)); card.addView(enabled); mutations.add(enabled);
+        Switch enabled = toggle(entry.getString("name"));
+        enabled.setChecked(entry.optBoolean("enabled", true));
+        LinearLayout control = row();
+        control.addView(text(BemOptions.targetLabel(BemOptions.targetKey(entry)), 13, style.muted()), weighted(0));
+        control.addView(enabled);
+        card.addView(control); mutations.add(enabled);
         enabled.setOnCheckedChangeListener((v, checked) -> { if (version == render) modelPatch(generation, "enabled", checked); });
         TextView details = button(expanded.contains(generation) ? Text.of("收起详细选项 ▴") : Text.of("详细选项 ▾")); card.addView(details, height(44));
         details.setOnClickListener(v -> {
@@ -290,8 +317,9 @@ final class OverlaySettingsPage {
                 String name = driver.optString("name", id);
                 boolean defaultPlaying = driver.optBoolean("default_playing", false);
                 boolean once = "once".equals(driver.optString("playback", "loop"));
-                int state = driverStates.computeIfAbsent(id, k -> defaultPlaying ? 1 : 0);
-                int speed = driverSpeedStates.computeIfAbsent(id, k -> 1000);
+                String key = generation + ":" + id;
+                int state = driverStates.computeIfAbsent(key, k -> defaultPlaying ? 1 : 0);
+                int speed = driverSpeedStates.computeIfAbsent(key, k -> 1000);
 
                 TextView title = label(name + " · " + stateLabel(state, once));
                 card.addView(title);
@@ -309,22 +337,25 @@ final class OverlaySettingsPage {
 
                 start.setOnClickListener(v -> {
                     if (version != render) return;
-                    driverStates.put(id, 1);
+                    if (!sendDriver(generation, id, 1, 0)) return;
+                    driverStates.put(key, 1);
+                    pause.setText(Text.of("暂停"));
                     title.setText(name + " · " + stateLabel(1, once));
-                    sendDriver(id, 1, speed);
                 });
                 pause.setOnClickListener(v -> {
                     if (version != render) return;
-                    int next = state == 2 ? 1 : 2;
-                    driverStates.put(id, next);
+                    int next = driverStates.get(key) == 2 ? 1 : 2;
+                    if (!sendDriver(generation, id, next, 0)) return;
+                    driverStates.put(key, next);
+                    pause.setText(next == 2 ? Text.of("继续") : Text.of("暂停"));
                     title.setText(name + " · " + stateLabel(next, once));
-                    sendDriver(id, next, speed);
                 });
                 stop.setOnClickListener(v -> {
                     if (version != render) return;
-                    driverStates.put(id, 0);
+                    if (!sendDriver(generation, id, 0, 0)) return;
+                    driverStates.put(key, 0);
+                    pause.setText(Text.of("暂停"));
                     title.setText(name + " · " + stateLabel(0, once));
-                    sendDriver(id, 0, speed);
                 });
 
                 final int minSpeed = 250, maxSpeed = 4000, stepSpeed = 50;
@@ -340,14 +371,13 @@ final class OverlaySettingsPage {
                 bindSlider(speedSlider, progress -> {
                     if (version != render) return;
                     int curSpeed = minSpeed + progress * stepSpeed;
-                    driverSpeedStates.put(id, curSpeed);
+                    driverSpeedStates.put(key, curSpeed);
                     speedTitle.setText(Text.of("速度  ") + String.format(java.util.Locale.ROOT, "%.2fx", curSpeed / 1000.0));
                     speedChanged[0] = true;
                 }, () -> {
                     if (version == render && speedChanged[0]) {
                         speedChanged[0] = false;
-                        sendDriver(id, driverStates.getOrDefault(id, 0),
-                            driverSpeedStates.getOrDefault(id, 1000));
+                        sendDriver(generation, id, -1, driverSpeedStates.get(key));
                     }
                 });
             }
@@ -358,8 +388,13 @@ final class OverlaySettingsPage {
         if (state == 2) return Text.of("已暂停");
         return once ? Text.of("已停止 / 结束") : Text.of("已停止");
     }
-    private static void sendDriver(String id, int state, int speed) {
-        try { NativeCommandBridge.setCustomModelDriver(id, state, speed); } catch (Throwable ignored) {}
+    private boolean sendDriver(String generation, String id, int state, int speed) {
+        if (preview || closed || !RuntimeBootstrap.loaded()) return false;
+        try {
+            if (NativeCommandBridge.modelDrivers(generation, id, state, speed) != null) return true;
+        } catch (RuntimeException | LinkageError ignored) { }
+        Toast.makeText(activity, Text.of("当前模型动效不可用"), Toast.LENGTH_SHORT).show();
+        return false;
     }
     private static LinearLayout.LayoutParams weight(float value) {
         return new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, value);
@@ -394,15 +429,22 @@ final class OverlaySettingsPage {
     }
     void close() { finishGesture(); closed = true; }
     private void fail(Exception error) { Toast.makeText(activity, error.getMessage(), Toast.LENGTH_SHORT).show(); }
-    private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
-    private LinearLayout column() { LinearLayout v = new LinearLayout(activity); v.setOrientation(LinearLayout.VERTICAL); return v; }
-    private LinearLayout.LayoutParams height(int value) { return new LinearLayout.LayoutParams(-1, dp(value)); }
-    private TextView label(String value) { TextView v = new TextView(activity); v.setText(value); v.setTextColor(GOLD); v.setTextSize(13); v.setPadding(0, dp(8), 0, dp(8)); return v; }
-    private TextView button(String value) { TextView v = label(value); v.setTextColor(INK); v.setPadding(dp(8), dp(4), dp(8), dp(4)); v.setGravity(Gravity.CENTER_VERTICAL); v.setBackground(background()); return v; }
-    private GradientDrawable background() { GradientDrawable d = new GradientDrawable(); d.setColor(0xFF242B31); d.setCornerRadius(dp(8)); d.setStroke(dp(1), EDGE); return d; }
+    private TextView label(String value) {
+        TextView label = text(value, 13, style.accent());
+        label.setPadding(0, dp(8), 0, dp(8));
+        return label;
+    }
+    private TextView button(String value) {
+        TextView button = smallButton(value);
+        button.setGravity(Gravity.CENTER_VERTICAL);
+        button.setPadding(dp(8), dp(4), dp(8), dp(4));
+        return button;
+    }
+    private GradientDrawable background() { return surface(style.tile(), style.radius(), style.line()); }
     private SeekBar slider(int max, int value) {
-        SeekBar bar = new SeekBar(activity); bar.setMax(max); bar.setProgress(value);
-        bar.setProgressTintList(ColorStateList.valueOf(GOLD)); bar.setThumbTintList(ColorStateList.valueOf(GOLD));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(EDGE)); return bar;
+        SeekBar bar = new SeekBar(activity);
+        bar.setMax(max); bar.setProgress(value);
+        styleSlider(bar);
+        return bar;
     }
 }

@@ -110,6 +110,21 @@ internal class LibraryEditor(
     }
 }
 
+internal fun previewModelToggle(
+    current: JSONArray, generations: List<String>, enabled: Boolean, reviewed: Set<String> = emptySet(),
+): Pair<JSONArray, List<String>> {
+    val changes = JSONArray()
+    generations.forEach { changes.put(JSONObject().put("generation", it).put("enabled", enabled)) }
+    val next = OverlayWritePolicy.apply(current, changes)
+    val replaced = (0 until current.length()).mapNotNull { i ->
+        val entry = current.getJSONObject(i)
+        if (enabled && entry.optBoolean("enabled", true) && entry.getString("generation") !in reviewed
+            && !next.getJSONObject(i).optBoolean("enabled", true))
+            entry.optString("name") else null
+    }
+    return changes to replaced
+}
+
 /** Preview the installer's exact conflict policy, then revalidate when a confirmation is accepted. */
 internal fun requestModelToggle(
     activity: Activity,
@@ -121,16 +136,8 @@ internal fun requestModelToggle(
 ) {
     if (generations.isEmpty()) return
     try {
-        val changes = JSONArray()
-        generations.forEach { changes.put(JSONObject().put("generation", it).put("enabled", enabled)) }
         val current = BemInstaller.index(activity)
-        val next = OverlayWritePolicy.apply(current, changes)
-        val replaced = (0 until current.length()).mapNotNull { i ->
-            val entry = current.getJSONObject(i)
-            if (enabled && entry.optBoolean("enabled", true) && entry.getString("generation") !in reviewed
-                && !next.getJSONObject(i).optBoolean("enabled", true))
-                entry.optString("name") else null
-        }
+        val (changes, replaced) = previewModelToggle(current, generations, enabled, reviewed)
         if (replaced.isEmpty()) {
             save(changes)
             return

@@ -176,7 +176,9 @@ private fun Browser(library: BemLibraryView) {
                         range = y until (y + coords.size.height)
                     }, horizontalArrangement = Arrangement.spacedBy(gap)) {
                         line.forEach { model ->
-                            key(model.id) { ModelCard(model, library, Modifier.width(cardWidth), nearViewport) }
+                            key(model.id) {
+                                ModelCard(model, library, Modifier.width(cardWidth), nearViewport) { library.menu(model) }
+                            }
                         }
                     }
                 }
@@ -282,19 +284,28 @@ private fun rememberCardViewport(): State<IntRange> {
 }
 
 @Composable
-private fun ModelCard(model: LibraryModel, library: BemLibraryView, modifier: Modifier, nearViewport: Boolean) {
+internal fun ModelCard(
+    model: LibraryModel, library: ModelCardActions, modifier: Modifier, nearViewport: Boolean = true,
+    menu: (() -> Unit)? = null,
+) {
     val p = LocalBemPalette.current
-    val menu = stringResource(R.string.library_more, model.name)
+    val open = Modifier.clickable(role = Role.Button) { library.open(model) }
+    val compact = menu == null
     Column(modifier.clip(p.cardShape).background(p.paper)
         .border(if (model.enabled) 2.dp else 1.dp, if (model.enabled) p.accent else p.border, p.cardShape)
-        .clickable(role = Role.Button) { library.open(model) }.padding(6.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.35f).clip(p.controlShape).background(p.field)) {
-            if (nearViewport) Cover(model)
-            Box(Modifier.align(Alignment.TopStart).size(42.dp).semantics { contentDescription = menu }
-                .clickable(role = Role.Button) { library.menu(model) }, contentAlignment = Alignment.Center) {
-                Box(Modifier.size(30.dp).background(p.surface, CircleShape)
-                    .border(1.dp, p.borderSoft, CircleShape), contentAlignment = Alignment.Center) {
-                    Txt("⋯", p.text, 18, weight = FontWeight.Bold)
+        .then(if (compact) Modifier else open).padding(if (compact) 4.dp else 6.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(if (compact) 1.72f else 1.35f)
+            .clip(p.controlShape).background(p.field).then(if (compact) Modifier
+                .semantics { contentDescription = model.name }.then(open) else Modifier)) {
+            if (nearViewport) Cover(model, compact)
+            if (menu != null) {
+                val label = stringResource(R.string.library_more, model.name)
+                Box(Modifier.align(Alignment.TopStart).size(42.dp).semantics { contentDescription = label }
+                    .clickable(role = Role.Button, onClick = menu), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(30.dp).background(p.surface, CircleShape)
+                        .border(1.dp, p.borderSoft, CircleShape), contentAlignment = Alignment.Center) {
+                        Txt("⋯", p.text, 18, weight = FontWeight.Bold)
+                    }
                 }
             }
             Favorite(model, library, Modifier.align(Alignment.TopEnd))
@@ -303,29 +314,33 @@ private fun ModelCard(model: LibraryModel, library: BemLibraryView, modifier: Mo
                 modifier = Modifier.align(Alignment.BottomStart).background(p.signal)
                     .padding(horizontal = 6.dp, vertical = 3.dp))
         }
-        Txt(model.name, p.text, 15, weight = FontWeight.SemiBold, maxLines = 1,
-            modifier = Modifier.padding(top = 6.dp, start = 6.dp, end = 5.dp))
-        Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(model.target, if (model.enabled) p.accent else p.text2, 12, maxLines = 1,
-                modifier = Modifier.weight(1f))
+        if (!compact) {
+            Txt(model.name, p.text, 15, weight = FontWeight.SemiBold, maxLines = 1,
+                modifier = Modifier.padding(top = 6.dp, start = 6.dp, end = 5.dp))
+        }
+        Row(Modifier.fillMaxWidth().padding(start = if (compact) 3.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                if (compact) Txt(model.name, p.text, 13, weight = FontWeight.SemiBold, maxLines = 1)
+                Txt(model.target, if (model.enabled) p.accent else p.text2, if (compact) 11 else 12, maxLines = 1)
+            }
             ModelSwitch(model, library)
         }
     }
 }
 
 @Composable
-private fun ModelSwitch(model: LibraryModel, library: BemLibraryView) {
+internal fun ModelSwitch(model: LibraryModel, library: ModelCardActions) {
     SquareSwitch(model.enabled, { library.setEnabled(listOf(model), !model.enabled) },
         enabled = !library.busy, label = stringResource(R.string.library_active, model.name))
 }
 
 @Composable
-private fun Favorite(model: LibraryModel, library: BemLibraryView, modifier: Modifier = Modifier) {
+private fun Favorite(model: LibraryModel, library: ModelCardActions, modifier: Modifier = Modifier) {
     val p = LocalBemPalette.current
     val favorite = model.id in library.shelf.favorites
     val label = stringResource(if (favorite) R.string.library_unstar else R.string.library_star, model.name)
     Box(modifier.size(42.dp).semantics { contentDescription = label }
-        .toggleable(favorite, role = Role.Checkbox) { library.shelf.star(model.id) },
+        .toggleable(favorite, enabled = !library.busy, role = Role.Checkbox) { library.shelf.star(model.id) },
         contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(30.dp).background(p.surface, CircleShape)
             .border(1.dp, p.borderSoft, CircleShape).padding(6.dp)) {
@@ -347,7 +362,7 @@ private fun Favorite(model: LibraryModel, library: BemLibraryView, modifier: Mod
 private val coverReaders = Dispatchers.IO.limitedParallelism(2)
 
 @Composable
-private fun BoxScope.Cover(model: LibraryModel) {
+private fun BoxScope.Cover(model: LibraryModel, compact: Boolean = false) {
     val context = LocalContext.current
     val image by produceState<ImageBitmap?>(null, model.generation, model.cover, model.coverStamp) {
         value = withContext(coverReaders) {
@@ -371,7 +386,8 @@ private fun BoxScope.Cover(model: LibraryModel) {
     val bitmap = image
     if (bitmap != null) {
         val wideCover = model.cover != null && bitmap.width > bitmap.height * 1.25f
-        Image(bitmap, null, Modifier.fillMaxSize(), contentScale = if (wideCover) ContentScale.Crop else ContentScale.Fit)
+        Image(bitmap, null, Modifier.fillMaxSize(), contentScale = if (wideCover || compact) ContentScale.Crop else ContentScale.Fit,
+            alignment = if (compact) androidx.compose.ui.BiasAlignment(0f, -.35f) else Alignment.Center)
     } else {
         val label = if (model.target.isBlank() || model.target == model.targetKey.substringAfter(':') ||
             model.target == BemOptions.targetLabel(model.targetKey)) model.name.trim() else model.target.trim()
