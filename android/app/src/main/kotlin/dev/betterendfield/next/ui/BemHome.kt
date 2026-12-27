@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -36,7 +37,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.betterendfield.next.AppTheme
+import dev.betterendfield.next.FeatureSearch
 import dev.betterendfield.next.R
+import dev.betterendfield.next.BemTextInput
 import dev.betterendfield.next.ThemeBackgrounds
 import dev.betterendfield.next.UiSkin
 
@@ -61,10 +64,12 @@ object BemHome {
         groupLabels: Map<String, String>,
         items: List<BemHomeItem>,
         entry: BemHomeItem,
+        search: List<FeatureSearch>,
+        query: BemField,
     ) {
         view.setContent {
             BemTheme {
-                HomeSection(title, count, countUnit, empty, groupLabels, items, entry)
+                HomeSection(title, count, countUnit, empty, groupLabels, items, entry, search, query)
             }
         }
     }
@@ -79,10 +84,36 @@ private fun HomeSection(
     groupLabels: Map<String, String>,
     items: List<BemHomeItem>,
     entry: BemHomeItem,
+    search: List<FeatureSearch>,
+    query: BemField,
 ) {
     val p = LocalBemPalette.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         HomeSummary(title, count, countUnit)
+        val focus = LocalFocusManager.current
+        val results = FeatureSearch.find(search, query.text)
+        fun open(result: FeatureSearch) {
+            focus.clearFocus()
+            query.text = ""
+            result.open.run()
+        }
+        BemCard {
+            BemTextInput(query.text, stringResource(R.string.home_search), onSearch = {
+                if (results.size == 1) open(results.first()) else focus.clearFocus()
+            }) { query.text = it }
+            if (query.text.isNotBlank()) {
+                if (results.isEmpty()) {
+                    Txt(stringResource(R.string.home_search_empty), p.text2, 14,
+                        modifier = Modifier.padding(vertical = 12.dp))
+                }
+                results.forEach { result ->
+                    BemDivider()
+                    HomeRow(BemHomeItem("", result.title, result.detail) { open(result) }, active = false)
+                }
+            }
+        }
+        if (query.text.isNotBlank()) return@Column
+        Spacer(Modifier.height(11.dp))
         val grouped = items.groupBy { it.group }
         // Use the same group order as the directory, independent of enable order.
         val order = groupLabels.keys.filter { grouped.containsKey(it) } +
@@ -195,7 +226,7 @@ private fun AnalysisMark() {
 }
 
 @Composable
-private fun HomeRow(item: BemHomeItem) {
+private fun HomeRow(item: BemHomeItem, active: Boolean = true) {
     val palette = LocalBemPalette.current
     Row(
         Modifier
@@ -207,8 +238,10 @@ private fun HomeRow(item: BemHomeItem) {
     ) {
         // A short accent bar marks the row as switched on. No icons anywhere:
         // the page is carried by type, grouping and rules.
-        Box(Modifier.width(3.dp).height(28.dp).background(palette.signal))
-        Spacer(Modifier.width(12.dp))
+        if (active) {
+            Box(Modifier.width(3.dp).height(28.dp).background(palette.signal))
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f)) {
             Txt(item.name, palette.text, 16, weight = FontWeight.Medium)
             if (item.summary.isNotEmpty()) {

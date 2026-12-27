@@ -110,6 +110,11 @@ small print is rendered in the window.
 
 ## Offline verification
 
+In the `panel.html` demo, click the model name, the gap beside the switch
+and the bottom edge of the card. Each click should leave the list and the
+enabled state unchanged. The switch should toggle in place. Click the preview
+or focus it and press Enter to open details. Repeat at 50% and 150% zoom.
+
 `tests/model_overlay_tests.cpp` is a standalone local test executable linked with
 the freshly compiled bem.cpp/mod_registry.cpp and the existing BemZstd static library.
 It exercises panel startup and failure handling, complete/default/dormant selections, constraints, ticks, unknown fields,

@@ -37,6 +37,8 @@ Supported means an implementation and controls exist; it does not mean every cha
 
 The Windows app includes Chinese/English localization, light/dark themes, runtime status and logs, game-path discovery, launch arguments, shortcuts, update checks and XInput autostart management. Android has automatically saved category pages, package import and a collapsible in-game control deck.
 
+On either platform, search Home for a feature or setting such as “Hide UID”, “Media Screen” or “FOV”. Select a result to open its page, even if the feature is off. On Windows, use the arrow keys to select a result, Enter to open it and Esc to clear the search.
+
 ## Install and start
 
 ### Windows
@@ -46,7 +48,7 @@ Windows 10/11 x64 requires the [.NET 10 Desktop Runtime (x64)](https://dotnet.mi
 Download the Windows installer from [Releases](https://github.com/Dr-hydra/Better-Endfield/releases), open Better Endfield Next, check the game path, enable the features you need and launch the game.
 
 - **Built-in injector:** the default mode. Better Endfield Next launches the game and loads Host/modules from the application directory, without deploying Better Endfield Next runtime files into the game directory.
-- **XInput autostart:** optionally install the `xinput1_4.dll` proxy in Settings to load through the official launcher or a game shortcut. Installation/removal checks ownership and does not overwrite another tool's existing file.
+- If you select **XInput autostart** and the proxy is missing or outdated, choose **Install / Update** in the loader settings to enable both regular and Steam launches in the manager. Once installed, the proxy also works with the official launcher and game shortcuts. Installation and removal check file ownership and leave other tools’ `xinput1_4.dll` files untouched.
 
 OptiScaler is a separate deployment feature that writes to the game directory and applies on the next launch. Launch arguments also apply to generated one-click shortcuts.
 

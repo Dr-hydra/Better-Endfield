@@ -29,6 +29,8 @@
     <string name="enhancement_page">增强功能</string>
     <string name="home_page">主页</string>
     <string name="home_title">启用功能一览</string>
+    <string name="home_search">搜索功能或设置</string>
+    <string name="home_search_empty">没有找到相关功能，试试其他关键词。</string>
     <string name="home_count">%1$d 项功能已启用</string>
     <plurals name="home_count_unit">
         <item quantity="other">项功能已启用</item>

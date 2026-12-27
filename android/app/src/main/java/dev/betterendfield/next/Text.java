@@ -147,12 +147,29 @@ final class Text {
 
     /** In-game overlay deck and the panel it embeds. */
     private static void overlay() {
+        put("放大悬浮窗", "Enlarge panel");
+        put("还原大小", "Restore size");
+        put("移动摇杆", "Move camera");
+        put("划动转向", "Swipe to look");
+        put("关键帧", "Keyframes");
+        put("未选择作品", "No work selected");
+        put("播放器", "Player");
+        put("视频定位", "Video position");
+        put("恢复原画", "Restore screen");
+        put("已连接", "Connected");
+        put("收起悬浮窗", "Collapse panel");
+        put("镜头控制", "Camera controls");
+        put("冻结中", "Frozen");
+        put("隐藏 HUD", "Hide HUD");
         put("快捷控制，点按展开，拖动移动", "Quick controls. Tap to expand, drag to move");
         put("界面", "UI");
         put("自由镜头", "Free camera");
         put("冻结时间", "Freeze time");
         put("游戏视野", "Game FOV");
         put("模型管理", "Models");
+        put("简版", "Basic");
+        put("卡片", "Cards");
+        put("搜索", "Search");
         put("媒体屏", "Media screen");
         put("拖动标题移动悬浮窗", "Drag the title to move the overlay");
         put("完成", "Done");
@@ -292,6 +309,7 @@ final class Text {
         put("外观", "Appearance");
         put("作者默认值", "Author defaults");
         put("动效", "Animation");
+        put("当前模型动效不可用", "Animation unavailable for this model");
         put("重播", "Replay");
         put("开始", "Start");
         put("继续", "Resume");

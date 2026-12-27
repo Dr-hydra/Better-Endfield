@@ -238,6 +238,22 @@ def check_display_files(client, root):
     assert ini.read_bytes() == b"[GENERAL]\nPerformanceMode=1\n; preserve\n"
 
 
+def check_xinput_launch_blocked(client, state):
+    status = client.call("loader.sync")
+    assert status["loaderMode"] == "xinput" and status["xinput"]["state"] == state
+    assert status["xinput"]["canInstall"]
+    if client.call("game.getStatus")["running"]:
+        print(f"Skipping {state} launch checks because the game is already running.")
+        return
+    for method in ("game.launch", "steam.launch"):
+        try:
+            client.call(method)
+        except AssertionError as error:
+            assert "XInput 尚未安装或需要更新" in str(error), error
+        else:
+            raise AssertionError(f"{method} accepted {state} XInput")
+
+
 def main():
     host = str(Path(sys.argv[1]).resolve(strict=True))
     name = f"BetterEndfield.RpcTest.{uuid.uuid4().hex}"
@@ -513,11 +529,16 @@ def main():
             payload = install / "payloads/xinput1_4.dll"
             payload.parent.mkdir(exist_ok=True)
             payload.write_bytes(b"proxy fixture")
+            (install / "loaders/BetterEndfieldNext.Launcher.exe").touch()
+            receipt = profile / "steam/installed.json"
+            previous = dict(status["cache"]["Metadata"], BuildId="12344")
+            receipt.write_text(json.dumps({"LibraryPath": str(steam), "Metadata": previous}), encoding="utf-8")
             desktop.call("config.patch", key="app.LoaderMode", value="injector")
             desktop.call("action.run", actionId="xinput.install")
             assert hud.call("app.bootstrap")["loaderMode"] == "xinput"
+            assert desktop.call("loader.sync")["xinput"]["state"] == "Installed"
             payload.write_bytes(b"updated proxy fixture")
-            assert desktop.call("loader.sync")["xinput"]["state"] == "UpdateAvailable"
+            check_xinput_launch_blocked(desktop, "UpdateAvailable")
             for mode in ("none", "injector"):
                 try:
                     hud.call("config.patch", key="app.LoaderMode", value=mode)
@@ -534,11 +555,9 @@ def main():
             assert hud.call("config.get")["app"]["loaderMode"] == "xinput"
             desktop.call("action.run", actionId="xinput.uninstall")
             assert not desktop.call("loader.sync")["xinput"]["locksLoaderMode"]
+            check_xinput_launch_blocked(desktop, "NotInstalled")
             desktop.call("config.patch", key="app.LoaderMode", value="injector")
             assert hud.call("app.bootstrap")["loaderMode"] == "injector"
-            receipt = profile / "steam/installed.json"
-            previous = dict(status["cache"]["Metadata"], BuildId="12344")
-            receipt.write_text(json.dumps({"LibraryPath": str(steam), "Metadata": previous}), encoding="utf-8")
             assert desktop.call("steam.getStatus")["updatePending"]
             desktop.call("config.patch", key="app.SteamIntegration.AutoUpdateMetadata", value=True)
             desktop.call("steam.updateAcf")

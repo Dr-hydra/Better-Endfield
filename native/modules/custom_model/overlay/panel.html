@@ -24,14 +24,14 @@ iframe{flex:1;min-height:0;border:none;width:100%}
 main{overflow:auto;flex:1;padding:0 16px 12px;min-height:0}
 .grid{display:grid;gap:11px;grid-template-columns:repeat(auto-fill,minmax(142px,1fr))}
 .card{position:relative;overflow:hidden;border:1px solid #ffffff19;border-radius:9px;background:#26292e;transition:border-color .15s}
-.card:hover{border-color:#93999d}
+.card:not(.active):has(.open:hover){border-color:#93999d}
 .card.active{border-color:var(--lime)}
-.open{width:100%;text-align:left;display:block;padding-bottom:11px}
+.open{width:100%;display:block;border-radius:0}
 .art{position:relative;background:repeating-linear-gradient(125deg,#ffffff05 0 1px,transparent 1px 8px),linear-gradient(120deg,var(--tint),#303339);overflow:hidden;aspect-ratio:1.19;display:grid;place-items:center;font-size:38px;color:#ffffff66;font-weight:bold}
 .art img{position:absolute;width:100%;height:100%;object-fit:cover;object-position:center 28%;transition:transform .2s}
 .open:hover img{transform:scale(1.05)}
 b,#status{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.open b{margin:11px 48px 0 10px;line-height:20px}
+.card>b{margin:11px 48px 11px 10px;line-height:20px}
 .switch{width:33px;height:19px;flex:none;background:#555a60;border-radius:18px;padding:3px}
 .card .switch{position:absolute;bottom:11px;right:9px}
 .switch:before{content:"";display:block;width:13px;height:13px;background:white;border-radius:50%}
@@ -130,7 +130,7 @@ function list(){
     if((active&&!p.enabled)||(role&&role!==p.role))continue;
     const c=el('article',grid,'card'+(p.enabled?' active':''));
     const b=button(c,'',()=>openPage(p.id),'open');b.setAttribute('aria-label',p.name);
-    art(b,p);el('b',b,'',p.name);toggle(c,p);
+    art(b,p);el('b',c,'',p.name);toggle(c,p);
   }
   if(!grid.children.length)el('div',main,'empty',t('暂无匹配的模型','No matching models'));
   button(nav,t('全部关闭','Disable all'),()=>send('all'),'',!items.some(p=>p.enabled)||data.failed);

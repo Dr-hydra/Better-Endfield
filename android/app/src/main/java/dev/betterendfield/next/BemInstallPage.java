@@ -513,6 +513,11 @@ final class BemInstallPage {
         return true;
     }
 
+    void showTab(int section) {
+        library.browse();
+        library.tab(section);
+    }
+
     void resume() {
         active = true;
         library.resume();

@@ -235,7 +235,6 @@ Partial Public Class SettingsPage
             Try
                 Await Backend.PatchAsync("app.LoaderMode", mode)
                 ApplyLoaderMode(mode)
-                Return
             Catch ex As Exception
                 ApplyLoaderMode(SavedLoaderMode)
                 Hint(TrSource(ex.Message), HintType.Red)
@@ -248,6 +247,8 @@ Partial Public Class SettingsPage
         LoaderChoices.IsEnabled = False
         InstallXInputButton.IsEnabled = False
         UninstallXInputButton.IsEnabled = False
+        XInputNotice.Visibility = Visibility.Collapsed
+        XInputStatus.Visibility = Visibility.Visible
         XInputStatus.Text = TrSource("正在检查安装状态…")
         Try
             Dim status = Await Backend.CallAsync("loader.sync")
@@ -260,8 +261,14 @@ Partial Public Class SettingsPage
                 ToolTipService.SetShowOnDisabled(choice, True)
             Next
             XInputStatus.Text = TrSource(DescribeXInput(xinput))
-            InstallXInputButton.IsEnabled = DesktopRpc.Field(xinput, "canInstall").ValueKind = JsonValueKind.True
+            Dim canInstall = DesktopRpc.Field(xinput, "canInstall").ValueKind = JsonValueKind.True
+            InstallXInputButton.IsEnabled = canInstall
             UninstallXInputButton.IsEnabled = DesktopRpc.Field(xinput, "canUninstall").ValueKind = JsonValueKind.True
+            If canInstall Then
+                XInputWarning.Text = TrFormat("Settings.XInputRequired", XInputStatus.Text)
+                XInputStatus.Visibility = Visibility.Collapsed
+                XInputNotice.Visibility = Visibility.Visible
+            End If
         Catch ex As Exception
             If Backend.Closing Then Return
             Dim message = TrFormat("Settings.XInputError", TrSource(ex.Message))
@@ -276,9 +283,19 @@ Partial Public Class SettingsPage
         Select Case DesktopRpc.ValueText(xinput, "state").ToLowerInvariant()
             Case "installed" : Return "XInput 已安装"
             Case "notinstalled" : Return "XInput 未安装"
-            Case "updateavailable" : Return "XInput 有可用更新"
+            Case "updateavailable" : Return "XInput 需要更新"
             Case "conflict" : Return "游戏目录中已有其他 xinput1_4.dll，无法覆盖或卸载。"
             Case Else : Return DesktopRpc.ValueText(xinput, "message")
+        End Select
+    End Function
+
+    Friend Shared Function XInputLaunchWarning(status As JsonElement) As String
+        If Not String.Equals(DesktopRpc.ValueText(status, "loaderMode"), "xinput", StringComparison.OrdinalIgnoreCase) Then Return Nothing
+        Dim xinput = DesktopRpc.Field(status, "xinput")
+        Select Case DesktopRpc.ValueText(xinput, "state").ToLowerInvariant()
+            Case "installed" : Return Nothing
+            Case "notinstalled", "updateavailable" : Return TrSource(DescribeXInput(xinput))
+            Case Else : Return TrSource("XInput 不可用")
         End Select
     End Function
 
