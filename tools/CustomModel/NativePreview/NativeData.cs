@@ -5,14 +5,12 @@ namespace NativePreview;
 /// <summary>Decoded-source description retained for the engine-neutral GLB exporter.</summary>
 internal sealed record NativeTextureSource(string Name, TextureFormat Format, int Width, int Height, byte[] Raw);
 
-internal sealed record NativeDrawData(int First, int Count, List<int> Textures, float[] UvTransform);
+internal sealed record NativeDrawData(int First, int Count, int Texture);
 
 internal sealed class NativeMeshData
 {
-    public int Index { get; init; }
     public int NodeIndex { get; init; }
     public required string Name { get; init; }
-    public bool Visible { get; init; }
     public int VertexCount { get; init; }
     public required float[] Positions { get; init; }
     public required float[] Uvs { get; init; }

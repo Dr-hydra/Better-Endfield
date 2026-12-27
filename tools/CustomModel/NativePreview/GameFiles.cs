@@ -64,7 +64,7 @@ internal sealed class GameFiles : IDisposable
         Console.WriteLine($"Found {plans.Count} character UI prefabs in {scheme.Assets.Count} assets.");
     }
 
-    public Model Load(string character, bool preferAstc = false)
+    public Model Load(string character)
     {
         if (!plans.TryGetValue(character, out var bundles)) throw new InvalidDataException("Unknown character " + character + ".");
         var input = Path.Combine(scratch, "input");
@@ -92,7 +92,7 @@ internal sealed class GameFiles : IDisposable
                 foreach (var type in Enum.GetValues<ClassIDType>())
                     TypeFlags.SetType(type, EnabledTypes.Contains(type), false);
                 reader.LoadFiles(files);
-                return new Model(character, reader, preferAstc);
+                return new Model(character, reader);
             }
             finally { reader.Clear(); }
         }

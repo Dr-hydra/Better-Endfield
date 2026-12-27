@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Hashing;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.Json;
 using AnimeStudio;
 
 namespace NativePreview;
@@ -28,21 +26,11 @@ internal sealed class Model
 
 	private readonly HashSet<Texture2D> astcSources = new HashSet<Texture2D>();
 
-	private readonly List<object> meshes = new List<object>();
-
-	private readonly List<object> textures = new List<object>();
-
 	internal readonly List<NativeMeshData> MeshData = new List<NativeMeshData>();
 
 	internal readonly List<NativeTextureSource> TextureSources = new List<NativeTextureSource>();
 
-	private readonly Dictionary<string, byte[]> blobs = new Dictionary<string, byte[]>();
-
-	private readonly bool preferAstc;
-
 	private int vertices;
-
-	private int triangles;
 
 	private static T Require<T>(PPtr<T> pointer) where T : AnimeStudio.Object
 	{
@@ -89,86 +77,30 @@ internal sealed class Model
 		};
 	}
 
-	private string Blob<T>(T[] data) where T : unmanaged
+	private int Texture(Texture2D texture)
 	{
-		string text = $"buffer-{blobs.Count}.bin";
-		blobs.Add(text, MemoryMarshal.AsBytes(data.AsSpan()).ToArray());
-		return text;
-	}
+		if (textureIds.TryGetValue(texture, out int index)) return index;
 
-	private int Texture(Texture2D t)
-	{
-		if (textureIds.TryGetValue(t, out var value))
-		{
-			return value;
-		}
-		int num = AstcTexture.BlockSize(t.m_TextureFormat);
-		if (num > 0)
-		{
-			astcSources.Add(t);
-		}
-		string text;
-		switch (t.m_TextureFormat)
-		{
-		case TextureFormat.BC7:
-			text = "bc7";
-			break;
-		case TextureFormat.RGBA32:
-			text = "rgba32";
-			break;
-		default:
-			if (num > 0)
-			{
-				text = "astc";
-				break;
-			}
-			throw new InvalidDataException($"Unsupported albedo {t.m_Name} ({t.m_TextureFormat}).");
-		}
-		string text2 = text;
-		int width = t.m_Width;
-		int height = t.m_Height;
+		var format = texture.m_TextureFormat;
+		int block = AstcTexture.BlockSize(format);
+		if (block > 0) astcSources.Add(texture);
+		else if (format == TextureFormat.BC7) block = 4;
+		else if (format != TextureFormat.RGBA32)
+			throw new InvalidDataException($"Unsupported albedo {texture.m_Name} ({format}).");
+
 		try
 		{
-			ReadOnlySpan<byte> raw = AstcTexture.SelectMip(t.image_data.GetData(), (text2 == "bc7") ? 4 : num, t.m_MipCount, ref width, ref height);
-			byte[] rawCopy = raw.ToArray();
-			int sourceWidth = width, sourceHeight = height, sourceBlock = num;
-			TextureFormat sourceFormat = t.m_TextureFormat;
-			string sourceName = t.m_Name;
-			bool flag = num > 0 && preferAstc && AstcTexture.CanUpload(width, height);
-			byte[] value2;
-			if (num > 0 && !flag)
-			{
-				value2 = AstcTexture.ToRgba32(raw, num, ref width, ref height);
-				text2 = "rgba32";
-			}
-			else
-			{
-				value2 = raw.ToArray();
-			}
-			string text3 = $"buffer-{blobs.Count}.bin";
-			blobs.Add(text3, value2);
-			value = textures.Count;
-			textures.Add(new
-			{
-				index = value,
-				name = t.m_Name,
-				sourceWidth = t.m_Width,
-				sourceHeight = t.m_Height,
-				width = width,
-				height = height,
-				family = text2,
-				block = num,
-				gpuCompressed = flag,
-				srgb = true,
-				blob = text3
-			});
-			textureIds.Add(t, value);
-			TextureSources.Add(new NativeTextureSource(sourceName, sourceFormat, sourceWidth, sourceHeight, rawCopy));
-			return value;
+			int width = texture.m_Width, height = texture.m_Height;
+			// Keep just the selected mip after AssetsManager.Clear. Decode once during GLB export.
+			var raw = AstcTexture.SelectMip(texture.image_data.GetData(), block, texture.m_MipCount, ref width, ref height);
+			index = TextureSources.Count;
+			TextureSources.Add(new NativeTextureSource(texture.m_Name, format, width, height, raw.ToArray()));
+			textureIds.Add(texture, index);
+			return index;
 		}
-		catch (Exception ex) when ((ex is OverflowException || ex is IOException || ex is InvalidDataException || ex is DllNotFoundException || ex is EntryPointNotFoundException || ex is BadImageFormatException || ex is TypeInitializationException) ? true : false)
+		catch (Exception ex) when (ex is OverflowException or IOException or InvalidDataException)
 		{
-			throw new InvalidDataException("Cannot preview albedo " + t.m_Name + ": " + ex.Message, ex);
+			throw new InvalidDataException("Cannot preview albedo " + texture.m_Name + ": " + ex.Message, ex);
 		}
 	}
 
@@ -180,9 +112,6 @@ internal sealed class Model
 		{
 			return;
 		}
-		object obj = Require(renderer.m_GameObject).ToType()?["m_IsActive"];
-		object obj2 = renderer.ToType()?["m_Enabled"];
-		bool visible = (!(obj is bool) || (bool)obj) && (!(obj2 is bool) || (bool)obj2);
 		int[] array = renderer.m_Bones.Select((PPtr<Transform> b) => nodes[Require(b)]).ToArray();
 		float[][] array2 = mesh.m_BindPose.Select(Matrix).ToArray();
 		int n = mesh.m_VertexCount;
@@ -218,8 +147,6 @@ internal sealed class Model
 				array4[4 * num + num5] /= num2;
 			}
 		}
-		string indicesBlob = Blob(mesh.m_Indices.ToArray());
-		List<object> list = new List<object>();
 		List<NativeDrawData> drawData = new List<NativeDrawData>();
 		int nodeIndex = nodes[Require(renderer.m_GameObject).m_Transform];
 		int num6 = 0;
@@ -230,24 +157,16 @@ internal sealed class Model
 			{
 				throw new InvalidDataException("Invalid draw range.");
 			}
-			float[] uvTransform = new float[4] { 1f, 1f, 0f, 0f };
-			List<int> list2 = new List<int>();
+			int texture = -1;
 			if (num7 < renderer.m_Materials.Count && renderer.m_Materials[num7].TryGet(out var result))
 			{
 				foreach (var (text2, unityTexEnv2) in result.m_SavedProperties.m_TexEnvs)
 				{
-					if (!(text2 != "_BaseMap") && unityTexEnv2.m_Texture.TryGet(out var result2) && result2 is Texture2D t)
+					if (text2 == "_BaseMap" && unityTexEnv2.m_Texture.TryGet(out var result2) && result2 is Texture2D t)
 					{
-						uvTransform = new float[4]
-						{
-							unityTexEnv2.m_Scale.X,
-							unityTexEnv2.m_Scale.Y,
-							unityTexEnv2.m_Offset.X,
-							unityTexEnv2.m_Offset.Y
-						};
 						try
 						{
-							list2.Add(Texture(t));
+							texture = Texture(t);
 						}
 						catch (InvalidDataException ex)
 						{
@@ -257,44 +176,14 @@ internal sealed class Model
 					}
 				}
 			}
-			list.Add(new
-			{
-				indicesBlob = indicesBlob,
-				count = num8,
-				first = num6,
-				textures = list2,
-				uvTransform = uvTransform,
-				when = true
-			});
-			drawData.Add(new NativeDrawData(num6, num8, list2, uvTransform));
+			drawData.Add(new NativeDrawData(num6, num8, texture));
 			num6 += num8;
 		}
 		float[]? normals = ((mesh.m_Normals?.Length == n * 3) ? mesh.m_Normals : null);
-		meshes.Add(new
-		{
-			index = meshes.Count,
-			name = name,
-			visible = visible,
-			vertexCount = n,
-			indexSize = 4,
-			draws = list,
-			positionsBlob = Blob(mesh.m_Vertices),
-			uvsBlob = Blob(mesh.m_UV0),
-			normalsBlob = ((normals != null) ? Blob(normals) : null),
-			skin = new
-			{
-				jointsBlob = Blob(array3),
-				weightsBlob = Blob(array4),
-				bones = array,
-				bindposes = array2
-			}
-		});
 		MeshData.Add(new NativeMeshData
 		{
-			Index = meshes.Count - 1,
 			NodeIndex = nodeIndex,
 			Name = name,
-			Visible = visible,
 			VertexCount = n,
 			Positions = mesh.m_Vertices,
 			Uvs = mesh.m_UV0,
@@ -307,13 +196,11 @@ internal sealed class Model
 			Draws = drawData
 		});
 		vertices += n;
-		triangles += num6 / 3;
 	}
 
-	public Model(string character, AssetsManager reader, bool preferAstc = false)
+	public Model(string character, AssetsManager reader)
 	{
 		Model model = this;
-		this.preferAstc = preferAstc;
 		Character = character;
 		AnimeStudio.Object[] source = reader.assetsFileList.SelectMany((SerializedFile f) => f.Objects).ToArray();
 		Animator animator = source.OfType<Animator>().Single((Animator a) => Require(a.m_GameObject).m_Name.Equals(character + "_uimodel", StringComparison.OrdinalIgnoreCase));
@@ -325,7 +212,7 @@ internal sealed class Model
 		{
 			AddMesh(item);
 		}
-		if (meshes.Count == 0)
+		if (MeshData.Count == 0)
 		{
 			throw new InvalidDataException("No skinned renderers on the selected UI prefab.");
 		}
@@ -378,59 +265,10 @@ internal sealed class Model
 		astcSources.Clear();
 		textureIds.Clear();
 		nodes.Clear();
-		Console.WriteLine($"{character} — {Bones.Count} nodes, {meshes.Count} meshes, {vertices} vertices, {textures.Count} textures, {Clips.Count} animations{value4}");
+		Console.WriteLine($"{character} — {Bones.Count} nodes, {MeshData.Count} meshes, {vertices} vertices, {TextureSources.Count} textures, {Clips.Count} animations{value4}");
 		foreach (string warning in Warnings)
 		{
 			Console.WriteLine(warning);
 		}
-	}
-
-	public void Write(string dir, string title, object resources)
-	{
-		Directory.CreateDirectory(dir);
-		foreach (var (path, bytes) in blobs)
-		{
-			File.WriteAllBytes(Path.Combine(dir, path), bytes);
-		}
-		var value = new
-		{
-			package = new
-			{
-				name = title,
-				formatVersion = "Unity"
-			},
-			nativeGame = true,
-			resource = Character,
-			resources = resources,
-			selection = "",
-			parameters = "",
-			controls = new
-			{
-				composable = false,
-				appearances = Array.Empty<int>(),
-				parameters = Array.Empty<int>()
-			},
-			channels = Array.Empty<int>(),
-			skeleton = Bones,
-			skeletonMirrored = true,
-			meshes = meshes,
-			textures = textures,
-			clips = Clips.Select((Motion c, int i) => new
-			{
-				id = i,
-				name = c.Name,
-				duration = c.Duration,
-				loop = c.Loop,
-				unbound = c.Tracks.Count((int t) => t < 0)
-			}),
-			stats = new
-			{
-				vertices = vertices,
-				triangles = triangles,
-				bones = Bones.Count
-			},
-			warnings = Warnings
-		};
-		File.WriteAllBytes(Path.Combine(dir, "scene.json"), JsonSerializer.SerializeToUtf8Bytes(value));
 	}
 }
