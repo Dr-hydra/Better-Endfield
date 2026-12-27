@@ -26,7 +26,11 @@ try {
         throw "Terminal/converter version mismatch: $terminalVersion / $version"
     }
     $help = (& $terminal --help) -join " "
-    if ($LASTEXITCODE -ne 0 -or $help -notmatch 'new-project') { throw 'Missing converter help.' }
+    if ($LASTEXITCODE -ne 0 -or $help -notmatch 'new-project' -or $help -notmatch 'preview package.bem') { throw 'Missing converter or preview help.' }
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+        $previewHelp = (& $terminal preview --help) -join " "
+        if ($LASTEXITCODE -ne 0 -or $previewHelp -notmatch 'preview package.bem') { throw 'Missing preview host.' }
+    }
     $build = & $terminal 'project/export.bemproj.json'
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $output)) { throw "Project build failed: $build" }
     $inspection = & $terminal $output --json

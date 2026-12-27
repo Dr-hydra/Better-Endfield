@@ -531,6 +531,18 @@ await section('an unreachable preview service reports the failure', async () => 
   assert.ok(text.includes('404'), 'the notice must quote the failing status')
 })
 
+await section('game preview uses the scoped manager viewer and releases the fallback renderer', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ok:true, text:async () => JSON.stringify({id:'scene-3',gameViewer:true})})
+  await intervals[0]()
+  await render()
+  await render()
+  globalThis.fetch = realFetch
+  const frame = find(tree, node => node.type === 'iframe')
+  assert.equal(frame.props.src, '/dsh-bem/viewer/scene-3/index.html?lang=zh')
+  assert.ok(workers.every(worker => worker.terminated))
+})
+
 await section('unmount releases the stage and the pool', async () => {
   for (const cleanup of hooks.cleanups) if (typeof cleanup === 'function') cleanup()
   assert.ok(workers.every((worker) => worker.terminated), 'workers are terminated on unmount')

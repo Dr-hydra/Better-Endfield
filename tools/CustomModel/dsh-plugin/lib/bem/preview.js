@@ -6,8 +6,7 @@ import { statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { readPackage } from './container.js'
 import { buildScene, evalWhen, meshesForRules, meshesForAppearance, defaultOptions } from './scene.js'
-import { resolvePreviewResources } from './resources.js'
-import { completeNativeScene } from './native.js'
+import { createPreview, previewTools } from './preview-host.mjs'
 
 /** Bounded so a long session that previews twenty packages cannot grow without limit. */
 const MAX_SCENES = 6
@@ -33,14 +32,20 @@ export function latestSceneId() {
   return latestId
 }
 
+export function disposePreviews() {
+  for (const entry of scenes.values()) void entry.viewer?.dispose()
+  scenes.clear()
+  latestId = null
+}
+
 /**
  * Read a package and build its scene. Re-previewing an unchanged file reuses
  * the previous build, which is what makes the tab's refresh cheap.
  */
-export function preview(path, options = {}) {
+export function preview(path) {
   const absolute = resolve(path)
-  const resources = resolvePreviewResources(options.resourcesPath, options.platform)
-  const key = JSON.stringify([absolute, sceneIdFor(absolute), resources.path, resources.repository?.signature, resources.reason, options.platform])
+  const tools = previewTools()
+  const key = JSON.stringify([absolute, sceneIdFor(absolute), tools])
   const cached = [...scenes.values()].find((entry) => entry.key === key)
   if (cached) {
     latestId = cached.id
@@ -48,7 +53,7 @@ export function preview(path, options = {}) {
   }
   const id = `${sceneIdFor(absolute)}-${sequence.toString(36)}`
   const pkg = readPackage(absolute)
-  const { scene, blobs } = completeNativeScene(pkg, buildScene(pkg, { path: absolute }), resources)
+  const { scene, blobs } = buildScene(pkg, { path: absolute })
   const entry = {
     id,
     key,
@@ -56,6 +61,7 @@ export function preview(path, options = {}) {
     name: basename(absolute),
     scene,
     blobs,
+    viewer: tools && createPreview(tools, absolute, pkg.manifest.target),
     builtAt: Date.now(),
     seq: sequence,
   }
@@ -66,6 +72,7 @@ export function preview(path, options = {}) {
     const oldest = [...scenes.values()].sort((a, b) => a.seq - b.seq)[0]
     if (!oldest || oldest.id === id) break
     scenes.delete(oldest.id)
+    void oldest.viewer?.dispose()
   }
   return { id, ...entry }
 }
@@ -230,24 +237,13 @@ export function validate(path) {
  * Resolve the geometry an initial render should show, so the tab can open on a
  * sensible state instead of an empty stage.
  */
-export function nativeMeshesForSelection(scene, options, appearanceId) {
-  const appearance = scene.appearances.find((item) => item.id === appearanceId) || scene.appearances[0]
-  return (scene.nativeMeshes || []).filter(({ target }) => {
-    const rule = scene.componentRules.find((item) => item.target === target)
-    const operation = scene.componentRules.length
-      ? rule?.candidates.find((candidate) => evalWhen(candidate.when, options))?.operation
-      : appearance?.components.find((item) => item.target === target)?.operation
-    return !operation || operation === 'keep'
-  }).map((item) => item.index)
-}
-
 export function initialSelection(scene) {
   if (scene.componentRules.length > 0) {
     const state = defaultOptions(scene.optionGroups)
-    return { mode: 'rules', options: state, meshes: [...meshesForRules(scene.componentRules, state), ...nativeMeshesForSelection(scene, state)] }
+    return { mode: 'rules', options: state, meshes: [...meshesForRules(scene.componentRules, state)] }
   }
   const appearance = scene.appearances.find((a) => a.id === scene.defaultAppearance) || scene.appearances[0]
-  if (appearance) return { mode: 'appearance', appearance: appearance.id, meshes: [...appearance.meshes, ...nativeMeshesForSelection(scene, {}, appearance.id)] }
+  if (appearance) return { mode: 'appearance', appearance: appearance.id, meshes: [...appearance.meshes] }
   return { mode: 'all', meshes: scene.meshes.map((mesh) => mesh.index) }
 }
 

@@ -123,7 +123,10 @@ def stage_cli(destination):
 
 
 def stage(destination, with_cli=True):
+    sys.path.insert(0, str(PLUGIN.parent))
+    from stage_preview import stage_viewer
     shutil.copytree(PLUGIN, destination, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'skills', 'bin'))
+    stage_viewer(destination/'lib/bem')
     if not (destination/'lib'/'index.js').is_file():
         raise SystemExit(f'{PLUGIN}/lib/index.js is missing')
     shutil.copytree(SKILL, destination/STAGED_SKILL, ignore=IGNORE)
@@ -162,7 +165,7 @@ def smoke(stage_directory):
     ):
         environment[variable] = str(REPO/relative)
     summaries = []
-    for suite in ('test/smoke.mjs', 'test/host.test.mjs', 'test/client.test.mjs', 'test/resources.test.mjs', 'test/astc.test.mjs'):
+    for suite in ('test/smoke.mjs', 'test/host.test.mjs', 'test/client.test.mjs', 'test/preview-host.test.mjs', 'test/astc.test.mjs'):
         result = subprocess.run(
             [node_executable(), suite],
             cwd=stage_directory,
@@ -223,6 +226,12 @@ def verify(archive, version, with_cli=True):
             'package/lib/client.js',
             'package/lib/vendor/bcn.js',
             'package/lib/assets/decode-worker.js',
+            'package/lib/bem/preview-host.mjs',
+            'package/lib/bem/viewer/index.html',
+            'package/lib/bem/viewer/bridge.js',
+            'package/lib/bem/viewer/game.js',
+            'package/lib/bem/viewer/rig.js',
+            'package/lib/bem/viewer/motion.js',
             f'package/{STAGED_SKILL.as_posix()}/SKILL.md',
             f'package/{STAGED_SKILL.as_posix()}/scripts/bem_repair.py',
         }

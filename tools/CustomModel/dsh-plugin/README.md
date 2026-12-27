@@ -5,7 +5,7 @@ things, and carries the converter while leaving its runtime to the host:
 
 1. **The `bem-creator` skill** — converts Endfield source Mods to BEM 1.0–1.6,
    repairs non-standard packages, builds explicit-resource and skeleton projects, and validates the result.
-2. **The `bem` tool** — `inspect`, `validate`, `preview`, `resources`, `convert` and `doctor`
+2. **The `bem` tool** — `inspect`, `validate`, `preview`, `convert` and `doctor`
    on a `.bem` file, so the agent stops depending on shell dialect (`bash` on
    POSIX, `pwsh` on Windows) for the read-only paths.
 3. **A preview tab** — the last previewed package rendered in the conversation,
@@ -17,30 +17,24 @@ things, and carries the converter while leaving its runtime to the host:
    7-Zip backend — all three are cheap to fetch and none is needed to read or
    write a package.
 
-## Optional preview resources
+## Local game preview
 
-The preview tab's **Preview resources / 预览资源** panel reads an already extracted pack
-and refreshes the current preview. Choose **BC7 (Windows)** or **ASTC (Android)** yourself:
-DSH can run on Android too, and the viewing browser can be on another device. The panel
-reports browser ASTC support. BC7 uses the bundled decoder; ASTC uploads directly to the
-GPU when supported. Neither selection downloads anything automatically.
+On Windows the default Better Endfield Next installation is detected automatically.
+For a custom installation, set **BEM_PREVIEW_TOOLS** to the extracted BEM-Tools directory
+or the Better Endfield installation directory, then restart DSH. An absolute **BEM_CLI**
+path pointing at the standalone converter also works. The host uses **BE_GAME_DIR**
+or the game's path saved in Better Endfield. The .NET 10 extractor reads the game's
+character model, textures, skeleton and animation clips. The preview tab uses the
+same renderer and BEM selection engine as the manager. Changes stay in this tab.
 
-Use bem action=resources for status, or pass path and platform=windows/android to select.
-Accepts a shared resources root or an exact pack directory containing manifest.json.
-Persistent configuration: BEM_PREVIEW_RESOURCES and BEM_PREVIEW_PLATFORM before DSH starts.
-Paths belong to the DSH host. Reuse existing native-app resource directories first.
-
-Original geometry matches exact prefab/renderer/material identities and appears only for
-keep components. Package textures and hide/replace retain priority. Missing resources report
-diagnostics and leave package meshes visible. The bundled skill reference PREVIEW_RESOURCES.md
-covers choosing one release asset by browser capability, version pins and manual extraction.
-No additional runtime dependency is introduced.
+If the game cannot be read, the viewer still shows content supplied by the BEM.
+Without a compatible Windows host the built-in JavaScript viewer remains available.
 
 ## Install
 
 ```sh
 # from the release tarball
-dsh plugin --profile web add ./dsh-bem-creator-1.7.5.tgz
+dsh plugin --profile web add ./dsh-bem-creator-1.7.6.tgz
 
 # from a checkout
 dsh plugin --profile web add ./tools/CustomModel/dsh-plugin
@@ -59,7 +53,7 @@ Restart the harness afterwards.
 
 ```sh
 dsh plugin --profile desktop remove dsh-bem-creator
-dsh plugin --profile desktop add "F:\path\to\dsh-bem-creator-1.7.5.tgz"
+dsh plugin --profile desktop add "F:\path\to\dsh-bem-creator-1.7.6.tgz"
 ```
 
 Pass an **absolute path**, not a `file:` URL — the `file:` prefix drops the drive
@@ -115,7 +109,9 @@ components fails without it — and it costs 1.3 MB compressed for 10 MB of JSON
 
 Call `bem preview` with a `.bem` path. The tool builds a scene on the host and
 registers a preview id; the 预览 tab in the conversation polls for the newest one
-and renders it.
+and renders it. The game viewer shows the merged model and adds animation controls
+when the selected character has usable clips. The standalone JavaScript fallback
+offers these controls for inspecting the package on its own.
 
 | Surface | Behaviour |
 | --- | --- |
@@ -129,14 +125,11 @@ and renders it.
 Limits, so nobody is surprised in联调:
 
 - **ASTC uses the viewing browser GPU.** Its compressed blocks are served directly.
-  Without WEBGL_compressed_texture_astc the tab explains that BC7 is the alternative;
-  it does not automatically download or change the selected resource format.
+  The JavaScript viewer skips ASTC on unsupported GPUs.
 - **Geometry is served Y-up.** Packages store Z-up vertices (a 1.67 m character
   measures 1.668 along Z, 0.58 along Y), so `buildScene` rotates positions and
   deformation deltas once and reports what it did in `scene.orientation`.
 - **Base mip only.** Blobs ship the top level; decoded BC/RGBA mipmaps are generated on the GPU, while ASTC uses base-level linear filtering.
-- **Original geometry is optional.** Matching local preview resources complete untouched
-  keep components; without them, the stage shows only meshes from the package.
 - **Deformation moves positions only** — not normals, UVs or skin weights. That
   matches what the format stores.
 - **Preview validation is not the CLI's validation.** `bem validate` checks the
@@ -155,6 +148,7 @@ belongs to the connection plugin):
 | Route | Purpose |
 | --- | --- |
 | `/dsh-bem/api/latest` | The newest preview id plus its capability summary |
+| `/dsh-bem/viewer/<id>/index.html` | Read-only game preview with per-scene file IDs |
 | `/dsh-bem/api/scene/<id>` | Scene JSON: meshes, draws, rules, parameters, channels |
 | `/dsh-bem/api/blob/<id>/<blob>` | Positions, UVs, indices, deformation frames, texture blocks |
 | `/dsh-bem/assets/bcn.js` | The vendored BCn decoder |

@@ -7,6 +7,7 @@ import stat
 import zipfile
 import sys
 import tempfile
+from stage_preview import HOST, stage_viewer
 
 
 def prepare_bem14_example(repo, target):
@@ -41,6 +42,7 @@ def main():
     p.add_argument('--workspace-config', type=Path)
     p.add_argument('--archive-backend', type=Path)
     p.add_argument('--composer-directory', type=Path, required=True)
+    p.add_argument('--preview-directory', type=Path)
     p.add_argument('--terminal', type=Path, required=True)
     args = p.parse_args()
     repo = Path(__file__).resolve().parents[2]
@@ -91,6 +93,19 @@ def main():
         staged_archive = Path(temporary)/output.name
         with zipfile.ZipFile(staged_archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             z.write(terminal, 'BEM-Tools/' + terminal.name)
+            if args.preview_directory:
+                # These files are standalone-only. The manager has its own signed host.
+                preview = Path(temporary)/'BemPreview'
+                stage_viewer(preview)
+                shutil.copyfile(HOST/'preview-host.mjs', preview/'preview-host.mjs')
+                shutil.copyfile(repo/'tools/CustomModel/preview.mjs', preview/'preview.mjs')
+                for name in ('BetterEndfield.NativePreview.exe','BetterEndfield.NativePreview.dll','AnimeStudio.dll','bem_acl.exe'):
+                    if not (args.preview_directory/name).is_file():
+                        raise ValueError(f'Missing preview dependency: {name}')
+                shutil.copytree(args.preview_directory, preview/'NativePreview', ignore=shutil.ignore_patterns('*.pdb'))
+                for file in sorted(preview.rglob('*')):
+                    if file.is_file():
+                        z.write(file, 'BEM-Tools/BemPreview/' + file.relative_to(preview).as_posix())
             names = {terminal.name.casefold(), 'readme.md'}
             for file in sorted(target.rglob('*')):
                 if not file.is_file(): continue
