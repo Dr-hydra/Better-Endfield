@@ -9,6 +9,7 @@
     <Compile Include="../../BetterEndfieldNext.Core/Services/BemPackageService.cs" Link="BemPackageService.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Services/BemPrefabCache.cs" Link="BemPrefabCache.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Services/BemBaselineTable.Generated.cs" Link="BemBaselineTable.Generated.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/BemPreviewFiles.cs" Link="BemPreviewFiles.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Services/BemOptionBindings.cs" Link="BemOptionBindings.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Services/BemToolService.cs" Link="BemToolService.cs" />
   </ItemGroup>

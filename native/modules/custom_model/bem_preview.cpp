@@ -1,5 +1,6 @@
 #include "bem_preview.h"
 #include "bem_package_reader.h"
+#include "bem_skin.h"
 #include "../../shared/third_party/astcenc/Source/astcenc.h"
 #define BCDEC_STATIC
 #define BCDEC_IMPLEMENTATION
@@ -36,8 +37,9 @@ uint64_t SceneBudget(bool desktop) {
 }
 constexpr uint32_t Sizes[]{4,2,1,1,2,2,1,1,2,2,4,4};
 void Require(bool value,const std::string& message) {if(!value) throw std::runtime_error(message);}
-#include "bem_preview_native.h"
 #include "bem_preview_cache.h"
+#include "bem_preview_bindings.h"
+#include "bem_local_preview.h"
 
 // The offline scene contains only decoded meshes and preview textures. Report
 // what this selection also asks the game to assemble, without opening donor
@@ -157,6 +159,7 @@ std::vector<uint8_t> SampleTexture(const uint8_t* source,int format,uint32_t wid
         const uint32_t sx=uint64_t(x)*width/outWidth,sy=uint64_t(y)*height/outHeight;
         auto* dst=rgba.data()+(size_t(y)*outWidth+x)*4;
         if(format==4) {std::memcpy(dst,source+(size_t(sy)*width+sx)*4,4);continue;}
+        if(format==63) {dst[0]=dst[1]=dst[2]=source[size_t(sy)*width+sx];dst[3]=255;continue;}
         const auto index=size_t(sy/4)*((width+3)/4)+sx/4;
         if(index!=cached) {
             const auto* input=source+index*blockSize;
@@ -183,7 +186,8 @@ std::vector<uint8_t> SampleDeferredTexture(const BemPayloadSource& source,const 
     const std::function<void()>& checkpoint,std::string& error) {
     const int format=texture.info.create_format;
     const bool astc=format>=48 && format<=50;
-    const uint32_t block=astc?uint32_t(format-44):format==4?1:4,stride=format==4?4:(format==10||format==26)?8:16;
+    const uint32_t block=astc?uint32_t(format-44):(format==4 || format==63)?1:4;
+    const uint32_t stride=format==4?4:format==63?1:(format==10||format==26)?8:16;
     std::unique_ptr<astcenc_context,decltype(&astcenc_context_free)> context(nullptr,astcenc_context_free);
     std::vector<uint8_t> astcRow;
     if(astc) {
@@ -235,6 +239,7 @@ int AlbedoScore(const BemTexture& texture) {
 J Family(int format) {
     switch(format) {
     case 4:return {{"family","rgba32"},{"block",1},{"bytes",4}};
+    case 63:return {{"family","r8"},{"block",1},{"bytes",1}};
     case 10:return {{"family","bc1"},{"block",4},{"bytes",8}};
     case 12:return {{"family","bc3"},{"block",4},{"bytes",16}};
     case 25:return {{"family","bc7"},{"block",4},{"bytes",16}};
@@ -289,7 +294,12 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
         char prefix[2]{};{std::ifstream source(package,std::ios::binary);source.read(prefix,2);}
         // ZIP entries have no raw on-disk payload extent; use the container loader there.
         const bool defer=!(prefix[0]=='P' && prefix[1]=='K');
-        Require(LoadBem(package,data,error,selected,nullptr,false,true,effectiveParameters,Budget,defer,resourceId),error);
+        // Legacy world/UI share one selection; the native loader's resource
+        // filter applies only to explicit targets with independent components.
+        if(info.resources.empty() && !resourceId.empty())
+            Require(resourceId==info.world_resource || resourceId==info.ui_resource,"Unknown resource selection");
+        const auto filter=info.resources.empty()?std::string_view{}:std::string_view(resourceId);
+        Require(LoadBem(package,data,error,selected,nullptr,false,true,effectiveParameters,Budget,defer,filter),error);
         const auto loadedMs=elapsed();
         std::map<uint32_t,std::vector<std::string>> drawSegments;
         std::map<uint32_t,std::vector<J>> drawBodies;
@@ -334,45 +344,23 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
             {"appearances",manifest.value("appearances",J::array())},{"parameters",manifest.value("parameters",J::array())},
             {"availableGroups",state.available_groups},{"availableParameters",state.available_parameters}};
         scene["compositionSegments"]=manifest.value("composition_segments",J::array());
-        for(const auto& r:info.resources) scene["resources"].push_back({{"id",r.id},{"name",r.name.empty()?r.asset_path:r.name},{"path",r.asset_path}});
+        for(const auto& r:info.resources) scene["resources"].push_back({{"id",r.id},{"name",r.name.empty()?r.asset_path:r.name},
+            {"path",r.asset_path},{"platforms",r.platforms},{"lod",r.lod}});
         std::array<float,3> minimum{INFINITY,INFINITY,INFINITY},maximum{-INFINITY,-INFINITY,-INFINITY};
         std::set<size_t> usedTextures;
         const BemResourceInfo* active=nullptr;for(const auto& r:info.resources) if(r.id==resourceId) active=&r;
-        NativePreviewHead head;head.Load(gpu.native_assets,info,active,resourceId,data,gpu.desktop);
-        scene["nativeCompletion"]={{"status",head.diagnostic},{"reason",head.reason},{"resourceVersion",head.version},{"meshes",0},{"textures",head.textures.size()}};
+        auto& target=scene["bem"];
+        target=PreviewTarget(manifest,info,active,resourceId,data);
+        const auto& contracts=manifest.at("target").at("components");
+        std::vector<std::pair<size_t,const BemComponent*>> skinned;
         auto globalId=[&](uint32_t id){return active && id<active->component_ids.size()?active->component_ids[id]:id;};
         for(const auto& c:data.components) {
-            checkpoint();if(c.info.flags&kComponentFlagHidden)continue;
-            const auto nativeGlobal=globalId(c.info.component_id);const auto nativeRenderer=head.Renderer(nativeGlobal);
-            if(c.info.flags&kComponentFlagNoGeometry) {
-                if(!nativeRenderer || head.Projected(*nativeRenderer))continue;
-                try {
-                    const auto& mesh=head.pack.at("meshes").at(nativeRenderer->at("previewMesh").get<size_t>());
-                    const auto vertices=mesh.at("vertex_count").get<size_t>();Require(vertices && vertices<=1048576,"Invalid native preview vertices");
-                    auto positions=head.Read(mesh.at("payloads").at("positions"),vertices*12);
-                    auto uvs=head.Read(mesh.at("payloads").at("uvs"),vertices*8);
-                    size_t count=0;for(const auto& sub:mesh.at("submeshes"))count+=sub.at("index_count").get<size_t>();
-                    Require(count && count<=16777216 && count%3==0,"Invalid native preview indices");
-                    auto indices=head.Read(mesh.at("payloads").at("indices"),count*4);
-                    for(size_t i=0;i<indices.size();i+=4){uint32_t index;std::memcpy(&index,indices.data()+i,4);Require(index<vertices,"Native preview index outside mesh");}
-                    for(size_t v=0;v<positions.size();v+=4){float f;std::memcpy(&f,positions.data()+v,4);Require(std::isfinite(f),"Nonfinite native preview position");const auto k=(v/4)%3;minimum[k]=std::min(minimum[k],f);maximum[k]=std::max(maximum[k],f);}
-                    J item={{"index",scene["meshes"].size()},{"name",info.component_names[nativeGlobal]},{"component",nativeGlobal},{"native",true},
-                        {"vertexCount",vertices},{"indexSize",4},{"positionsBlob",blob(positions.data(),positions.size())},{"uvsBlob",blob(uvs.data(),uvs.size())},{"draws",J::array()}};
-                    const auto indexBlob=blob(indices.data(),indices.size());size_t first=0,slot=0;
-                    for(const auto& sub:mesh.at("submeshes")) {
-                        uint64_t mask=0;for(const auto& override:c.keep_material_overrides)if(override.material_slot==slot)mask=override.textures;
-                        const int texture=head.Texture(nativeRenderer,uint32_t(slot),mask,data);J refs=J::array();if(texture>=0){refs.push_back(texture);usedTextures.insert(size_t(texture));}
-                        item["draws"].push_back({{"indicesBlob",indexBlob},{"indexSize",4},{"first",first},{"count",sub.at("index_count")},{"textures",refs},{"uvTransform",head.Uv(nativeRenderer,uint32_t(slot))},{"when",true}});
-                        first+=sub.at("index_count").get<size_t>();++slot;
-                    }
-                    scene["meshes"].push_back(std::move(item));scene["nativeCompletion"]["meshes"]=scene["nativeCompletion"]["meshes"].get<int>()+1;
-                }catch(const std::exception&){scene["nativeCompletion"]["status"]="partial";}
-                continue;
-            }
+            checkpoint();
+            const auto global=globalId(c.info.component_id);
+            target["components"].push_back(PreviewComponent(contracts.at(global),info,target,c,global,usedTextures));
+            if(c.info.flags&(kComponentFlagHidden|kComponentFlagNoGeometry))continue;
             auto positions=Attribute(c,0,3),uv=Attribute(c,4,2);
             for(size_t v=0;v<positions.size();v+=3)for(size_t k=0;k<3;++k) {minimum[k]=std::min(minimum[k],positions[v+k]);maximum[k]=std::max(maximum[k],positions[v+k]);}
-            const auto id=c.info.component_id;
-            const auto global=active && id<active->component_ids.size()?active->component_ids[id]:id;
             std::string name=global<info.component_names.size()?info.component_names[global]:"component "+std::to_string(global);
             J mesh={{"index",scene["meshes"].size()},{"name",name},{"component",global},
                 {"vertexCount",c.info.vertex_count},{"indexSize",c.info.index_element_size},{"positionsBlob",blob(positions.data(),positions.size()*4)},
@@ -385,17 +373,26 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
                 for(size_t t=0;t<data.textures.size() && t<64;++t) if(draw.textures&(uint64_t(1)<<t)) {
                     const auto candidate=AlbedoScore(data.textures[t]);if(candidate>score) {best=int(t);score=candidate;}
                 }
-                const auto donor=head.Renderer(globalId(draw.material_component));
-                if(donor && head.Base(*donor,draw.material_slot))best=head.Texture(donor,draw.material_slot,draw.textures,data);
                 if(best>=0) {textures.push_back(best);usedTextures.insert(size_t(best));}
                 mesh["draws"].push_back({{"indicesBlob",indices},{"indexSize",c.info.index_element_size},
-                    {"first",draw.start},{"count",draw.count},{"textures",textures},{"uvTransform",head.Uv(donor,draw.material_slot)},{"when",true},
+                    {"first",draw.start},{"count",draw.count},{"textures",textures},{"uvTransform",J::array({1.f,1.f,0.f,0.f})},{"when",true},
+                    {"materialComponent",globalId(draw.material_component)},{"materialSlot",draw.material_slot},
+                    {"materialName",c.material_names.at(drawIndex)},{"textureRefs",PreviewTextureRefs(draw.textures,usedTextures)},
                     {"segment",drawSegments.contains(global) && drawIndex<drawSegments.at(global).size()?drawSegments.at(global)[drawIndex]:std::string{}}});
+                if(drawIndex<c.draw_material_overrides.size() && !c.draw_material_overrides[drawIndex].empty())
+                    mesh["draws"].back()["materialOverrides"]=PreviewMaterial(c.draw_material_overrides[drawIndex]);
                 if(drawBodies.contains(global) && drawIndex<drawBodies.at(global).size())
                     for(const auto& [key,value]:drawBodies.at(global)[drawIndex].items())mesh["draws"].back()[key]=value;
                 ++drawIndex;
             }
+            if(!c.static_mesh)skinned.emplace_back(scene["meshes"].size(),&c);
             scene["meshes"].push_back(std::move(mesh));
+        }
+        // Preserve static meshes first. An optional skin must never displace
+        // the geometry required to show the rest of an existing package.
+        for(const auto& [index,component]:skinned) {
+            if(!AddPreviewSkin(scene["meshes"].at(index),*component,globalId,blob,checkpoint,Budget-bytes))
+                scene["warnings"].push_back("Skin unavailable; keeping static mesh "+std::to_string(index));
         }
         scene["orientation"]={{"rotated",!scene["meshes"].empty() && maximum[2]-minimum[2]>(maximum[1]-minimum[1])*1.05f}};
         const auto geometryMs=elapsed();
@@ -410,7 +407,8 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
         size_t cacheHits=0;
         for(size_t t=0;t<data.textures.size();++t) {
             const auto& texture=data.textures[t];const auto family=Family(texture.info.create_format);
-            J item={{"index",t},{"name",texture.name},{"family",family.at("family")},{"srgb",texture.info.create_srgb!=0},{"blob",nullptr},{"sourceWidth",texture.info.width},{"sourceHeight",texture.info.height}};
+            J item={{"index",t},{"name",texture.name},{"originalName",texture.original_name},{"sourceFormat",texture.info.create_format},
+                {"family",family.at("family")},{"srgb",texture.info.create_srgb!=0},{"blob",nullptr},{"sourceWidth",texture.info.width},{"sourceHeight",texture.info.height}};
             J cacheKey;
             if(!gpu.texture_cache.empty() && usedTextures.contains(t) && texture.Deferred()) {
                 const auto remaining=std::distance(usedTextures.lower_bound(t),usedTextures.end());
@@ -430,6 +428,7 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
                     std::error_code copyError;std::filesystem::copy_file(hit->data,output/name,copyError);
                     if(!copyError) {
                         item=hit->item;item["index"]=t;item["name"]=texture.name;item["blob"]=name;
+                        item["originalName"]=texture.original_name;item["sourceFormat"]=texture.info.create_format;
                         item["cacheKey"]=cacheKey.dump();bytes+=hit->size;++cacheHits;
                         if(!item.value("gpuCompressed",false))texturePixels+=item.at("width").get<uint64_t>()*item.at("height").get<uint64_t>();
                         scene["textures"].push_back(std::move(item));continue;
@@ -484,7 +483,7 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
                         Require(astcenc_decompress_image(context.get(),decoded.data()+offset,size(),&image,&swizzle,0)==ASTCENC_SUCCESS,"Cannot decode ASTC preview texture");
                         if(w!=outWidth || h!=outHeight) rgba=SampleTexture(rgba.data(),4,w,h,outWidth,outHeight);
                         item["blob"]=blob(rgba.data(),rgba.size());item["family"]="rgba32";
-                    } else if(w!=outWidth || h!=outHeight) {
+                    } else if(w!=outWidth || h!=outHeight || texture.info.create_format==63) {
                         auto rgba=SampleTexture(decoded.data()+offset,texture.info.create_format,w,h,outWidth,outHeight);
                         item["blob"]=blob(rgba.data(),rgba.size());item["family"]="rgba32";
                     } else item["blob"]=blob(decoded.data()+offset,size());
@@ -503,6 +502,8 @@ bool ExportBemPreview(const std::filesystem::path& package,const std::filesystem
         if(manifest.contains("root_offset")) scene["warnings"].push_back("Game root offset is not applied in preview");
         DescribePrefab(scene,manifest,info,active,gpu.desktop);
         scene["stats"]={{"bytes",bytes},{"meshes",scene["meshes"].size()},{"textures",usedTextures.size()}};
+        checkpoint();
+        CompleteLocalPreview(scene,output,gpu,checkpoint);
         std::ofstream json(output/"scene.json",std::ios::binary);json<<scene.dump();json.close();Require(bool(json),"Cannot write preview scene");
         report={{"meshes",scene["meshes"].size()},{"bytes",bytes},{"resource",resourceId},{"texture_cache_hits",cacheHits},{"scene_budget_bytes",Budget},{"timings_ms",{{"load",loadedMs},{"geometry",geometryMs-loadedMs},{"textures",elapsed()-geometryMs},{"total",elapsed()}}}};return true;
     } catch(const std::exception& e) {error=e.what();if(owned) {std::error_code ignored;std::filesystem::remove_all(output,ignored);}return false;}

@@ -194,38 +194,18 @@ try {
     assert.equal(tool.name, 'bem')
     assert.ok(tool.description.includes('preview'), 'the description must advertise preview')
     assert.deepEqual(tool.parameters.required, ['action'])
-    assert.deepEqual(tool.parameters.properties.action.enum, ['inspect', 'validate', 'preview', 'resources', 'convert', 'doctor'])
+    assert.deepEqual(tool.parameters.properties.action.enum, ['inspect', 'validate', 'preview', 'convert', 'doctor'])
     assert.equal(typeof tool.output.render, 'function', 'the output declaration needs a renderer')
     const rendered = tool.output.render({ action: 'doctor' }, { ok: true })
     assert.equal(rendered[0].type, 'text')
     assert.ok(rendered[0].text.includes('"ok"'))
   })
 
-  await section('resource status exposes both user-selected formats without downloading', async () => {
-    const status = await tool.execute({ action: 'resources' })
-    assert.equal(status.ok, true)
-    assert.deepEqual(status.choices.map((item) => item.platform), ['windows', 'android'])
-    const response = await request('/dsh-bem/api/resources')
-    assert.equal(response.status, 200)
-    assert.equal(JSON.parse(response.body).choices.length, 2)
-  })
-
-  await section('resource settings route validates and applies a local pack', async () => {
-    const temporary = mkdtempSync(join(tmpdir(), 'dsh-resource-route-'))
-    try {
-      const index = Buffer.from(JSON.stringify({ schemaVersion: 1, characters: [] }))
-      writeFileSync(join(temporary, 'characters.json'), index)
-      writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ schemaVersion: 1, kind: 'betterendfield-resource-pack', packageType: 'preview', platform: 'android', version: '1.6.4.2', gameVersion: '1.6.4', files: { 'characters.json': index.length } }))
-      let response = await request('/dsh-bem/api/resources', { method: 'POST', body: '{}' })
-      assert.equal(response.status, 400)
-      response = await request('/dsh-bem/api/resources', { method: 'POST', body: JSON.stringify({ path: temporary, platform: 'android' }) })
-      assert.equal(response.status, 200)
-      assert.equal(JSON.parse(response.body).selectedPlatform, 'android')
-      response = await request('/dsh-bem/api/resources', { method: 'POST', headers: { origin: 'https://untrusted.invalid', host: '127.0.0.1' }, body: '{}' })
-      assert.equal(response.status, 403)
-      response = await request('/dsh-bem/api/resources', { method: 'DELETE' })
-      assert.equal(response.status, 405)
-    } finally { rmSync(temporary, { recursive: true, force: true }) }
+  await section('old resource routes and settings are gone', async () => {
+    assert.equal((await request('/dsh-bem/api/resources')).status, 404)
+    assert.equal((await request('/dsh-bem/api/resources', {method:'POST'})).status, 404)
+    assert.equal((await request('/dsh-bem/viewer/missing/index.html')).status, 410)
+    assert.equal(tool.parameters.properties.resourcesPath, undefined)
   })
 
   await section('doctor', async () => {

@@ -21,6 +21,7 @@ val resourceUpdate = beWorkspace["resource_update"] as Map<String, Any?>
 val sharedOutputs = resourceUpdate["outputs"] as Map<String, Any?>
 val nativeStaging = File(workspacePaths["build"] as String, "next/android/native/app")
 val generatedAssets = layout.buildDirectory.dir("generatedAssets")
+val nativePreviewBuild = File(workspacePaths["build"] as String, "native-preview-android")
 
 // Directory.Build.props is the single source of truth for the product version:
 // it is what the assembly, the installer and the About page report. Deriving
@@ -172,7 +173,12 @@ android {
     }
 
     sourceSets {
-        getByName("main").assets.directories.add(generatedAssets.get().asFile.absolutePath)
+        getByName("main") {
+            assets.directories.add(generatedAssets.get().asFile.absolutePath)
+            // On-device BEM preview extractor (Mono runtime + managed payload).
+            assets.directories.add(File(nativePreviewBuild, "assets").absolutePath)
+            jniLibs.srcDir(File(nativePreviewBuild, "jniLibs"))
+        }
     }
 }
 
@@ -186,7 +192,7 @@ val bundledAndroidCoreArchive = File(workspacePaths["build"] as String,
 val prepareAndroidResourceAssets by tasks.registering(Sync::class) {
     dependsOn("stageAndroidCoreResources")
     // The baseline pack is data, extracted into the same external resource store.
-    // Optional preview geometry/textures are still downloaded separately.
+    // Ship the offline viewer only. Geometry, textures and animations are resolved on device.
     from(bundledAndroidCoreArchive) { into("bundled-resources"); rename { "core.zip" } }
     from(rootProject.file("../resources/bem-preview")) { exclude("*.zip"); into("bem-preview") }
     from(rootProject.file("../resources/bem-panel")) { include("manager.html"); into("bem-panel") }
@@ -215,6 +221,15 @@ val prepareAndroidResourceAssets by tasks.registering(Sync::class) {
     }
     into(generatedAssets)
 }
+
+val prepareNativePreviewPayload by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir.parentFile)
+    commandLine(workspaceTools["python"] as String, "tools/CustomModel/NativePreview/prepare_android_payload.py",
+        "--dotnet", workspaceTools["dotnet"] as String,
+        "--ndk", File(workspaceTools["android_sdk"] as String, "ndk/" + android.ndkVersion).absolutePath,
+        "--output", nativePreviewBuild.absolutePath)
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(prepareNativePreviewPayload) }
 
 // Build the external companion and the identical offline baseline for the APK.
 val stageAndroidCoreResources by tasks.registering(Exec::class) {
@@ -324,4 +339,3 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.activity:activity-compose:1.13.0")
 }
-

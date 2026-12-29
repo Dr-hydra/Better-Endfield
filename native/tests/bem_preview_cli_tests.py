@@ -1,5 +1,5 @@
-"""Read-only manager preview integration tests: pass BemCompose.exe."""
-import copy,json,struct,subprocess,sys,tempfile,unittest,shutil
+"""Read-only manager preview integration tests: pass BetterEndfieldNext.BemPreview.exe."""
+import json,struct,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools/CustomModel'))
 from test_bem_v1 import fixture
@@ -22,18 +22,48 @@ class PreviewTests(unittest.TestCase):
    self.assertNotEqual(run.returncode,0,report);self.assertIn(error,report['error']);self.assertFalse(output.exists());return
   self.assertEqual(run.returncode,0,report);scene=json.loads((output/'scene.json').read_text(encoding='utf-8'))
   self.last_report=report['result']
+  self.assertEqual(scene['bem']['schema'],1)
+  for i,t in enumerate(scene['textures']):
+   self.assertEqual(t['index'],i);self.assertIn('originalName',t)
   for mesh in scene['meshes']:
    self.assertEqual((output/mesh['positionsBlob']).stat().st_size,mesh['vertexCount']*12)
    for draw in mesh['draws']:
     self.assertLessEqual((draw['first']+draw['count'])*mesh['indexSize'],(output/draw['indicesBlob']).stat().st_size)
   return scene,output
- def native(self,b,**changes):
-  root=self.root/'native';root.mkdir()
-  (root/'p.bin').write_bytes(struct.pack('<9f',0,0,0,1,0,0,0,0,1));(root/'u.bin').write_bytes(struct.pack('<6f',0,0,1,0,0,1));(root/'i.bin').write_bytes(struct.pack('<3I',0,1,2));(root/'t.bin').write_bytes(bytes([255,0,0,255])*16)
-  pack=dict(schema=1,kind='native-head-preview-prototype',character='chr_test',meshes=[dict(vertex_count=3,payloads=dict(positions='p.bin',uvs='u.bin',indices='i.bin'),submeshes=[dict(index_count=3)])],textures=[dict(id='native',name='original',payload='t.bin',width=4,height=4,mips=1,format='RGBA32',srgb=False)],renderers=[])
-  for c in b.m['target']['components']:
-   pack['renderers'].append(dict(name=c['mesh_name'],path='world/'+c['mesh_name'],resource_root='world',resource_asset_paths=[],previewMesh=0,materials=[dict(slot=i,name=name,shader=dict(asset_paths=[]),textures=[dict(property='_BaseMap',id='native',name='original')]) for i,name in enumerate(c['materials'])]))
-  pack.update(changes);(root/'pack.json').write_text(json.dumps(pack));return dict(nativeAssets=str(root))
+ def local_model(self,path,**extra):
+  path.parent.mkdir(parents=True,exist_ok=True)
+  data=json.dumps(dict(asset=dict(version='2.0'),meshes=[{}],nodes=[dict(mesh=0)],**extra)).encode()
+  data+=b' '*(-len(data)%4)
+  path.write_bytes(struct.pack('<4sIII4s',b'glTF',2,len(data)+20,len(data),b'JSON')+data)
+ def test_extracted_character_is_the_only_session_reference(self):
+  cache=self.root/'cache'
+  path=cache/'models/chr_test.glb'
+  self.local_model(path,images=[{'uri':'../private.png'}])
+  (cache/'private.png').write_bytes(b'private')
+  self.local_model(cache/'clips/chr_test/wave.glb')
+  scene,out=self.preview(options(),gpu=dict(gameAssets=str(cache)))
+  self.assertEqual(scene['local'],{'model':{'blob':'game-0.bin'}})
+  files=json.loads((out/'local-files.json').read_text(encoding='utf-8'))
+  self.assertEqual(files,{'game-0.bin':dict(root='gameAssets',path='models/chr_test.glb',size=path.stat().st_size)})
+  self.assertFalse((out/'game-0.bin').exists())
+  self.assertNotIn(str(self.root),json.dumps(scene))
+  self.assertEqual(len(scene['meshes']),1)
+ def test_retired_roots_are_ignored(self):
+  folder=self.root/'library'
+  self.local_model(folder/'models/chr_test.glb')
+  scene,out=self.preview(options(),gpu=dict(gameRoot=str(folder),localAssets=str(folder),nativeAssets=str(folder)))
+  self.assertNotIn('nativeCompletion',scene)
+  self.assertNotIn('local',scene)
+  self.assertFalse((out/'local-files.json').exists())
+  self.assertEqual(len(scene['meshes']),1)
+ def test_invalid_extraction_preserves_bem(self):
+  folder=self.root/'library'
+  self.local_model(folder/'models/chr_test_other.glb')
+  (folder/'models/chr_test.glb').write_bytes(b'corrupt')
+  scene,out=self.preview(options(),gpu=dict(gameAssets=str(folder)))
+  self.assertNotIn('local',scene)
+  self.assertFalse((out/'local-files.json').exists())
+  self.assertEqual(len(scene['meshes']),1)
  def test_desktop_uses_memory_budget_without_changing_mobile_default(self):
   self.preview(fixture())
   self.assertEqual(self.last_report['scene_budget_bytes'],192*1024*1024)
@@ -41,58 +71,6 @@ class PreviewTests(unittest.TestCase):
   report=json.loads(run.stdout);self.assertEqual(run.returncode,0,report)
   self.assertGreaterEqual(report['result']['scene_budget_bytes'],256*1024*1024)
   self.assertLessEqual(report['result']['scene_budget_bytes'],4*1024*1024*1024)
- def test_native_keep_and_replace(self):
-  b=options();scene,_=self.preview(b,gpu=self.native(b));self.assertEqual(scene['nativeCompletion']['status'],'ready');self.assertEqual([m['component'] for m in scene['meshes'] if m.get('native')],[1]);self.assertEqual(len(scene['meshes']),2)
- def repository(self,b,platform='android'):
-  caps=self.native(b);root=self.root/'repository';folder=root/'characters/chr_test/default';folder.parent.mkdir(parents=True);shutil.move(caps['nativeAssets'],folder)
-  (root/'characters.json').write_text(json.dumps(dict(schemaVersion=1,characters=[dict(character='chr_test',path='characters/chr_test/default',resourceRoots=['world'],assetPaths=[])])))
-  self.seal_repository(root,platform);caps['nativeAssets']=str(root);return caps
- def seal_repository(self,root,platform='android'):
-  files={p.relative_to(root).as_posix():p.stat().st_size for p in root.rglob('*') if p.is_file() and p.name!='manifest.json'}
-  (root/'manifest.json').write_text(json.dumps(dict(schemaVersion=1,kind='betterendfield-resource-pack',packageType='preview',platform=platform,version='1.6.4.1',files=files)))
- def test_repository_character_lookup(self):
-  b=options();scene,_=self.preview(b,gpu=self.repository(b));self.assertEqual(scene['nativeCompletion']['status'],'ready');self.assertEqual(scene['nativeCompletion']['resourceVersion'],'1.6.4.1');self.assertEqual(len(scene['meshes']),2)
- def test_repository_wrong_platform_is_optional(self):
-  b=options();scene,_=self.preview(b,gpu=self.repository(b,'windows'));self.assertEqual(scene['nativeCompletion']['reason'],'wrong_platform');self.assertEqual(len(scene['meshes']),1)
- def test_repository_desktop_platform(self):
-  b=options();caps=self.repository(b,'windows');caps['desktop']=True;scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'ready')
- def test_repository_unknown_character(self):
-  b=options();caps=self.repository(b);root=Path(caps['nativeAssets']);p=root/'characters.json';index=json.loads(p.read_text());index['characters'][0]['character']='other';p.write_text(json.dumps(index));self.seal_repository(root);scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['reason'],'character_not_covered');self.assertEqual(len(scene['meshes']),1)
- def test_repository_truncated_payload_is_optional(self):
-  b=options();caps=self.repository(b);(Path(caps['nativeAssets'])/'characters/chr_test/default/t.bin').write_bytes(b'bad');scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'invalid');self.assertEqual(len(scene['meshes']),1)
- def test_repository_ambiguous_identity(self):
-  b=options();caps=self.repository(b);root=Path(caps['nativeAssets']);p=root/'characters.json';index=json.loads(p.read_text());index['characters']*=2;p.write_text(json.dumps(index));self.seal_repository(root);scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'invalid');self.assertEqual(len(scene['meshes']),1)
- def test_repository_unrelated_character_payload_is_not_loaded(self):
-  b=options();caps=self.repository(b);root=Path(caps['nativeAssets']);p=root/'characters.json';index=json.loads(p.read_text());index['characters'].append(dict(character='other',path='characters/other/default',resourceRoots=['world'],assetPaths=[]));p.write_text(json.dumps(index));self.seal_repository(root);scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'ready')
- def test_missing_repository_is_optional(self):
-  scene,_=self.preview(options());self.assertEqual(scene['nativeCompletion']['reason'],'not_installed');self.assertEqual(len(scene['meshes']),1)
- def test_native_hide(self):
-  b=options();scene,_=self.preview(b,'outfit:b&part:off',gpu=self.native(b));self.assertEqual(scene['nativeCompletion']['meshes'],0)
- def test_native_texture_fallback(self):
-  b=options();b.m['meshes'][0]['draws'][0]['textures']=[];scene,_=self.preview(b,gpu=self.native(b));self.assertEqual(scene['meshes'][0]['draws'][0]['textures'],[0]);self.assertEqual(scene['textures'][0]['family'],'rgba32')
- def test_native_override_wins(self):
-  b=options();scene,out=self.preview(b,gpu=self.native(b));self.assertEqual(scene['meshes'][0]['draws'][0]['textures'],[0]);self.assertEqual(scene['textures'][0]['name'],'original');self.assertNotEqual((out/scene['textures'][0]['blob']).read_bytes()[:4],bytes([255,0,0,255]))
- def test_native_wrong_character(self):
-  b=options();scene,_=self.preview(b,gpu=self.native(b,character='other'));self.assertEqual(len(scene['meshes']),1);self.assertEqual(scene['nativeCompletion']['status'],'unavailable')
- def test_native_invalid_path_graceful(self):
-  b=options();caps=self.native(b);path=Path(caps['nativeAssets'])/'pack.json';p=json.loads(path.read_text());p['textures'][0]['payload']='../source.bem';path.write_text(json.dumps(p));scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'invalid');self.assertEqual(len(scene['meshes']),1)
- def test_native_bad_geometry_graceful(self):
-  b=options();caps=self.native(b);(Path(caps['nativeAssets'])/'i.bin').write_bytes(struct.pack('<3I',0,1,9));scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'partial');self.assertEqual(len(scene['meshes']),1)
- def test_native_keep_override(self):
-  b=options();b.m['required_capabilities'].append('keep-material-textures');b.m['component_rules'][1]['candidates']=[dict(operation='keep',material_overrides=[dict(material_slot=0,material_name='material1',textures=[0])])];scene,out=self.preview(b,gpu=self.native(b));native=next(m for m in scene['meshes'] if m.get('native'));texture=scene['textures'][native['draws'][0]['textures'][0]];self.assertNotEqual((out/texture['blob']).read_bytes()[:4],bytes([255,0,0,255]))
- def test_native_selection_on(self):
-  b=options();scene,_=self.preview(b,'outfit:b&part:on',gpu=self.native(b));self.assertEqual(scene['nativeCompletion']['meshes'],1)
- def test_native_ui_root(self):
-  b=options();caps=self.native(b);p=Path(caps['nativeAssets'])/'pack.json';pack=json.loads(p.read_text());
-  for r in pack['renderers']:r['resource_root']='ui';r['path']='ui/'+r['name']
-  p.write_text(json.dumps(pack));scene,_=self.preview(b,gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'unmatched')
- def test_native_explicit_resource(self):
-  b=example.fixture();caps=self.native(b,character=b.m['target']['id']);p=Path(caps['nativeAssets'])/'pack.json';pack=json.loads(p.read_text());c=b.m['target']['components'][0];pack['renderers']=[dict(name=c['mesh_name'],path='root/'+c['renderer_path'],resource_root='root',resource_asset_paths=[b.m['target']['resources'][0]['asset_path']],previewMesh=0,materials=[dict(slot=0,name='material',shader=dict(asset_paths=[]),textures=[dict(property='_BaseMap',id='native',name='original')])])];p.write_text(json.dumps(pack));scene,_=self.preview(b,resource='body',gpu=caps);self.assertEqual(scene['nativeCompletion']['status'],'ready')
- def test_native_texture_budget_not_starved(self):
-  b=options();b.m['textures'][0].update(width=4096,height=4096,mips=1,payload=b.payload(bytes([1])*8388608));caps=self.native(b);caps['maxTextureSize']=4096;scene,_=self.preview(b,gpu=caps);native=next(m for m in scene['meshes'] if m.get('native'));self.assertIsNotNone(scene['textures'][native['draws'][0]['textures'][0]]['blob']);self.assertFalse(scene['warnings'])
- def test_legacy(self):
-  scene,_=self.preview(fixture());self.assertEqual(len(scene['meshes']),1)
-  self.assertNotIn('prefabSummary',scene)
  def test_prefab_summary_filters_target_and_platform(self):
   b=example.fixture()
   b.m['target']['resources'][0].update(name='body_root',asset_path='assets/synthetic/body_root.prefab')
@@ -125,6 +103,73 @@ class PreviewTests(unittest.TestCase):
    self.root=self.root/str(desktop);self.root.mkdir()
    scene,_=self.preview(b,gpu={'desktop':desktop})
    self.assertEqual((scene['prefabSummary']['mode'],scene['prefabSummary']['bundles']),(mode,count))
+ def test_legacy(self):
+  b=fixture();mesh=b.m['meshes'][0]
+  mesh['streams'][2]['payload']=b.payload(struct.pack('<4H4B',16384,49151,0,0,0,1,0,0)*3)
+  scene,out=self.preview(b);self.assertEqual(len(scene['meshes']),1)
+  self.assertNotIn('prefabSummary',scene)
+  target=scene['bem'];self.assertEqual((target['kind'],target['characterId'],target['targetId']),('character','chr_test','chr_test'))
+  self.assertEqual((target['resourceId'],target['worldResource'],target['uiResource']),('world','world','ui'))
+  self.assertEqual([(c['id'],c['operation'],c['materials'],c['boneNames']) for c in target['components']],
+                   [(0,'replace',['material0'],['bone0']),(1,'keep',['material1'],['bone1'])])
+  mesh=scene['meshes'][0];skin=mesh['bemSkin']
+  self.assertNotIn('skin',mesh);self.assertEqual(skin['palettes'],[])
+  self.assertEqual([(d['materialComponent'],d['materialSlot'],d['materialName'],d['textureRefs']) for d in mesh['draws']],
+                   [(0,0,'material0',[0]),(1,0,'material1',[1])])
+  self.assertEqual([(x['component'],x['index'],x['name']) for x in skin['bones']],[(0,0,'bone0'),(1,0,'bone1')])
+  self.assertEqual((out/skin['jointsBlob']).read_bytes(),struct.pack('<4H',1,0,0,0)*3)
+  self.assertEqual((out/skin['weightsBlob']).read_bytes(),struct.pack('<4f',49151/65535,16384/65535,0,0)*3)
+ def test_ui_aliases_and_float_skin(self):
+  b=options();b.m['required_capabilities'].append('resource-bone-aliases')
+  aliases=[dict(index=0,resource=r,name='joint_'+r) for r in ('world','ui')]
+  b.m['target']['components'][1]['bone_name_aliases']=aliases
+  m=b.m['meshes'][0];m['attributes']=[[0,0,3,0,0],[1,0,3,0,12],[2,0,4,0,24],[4,0,2,1,0],[6,0,2,1,8],[12,0,4,2,0],[13,10,4,2,16]]
+  for stream,stride,raw in zip(m['streams'],(40,16,32),(bytes(120),bytes(48),struct.pack('<4f4I',.25,.75,0,0,0,1,0,0)*3)):
+   stream.update(stride=stride,payload=b.payload(raw))
+  scene,out=self.preview(b,resource='ui',zip=True)
+  self.assertEqual(scene['bem']['resourceId'],'ui')
+  self.assertEqual(scene['bem']['components'][1]['boneNameAliases'],aliases)
+  skin=scene['meshes'][0]['bemSkin'];bone=skin['bones'][1]
+  self.assertEqual((bone['component'],bone['index'],bone['worldAliases'],bone['uiAliases']),(1,0,['joint_world'],['joint_ui']))
+  self.assertEqual((out/skin['jointsBlob']).read_bytes(),struct.pack('<4H',1,0,0,0)*3)
+  self.assertEqual((out/skin['weightsBlob']).read_bytes(),struct.pack('<4f',.75,.25,0,0)*3)
+ def test_keep_only_without_native_assets(self):
+  b=options()
+  for rule in b.m['component_rules']:rule['candidates']=[dict(operation='keep')]
+  scene,_=self.preview(b,resource='ui')
+  self.assertEqual((scene['meshes'],scene['textures']),([],[]))
+  self.assertEqual([(x['id'],x['operation'],x['resourceId']) for x in scene['bem']['components']],[(0,'keep','ui'),(1,'keep','ui')])
+ def test_keep_only_astc_override_without_native_assets(self):
+  b=options()
+  b.m['required_capabilities'].extend(['keep-material-textures','texture-slots'])
+  raw=b'\xfc\xfd\xff\xff\xff\xff\xff\xff'+struct.pack('<4H',65535,0,65535,65535)
+  b.m['textures'][1].update(width=6,height=6,format=50,payload=b.payload(raw),original_name='T_cloth_D')
+  b.m['texture_slots']=[dict(id='cloth',candidates=[dict(when={'eq':['outfit','a']},texture=None),
+                                                     dict(when={'eq':['outfit','b']},texture=1)])]
+  b.m['component_rules'][0]['candidates']=[dict(operation='keep')]
+  b.m['component_rules'][1]['candidates']=[dict(operation='keep',material_overrides=[
+     dict(material_slot=0,material_name='material1',textures=[{'slot':'cloth'}])])]
+  for name,selection,expected in [('original','outfit:a',[]),('replaced','outfit:b',[0])]:
+   self.root=Path(self.temp.name)/name;self.root.mkdir()
+   scene,out=self.preview(b,selection,gpu={'astc':True,'maxTextureSize':4096})
+   self.assertEqual(scene['meshes'],[])
+   self.assertEqual(scene['bem']['components'][1]['keepOverrides'],[
+       dict(materialSlot=0,materialName='material1',textureRefs=expected)])
+   self.assertEqual(len(scene['textures']),len(expected))
+   if expected:
+    t=scene['textures'][0]
+    self.assertEqual((t['originalName'],t['family'],t['block'],t['gpuCompressed']),('T_cloth_D','astc',6,True))
+    self.assertEqual((out/t['blob']).read_bytes(),raw)
+ def test_all_selected_textures_including_mask(self):
+  b=options();b.m['textures'][0]['original_name']='T_face_D';mask=b.m['textures'][1]
+  mask.update(original_name='T_face_M',format=63,srgb=False,payload=b.payload(bytes(range(16))))
+  b.m['meshes'][0]['draws'][0]['textures']=[1,0]
+  for archive in (False,True):
+   self.root=Path(self.temp.name)/str(archive);self.root.mkdir()
+   scene,out=self.preview(b,zip=archive)
+   draw=scene['meshes'][0]['draws'][0];self.assertEqual(draw['textures'],[1]);self.assertEqual(draw['textureRefs'],[0,1])
+   t=scene['textures'][0];self.assertEqual((t['sourceFormat'],t['originalName'],t['family']),(63,'T_face_M','rgba32'))
+   self.assertEqual((out/t['blob']).read_bytes(),b''.join(bytes((i,i,i,255)) for i in range(16)))
  def test_controls_legacy(self):
   scene,_=self.preview(fixture());c=scene['controls'];self.assertFalse(c['composable']);self.assertTrue(c['appearances']);self.assertEqual(c['optionGroups'],[])
  def test_controls_hidden_memory(self):
@@ -152,7 +197,7 @@ class PreviewTests(unittest.TestCase):
    out=self.root/name
    run=subprocess.run([str(EXE),'preview','--package',str(self.root/'source.bem'),'--output-dir',str(out),'--gpu',json.dumps(caps)],capture_output=True,text=True,encoding='utf-8')
    body=json.loads(run.stdout);self.assertEqual(run.returncode,0,body)
-   return body['result'],json.loads((out/'scene.json').read_text()),out
+   return body['result'],json.loads((out/'scene.json').read_text(encoding='utf-8')),out
   report,second,out=again('second')
   self.assertEqual(report['texture_cache_hits'],2)
   for a,b in zip(scene['textures'],second['textures']):
@@ -176,12 +221,51 @@ class PreviewTests(unittest.TestCase):
  def test_hidden_configuration(self):
   b=options();b.m['component_rules'][0]['candidates']=[dict(operation='hide')]
   scene,_=self.preview(b);self.assertFalse(scene['meshes'])
+  self.assertEqual([c['operation'] for c in scene['bem']['components']],['hide','keep'])
  def test_invalid_combination(self):
   b=options();b.m['selection_constraints']=[{'eq':['outfit','a']}]
   self.preview(b,'outfit:b',error='Unreachable')
  def test_invalid_resource(self):self.preview(example.fixture(),resource='missing',error='resource')
  def test_explicit_resource(self):
-  scene,_=self.preview(example.fixture(),resource='ultimate');self.assertEqual(scene['resource'],'ultimate');self.assertEqual(len(scene['resources']),3)
+  scene,out=self.preview(example.fixture(),resource='ultimate');self.assertEqual(scene['resource'],'ultimate');self.assertEqual(len(scene['resources']),3)
+  target=scene['bem'];self.assertEqual(target['assetPath'],'assets/synthetic/ultimate.prefab')
+  self.assertEqual(len(target['components']),1);c=target['components'][0]
+  self.assertEqual((c['id'],c['rendererPath'],c['rendererKind'],c['lod'],c['platforms']),(1,'Mesh/shared_mesh','skinned',0,['windows-x64']))
+  mesh=scene['meshes'][0];skin=mesh['bemSkin']
+  self.assertEqual((mesh['component'],mesh['draws'][0]['materialComponent'],skin['bones'][0]['component']),(1,1,1))
+  self.assertEqual((out/skin['jointsBlob']).read_bytes(),bytes(24))
+  self.assertEqual((out/skin['weightsBlob']).read_bytes(),struct.pack('<4f',1,0,0,0)*3)
+ def test_static_weapon_has_no_skin(self):
+  b=example.fixture();b.m['target'].update(kind='weapon',id='wpn_test')
+  scene,_=self.preview(b,resource='weapon');target=scene['bem'];mesh=scene['meshes'][0]
+  self.assertEqual((target['kind'],target['targetId'],target['assetPath']),('weapon','wpn_test','assets/synthetic/weapon.prefab'))
+  self.assertEqual((target['components'][0]['rendererKind'],target['lod'],mesh['component']),('static',1,2))
+  self.assertNotIn('bemSkin',mesh);self.assertEqual(mesh['draws'][0]['materialComponent'],2)
+ def test_material_overrides_and_root(self):
+  from test_bem_v15 import Bem15Tests
+  src=Bem15Tests();src.setUp();self.addCleanup(src.doCleanups)
+  scene,_=self.preview(src.b,resource='body');material=scene['meshes'][0]['draws'][0]['materialOverrides']
+  self.assertEqual(material['floats'],{'_Cutoff':.25});self.assertEqual(material['colors']['_Color'],[1,1,1,.5])
+  self.assertEqual(material['enableKeywords'],['TRANSPARENT']);self.assertEqual(material['vectors']['_Offset'],[0,0,0,1])
+  self.assertEqual(scene['package']['formatVersion'],'1.5');self.assertIsNone(scene['bem']['rootOffset'])
+ def test_resource_skeleton_and_bindposes(self):
+  from test_bem_v16 import Bem16Tests
+  src=Bem16Tests();src.setUp();self.addCleanup(src.doCleanups)
+  b=src.builder;target=b.m['target'];matrix=[1,0,0,0,0,1,0,0,0,0,1,0,4,5,6,1]
+  target['components'][1]['bind_space']['ultimate']['poses']=b.payload(struct.pack('<16f',*matrix))
+  b.m['required_capabilities'].extend(['prop-offsets-v1','root-offset-v1'])
+  b.m['root_offset']={'path':'root','translation':[0,.15,0]}
+  target['prop_offsets']={'ultimate':[dict(anchor_path='Root/Hand/wep_R',prop_name='example_prop',
+                                           translation=[0,.25,0],rotation=[0,0,0,1])]}
+  scene,_=self.preview(b,resource='ultimate')
+  self.assertEqual(scene['bem']['rootOffset']['path'],'root');self.assertAlmostEqual(scene['bem']['rootOffset']['translation'][1],.15)
+  rig,=scene['bem']['skeletons'];self.assertEqual((rig['resourceId'],rig['rootPath']),('ultimate','ActorRoot/Bip001'))
+  root,child=rig['nodes'];self.assertIsNone(root['parent']);self.assertEqual(child['parent'],root['path'])
+  self.assertIsNone(child['sourceRest']);self.assertEqual(child['targetRest'],[0,0,0,1,0,1,0,1,1,1])
+  self.assertEqual(root['sourceRest'],[0,0,0,1,0,0,0,1,1,1])
+  self.assertEqual(scene['meshes'][0]['bemSkin']['palettes'],[dict(resourceId='ultimate',bonePaths=[root['path']],bindposes=[matrix])])
+  self.assertEqual(scene['bem']['propOffsets'],[dict(resourceId='ultimate',anchorPath='Root/Hand/wep_R',propName='example_prop',
+                                                     translation=[0,.25,0],rotation=[0,0,0,1])])
  def test_no_overwrite(self):
   (self.root/'scene').mkdir();(self.root/'scene'/'marker').write_text('keep')
   b=fixture();p=self.root/'source.bem';b.write(p)

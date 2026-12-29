@@ -4,12 +4,12 @@
 
 | 项目 | 适用范围 |
 | --- | --- |
-| 平台 | Better Endfield Next 的 WPF 管理器、Android 管理器和 Windows 游戏悬浮窗 |
+| 平台 | Better Endfield Next 的 WPF 管理器、Android 管理器、Windows 游戏悬浮窗和 Android 11 及以上的游戏悬浮窗 |
 | 接口版本 | JavaScript SDK v1，`window.bem.version` 为数字 `1` |
 | 适用对象 | BEM 模型包创作者、配套网页开发者 |
 | 关联规范 | [BEM 格式规范](BEM_FORMAT_SPEC.md) · [运行时行为与兼容性](BEM_RUNTIME_COMPATIBILITY.md) · [创作者指南](BEM_CREATOR_GUIDE.md) |
 
-自定义详情页是随模型包分发的可选网页。创作者可使用 HTML、CSS 和 JavaScript 编排控件、呈现模型选项，并通过 SDK 修改当前模型包的配置。页面导航、模型包启用开关和标准详情入口由宿主提供。只有 Windows 游戏悬浮窗提供当前运行会话的动态驱动器。
+自定义详情页是随模型包分发的可选网页。创作者可使用 HTML、CSS 和 JavaScript 编排控件、呈现模型选项，并通过 SDK 修改当前模型包的配置。页面导航、模型包启用开关和标准详情入口由宿主提供。Windows 和 Android 游戏悬浮窗可提供当前运行会话的动态驱动器。
 
 本规范定义网页的安装布局、资源访问范围和 SDK 接口。SDK 版本与 BEM 容器版本独立。封面和网页均为全版本可选资源，无需增加 `required_capabilities` 条目。选项、参数和约束仍以模型包内的定义为准。
 
@@ -68,7 +68,7 @@
 
 发布时交付包含资源的单个模型包即可。创作者无需生成安装目录名、计算包 ID 后缀或另附解压目录。
 
-Windows 模型管理服务在导入时按最终安装文件名提取资源。WPF 管理器与 Windows 游戏悬浮窗共用这份网页。Android 管理器将展示资源提取到对应安装记录的私有目录，旧记录可从已有包补提取。Android 游戏悬浮窗沿用原生界面。
+Windows 模型管理服务在导入时按最终安装文件名提取资源。WPF 管理器与 Windows 游戏悬浮窗共用这份网页。Android 管理器将展示资源提取到对应安装记录的私有目录，旧记录可从已有包补提取。Android 11 及以上的游戏悬浮窗可嵌入管理器的卡片和详情页。网页由管理器进程中的系统 WebView 承载。Android 10、手动选择简版或嵌入失败时，悬浮窗使用原生列表。
 
 卡片优先使用本地 `thumbnail.webp`，其次使用包内提取的 `preview.png`。未提供图像时，宿主使用角色头像、武器图标或文字占位。网页只能访问自身资源目录。如需在页面中使用封面，应将对应图像同时放入网页目录。
 
@@ -170,7 +170,7 @@ interface ModelSchema {
 | `platform` | 打开网页的宿主平台。作品也可以同时支持另一平台 |
 | `requiredCapabilities` | 清单 `required_capabilities` 声明的能力名称。未声明或旧安装记录无法读取时返回空数组。此列表不反映物理求解器、材质或借用资源的实际加载结果 |
 | `hostCapabilities.options`、`hostCapabilities.parameters` | 当前宿主是否提供选项和参数写入接口。实际控件定义由 `getSchema()` 提供，可用性由 `getState()` 提供 |
-| `hostCapabilities.liveDrivers` | 仅 Windows 游戏悬浮窗为 `true`。还需用 `getDrivers()` 核对本次会话中可以控制的驱动器 |
+| `hostCapabilities.liveDrivers` | Windows 游戏悬浮窗及 Android 11 及以上的游戏悬浮窗卡片模式可返回 `true`。还需用 `getDrivers()` 核对本次会话中可以控制的驱动器 |
 
 从 `formatVersion` 起的五个字段是 2.0 开发版对 SDK v1 的只读补充，旧版宿主可能不返回这些字段。网页应逐项判断字段是否存在。兼容旧版时，仍可通过 `getSchema()`、`getState()` 和 `getDrivers()` 决定显示哪些控件。预览阶段的字段和实现可能调整。
 
@@ -262,7 +262,9 @@ interface ModelPatch {
 
 ### 4.3 动态驱动器
 
-WPF 和 Android 管理器只编辑已保存的模型配置。两者的 `getDrivers()` 以及状态中的 `drivers` 均返回空数组，调用驱动器控制方法时 Promise 以 `Unknown driver` 拒绝。建议仅在驱动器列表非空时显示播放控件。
+游戏悬浮窗只向当前运行时实际加载的模型包提供对应的驱动器。切换模型时，旧页面的命令不能操作新模型中的同名驱动器。Android 设置里的悬浮窗预览只读，不发送游戏指令。
+
+WPF 和 Android 独立管理器只编辑已保存的模型配置。两者的 `getDrivers()` 以及状态中的 `drivers` 均返回空数组，调用驱动器控制方法时 Promise 以 `Unknown driver` 拒绝。建议仅在驱动器列表非空时显示播放控件。
 
 | 方法签名 | 说明 |
 | --- | --- |

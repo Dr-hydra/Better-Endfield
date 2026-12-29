@@ -39,7 +39,3 @@ archives with distinct filenames alongside the original snapshot so both sets
 of prefab references can be checked in one graph. Both modes include renderer
 enable flags and native bone cloth references for independent verification. See the
 [experiment and limitations](../../../docs/custom_model/PREFAB_ASSEMBLY_PROTOTYPE.md).
-
-## Optional static-preview payload export
-
-Use --preview-assets <new-directory> to export decoded mesh positions/UVs/triangle indices and original texture bytes alongside the reference graph. This developer-only mode does not change installed game assets or create a BEM package. Texture metadata includes the serialized color space. The measured head-pack builder is ../build_native_head_preview.py; see docs/custom_model/NATIVE_HEAD_PREVIEW_PROTOTYPE.md for scope and validation.

@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <queries>
-        <!-- Resource updates read the installed game's version on Android 11+. -->
+        <!-- Look up installed game variants without requesting package inventory access. -->
         <package android:name="com.hypergryph.endfield" />
+        <package android:name="com.gryphline.endfield.gp" />
     </queries>
     <application
         android:name=".ModuleApplication"
@@ -30,8 +31,8 @@
             android:label="@string/personalization" android:theme="@style/AppTheme" />
         <activity android:name=".BemWebActivity" android:exported="false" android:hardwareAccelerated="true"
             android:configChanges="orientation|screenSize" android:theme="@style/AppTheme" />
-        <activity android:name=".BemComposeActivity" android:exported="false" android:configChanges="orientation|screenSize" android:theme="@style/AppTheme" />
-        <activity android:name=".BemPreviewActivity" android:exported="false" android:hardwareAccelerated="true" android:theme="@style/AppTheme" />
+        <activity android:name=".BemPreviewActivity" android:exported="false" android:hardwareAccelerated="true"
+            android:configChanges="orientation|screenSize|uiMode" android:theme="@style/AppTheme" />
         <activity android:name=".WorkshopActivity" android:exported="false" android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize" android:theme="@style/AppTheme" />
         <activity

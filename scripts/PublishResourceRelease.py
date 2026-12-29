@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import re
-import subprocess
 import tempfile
 import zipfile
 from datetime import datetime, timezone
@@ -109,11 +108,6 @@ def build_index(archives, software):
                     names.add(item.filename)
                 z.extractall(root)
             manifest = verify(root)
-            if manifest['packageType']=='preview':
-                source=manifest.get('source',{})
-                characters=json.loads((root/'characters.json').read_text(encoding='utf-8'))['characters']
-                if source.get('coverage')!='all playable characters in current source manifest' or source.get('characterCount')!=len(characters) or not characters:
-                    raise ValueError('Release previews require a complete --preview-report; diagnostic single-character archives cannot be published')
             key = (manifest['packageType'], manifest['platform'], manifest['version'])
             if key in seen:
                 raise ValueError('Duplicate resource version: ' + str(key))
@@ -127,7 +121,7 @@ def build_index(archives, software):
                 gameVersion=manifest['gameVersion'], resourceApi=1, asset=archive.name,
                 url=f'https://github.com/{REPOSITORY}/releases/download/{TAG}/{archive.name}',
                 bytes=archive.stat().st_size, expandedBytes=sum(manifest['files'].values()),
-                optional=key[0]=='preview'))
+                optional=False))
     tools={}
     for asset in software.get('assets',[]):
         match=re.match(r'BEM-Tools-([0-9]+[.][0-9]+[.][0-9]+)-',asset['name'])
@@ -144,7 +138,7 @@ def build_index(archives, software):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--archives',type=Path)
-    ap.add_argument('--refresh-software',action='store_true',help='Preserve published resources and update software metadata only')
+    ap.add_argument('--refresh-software',action='store_true',help='Keep published core packages and update software metadata')
     ap.add_argument('--output',type=Path,required=True)
     ap.add_argument('--software-index',type=Path)
     ap.add_argument('--publish',action='store_true')
@@ -158,7 +152,7 @@ def main():
         api=GitHub();release=api.request('releases/latest')
         if release['tag_name']==TAG or release.get('draft') or release.get('prerelease'):raise ValueError('Latest must be a stable software release')
         software=dict(version=release['tag_name'].removeprefix('v'),releaseUrl=release['html_url'],assets=[dict(name=a['name'],url=a['browser_download_url'],bytes=a['size']) for a in release['assets']])
-    archives=list(args.archives.glob('BE-*.zip')) if args.archives else []
+    archives=list(args.archives.glob('BE-Core-*.zip')) if args.archives else []
     if not archives and not args.refresh_software:raise ValueError('No resource archives found')
     if args.refresh_software and not args.publish:raise ValueError('--refresh-software requires --publish')
     if args.prune_assets and not args.publish:raise ValueError('--prune-assets requires --publish')
@@ -171,7 +165,7 @@ def main():
         except urllib.error.HTTPError as error:
             if error.code!=404:raise
             if args.refresh_software:raise ValueError('Resource release is not initialized') from error
-            release=api.request('releases',dict(tag_name=TAG,name='Game resources',make_latest='false',draft=True,body='Versioned core and optional BC7 / ASTC preview resources. Import ZIPs through the application or use automatic resource updates. Preview geometry is generated once from the Windows game; Android uses offline ASTC transcoding.'))
+            release=api.request('releases',dict(tag_name=TAG,name='Game resources',make_latest='false',draft=True,body='Versioned core resources for Windows and Android. Import ZIPs through the application or use automatic resource updates.'))
         existing={}
         for page in range(1,101):
             batch=api.request(f'releases/{release["id"]}/assets?per_page=100&page={page}')
@@ -182,7 +176,10 @@ def main():
             previous_bytes=api.download(source['browser_download_url'])
             previous=json.loads(previous_bytes)
             if previous.get('schemaVersion')!=1 or previous.get('kind')!=index['kind']:raise ValueError('Existing index schema is incompatible')
-            old={(e['packageType'],e['platform'],e['version']):e for e in previous['resources']}
+            # Retired package classes stay on GitHub. Do not add them to the
+            # refreshed index or consider their assets for --prune-assets.
+            old={(e['packageType'],e['platform'],e['version']):e for e in previous['resources']
+                 if e.get('packageType') == 'core'}
             for entry in index['resources']:
                 key=(entry['packageType'],entry['platform'],entry['version'])
                 # Compare only the fields this script produces: entries written by
@@ -193,8 +190,8 @@ def main():
                 old[key]=entry
             index['resources']=list(old.values())
         elif args.refresh_software:raise ValueError('Published distribution index is unavailable')
-        required={(kind,platform) for kind in ('core','preview') for platform in ('windows','android')}
-        if not required<={(e['packageType'],e['platform']) for e in index['resources']}:raise ValueError('Initial distribution requires all four resource classes')
+        required={('core','windows'),('core','android')}
+        if not required<={(e['packageType'],e['platform']) for e in index['resources']}:raise ValueError('Distribution requires Windows and Android core packages')
         for archive in archives:
             if archive.name in existing:
                 published=existing[archive.name]

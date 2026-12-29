@@ -1,30 +1,20 @@
-Imports System.Reflection
 Imports System.Text.Json
-Imports System.Text.Json.Nodes
+Imports BetterEndfieldNext.Core.Services
 Imports Microsoft.Web.WebView2.Core
 Imports Microsoft.Web.WebView2.Wpf
 
-''' <summary>
-''' BEM 模型预览：本地 web 预览器（<c>resources/bem-preview/*</c>）+ <c>BetterEndfieldNext.BemCompose.exe preview</c>。
-''' <para>
-''' 与 WinUI3 版 <c>Views/BemPreviewWindow.cs</c> 的 <c>BemPreviewView</c> 行为一致，差别只在两处：
-''' 一是子进程改由后端跑（<c>model.previewPackage</c>），二是保存走 <c>model.savePreview</c>，
-''' 因为包元数据与 <c>BemPackageService</c> 都是 internal，客户端只能读 JSON。
-''' </para>
-''' <para>
-''' 预览页面通过 <c>https://bem-preview.local/</c> 虚拟主机读临时目录里的场景数据，
-''' 宿主只负责把目录准备好并执行脚本，页面自己 fetch。
-''' </para>
-''' </summary>
+''' <summary>每个窗口只向离线预览页公开固定页面文件和本窗口生成的场景。</summary>
 Friend Class BemPreviewView
     Inherits Grid
     Implements IDisposable
 
     Private Const HostName As String = "bem-preview.local"
+    Private Const Headers As String = "Cache-Control: no-store" & vbCrLf & "X-Content-Type-Options: nosniff" & vbCrLf
     Private Shared ReadOnly PreviewAssets As String() = {
-        "index.html", "renderer.js", "preview.js", "preview.css", "bcn.js", "decode-worker.js", "THIRD_PARTY.md"
+        "index.html", "preview.css", "renderer.js", "skinning.js", "motion.js", "game.js", "gltf.js", "rig.js",
+        "preview.js", "bcn.js", "decode-worker.js", "THIRD_PARTY.md"
     }
-    Private Shared ReadOnly LoadTimeout As TimeSpan = TimeSpan.FromSeconds(25)
+    Private Shared ReadOnly LoadTimeout As TimeSpan = TimeSpan.FromSeconds(90)
 
     Private ReadOnly Backend As DesktopRpc
     Private ReadOnly PackageId As String
@@ -39,32 +29,23 @@ Friend Class BemPreviewView
 
     Private View As WebView2
     Private LoadTask As Task = Task.CompletedTask
-    Private LoadCancellation As CancellationTokenSource
-    Private DraftLoadSuperseded As Boolean
     Private Started As Boolean
     Private IsClosed As Boolean
     Private Ready As Boolean
     Private SceneId As String
-    Private DraftSource As String
+    Private PreviousSceneId As String
+    Private SceneFiles As BemPreviewFiles
+    Private PreviousSceneFiles As BemPreviewFiles
     Private PackagePath As String
-    Private PackageName As String
     Private Selection As String = ""
     Private ParameterValues As String = ""
     Private SourceStamp As Long()
-    Private SaveDraft As Func(Of String, String, Task)
-    Private DefaultSelection As String
-    Private HighlightKeys As String() = Array.Empty(Of String)()
-    Private Inspection As Boolean
-    Private BodyEditDraws As String() = Array.Empty(Of String)()
 
-    ''' <summary>组合窗口订阅：按住 Ctrl 点选可见三角形时回传（绘制段名, 三角形序号）。</summary>
     Public Event Saved()
-    Public Event BodyTrianglePicked(draw As String, triangle As Integer)
 
-    Public Sub New(backend As DesktopRpc, packageId As String, packageName As String)
+    Public Sub New(backend As DesktopRpc, packageId As String)
         Me.Backend = backend
         Me.PackageId = packageId
-        Me.PackageName = packageName
 
         RowDefinitions.Add(New RowDefinition With {.Height = GridLength.Auto})
         RowDefinitions.Add(New RowDefinition With {.Height = New GridLength(1, GridUnitType.Star)})
@@ -88,96 +69,119 @@ Friend Class BemPreviewView
 
     Private Async Sub CleanupAsync()
         Try
-            Await LoadTask
+            Await LoadTask.ConfigureAwait(False)
         Catch ex As Exception
+            Logger.Warn(ex, "关闭预览时加载任务失败")
         End Try
-        Try
-            If System.IO.Directory.Exists(Directory) Then System.IO.Directory.Delete(Directory, True)
-        Catch ex As IOException
-        Catch ex As UnauthorizedAccessException
-        End Try
+        Await DeleteTemporaryDirectoryAsync(Directory).ConfigureAwait(False)
         Lifetime.Dispose()
     End Sub
 
-    Public Sub CancelDraftLoad()
-        If SaveDraft IsNot Nothing AndAlso LoadCancellation IsNot Nothing Then
-            DraftLoadSuperseded = True
-            LoadCancellation.Cancel()
-        End If
+    Private Shared Async Function DeleteTemporaryDirectoryAsync(folder As String) As Task
+        ' 断开预览管道后，后台转换器可能还在退出并释放文件句柄。
+        For attempt As Integer = 0 To 4
+            If attempt > 0 Then Await Task.Delay(150 * attempt).ConfigureAwait(False)
+            Try
+                If System.IO.Directory.Exists(folder) Then System.IO.Directory.Delete(folder, True)
+                Return
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                If attempt = 4 Then Logger.Warn(ex, "清理模型预览缓存失败")
+            End Try
+        Next
+    End Function
+
+    Private Shared Function LocalUri(url As String) As Uri
+        Dim target As Uri = Nothing
+        If Not Uri.TryCreate(url, UriKind.Absolute, target) OrElse target.Scheme <> "https" OrElse
+           target.Host <> HostName OrElse Not target.IsDefaultPort OrElse target.UserInfo.Length <> 0 Then Return Nothing
+        Return target
+    End Function
+
+    Private Shared Function ContentType(name As String) As String
+        Select Case Path.GetExtension(name).ToLowerInvariant()
+            Case ".html" : Return "text/html; charset=utf-8"
+            Case ".css" : Return "text/css; charset=utf-8"
+            Case ".js" : Return "text/javascript; charset=utf-8"
+            Case ".json" : Return "application/json"
+            Case ".webp" : Return "image/webp"
+            Case ".png" : Return "image/png"
+            Case ".jpg", ".jpeg" : Return "image/jpeg"
+            Case Else : Return "application/octet-stream"
+        End Select
+    End Function
+
+    Private Function FilesFor(id As String) As BemPreviewFiles
+        If id.Length <> 32 Then Return Nothing
+        If id = SceneId Then Return SceneFiles
+        If id = PreviousSceneId Then Return PreviousSceneFiles
+        Return Nothing
+    End Function
+
+    ' 不映射目录。网页只能获取固定的嵌入资源和当前两个场景明确允许的文件。
+    Private Async Sub Serve(sender As CoreWebView2, args As CoreWebView2WebResourceRequestedEventArgs)
+        Dim content As Stream = Nothing
+        Try
+            Dim env = sender.Environment
+            args.Response = env.CreateWebResourceResponse(Nothing, 404, "Not Found", Headers)
+            If IsClosed OrElse args.Request.Method <> "GET" Then Return
+            Dim target = LocalUri(args.Request.Uri)
+            If target Is Nothing Then Return
+            Dim resource = target.AbsolutePath.Substring(1)
+            Using deferral = args.GetDeferral()
+                If PreviewAssets.Contains(resource, StringComparer.Ordinal) Then
+                    content = GetType(BemPreviewView).Assembly.GetManifestResourceStream("BetterEndfieldNext.BemPreview." & resource)
+                Else
+                    Dim parts = resource.Split("/"c)
+                    If parts.Length <> 3 OrElse parts(0) <> "data" Then Return
+                    Dim files = FilesFor(parts(1))
+                    If files Is Nothing Then Return
+                    Dim input = Await Task.Run(Function() files.Open(parts(2)))
+                    content = input
+                    If IsClosed OrElse FilesFor(parts(1)) IsNot files OrElse input Is Nothing Then Return
+                    resource = input.Name
+                End If
+                If content Is Nothing Then Return
+                Dim responseHeaders = Headers & "Content-Type: " & ContentType(resource) &
+                                      vbCrLf & "Content-Length: " & content.Length.ToString(CultureInfo.InvariantCulture)
+                args.Response = env.CreateWebResourceResponse(content, 200, "OK", responseHeaders)
+                content = Nothing ' WebView2 异步读取流，不能在事件返回时关闭。
+            End Using
+        Catch ex As Exception
+            If Not IsClosed Then Logger.Warn(ex, "读取模型预览文件失败")
+        Finally
+            content?.Dispose()
+        End Try
     End Sub
 
-    ''' <summary>切换到组合草稿：<paramref name="save"/> 收到页面保存的选项，写回组合默认值。</summary>
-    Public Async Function SetDraftAsync(file As String, save As Func(Of String, String, Task),
-                                         Optional selection As String = "") As Task
-        CancelDraftLoad()
-        Await LoadTask
-        If IsClosed Then Return
-
-        Dim samePackage = String.Equals(DraftSource, file, StringComparison.Ordinal)
-        PackagePath = file
-        DraftSource = file
-        SaveDraft = save
-        DefaultSelection = selection
-        SceneId = Nothing
-        If Ready AndAlso Not IsClosed AndAlso View IsNot Nothing Then
-            Await View.ExecuteScriptAsync(
-                "window.bemPreviewCancelDraftLoad();window.bemPreviewRefreshDraft(" &
-                If(samePackage, "true", "false") & ");")
-        End If
+    Private Shared Function ThemeKey() As String
+        Dim key = PageTheme.Current
+        Return If(key = "Default", "wpf", key.ToLowerInvariant())
     End Function
 
-    Public Async Function HighlightSegmentAsync(id As String) As Task
-        If Not IsClosed AndAlso Ready AndAlso View IsNot Nothing Then
-            Await View.ExecuteScriptAsync("window.bemPreviewHighlightSegment(" & JsonSerializer.Serialize(id) & ")")
-        End If
-    End Function
-
-    Public Async Function HighlightSegmentsAsync(ids As String(), inspection As Boolean) As Task
-        HighlightKeys = If(ids, Array.Empty(Of String)())
-        Inspection = inspection
-        If Not IsClosed AndAlso Ready AndAlso View IsNot Nothing Then
-            Await View.ExecuteScriptAsync(HighlightScript())
-        End If
-    End Function
-
-    Public Async Function SetBodyEditAsync(draws As String()) As Task
-        BodyEditDraws = If(draws, Array.Empty(Of String)())
-        If Not IsClosed AndAlso Ready AndAlso View IsNot Nothing Then
-            Await View.ExecuteScriptAsync(BodyEditScript())
-        End If
-    End Function
-
-    Public Async Function ShowDraftErrorAsync(message As String) As Task
-        If Not IsClosed AndAlso Ready AndAlso View IsNot Nothing Then
-            Await View.ExecuteScriptAsync("window.bemPreviewError(" & JsonSerializer.Serialize(message) & ")")
-        End If
-    End Function
-
-    Private Function HighlightScript() As String
-        Return "window.bemPreviewHighlightSegments(" & JsonSerializer.Serialize(HighlightKeys) &
-               "," & If(Inspection, "true", "false") & ");"
-    End Function
-
-    Private Function BodyEditScript() As String
-        Return "window.bemPreviewBodyEdit(" & JsonSerializer.Serialize(BodyEditDraws) & ");"
-    End Function
+    Friend Async Sub RefreshTheme()
+        If IsClosed OrElse View Is Nothing Then Return
+        Try
+            Dim surface = TryCast(TryFindResource("UiHistorySurface"), SolidColorBrush)
+            If surface IsNot Nothing Then
+                Dim color = surface.Color
+                View.DefaultBackgroundColor = System.Drawing.Color.FromArgb(color.R, color.G, color.B)
+            End If
+            If Ready Then
+                ' 只更新页面配色，保留预览选项、相机和已上传的纹理。
+                Await View.ExecuteScriptAsync("window.bemPreviewSetTheme(" & JsonSerializer.Serialize(ThemeKey()) & ");")
+            End If
+        Catch ex As Exception
+            If Not IsClosed Then Logger.Warn(ex, "同步模型预览主题失败")
+        End Try
+    End Sub
 
     Private Async Sub Initialize(sender As Object, e As RoutedEventArgs)
         If Started OrElse IsClosed Then Return
         Started = True
         Try
             System.IO.Directory.CreateDirectory(Directory)
-            Dim currentAssembly As System.Reflection.Assembly = System.Reflection.Assembly.GetExecutingAssembly()
-            For Each asset In PreviewAssets
-                Using input = currentAssembly.GetManifestResourceStream("BetterEndfieldNext.BemPreview." & asset)
-                    If input Is Nothing Then Throw New IOException(TrSource("缺少预览资源：") & asset)
-                    Using output = File.Create(Path.Combine(Directory, asset))
-                        input.CopyTo(output)
-                    End Using
-                End Using
-            Next
-
-            View = New WebView2()
+            View = New WebView2 With {.AllowExternalDrop = False}
+            RefreshTheme()
             Grid.SetRow(View, 1)
             Children.Insert(0, View)
 
@@ -189,7 +193,10 @@ Friend Class BemPreviewView
             If IsClosed Then Return
 
             Dim core = View.CoreWebView2
-            core.SetVirtualHostNameToFolderMapping(HostName, Directory, CoreWebView2HostResourceAccessKind.DenyCors)
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All)
+            AddHandler core.WebResourceRequested, AddressOf Serve
+            AddHandler core.FrameNavigationStarting, Sub(frameSender, args) args.Cancel = True
+            AddHandler core.LaunchingExternalUriScheme, Sub(schemeSender, args) args.Cancel = True
             core.Settings.AreDevToolsEnabled = False
             core.Settings.AreDefaultContextMenusEnabled = False
             core.Settings.IsStatusBarEnabled = False
@@ -200,10 +207,7 @@ Friend Class BemPreviewView
             AddHandler core.NewWindowRequested, Sub(windowSender, args) args.Handled = True
             AddHandler core.DownloadStarting, Sub(downloadSender, args) args.Cancel = True
             AddHandler core.NavigationStarting, Sub(navigationSender, args)
-                Dim target As Uri = Nothing
-                args.Cancel = Not Uri.TryCreate(args.Uri, UriKind.Absolute, target) OrElse
-                              target.Scheme <> "https" OrElse target.Host <> HostName OrElse
-                              target.AbsolutePath <> "/index.html"
+                args.Cancel = LocalUri(args.Uri)?.AbsolutePath <> "/index.html"
             End Sub
             AddHandler core.ProcessFailed, Sub(processSender, args)
                 If Not IsClosed Then
@@ -212,16 +216,18 @@ Friend Class BemPreviewView
                 End If
             End Sub
             AddHandler core.WebMessageReceived, AddressOf MessageReceived
+            Dim initialTheme = ThemeKey()
             AddHandler core.NavigationCompleted, Sub(completedSender, args)
                 If IsClosed Then Return
                 Ready = args.IsSuccess
+                ' 导航过程中也可能切换主题，此时页面先前还不能执行脚本。
+                If Ready AndAlso ThemeKey() <> initialTheme Then RefreshTheme()
                 Status.Visibility = If(args.IsSuccess, Visibility.Collapsed, Visibility.Visible)
                 If Not args.IsSuccess Then Status.Text = TrSource("预览页面加载失败：") & args.WebErrorStatus.ToString()
             End Sub
 
             View.Source = New Uri("https://" & HostName & "/index.html?lang=" & If(IsEnglish, "en", "zh") &
-                                  "&theme=" & If(PageTheme.Current = "Default", "wpf", PageTheme.Current.ToLowerInvariant()) &
-                                  If(SaveDraft Is Nothing, "", "&mode=composition"))
+                                  "&theme=" & initialTheme)
         Catch ex As Exception
             If IsClosed Then Return
             If View IsNot Nothing Then
@@ -259,30 +265,12 @@ Friend Class BemPreviewView
 
     Private Sub MessageReceived(sender As CoreWebView2, args As CoreWebView2WebMessageReceivedEventArgs)
         If IsClosed Then Return
-        Dim source As Uri = Nothing
-        If Not Uri.TryCreate(args.Source, UriKind.Absolute, source) Then Return
-        If source.Scheme <> "https" OrElse source.Host <> HostName OrElse source.AbsolutePath <> "/index.html" Then Return
-
+        If LocalUri(args.Source)?.AbsolutePath <> "/index.html" OrElse Not LoadTask.IsCompleted OrElse
+           args.WebMessageAsJson.Length > 131072 Then Return
         Try
             Using document = JsonDocument.Parse(args.WebMessageAsJson)
                 Dim root = document.RootElement
-                If Not LoadTask.IsCompleted OrElse args.WebMessageAsJson.Length > 131072 Then Return
                 Dim messageType = root.GetProperty("type").GetString()
-
-                If messageType = "bodyPick" Then
-                    If SaveDraft IsNot Nothing AndAlso Not Inspection AndAlso SceneId IsNot Nothing AndAlso
-                       root.GetProperty("id").GetString() = SceneId AndAlso
-                       root.TryGetProperty("bodyDraw", Nothing) AndAlso
-                       root.GetProperty("bodyDraw").GetString() IsNot Nothing AndAlso
-                       BodyEditDraws.Contains(root.GetProperty("bodyDraw").GetString()) AndAlso
-                       root.TryGetProperty("triangle", Nothing) AndAlso
-                       root.GetProperty("triangle").TryGetInt32(0) AndAlso
-                       root.GetProperty("triangle").GetInt32() >= 0 Then
-                        RaiseEvent BodyTrianglePicked(root.GetProperty("bodyDraw").GetString(),
-                                                      root.GetProperty("triangle").GetInt32())
-                    End If
-                    Return
-                End If
 
                 If messageType = "save" Then
                     If SceneId IsNot Nothing AndAlso root.GetProperty("id").GetString() = SceneId Then
@@ -310,26 +298,20 @@ Friend Class BemPreviewView
     Private Async Function SaveAsync() As Task
         Dim failure As String = Nothing
         Try
-            If SaveDraft IsNot Nothing Then
-                Await SaveDraft(Selection, ParameterValues)
-            Else
-                Await Backend.CallAsync("model.savePreview", New With {
-                    .packageId = PackageId, .selection = Selection, .parameters = ParameterValues,
-                    .path = PackagePath, .lastWrite = SourceStamp(1)
-                })
-            End If
+            Await Backend.CallAsync("model.savePreview", New With {
+                .packageId = PackageId, .selection = Selection, .parameters = ParameterValues,
+                .path = PackagePath, .lastWrite = SourceStamp(1)
+            })
         Catch ex As Exception
             failure = ex.Message
         End Try
 
-        If failure Is Nothing AndAlso SaveDraft Is Nothing Then RaiseEvent Saved()
+        If failure Is Nothing Then RaiseEvent Saved()
         If IsClosed OrElse View Is Nothing Then Return
         If failure IsNot Nothing Then
             Await View.ExecuteScriptAsync("window.bemPreviewSaveError(" & JsonSerializer.Serialize(failure) & ")")
         Else
-            Dim message = If(SaveDraft IsNot Nothing,
-                             TrSource("已应用到组合默认值；生成组合包后生效。"),
-                             TrSource("设置已保存；游戏中的生效时机遵循当前热切换设置。"))
+            Dim message = TrSource("设置已保存；游戏中的生效时机遵循当前热切换设置。")
             Await View.ExecuteScriptAsync("window.bemPreviewSaved(" & JsonSerializer.Serialize(message) & ")")
         End If
     End Function
@@ -338,40 +320,26 @@ Friend Class BemPreviewView
                                           parameterValues As String, gpu As String) As Task
         Dim id = Guid.NewGuid().ToString("N")
         Dim destination = Path.Combine(Directory, "data", id)
-        Dim timeoutMessage As String = Nothing
         Dim failure As String = Nothing
 
         Using cancellation = CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Token)
-            DraftLoadSuperseded = False
-            LoadCancellation = cancellation
             cancellation.CancelAfter(LoadTimeout)
-            Dim token = cancellation.Token
             Try
-                '页面给的 gpu 能力里补上客户端才知道的两项；原生资源目录由后端补。
-                Dim capabilities = JsonNode.Parse(gpu).AsObject()
-                capabilities("textureCache") = Path.Combine(Directory, "texture-cache")
-                capabilities("compositionDraft") = SaveDraft IsNot Nothing
-
                 Dim arguments As New Dictionary(Of String, Object) From {
+                    {"packageId", PackageId},
                     {"outputDirectory", destination},
+                    {"textureCache", Path.Combine(Directory, "texture-cache")},
                     {"resource", resource},
-                    {"gpu", capabilities.ToJsonString()}
+                    {"gpu", gpu}
                 }
-                If Not String.IsNullOrWhiteSpace(PackageId) Then
-                    arguments("packageId") = PackageId
-                Else
-                    arguments("path") = PackagePath
-                End If
                 If selection IsNot Nothing Then arguments("options") = selection
                 If parameterValues IsNot Nothing Then arguments("parameters") = parameterValues
-                '草稿模式下页面可能不带 selection：沿用组合器算出来的默认选项。
-                If selection Is Nothing AndAlso SaveDraft IsNot Nothing AndAlso DefaultSelection IsNot Nothing Then
-                    arguments("options") = DefaultSelection
-                End If
-
-                Dim result = Await Backend.CallAsync("model.previewPackage", arguments).WaitAsync(token)
+                Dim result = Await Backend.PreviewPackageAsync(arguments, cancellation.Token)
                 If IsClosed OrElse View Is Nothing Then Return
 
+                Dim localFiles = Await Task.Run(Function() New BemPreviewFiles(destination,
+                    DesktopRpc.ValueText(result, "gameAssets")))
+                If IsClosed OrElse View Is Nothing Then Return
                 Dim resolved = DesktopRpc.ValueText(result, "packagePath")
                 If Not String.IsNullOrWhiteSpace(resolved) Then PackagePath = resolved
 
@@ -385,46 +353,24 @@ Friend Class BemPreviewView
                 Me.ParameterValues = DesktopRpc.ValueText(result, "parameters")
                 SourceStamp = stamp
 
-                Dim previous = SceneId
+                Dim expired = PreviousSceneId
+                PreviousSceneId = SceneId
+                PreviousSceneFiles = SceneFiles
                 SceneId = id
-                Await View.ExecuteScriptAsync(BodyEditScript() & HighlightScript() &
-                                              "window.bemPreviewLoad(" & JsonSerializer.Serialize(id) & ")")
-                If previous IsNot Nothing Then
-                    For Each folder In System.IO.Directory.GetDirectories(Path.Combine(Directory, "data"))
-                        Dim folderName = Path.GetFileName(folder)
-                        If folderName <> id AndAlso folderName <> previous Then
-                            Try
-                                System.IO.Directory.Delete(folder, True)
-                            Catch deleteError As IOException
-                            Catch deleteError As UnauthorizedAccessException
-                            End Try
-                        End If
-                    Next
-                End If
+                SceneFiles = localFiles
+                If expired IsNot Nothing Then Await DeleteTemporaryDirectoryAsync(Path.Combine(Directory, "data", expired))
+                If Not IsClosed Then Await View.ExecuteScriptAsync("window.bemPreviewLoad(" & JsonSerializer.Serialize(id) & ")")
             Catch ex As OperationCanceledException
-                If Not IsClosed AndAlso Not Lifetime.IsCancellationRequested AndAlso
-                   cancellation.IsCancellationRequested AndAlso Not DraftLoadSuperseded Then
-                    timeoutMessage = TrSource("预览读取超时，请减少绘制段或更换来源后重试。")
-                End If
+                If IsClosed OrElse Lifetime.IsCancellationRequested Then Return
+                failure = TrSource("预览读取超时，请重试。")
             Catch ex As Exception
                 failure = ex.Message
-                Try
-                    If System.IO.Directory.Exists(destination) Then System.IO.Directory.Delete(destination, True)
-                Catch deleteError As IOException
-                Catch deleteError As UnauthorizedAccessException
-                End Try
-            Finally
-                LoadCancellation = Nothing
             End Try
         End Using
 
-        'VB 不允许在 Catch / Finally 里 Await，页面通知统一放到外面发。
-        If IsClosed OrElse View Is Nothing Then Return
-        If timeoutMessage IsNot Nothing Then
-            Await ShowDraftErrorAsync(timeoutMessage)
-        ElseIf failure IsNot Nothing Then
-            Await View.ExecuteScriptAsync("window.bemPreviewError(" & JsonSerializer.Serialize(failure) & ")")
-        End If
+        If failure Is Nothing OrElse IsClosed OrElse View Is Nothing Then Return
+        Await DeleteTemporaryDirectoryAsync(destination)
+        If Not IsClosed Then Await View.ExecuteScriptAsync("window.bemPreviewError(" & JsonSerializer.Serialize(failure) & ")")
     End Function
 End Class
 
@@ -435,6 +381,13 @@ Friend Class BemPreviewWindow
     Private Shared ReadOnly Windows As New HashSet(Of BemPreviewWindow)()
     Private ReadOnly Preview As BemPreviewView
 
+    Friend Shared Sub RefreshOpenThemes()
+        For Each host In Windows.ToArray()
+            PageTheme.Apply(host)
+            host.Preview.RefreshTheme()
+        Next
+    End Sub
+
     Private Sub New(backend As DesktopRpc, packageId As String, packageName As String)
         PageTheme.Apply(Me)
         SetResourceReference(BackgroundProperty, "UiHistorySurface")
@@ -444,7 +397,7 @@ Friend Class BemPreviewWindow
         MinWidth = 720
         MinHeight = 480
         WindowStartupLocation = WindowStartupLocation.CenterOwner
-        Preview = New BemPreviewView(backend, packageId, packageName)
+        Preview = New BemPreviewView(backend, packageId)
         Content = Preview
         AddHandler Me.Closed, Sub(sender, e)
             Preview.Dispose()

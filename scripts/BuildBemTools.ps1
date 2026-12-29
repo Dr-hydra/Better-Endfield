@@ -59,8 +59,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Native composer configuration failed.' }
 & $ws.tools.cmake --build $composerBuild --config Release --target BetterEndfieldNext.BemCompose --parallel 4
 if ($LASTEXITCODE -ne 0) { throw 'Native composer build failed.' }
 $composerDirectory = Join-Path $composerBuild 'stage\Release\tools\BemCompose'
+$previewDirectory = Join-Path $Destination 'native-preview'
+& $dotnet publish (Join-Path $repo 'tools/CustomModel/NativePreview/NativePreview.csproj') `
+    -c Release --no-self-contained -o $previewDirectory "-p:BEWorkspaceBuildRoot=$($ws.paths.build)"
+if ($LASTEXITCODE -ne 0) { throw 'Creator game model extractor build failed.' }
 if (-not $SkipSigning) {
     & (Join-Path $PSScriptRoot 'SignNextRelease.ps1') -Path $composerDirectory -WorkspaceConfig $WorkspaceConfig
+    & (Join-Path $PSScriptRoot 'SignNextRelease.ps1') -Path $previewDirectory -WorkspaceConfig $WorkspaceConfig
 }
 # Creator tools are self-contained at runtime. Build dependencies are explicit.
 & $python -c "import PyInstaller, zstandard"
@@ -124,6 +129,7 @@ $packageArgs = @((Join-Path $repo 'tools\CustomModel\package_toolchain.py'),
     (Join-Path $Destination 'dist\BetterEndfieldNext.BemConverter'),
     '--terminal', (Join-Path $cliPublishDir 'BetterEndfieldNext.BemTools.exe'),
     '--archive-backend', $ArchiveBackend,
+    '--preview-directory', $previewDirectory,
     '--composer-directory', $composerDirectory)
 if ($ws.config_file) { $packageArgs += @('--workspace-config', $ws.config_file) }
 & $python @packageArgs

@@ -63,7 +63,8 @@ def main():
     java = root / 'android/app/src/main/java/dev/betterendfield/next'
     names = ['BemInstallActivity', 'BemInstallPage', 'BemInstaller', 'BemImportRequest', 'BemImportStream', 'BemImportArchive',
              'BemOptions', 'BemParameters', 'TextureSupport', 'BemInstalledResources', 'BemPackageAssets',
-             'BemComposeSession', 'BemComposeState', 'BemHotSwitchUpdate', 'OverlayWritePolicy', 'BemWebModel']
+             'BemHotSwitchUpdate', 'OverlayWritePolicy', 'BemWebModel', 'UiSkin',
+             'GameResourceStore', 'NativePreviewExtractor', 'BemPreviewFiles']
     sources = [java / (name + '.java') for name in names]
     sources.append(root / 'android/app/src/androidTest/java/dev/betterendfield/next/BemInstallerTest.java')
     with tempfile.TemporaryDirectory(prefix='bem-java-check-') as temporary:
@@ -87,6 +88,7 @@ import android.os.Bundle;
 import org.json.*;
 final class FrameworkSettings {
  static native SharedPreferences open(Context app);
+ static native java.util.List<String> scope();
  static native void publishBem(java.io.File file,String name) throws java.io.IOException;
  static native boolean removeBem(String name);
  static native boolean isConnected();
@@ -96,19 +98,27 @@ final class FrameworkSettings {
  static native long bemSize(String name);
 }
 final class Text {static native String of(String value);}
-final class GameResourceStore {static native java.io.InputStream openCore(Context c,String name) throws java.io.IOException;}
+final class OverlaySettingsClient {static native java.io.InputStream openCore(Context c,String name) throws java.io.IOException;}
+final class DistributionUpdater {static native JSONObject latestCore(JSONArray candidates);}
+final class DiagnosticsExport {static String GAME_PACKAGE;}
+final class BuildConfig {static String APPLICATION_ID;}
 class ModuleActivity extends Activity {public native BackDispatcher getOnBackPressedDispatcher();}
 class BackDispatcher {native void addCallback(ModuleActivity owner,androidx.activity.OnBackPressedCallback callback);}
 class BemWebActivity {static native boolean handleResult(BemInstallPage p,int req,int code,Intent data);}
-class BemPreviewActivity {static native void open(Activity activity,String generation);}
-class BemComposeActivity {static native void open(Activity activity);}
+class BemPreviewActivity {
+ static java.util.Set<String> PAGE_FILES;
+ static native void open(Activity activity,String generation);
+ static native String webThemeKey(UiSkin skin,boolean dark);
+ static native JSONObject previewCapabilities(Context app, JSONObject page) throws JSONException;
+ static native BemPreviewFiles sceneFiles(java.io.File output,JSONObject capabilities) throws java.io.IOException;
+}
 class WorkshopActivity extends Activity {}
 class LibraryModel {native JSONObject getAppearanceNames();}
 class BemLibraryView {
  static final int MODELS=0, SETTINGS=1, SOURCES=2;
  BemLibraryView(Activity a, android.view.View v, BemInstallPage p, dev.betterendfield.next.ui.BemSettingsState model,
                 Bundle saved, Runnable back, Runnable refresh) {}
- native int getSection();native long revision();native LibraryModel getCurrent();
+ native void tab(int section);native int getSection();native long revision();native LibraryModel getCurrent();
  native boolean isBrowsing();native boolean onBackPressed();native void resume();native void close();
  native boolean coverResult(int req,int code,Intent data);native void saveState(Bundle state);
  native void removed(String generation);native void browse();native void showDetails(String generation);

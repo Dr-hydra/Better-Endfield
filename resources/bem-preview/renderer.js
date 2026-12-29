@@ -1,5 +1,4 @@
 // Extracted from the AGPL-3.0-only DSH BEM preview; see THIRD_PARTY.md.
-function evalWhen(value) { return value !== false }
 function perspective(out, fovy, aspect, near, far) {
   const f = 1 / Math.tan(fovy / 2)
   out.fill(0)
@@ -91,15 +90,40 @@ const VERTEX_SHADER = `#version 300 es
 in vec3 aPosition;
 in vec3 aNormal;
 in vec2 aUv;
+in vec4 aJoints;
+in vec4 aWeights;
+uniform highp sampler2D uPalette;
+uniform bool uSkinned;
+uniform float uMirrorX;
 uniform mat4 uProjection;
 uniform mat4 uView;
 out vec3 vNormal;
 out vec2 vUv;
 out vec3 vWorld;
+mat4 joint(int row) {
+  return mat4(texelFetch(uPalette, ivec2(0, row), 0),
+              texelFetch(uPalette, ivec2(1, row), 0),
+              texelFetch(uPalette, ivec2(2, row), 0),
+              texelFetch(uPalette, ivec2(3, row), 0));
+}
 void main() {
   vec4 world = vec4(aPosition, 1.0);
-  vWorld = world.xyz;
   vNormal = aNormal;
+  if (uSkinned) {
+    ivec4 ids = ivec4(aJoints);
+    mat4 skin = joint(ids.x) * aWeights.x + joint(ids.y) * aWeights.y
+              + joint(ids.z) * aWeights.z + joint(ids.w) * aWeights.w;
+    world.xyz = (skin * world).xyz;
+    // Cofactors give the inverse-transpose direction under non-uniform scale.
+    // Singular or collapsed joints are allowed (e.g. intentionally hidden props).
+    mat3 m = mat3(skin);
+    mat3 cof = mat3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+    vec3 n = cof * aNormal;
+    if (dot(n, n) > 1e-20) vNormal = normalize(n) * (dot(m[0], cof[0]) < 0.0 ? -1.0 : 1.0);
+  }
+  world.x *= uMirrorX;
+  vNormal.x *= uMirrorX;
+  vWorld = world.xyz;
   vUv = aUv;
   gl_Position = uProjection * uView * world;
 }`
@@ -126,7 +150,11 @@ in vec2 vUv;
 in vec3 vWorld;
 uniform sampler2D uAlbedo;
 uniform vec4 uUvTransform;
+uniform vec4 uTint;
+uniform float uAlphaCutoff;
+uniform vec3 uEmission;
 uniform int uHasAlbedo;
+uniform int uSurface;
 uniform vec3 uClay;
 uniform vec3 uCamera;
 out vec4 outColor;
@@ -136,7 +164,9 @@ const vec3 KEY_DIR = vec3(0.3994, 0.7189, 0.5691);
 const vec3 FILL_DIR = vec3(-0.7957, 0.3593, 0.4877);
 
 void main() {
-  vec3 base = uHasAlbedo == 1 ? texture(uAlbedo, vUv * uUvTransform.xy + uUvTransform.zw).rgb : uClay;
+  vec4 albedo = uHasAlbedo == 1 ? texture(uAlbedo, vUv * uUvTransform.xy + uUvTransform.zw) * uTint : vec4(uClay,1.0);
+  if (uHasAlbedo == 1 && albedo.a < uAlphaCutoff) discard;
+  vec3 base = albedo.rgb;
   vec3 view = normalize(uCamera - vWorld);
   vec3 n = dot(vNormal, vNormal) > 1e-12 ? normalize(vNormal) : view;
   // Double-sided and seam-split geometry: light whichever side faces the viewer.
@@ -151,6 +181,14 @@ void main() {
   vec3 color = base * (0.20 + 0.80 * key + 0.14 * fill + 0.10 * sky * sky);
   float rim = pow(1.0 - max(dot(n, view), 0.0), 3.0);
   color += vec3(0.10, 0.12, 0.16) * rim;
+  if (uSurface != 0 && uHasAlbedo == 1) {
+    // Softer lighting on authored facial normals, a directional band on clothing.
+    float band = smoothstep(-0.15, 0.26, dot(n, KEY_DIR));
+    vec3 lit = mix(vec3(0.52,0.55,0.65), vec3(1.04,1.01,0.99), band);
+    if (uSurface == 2) lit = mix(lit, vec3(1.14,1.11,1.10), 0.78);
+    color = base * (lit + 0.09 * fill) + vec3(0.045,0.05,0.07) * rim;
+  }
+  if (uHasAlbedo == 1) color += base * uEmission;
   color = clamp(color, 0.0, 1.0);
   outColor = vec4(pow(color, vec3(1.0 / 2.2)), 1.0);
 }`
@@ -257,7 +295,7 @@ class Stage {
   constructor(canvas, decoder) {
     this.canvas = canvas
     this.decoder = decoder
-    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false })
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: true })
     if (!gl) throw new Error('WebGL2 is unavailable in this browser')
     this.gl = gl
 
@@ -274,12 +312,27 @@ class Stage {
       projection: gl.getUniformLocation(program, 'uProjection'),
       view: gl.getUniformLocation(program, 'uView'),
       albedo: gl.getUniformLocation(program, 'uAlbedo'),
+      palette: gl.getUniformLocation(program, 'uPalette'),
+      skinned: gl.getUniformLocation(program, 'uSkinned'),
+      surface: gl.getUniformLocation(program, 'uSurface'),
+      mirrorX: gl.getUniformLocation(program, 'uMirrorX'),
       uvTransform: gl.getUniformLocation(program, 'uUvTransform'),
       hasAlbedo: gl.getUniformLocation(program, 'uHasAlbedo'),
+      tint: gl.getUniformLocation(program, 'uTint'),
+      emission: gl.getUniformLocation(program, 'uEmission'),
+      cutoff: gl.getUniformLocation(program, 'uAlphaCutoff'),
       clay: gl.getUniformLocation(program, 'uClay'),
       camera: gl.getUniformLocation(program, 'uCamera'),
     }
 
+    // Samplers must be complete even if their uniform branch is disabled.
+    this.fallbackTexture = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, this.fallbackTexture)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+      new Uint8Array([255, 255, 255, 255]))
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    this.skeleton = null
     this.meshes = []
     this.scene = null
     this.sceneId = null
@@ -297,15 +350,23 @@ class Stage {
     gl.disable(gl.CULL_FACE)
 
     this.bindEvents()
+    this.dirty = true
+    this.resize = new ResizeObserver(() => {
+      this.dirty = true
+      if (this.camera.auto && this.meshes.length) this.fitCamera()
+    })
+    this.resize.observe(canvas)
     const loop = () => {
       if (!this.running) return
-      if (!this.paused && !document.hidden) this.render()
+      if (!this.paused && !document.hidden && (this.dirty || this.onFrame)) this.render()
       this.frame = requestAnimationFrame(loop)
     }
     this.frame = requestAnimationFrame(loop)
   }
 
   pan(dx, dy) {
+    this.camera.auto = false
+    this.dirty = true
     // Move along the camera's screen axes, at the current zoom level.
     const { yaw, pitch, distance, target } = this.camera
     const scale = 2 * distance * Math.tan(FOV_Y / 2) / Math.max(1, this.canvas.clientHeight)
@@ -318,8 +379,11 @@ class Stage {
     const canvas = this.canvas
     const pointers = new Map()
     let gesture = null
-    let bodyTap = null
-    const zoom = (distance) => { this.camera.distance = Math.max(0.05, Math.min(400, distance)) }
+    const zoom = (distance) => {
+      this.camera.auto = false
+      this.camera.distance = Math.max(0.05, Math.min(400, distance))
+      this.dirty = true
+    }
     const measure = () => {
       if (pointers.size < 2) return null
       const [a, b] = [...pointers.values()]
@@ -329,15 +393,6 @@ class Stage {
     canvas.style.cursor = 'grab'
     canvas.addEventListener('contextmenu', (event) => event.preventDefault())
     canvas.addEventListener('pointerdown', (event) => {
-      if (event.pointerType === 'touch' && this.bodyEditDraws?.size) {
-        bodyTap = pointers.size ? null : { id: event.pointerId, x: event.clientX, y: event.clientY }
-      } else bodyTap = null
-      if (event.button === 0 && event.ctrlKey && this.bodyEditDraws?.size) {
-        event.preventDefault(); event.stopPropagation();
-        const hit = this.pickBodyTriangle(event.clientX, event.clientY);
-        if (hit && this.onBodyTrianglePicked) this.onBodyTrianglePicked(hit);
-        return;
-      }
       if (event.pointerType === 'mouse' && ![0, 1, 2].includes(event.button)) return
       event.preventDefault()
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
@@ -347,7 +402,6 @@ class Stage {
       canvas.style.cursor = isPan(event) ? 'move' : 'grabbing'
     })
     canvas.addEventListener('pointermove', (event) => {
-      if (bodyTap && Math.hypot(event.clientX-bodyTap.x,event.clientY-bodyTap.y)>6) bodyTap=null
       const previous = pointers.get(event.pointerId)
       if (!previous) return
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
@@ -366,17 +420,14 @@ class Stage {
         this.pan(dx, dy)
         canvas.style.cursor = 'move'
       } else {
+        this.camera.auto = false
         this.camera.yaw -= dx * 0.008
+        this.dirty = true
         this.camera.pitch = Math.max(-1.45, Math.min(1.45, this.camera.pitch + dy * 0.008))
         canvas.style.cursor = 'grabbing'
       }
     })
     const release = (event) => {
-      if (event.type === 'pointerup' && bodyTap?.id === event.pointerId && pointers.size === 1) {
-        const hit=this.pickBodyTriangle(event.clientX,event.clientY)
-        if(hit && this.onBodyTrianglePicked)this.onBodyTrianglePicked(hit)
-      }
-      bodyTap=null
       pointers.delete(event.pointerId)
       gesture = measure()
       canvas.style.cursor = pointers.size ? 'grabbing' : 'grab'
@@ -390,11 +441,10 @@ class Stage {
     }, { passive: false })
   }
 
-  dispose(releaseContext = true) {
-    this.running = false; this.scene = null
-    cancelAnimationFrame(this.frame)
+  clearMeshes() {
     const gl = this.gl
     for (const mesh of this.meshes) {
+      mesh.skin?.dispose()
       gl.deleteVertexArray(mesh.vao)
       gl.deleteBuffer(mesh.positionBuffer)
       gl.deleteBuffer(mesh.normalBuffer)
@@ -402,37 +452,78 @@ class Stage {
       for (const buffer of mesh.indexBuffers.values()) gl.deleteBuffer(buffer)
     }
     this.meshes = []
+    this.skeleton = null
+  }
+
+  dispose(releaseContext = true) {
+    this.running = false; this.scene = null
+    this.resize.disconnect()
+    this.onFrame = null
+    cancelAnimationFrame(this.frame)
+    this.clearMeshes()
+    const gl = this.gl
+    gl.deleteTexture(this.fallbackTexture)
     if (this.textureUnits) for (const handle of this.textureUnits.values()) gl.deleteTexture(handle)
     gl.deleteProgram(this.program)
     if (releaseContext) gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 
-  resetView() {
-    const all = new Float32Array(this.meshes.reduce((sum, mesh) => sum + mesh.base.length, 0))
-    let offset = 0
+  setPose(packed) {
+    this.skeleton?.setPose(packed)
+    this.dirty = true
+  }
+
+  posedBounds() {
+    const limits = []
     for (const mesh of this.meshes) {
-      all.set(mesh.base, offset)
-      offset += mesh.base.length
+      if (this.skeleton && this.visible?.size && !this.visible.has(mesh.index)) continue
+      const points = this.skeleton ? this.skeleton.positions(mesh) : mesh.base
+      if (!points.length) continue
+      const { min, max } = boundsOf(points)
+      limits.push(...min, ...max)
     }
-    const { center, radius } = boundsOf(all.length ? all : new Float32Array(3))
+    return boundsOf(limits.length ? limits : [0, 0, 0])
+  }
+
+  resetView() {
+    this.dirty = true
+    const front = this.scene?.nativeGame || this.scene?.bem?.kind === 'weapon'
+    this.camera.yaw = front ? 0 : 0.35
+    this.camera.pitch = front ? 0.025 : 0.09
+    this.fitCamera()
+  }
+
+  fitCamera() {
+    const { min, max, center } = this.posedBounds()
+    const { yaw, pitch } = this.camera
+    const half = max.map((x,i) => (x-min[i])/2)
+    const right = [Math.cos(yaw), 0, -Math.sin(yaw)]
+    const up = [-Math.sin(pitch)*Math.sin(yaw), Math.cos(pitch), -Math.sin(pitch)*Math.cos(yaw)]
+    const depth = [Math.cos(pitch)*Math.sin(yaw), Math.sin(pitch), Math.cos(pitch)*Math.cos(yaw)]
+    const aspect = Math.max(1,this.canvas.clientWidth)/Math.max(1,this.canvas.clientHeight)
+    // Project the posed bounds in both axes. A vertical-only fit cuts off
+    // outstretched arms and horizontal weapons in portrait mode.
+    let distance = 0.01
+    const framing = 0.9*Math.tan(FOV_Y/2)
+    for (const [axis,scale] of [[right,aspect],[up,1]]) {
+      for (const sign of [-1,1]) {
+        const limit = half.reduce((sum,h,i) => sum+h*Math.abs(depth[i]+sign*axis[i]/(framing*scale)),0)
+        distance = Math.max(distance,limit)
+      }
+    }
     this.camera.target = center
-    // Distance that fits the bounding sphere in the vertical field of view —
-    // `radius * 2.4` cropped the head and feet of a standing character.
-    this.camera.distance = (radius / Math.sin(FOV_Y / 2)) * 1.06
-    this.camera.yaw = 0.45
-    this.camera.pitch = 0.12
+    this.camera.distance = distance
+    this.camera.auto = true
+    this.dirty = true
   }
 
   async load(scene, sceneId) {
     const gl = this.gl
-    for (const mesh of this.meshes) {
-      gl.deleteVertexArray(mesh.vao)
-      gl.deleteBuffer(mesh.positionBuffer)
-      gl.deleteBuffer(mesh.normalBuffer)
-      if (mesh.uvBuffer) gl.deleteBuffer(mesh.uvBuffer)
-      for (const buffer of mesh.indexBuffers.values()) gl.deleteBuffer(buffer)
-    }
-    this.meshes = []
+    this.clearMeshes()
+    const skeleton = scene.skeleton?.length
+      ? new window.BemSkinning(scene.skeleton, !!scene.skeletonMirrored) : null
+    if (scene.initialPose) skeleton?.setPose(scene.initialPose)
+    this.skeleton = skeleton
     const previousTextures = new Map()
     if (this.textureUnits) for (const [index, handle] of this.textureUnits) {
       const key = this.scene?.textures[index]?.cacheKey
@@ -453,6 +544,7 @@ class Stage {
 
     const buffers = new Map()
     const fetchBlob = async (blobId) => {
+      if (ArrayBuffer.isView(blobId)) return new Uint8Array(blobId.buffer, blobId.byteOffset, blobId.byteLength)
       if (buffers.has(blobId)) return buffers.get(blobId)
       const response = await fetch(`/data/${sceneId}/${blobId}`)
       if (!response.ok) throw new Error(`blob ${blobId}: ${response.status}`)
@@ -465,7 +557,7 @@ class Stage {
       if (!descriptor.positionsBlob) continue
       const positions = await fetchBlob(descriptor.positionsBlob)
       const base = new Float32Array(positions.buffer, positions.byteOffset, positions.byteLength / 4).slice()
-      if (scene.orientation?.rotated) for(let i=0;i<base.length;i+=3) {const y=base[i+1];base[i+1]=base[i+2];base[i+2]=-y}
+      if (!descriptor.skin && scene.orientation?.rotated) for(let i=0;i<base.length;i+=3) {const y=base[i+1];base[i+1]=base[i+2];base[i+2]=-y}
       let uvs = null
       if (descriptor.uvsBlob) {
         const raw = await fetchBlob(descriptor.uvsBlob)
@@ -483,8 +575,17 @@ class Stage {
             : new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2).slice()
           indexArrays.set(draw.indicesBlob, typed)
         }
+        const mat = draw.materialOverrides || {}
+        const floats = mat.floats || {}
+        const cutout = floats._EnableAlphaTest ?? floats._AlphaClip ?? mat.enableKeywords?.includes('_ALPHATEST_ON')
+        const glow = floats._UseEmission ?? mat.enableKeywords?.includes('_EMISSION')
+        const emission = glow ? Math.min(4,Math.max(0,floats._EmissionBrightness ?? 1)) : 0
+        const tint = mat.colors?._BaseColor || mat.colors?._Color || draw.tint
         draws.push({
           blob: draw.indicesBlob,
+          tint: tint?.length===4 ? tint : [1,1,1,1],
+          cutoff: cutout ? floats._Cutoff ?? 0.5 : draw.cutoff ?? 0,
+          emission: [0,1,2].map(i => (mat.colors?._EmissionColor?.[i] ?? 1)*emission),
           type: descriptor.indexSize === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
           count: draw.count,
           offset: (draw.first || 0) * byteSize,
@@ -492,11 +593,20 @@ class Stage {
           uvTransform: draw.uvTransform || [1, 1, 0, 0],
           when: draw.when,
           material: draw.material,
-          segment: draw.segment,
-          bodyDraw: draw.bodyDraw, bodyRegion: draw.bodyRegion, bodyTriangles: draw.bodyTriangles, indices: draw.bodyDraw ? typed : null, first: draw.first || 0,
         })
       }
-      const normals = computeNormals(base, [...indexArrays.values()])
+      let normals
+      if (descriptor.normalsBlob) {
+        const raw = await fetchBlob(descriptor.normalsBlob)
+        if (raw.byteLength !== base.byteLength) throw new Error('Invalid normal stream size')
+        normals = new Float32Array(raw.buffer, raw.byteOffset, base.length).slice()
+        if (!descriptor.skin && scene.orientation?.rotated) for(let i=0;i<normals.length;i+=3) {
+          const y=normals[i+1];normals[i+1]=normals[i+2];normals[i+2]=-y
+        }
+      } else normals = computeNormals(base, [...indexArrays.values()])
+      const attachSkin = skeleton && descriptor.skin
+        ? await skeleton.prepare(gl, descriptor.skin, base.length / 3, fetchBlob) : null
+      if (!this.running || this.scene !== scene) return
 
       const vao = gl.createVertexArray()
       gl.bindVertexArray(vao)
@@ -534,13 +644,16 @@ class Stage {
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, typed, gl.STATIC_DRAW)
         indexBuffers.set(blobId, buffer)
       }
+      const skin = attachSkin?.(this.program)
       gl.bindVertexArray(null)
 
       this.meshes.push({
         index: descriptor.index,
         name: descriptor.name,
+        surface: scene.nativeGame ? (/_face_|_iris_|_brow_|_eyebrow_/i.test(descriptor.name) ? 2 : 1) : 0,
         base,
         live: base.slice(),
+        skin,
         normals,
         draws,
         indexBuffers,
@@ -553,19 +666,15 @@ class Stage {
       })
     }
 
+    this.visible = new Set(scene.meshes.filter(m => m.visible !== false).map(m => m.index))
     this.resetView()
-    this.visible = new Set(this.meshes.map((mesh) => mesh.index))
     this.applyParameters({})
     this.ensureTextures()
   }
 
-  setVisibility(meshSet, optionState) {
-    this.visible = meshSet
-    this.optionState = optionState || {}
-  }
-
   /** Blend the sparse deformation frames for the current parameter state. */
   applyParameters(state) {
+    this.dirty = true
     const gl = this.gl
     const scene = this.scene
     if (!scene) return
@@ -658,7 +767,13 @@ class Stage {
     await Promise.all(requestable.map(async (index) => {
       const texture = scene.textures[index]
       try {
-        if (texture.gpuCompressed) {
+        if (texture.family === 'image') {
+          const image = new Blob([texture.blob], { type: texture.mime || '' })
+          const bitmap = await createImageBitmap(image, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+          try {
+            if (this.running && this.scene === scene) this.uploadTexture(index, texture, bitmap)
+          } finally { bitmap.close() }
+        } else if (texture.gpuCompressed) {
           const response = await fetch('/data/'+this.sceneId+'/'+texture.blob)
           if(!response.ok)throw new Error('Compressed texture fetch failed: '+response.status)
           const data=new Uint8Array(await response.arrayBuffer())
@@ -688,7 +803,7 @@ class Stage {
     const ext=gl.getExtension(isAstc?'WEBGL_compressed_texture_astc':'EXT_texture_compression_bptc')
     if(!ext || (!isAstc && texture.family!=='bc7'))throw new Error('GPU compressed format is unavailable')
     const block=isAstc?texture.block:4
-    if(![4,5,6].includes(block))throw new Error('Invalid compressed block size')
+    if(![4,5,6,8,10,12].includes(block))throw new Error('Invalid compressed block size')
     const internal=isAstc?ext[(texture.srgb?'COMPRESSED_SRGB8_ALPHA8_ASTC_':'COMPRESSED_RGBA_ASTC_')+block+'x'+block+'_KHR']:
       texture.srgb?ext.COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT:ext.COMPRESSED_RGBA_BPTC_UNORM_EXT
     if(!internal)throw new Error('GPU compressed format is unavailable')
@@ -716,7 +831,14 @@ class Stage {
     gl.bindTexture(gl.TEXTURE_2D, handle)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     const internal = texture.srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8
-    gl.texImage2D(gl.TEXTURE_2D, 0, internal, texture.width, texture.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data)
+    if (texture.family === 'image') {
+      const max = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+      if (data.width > max || data.height > max) {
+        gl.deleteTexture(handle)
+        throw new Error('Local texture exceeds GPU texture size')
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, internal, gl.RGBA, gl.UNSIGNED_BYTE, data)
+    } else gl.texImage2D(gl.TEXTURE_2D, 0, internal, texture.width, texture.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data)
     gl.generateMipmap(gl.TEXTURE_2D)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
@@ -726,6 +848,7 @@ class Stage {
   }
 
   reportStatus() {
+    this.dirty = true
     if (this.onStatus) {
       this.onStatus({
         pending: this.pendingDecodes,
@@ -736,45 +859,13 @@ class Stage {
   }
 
   setTextureMode(enabled) {
+    this.dirty = true
     this.texturesEnabled = enabled
   }
 
-  pickBodyTriangle(clientX, clientY) {
-    const rect = this.canvas.getBoundingClientRect(); if (!rect.width || !rect.height) return null
-    const { yaw, pitch, distance, target } = this.camera
-    const sin = Math.sin, cos = Math.cos
-    const eye = [target[0] + distance * cos(pitch) * sin(yaw), target[1] + distance * sin(pitch), target[2] + distance * cos(pitch) * cos(yaw)]
-    const forward = [-cos(pitch) * sin(yaw), -sin(pitch), -cos(pitch) * cos(yaw)]
-    const right = [cos(yaw), 0, -sin(yaw)], up = [-sin(pitch) * sin(yaw), cos(pitch), -sin(pitch) * cos(yaw)]
-    const x = ((clientX - rect.left) / rect.width * 2 - 1) * Math.tan(FOV_Y / 2) * rect.width / rect.height
-    const y = (1 - (clientY - rect.top) / rect.height * 2) * Math.tan(FOV_Y / 2)
-    const ray = forward.map((v,i) => v + right[i]*x + up[i]*y)
-    const length = Math.hypot(...ray); for(let i=0;i<3;i++) ray[i]/=length
-    let best = Infinity, hit = null
-    for (const mesh of this.meshes) {
-      if (this.visible && !this.visible.has(mesh.index)) continue
-      for (const draw of mesh.draws) {
-        if (!draw.bodyDraw || !this.bodyEditDraws?.has(draw.bodyDraw) || (draw.when && !evalWhen(draw.when, this.optionState || {}))) continue
-        const positions = mesh.live, indices = draw.indices
-        for (let t=0;t<draw.count/3;t++) {
-          const a=indices[draw.first+t*3]*3,b=indices[draw.first+t*3+1]*3,c=indices[draw.first+t*3+2]*3
-          const e1x=positions[b]-positions[a],e1y=positions[b+1]-positions[a+1],e1z=positions[b+2]-positions[a+2]
-          const e2x=positions[c]-positions[a],e2y=positions[c+1]-positions[a+1],e2z=positions[c+2]-positions[a+2]
-          const px=ray[1]*e2z-ray[2]*e2y,py=ray[2]*e2x-ray[0]*e2z,pz=ray[0]*e2y-ray[1]*e2x
-          const det=e1x*px+e1y*py+e1z*pz;if(Math.abs(det)<1e-10)continue
-          const vx=eye[0]-positions[a],vy=eye[1]-positions[a+1],vz=eye[2]-positions[a+2]
-          const u=(vx*px+vy*py+vz*pz)/det;if(u<0||u>1)continue
-          const qx=vy*e1z-vz*e1y,qy=vz*e1x-vx*e1z,qz=vx*e1y-vy*e1x
-          const w=(ray[0]*qx+ray[1]*qy+ray[2]*qz)/det;if(w<0||u+w>1)continue
-          const distance=(e2x*qx+e2y*qy+e2z*qz)/det
-          if(distance>0&&distance<best){best=distance;hit={bodyDraw:draw.bodyDraw,triangle:draw.bodyTriangles?.[t] ?? t}}
-        }
-      }
-    }
-    return hit
-  }
-
   render() {
+    this.onFrame?.(performance.now())
+    this.dirty = false
     const gl = this.gl
     const canvas = this.canvas
     const ratio = Math.min(window.devicePixelRatio || 1, 2)
@@ -785,11 +876,7 @@ class Stage {
       canvas.height = height
     }
     gl.viewport(0, 0, width, height)
-    const theme = globalThis.document?.documentElement?.dataset?.theme
-    if (theme === 'ba') gl.clearColor(0.78, 0.88, 0.95, 1)
-    else if (theme === 'endfield') gl.clearColor(0.84, 0.84, 0.83, 1)
-    else if (theme === 'rhine') gl.clearColor(0.9, 0.88, 0.85, 1)
-    else gl.clearColor(0.09, 0.095, 0.11, 1)
+    gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     if (this.meshes.length === 0) return
 
@@ -799,7 +886,7 @@ class Stage {
       target[1] + distance * Math.sin(pitch),
       target[2] + distance * Math.cos(pitch) * Math.cos(yaw),
     ]
-    perspective(this.projection, FOV_Y, width / height, distance / 400, distance * 40)
+    perspective(this.projection, FOV_Y, width / height, distance / 100, distance * 40)
     lookAt(this.view, eye, target, [0, 1, 0])
 
     gl.useProgram(this.program)
@@ -807,29 +894,38 @@ class Stage {
     gl.uniformMatrix4fv(this.loc.view, false, this.view)
     gl.uniform3fv(this.loc.camera, eye)
     gl.uniform3fv(this.loc.clay, CLAY)
-    gl.activeTexture(gl.TEXTURE0)
     gl.uniform1i(this.loc.albedo, 0)
+    gl.uniform1i(this.loc.palette, 1)
+    gl.uniform1f(this.loc.mirrorX, this.skeleton?.mirrorX ? -1 : 1)
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D, this.fallbackTexture)
+    gl.activeTexture(gl.TEXTURE0)
 
     const texturesOn = this.texturesEnabled !== false
-    const state = this.optionState || {}
     for (const mesh of this.meshes) {
       if (this.visible && !this.visible.has(mesh.index)) continue
       gl.bindVertexArray(mesh.vao)
+      gl.uniform1i(this.loc.skinned, mesh.skin ? 1 : 0)
+      gl.uniform1i(this.loc.surface, mesh.surface || 0)
+      if (mesh.skin) {
+        gl.activeTexture(gl.TEXTURE1)
+        mesh.skin.bind()
+        gl.activeTexture(gl.TEXTURE0)
+      }
       for (const draw of mesh.draws) {
-        if (draw.when && !evalWhen(draw.when, state)) continue
-        if (this.bodyEditDraws?.size && !this.bodyEditDraws.has(draw.bodyDraw)) continue
+        if (draw.when === false) continue
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indexBuffers.get(draw.blob))
-        const highlighted = (this.highlightSegment && draw.segment === this.highlightSegment) || this.highlightSegments?.has(draw.segment)
-        const bodyColors = {neck:[0.95,0.65,0.25],head:[0.95,0.4,0.55],torso:[0.3,0.7,0.95],pelvis:[0.65,0.4,0.9],left_arm:[0.3,0.85,0.5],right_arm:[0.15,0.7,0.65],left_leg:[0.9,0.75,0.3],right_leg:[0.8,0.45,0.2],unclassified:[0.6,0.6,0.6]}
-        const bodyColor = this.bodyEditDraws?.size && bodyColors[draw.bodyRegion]
-        gl.uniform3fv(this.loc.clay, highlighted ? [1.0, 0.72, 0.08] : bodyColor || CLAY)
-        const handle = !highlighted && !bodyColor && texturesOn && draw.texture !== null ? this.textureUnits.get(draw.texture) : null
+        const handle = texturesOn && draw.texture !== null ? this.textureUnits.get(draw.texture) : null
         if (handle) {
           gl.bindTexture(gl.TEXTURE_2D, handle)
           gl.uniform1i(this.loc.hasAlbedo, 1)
         } else {
+          gl.bindTexture(gl.TEXTURE_2D, this.fallbackTexture)
           gl.uniform1i(this.loc.hasAlbedo, 0)
         }
+        gl.uniform4fv(this.loc.tint, draw.tint)
+        gl.uniform1f(this.loc.cutoff, draw.cutoff)
+        gl.uniform3fv(this.loc.emission, draw.emission)
         gl.uniform4fv(this.loc.uvTransform, draw.uvTransform)
         gl.drawElements(gl.TRIANGLES, draw.count, draw.type, draw.offset)
       }

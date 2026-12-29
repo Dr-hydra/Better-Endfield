@@ -21,11 +21,10 @@ Partial Public Class AboutPage
         BindPreference(AutoCheckUpdates, "app.AutoCheckUpdates")
         BindPreference(AutoResources, "app.AutoUpdateResources")
         BindPackage("core", CorePinned, CoreAction)
-        BindPackage("preview", PreviewPinned, PreviewAction)
         AddHandler Backend.ResourceProgress, Sub(kind, received, total)
             If Not ResourceBusy OrElse Not CancelResources.IsEnabled OrElse total <= 0 Then Return
             ShowResourceStatus(If(received = total, TrSource("正在校验资源…"),
-                TrFormat("About.Downloading", PackageName(kind), received / total)))
+                TrFormat("About.Downloading", TrSource("基础资源"), received / total)))
         End Sub
         AddHandler CheckUpdates.Click, Async Sub() Await CheckSoftwareAsync(False)
         AddHandler OpenReleases.Click, Sub() BeActions.OpenExternal(ReleaseUrl)
@@ -161,7 +160,6 @@ Partial Public Class AboutPage
             ResourceInfo = latest
             OpenResources.ToolTip = DesktopRpc.ValueText(latest, "root")
             FillPackage("core", CoreVersion, CorePinned, CoreAction)
-            FillPackage("preview", PreviewVersion, PreviewPinned, PreviewAction)
             Return True
         Catch ex As Exception
             If Not Backend.Closing Then
@@ -200,15 +198,16 @@ Partial Public Class AboutPage
             Else
                 Select Case method
                     Case "resources.check"
-                        message = String.Join("  ·  ", {"core", "preview"}.Select(Function(kind)
-                            Dim available = DesktopRpc.ValueText(result, kind)
-                            Dim current As Version = Nothing, latest As Version = Nothing
-                            If Not Version.TryParse(available, latest) Then Return TrFormat("About.Unavailable", PackageName(kind))
-                            If Version.TryParse(DesktopRpc.ValueText(ResourceInfo, kind & "Version"), current) AndAlso current >= latest Then
-                                Return TrFormat("About.Current", PackageName(kind))
-                            End If
-                            Return TrFormat("About.Latest", PackageName(kind), available)
-                        End Function))
+                        Dim available = DesktopRpc.ValueText(result, "core")
+                        Dim current As Version = Nothing, latest As Version = Nothing
+                        Dim label = TrSource("基础资源")
+                        If Not Version.TryParse(available, latest) Then
+                            message = TrFormat("About.Unavailable", label)
+                        ElseIf Version.TryParse(DesktopRpc.ValueText(ResourceInfo, "coreVersion"), current) AndAlso current >= latest Then
+                            message = TrFormat("About.Current", label)
+                        Else
+                            message = TrFormat("About.Latest", label, available)
+                        End If
                     Case "resources.setPinned"
                         message = TrSource("已保存资源版本设置。")
                     Case "resources.import"
@@ -233,18 +232,13 @@ Partial Public Class AboutPage
         ImportResources.IsEnabled = True
     End Function
 
-    Private Shared Function PackageName(kind As String) As String
-        Return TrSource(If(kind = "core", "基础资源", "预览资源"))
-    End Function
-
     Private Function PackageMessage(item As JsonElement) As String
-        Dim kind = DesktopRpc.ValueText(item, "packageType")
-        Dim label = PackageName(kind)
+        Dim label = TrSource("基础资源")
         Select Case DesktopRpc.ValueText(item, "status")
             Case "pinned" : Return TrFormat("About.Pinned", label)
             Case "unavailable" : Return TrFormat("About.Unavailable", label)
             Case "updated"
-                If kind = "core" Then CoreRestartPending = True
+                CoreRestartPending = True
                 Return TrFormat("About.Updated", label, DesktopRpc.ValueText(item, "version"))
             Case Else : Return TrFormat("About.Current", label)
         End Select

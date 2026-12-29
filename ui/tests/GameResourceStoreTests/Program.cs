@@ -36,6 +36,13 @@ try
     Check(GameResourceStore.ResolveRoot(null, extracted) == Path.Combine(extracted, "resources"),
         "missing process path uses assembly directory");
     Check(GameResourceStore.Resolve("core", root) is null, "missing pack");
+    string retired = Path.Combine(root, "preview/windows/1.6.3.1");
+    Directory.CreateDirectory(retired);
+    File.WriteAllText(Path.Combine(retired, "manifest.json"), JsonSerializer.Serialize(new
+    { schemaVersion = 1, kind = "betterendfield-resource-pack", packageType = "preview", platform = "windows",
+        version = "1.6.3.1", files = new Dictionary<string,long>() }));
+    Check(GameResourceStore.Resolve("preview", root) is null && !GameResourceStore.Installed("preview", root).Any(),
+        "already installed non-core resources are never resolved");
     Pack("1.6.3.2"); Pack("1.6.3.10"); Pack("9.9.9.1", "android");
     var snapshot = GameResourceStore.Resolve("core", root)!;
     Check(snapshot.Version == "1.6.3.10", "numeric version and platform filtering");

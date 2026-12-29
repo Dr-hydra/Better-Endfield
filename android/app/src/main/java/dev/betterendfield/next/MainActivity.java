@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.ComponentDialog;
@@ -94,6 +95,9 @@ public final class MainActivity extends ModuleActivity {
     private String[] voiceLanguageLabels;
 
     private final Map<String, Spinner> ruleSpinners = new LinkedHashMap<>();
+    private final BemField homeQuery = new BemField("");
+    private List<Enhancement> enhancements;
+    private List<FeatureSearch> homeSearch;
     private boolean initializingRules = true;
     private String lastSavedRules = "";
     private BemSettingsState voiceState;
@@ -160,6 +164,11 @@ public final class MainActivity extends ModuleActivity {
                     goTo(HOME_PAGE);
                     return;
                 }
+                if (!homeQuery.getText().isEmpty()) {
+                    homeQuery.setText("");
+                    scrollToTop();
+                    return;
+                }
                 setEnabled(false);
                 getOnBackPressedDispatcher().onBackPressed();
                 setEnabled(true);
@@ -181,6 +190,10 @@ public final class MainActivity extends ModuleActivity {
         bemContent.setPadding(0, 0, 0, 0);
         bemPage = new BemInstallPage(this, bemContent, savedInstanceState,
                 () -> goTo(ENHANCEMENT_PAGE));
+        // Localized labels and actions are stable until the activity is recreated.
+        // Read each live switch only when the directory is rendered.
+        enhancements = buildEnhancements();
+        homeSearch = buildHomeSearch();
         setupPageNavigation();
         setupModelPage();
         setupHomePage();
@@ -205,10 +218,10 @@ public final class MainActivity extends ModuleActivity {
     private void checkUpdateOnStartup() {
         android.content.SharedPreferences prefs = FrameworkSettings.open(this);
         if (!prefs.getBoolean(ModuleSettings.AUTO_CHECK_UPDATES, true)) return;
-        boolean missingCore=GameResourceStore.resolve(this,"core")==null;
+        boolean missingCore=GameResourceStore.resolveCore(this)==null;
         new Thread(() -> {try {
-            DistributionUpdater.update(getApplicationContext(),false,false);
-            if(missingCore && GameResourceStore.resolve(this,"core")!=null)runOnUiThread(()->{if(!isFinishing() && !isDestroyed())recreate();});
+            DistributionUpdater.update(getApplicationContext(),false);
+            if(missingCore && GameResourceStore.resolveCore(this)!=null)runOnUiThread(()->{if(!isFinishing() && !isDestroyed())recreate();});
         }catch(Exception ignored){}},"startup-resource-update").start();
         new Thread(() -> {
             try {
@@ -429,7 +442,7 @@ public final class MainActivity extends ModuleActivity {
         ComposeView overview = new ComposeView(this);
         BemHome.bind(overview, getString(R.string.home_title), enabled.size(),
                 getResources().getQuantityString(R.plurals.home_count_unit, enabled.size()), getString(R.string.home_none),
-                groupLabels, items, entry);
+                groupLabels, items, entry, homeSearch, homeQuery);
         page.addView(overview, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -1222,6 +1235,108 @@ public final class MainActivity extends ModuleActivity {
         return 0;
     }
 
+    // The directory and search share destinations. Only the directory needs
+    // switch values, so searching never republishes settings or reads status.
+    private record Enhancement(String group, FeatureSearch target, BooleanSupplier enabled) {}
+
+    private List<Enhancement> buildEnhancements() {
+        return List.of(
+                new Enhancement(GROUP_INDEX_MODELS, new FeatureSearch(getString(R.string.model_page),
+                        labels(R.string.model_character, R.string.model_action, R.string.home_feature_logo),
+                        "开屏模型 登录场景 登录模型 登录角色模型替换 动作 强制循环 交叉混合 模型缩放 主题色 logo login model animation loop scale",
+                        this::openModelPage), () -> ModuleSettings.isModelEnabled(this)),
+                new Enhancement(GROUP_INDEX_MODELS, new FeatureSearch(getString(R.string.custom_model_page),
+                        labels(R.string.library_models, R.string.library_favorites, R.string.library_new_group),
+                        "第三方模型 模型包 模型预览 动作预览 安装 导入 分组 收藏 自定义模型 mod bem import custom model library favorites preview animation",
+                        this::openCustomModelPage), null),
+                new Enhancement(GROUP_INDEX_MODELS, new FeatureSearch(getString(R.string.appearance_card_title),
+                        labels(R.string.appearance_weapon_section_title, R.string.appearance_character_unmasked,
+                                R.string.appearance_effects_section_title),
+                        "管理员外观 水墨 武器 宏愿 服装 摘面具 剑光 特效 appearance ink weapon unmasked effects",
+                        () -> openEnhancementFeature(EnhancementSettingsActivity.APPEARANCE)),
+                        () -> ModuleSettings.isAppearanceEnabled(this)),
+                new Enhancement(GROUP_INDEX_GAMEPLAY, new FeatureSearch(getString(R.string.ui_card_title),
+                        labels(R.string.ui_hide_uid, R.string.ui_hide_hud, R.string.ui_pc),
+                        "界面增强 隐藏UID 去水印 隐藏界面 隐藏HUD PC界面 键鼠 电脑布局 hide uid watermark hud pcui interface",
+                        () -> openEnhancementFeature(EnhancementSettingsActivity.INTERFACE)),
+                        () -> interfaceState() != null),
+                new Enhancement(GROUP_INDEX_GAMEPLAY, new FeatureSearch(Text.of("显示增强"),
+                        String.join(" · ", Text.of("帧率上限"), Text.of("渲染分辨率"), Text.of("屏幕方向")),
+                        "显示增强 帧率上限 解锁帧率 帧数 分辨率 横屏 竖屏 屏幕方向 display fps framerate resolution orientation",
+                        () -> openEnhancementFeature(EnhancementSettingsActivity.DISPLAY)),
+                        () -> ModuleSettings.isDisplayEnabled(this)),
+                new Enhancement(GROUP_INDEX_GAMEPLAY, new FeatureSearch(getString(R.string.camera_card_title),
+                        labels(R.string.camera_free, R.string.camera_global_fov_value, R.string.camera_pause),
+                        "相机增强 自由相机 自由视角 自由镜头 角色跟随 移动速度 全局视野 视场角 时间冻结 时停 暂停 反虚化 去虚化 free camera follow speed fov pause freeze dither",
+                        () -> openEnhancementFeature(EnhancementSettingsActivity.CAMERA)),
+                        () -> cameraState() != null),
+                new Enhancement(GROUP_INDEX_GAMEPLAY, new FeatureSearch(getString(R.string.home_feature_dash),
+                        labels(R.string.dash_aglina, R.string.dash_liino, R.string.dash_jsspsi),
+                        "持续冲刺 奔跑 疾跑 洁尔佩塔 梨诺 祀 sustained dash sprint gilberta reno",
+                        () -> openEnhancementFeature(EnhancementSettingsActivity.DASH)),
+                        () -> ModuleSettings.isSustainedDashEnabled(this)),
+                new Enhancement(GROUP_INDEX_GAMEPLAY, new FeatureSearch(getString(R.string.overlay_card_title),
+                        labels(R.string.overlay_auto_snap, R.string.overlay_transparency, R.string.overlay_preview),
+                        "悬浮窗 浮窗 悬浮球 透明度 贴边 吸附 预览 overlay floating window transparency snap preview",
+                        () -> openEnhancementFeature(EnhancementSettingsActivity.OVERLAY)),
+                        () -> ModuleSettings.isOverlayEnabled(this)),
+                new Enhancement(GROUP_INDEX_CONTENT, new FeatureSearch(getString(R.string.voice_page),
+                        Text.of("设置角色语言") + " · " + Text.of("自定义语音包"),
+                        "角色配音 语音包 自定义语音 角色语言 配音语言 voice dubbing language bevoice",
+                        this::openVoicePage), () -> !voiceSummary().isEmpty()),
+                new Enhancement(GROUP_INDEX_CONTENT, new FeatureSearch(getString(R.string.mmd_title),
+                        labels(R.string.mmd_import_label, R.string.mmd_body, R.string.camera_keyframe_loop),
+                        "MMD 作品库 导入 舞蹈 动作 循环播放 音乐 音频 音量 表情 地形跟随 运镜 布料 关键帧 vmd dance motion music audio loop camera cloth terrain keyframe",
+                        this::openMmdLibrary), () -> ModuleSettings.isMmdEnabled(this)),
+                new Enhancement(GROUP_INDEX_CONTENT, new FeatureSearch(Text.of("会客室媒体屏"),
+                        Text.of("导入媒体文件") + " · " + Text.of("投屏与适配"),
+                        "会客室媒体屏 媒体屏幕 播放视频声音 图片轮播 循环播放 大屏投屏 小屏投屏 音量 输出分辨率 快捷键 guest room media screen video slideshow image audio loop volume hotkey",
+                        this::openMediaScreen), null),
+                new Enhancement(GROUP_INDEX_CONTENT, new FeatureSearch(Text.of("创意工坊"),
+                        getString(R.string.bem_models_title),
+                        "创意工坊 创意工场 模型下载 workshop download models", this::openWorkshop), null));
+    }
+
+    private String labels(int... ids) {
+        List<String> names = new ArrayList<>();
+        for (int id : ids) names.add(getString(id));
+        return String.join(" · ", names);
+    }
+
+    private List<FeatureSearch> buildHomeSearch() {
+        List<FeatureSearch> targets = new ArrayList<>();
+        for (Enhancement item : enhancements) targets.add(item.target());
+        targets.add(new FeatureSearch(getString(R.string.enhancement_page),
+                labels(R.string.enhancement_group_models, R.string.enhancement_group_gameplay,
+                        R.string.enhancement_group_content),
+                "增强功能 功能列表 enhancements", () -> goTo(ENHANCEMENT_PAGE)));
+        targets.add(new FeatureSearch(getString(R.string.custom_model_page) + " › " + getString(R.string.library_settings),
+                labels(R.string.bem_hot_switch, R.string.bem_storage),
+                "第三方模型设置 实验功能 模型热切换 克隆模型 释放旧模型资源 模型加载优化 加载速度 关闭模型校验 强制应用模型修改 存储 本地副本 bem settings experimental hot switch clone loading validation storage",
+                () -> {
+                    openCustomModelPage();
+                    bemPage.showTab(BemLibraryView.SETTINGS);
+                }));
+        targets.add(new FeatureSearch(getString(R.string.custom_model_page) + " › " + getString(R.string.library_sources),
+                labels(R.string.bem_models_quark, R.string.bem_models_baidu),
+                "外观下载 获取模型 模型下载 夸克网盘 百度网盘 discord download sources quark baidu",
+                () -> {
+                    openCustomModelPage();
+                    bemPage.showTab(BemLibraryView.SOURCES);
+                }));
+        targets.add(new FeatureSearch(getString(R.string.personalization),
+                labels(R.string.skin_section, R.string.wallpaper_section, R.string.skin_intro),
+                "个性化 界面主题 皮肤 壁纸 背景 启动动画 深色 浅色 夜间模式 personalization theme skin wallpaper background intro dark light",
+                () -> startActivity(new Intent(this, PersonalizationActivity.class))));
+        targets.add(new FeatureSearch(getString(R.string.about_page),
+                String.join(" · ", Text.of("界面语言"), Text.of("软件更新"), Text.of("资源更新"), Text.of("诊断日志")),
+                "关于 设置 语言 版本 软件更新 检查更新 资源包 诊断日志 导出日志 反馈 about settings language version update resources diagnostics logs github discord",
+                () -> goTo(ABOUT_PAGE)));
+        targets.add(new FeatureSearch(getString(R.string.sponsor), "",
+                "赞助 支持作者 捐赠 sponsor donate", () -> SponsorDialog.show(this)));
+        return targets;
+    }
+
     private void setupEnhancementPage() {
         ModuleSettings.republishConfigurations(this);
         LinearLayout page = findViewById(R.id.enhancement_section);
@@ -1229,36 +1344,11 @@ public final class MainActivity extends ModuleActivity {
         page.removeAllViews();
 
         List<BemIndexItem> items = new ArrayList<>();
-        indexItem(items, GROUP_INDEX_MODELS, getString(R.string.model_page),
-                ModuleSettings.isModelEnabled(this), this::openModelPage);
-        // No switch to report: the third-party model page manages packages.
-        indexItem(items, GROUP_INDEX_MODELS, getString(R.string.custom_model_page),
-                null, this::openCustomModelPage);
-        indexItem(items, GROUP_INDEX_MODELS, getString(R.string.appearance_card_title),
-                ModuleSettings.isAppearanceEnabled(this),
-                () -> openEnhancementFeature(EnhancementSettingsActivity.APPEARANCE));
-        indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.ui_card_title),
-                interfaceState() != null,
-                () -> openEnhancementFeature(EnhancementSettingsActivity.INTERFACE));
-        indexItem(items, GROUP_INDEX_GAMEPLAY, Text.of("显示增强"),
-                ModuleSettings.isDisplayEnabled(this),
-                () -> openEnhancementFeature(EnhancementSettingsActivity.DISPLAY));
-        indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.camera_card_title),
-                cameraState() != null,
-                () -> openEnhancementFeature(EnhancementSettingsActivity.CAMERA));
-        indexItem(items, GROUP_INDEX_GAMEPLAY, Text.of("持续冲刺"),
-                ModuleSettings.isSustainedDashEnabled(this),
-                () -> openEnhancementFeature(EnhancementSettingsActivity.DASH));
-        indexItem(items, GROUP_INDEX_GAMEPLAY, getString(R.string.overlay_card_title),
-                ModuleSettings.isOverlayEnabled(this),
-                () -> openEnhancementFeature(EnhancementSettingsActivity.OVERLAY));
-        indexItem(items, GROUP_INDEX_CONTENT, getString(R.string.voice_page),
-                !voiceSummary().isEmpty(), this::openVoicePage);
-        indexItem(items, GROUP_INDEX_CONTENT, getString(R.string.mmd_title),
-                ModuleSettings.isMmdEnabled(this), this::openMmdLibrary);
-        // Neither has a switch of its own.
-        indexItem(items, GROUP_INDEX_CONTENT, Text.of("会客室媒体屏"), null, this::openMediaScreen);
-        indexItem(items, GROUP_INDEX_CONTENT, Text.of("创意工坊"), null, this::openWorkshop);
+        for (Enhancement item : enhancements) {
+            FeatureSearch target = item.target();
+            indexItem(items, item.group(), target.title,
+                    item.enabled() == null ? null : item.enabled().getAsBoolean(), target.open);
+        }
 
         Map<String, String> groupLabels = new LinkedHashMap<>();
         groupLabels.put(GROUP_INDEX_MODELS, getString(R.string.enhancement_group_models));

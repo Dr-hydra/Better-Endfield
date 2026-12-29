@@ -1197,27 +1197,6 @@ const NS = 'bem-preview'
 const API = '/dsh-bem/'
 
 const zh = {
-  resources: "预览资源",
-  resourceReady: "已启用",
-  resourceMissing: "未启用可用的预览资源",
-  resourceCharacters: "个角色 / 变体",
-  astcAvailable: "当前浏览器支持 ASTC，可选择 ASTC 以减少解码开销，也可使用 BC7。",
-  astcUnavailable: "当前浏览器不支持 ASTC，建议选择 BC7。由你选择，不按服务器系统决定。",
-  resourceFormat: "资源包格式",
-  resourcePath: "DSH 运行端的本地目录",
-  resourcePathHint: "resources 根目录或含 manifest.json 的包目录",
-  resourceApply: "应用并刷新预览",
-  resourceLocalOnly: "仅读取已解压的本地资源，不自动下载。路径设置仅用于当前 DSH 会话；长期使用可设置 BEM_PREVIEW_RESOURCES 和 BEM_PREVIEW_PLATFORM。",
-  resourceRelease: "打开资源发布页",
-  nativeCompletion: "原生补全",
-  native_ready: "已就绪",
-  native_not_installed: "未安装预览资源",
-  native_character_not_covered: "资源未覆盖此角色",
-  native_identity_mismatch: "角色部件身份不匹配",
-  native_invalid_package: "资源包无效",
-  native_invalid_character: "部分角色资源无效",
-  native_pinned_version_missing: "固定的资源版本不存在",
-
   'view.preview': '预览',
   empty: '还没有可预览的包',
   emptyHint: '让 agent 调用 bem 工具：{ action: "preview", path: "…/xxx.bem" }，这里会立刻出现模型。',
@@ -1241,38 +1220,17 @@ const zh = {
   decodeFailed: '张解码失败',
   clay: '素模',
   noTexture: '无贴图',
-  astc: 'ASTC 贴图需要浏览器 GPU 支持，不支持时可选 BC7',
-  astcCount: '{n} 张 ASTC 贴图需要浏览器 GPU 支持，不支持时可选 BC7',
+  astc: 'ASTC 贴图需要浏览器 GPU 支持',
+  astcCount: '{n} 张 ASTC 贴图需要浏览器 GPU 支持',
   reset: '重置视角',
   controlsMouse: '左键旋转 · 右键/中键或 Shift+拖动平移 · 滚轮缩放',
   controlsTouch: '单指旋转 · 双指平移/缩放',
   showAll: '全部显示',
   hideNone: '全部隐藏',
-  note: '显示包内网格；本地资源可按精确身份补全保留的原生部件。',
+  note: '当前显示模型包内的网格和贴图。',
 }
 
 const en = {
-  resources: "Preview resources",
-  resourceReady: "Active",
-  resourceMissing: "No usable preview resources selected",
-  resourceCharacters: "characters / variants",
-  astcAvailable: "This browser supports ASTC. Select ASTC to avoid BC decoding, or use BC7.",
-  astcUnavailable: "This browser lacks ASTC support; BC7 is recommended. The choice is yours, independent of the server OS.",
-  resourceFormat: "Pack format",
-  resourcePath: "Local directory on the DSH host",
-  resourcePathHint: "resources root or pack directory containing manifest.json",
-  resourceApply: "Apply and refresh preview",
-  resourceLocalOnly: "Reads extracted local files only; never downloads automatically. Selection lasts for this DSH session; use BEM_PREVIEW_RESOURCES and BEM_PREVIEW_PLATFORM for persistent configuration.",
-  resourceRelease: "Open resource release",
-  nativeCompletion: "Native completion",
-  native_ready: "Ready",
-  native_not_installed: "Preview resources not installed",
-  native_character_not_covered: "Character not covered",
-  native_identity_mismatch: "Component identities do not match",
-  native_invalid_package: "Invalid resource pack",
-  native_invalid_character: "Some character resources are invalid",
-  native_pinned_version_missing: "Pinned resource version is missing",
-
   'view.preview': 'Preview',
   empty: 'No preview yet',
   emptyHint: 'Ask the agent to call the bem tool: { action: "preview", path: "…/xxx.bem" }.',
@@ -1296,14 +1254,14 @@ const en = {
   decodeFailed: 'failed to decode',
   clay: 'Clay',
   noTexture: 'No texture',
-  astc: 'ASTC requires GPU support; select BC7 if unavailable',
-  astcCount: '{n} ASTC requires GPU support; select BC7 if unavailable',
+  astc: 'ASTC requires GPU support',
+  astcCount: '{n} ASTC requires GPU support',
   reset: 'Reset view',
   controlsMouse: 'Left drag: orbit · Right/middle or Shift+drag: pan · Wheel: zoom',
   controlsTouch: 'One finger: orbit · Two fingers: pan/pinch',
   showAll: 'Show all',
   hideNone: 'Hide all',
-  note: 'Shows package meshes and, when local resources match, untouched original components.',
+  note: 'Showing meshes and textures from this package.',
 }
 
 /* ------------------------------------------------------------------ */
@@ -2169,51 +2127,6 @@ const styles = {
   },
 }
 
-function ResourcePanel({ t, gl }) {
-  const [open, setOpen] = React.useState(false)
-  const [info, setInfo] = React.useState(null)
-  const [path, setPath] = React.useState('')
-  const [platform, setPlatform] = React.useState('windows')
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState(null)
-  const [astc, setAstc] = React.useState(null)
-  React.useEffect(() => {
-    if (!open) return undefined
-    let cancelled = false
-    const context = gl || document.createElement('canvas').getContext('webgl2')
-    setAstc(Boolean(context?.getExtension('WEBGL_compressed_texture_astc')))
-    if (!gl) context?.getExtension('WEBGL_lose_context')?.loseContext()
-    setBusy(true)
-    fetch(`${API}api/resources`, { cache: 'no-store' }).then(async (response) => {
-      if (!response.ok) throw new Error(`resources HTTP ${response.status}`)
-      const data = await response.json()
-      if (!cancelled) { setInfo(data); setPath(data.path || ''); setPlatform(data.selectedPlatform || 'windows'); setError(null) }
-    }).catch((failure) => { if (!cancelled) setError(failure.message) }).finally(() => { if (!cancelled) setBusy(false) })
-    return () => { cancelled = true }
-  }, [open])
-  const apply = async () => {
-    setBusy(true); setError(null)
-    try {
-      const response = await fetch(`${API}api/resources`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, platform }) })
-      const data = await response.json()
-      if (!response.ok || !data.ok) throw new Error(data.error || data.message || data.reason || `HTTP ${response.status}`)
-      setInfo(data)
-    } catch (failure) { setError(failure.message) } finally { setBusy(false) }
-  }
-  return h('details', { style: { ...styles.section, maxWidth: '100%' }, onToggle: (event) => setOpen(event.currentTarget.open) },
-    h('summary', { style: { ...styles.sectionTitle, cursor: 'pointer' } }, t('resources')),
-    open ? h('div', { style: { display: 'grid', gap: 8, paddingTop: 8 } },
-      h('div', { style: styles.muted }, info?.status === 'ready' ? `${t('resourceReady')} · ${info.version} · ${info.characters} ${t('resourceCharacters')}` : t('resourceMissing')),
-      h('div', { style: styles.muted }, t(astc ? 'astcAvailable' : 'astcUnavailable')),
-      h('label', null, t('resourceFormat'), h('select', { value: platform, disabled: busy, onChange: (event) => setPlatform(event.target.value), style: { width: '100%', marginTop: 4 } },
-        h('option', { value: 'windows' }, 'BC7 (Windows)'), h('option', { value: 'android' }, 'ASTC (Android)'))),
-      h('label', null, t('resourcePath'), h('input', { value: path, disabled: busy, onChange: (event) => setPath(event.target.value), style: { width: '100%', boxSizing: 'border-box', marginTop: 4 }, placeholder: t('resourcePathHint') })),
-      h('button', { style: styles.chip, disabled: busy || !path.trim(), onClick: apply }, t(busy ? 'loading' : 'resourceApply')),
-      error ? h('div', { role: 'alert', style: { color: '#d66', overflowWrap: 'anywhere' } }, error) : null,
-      h('div', { style: styles.muted }, t('resourceLocalOnly')),
-      h('a', { href: 'https://github.com/Dr-hydra/Better-Endfield/releases/tag/game-resources', target: '_blank', rel: 'noreferrer' }, t('resourceRelease'))) : null)
-}
-
 function PreviewView() {
   const t = React.useMemo(() => (key) => {
     const dict = (typeof navigator !== 'undefined' && navigator.language || '').startsWith('zh') ? zh : en
@@ -2301,6 +2214,12 @@ function PreviewView() {
     let cancelled = false
     setError(null)
     setScene(null)
+    if (latest.gameViewer) {
+      stageRef.current?.dispose()
+      decoderRef.current?.dispose()
+      stageRef.current = decoderRef.current = null
+      return undefined
+    }
     fetch(`${API}api/scene/${latest.id}`, { cache: 'no-store' })
       .then((response) => {
         if (!response.ok) throw new Error(response.status === 410 ? t('expired') : `scene: ${response.status}`)
@@ -2351,16 +2270,6 @@ function PreviewView() {
       const chosen = scene.appearances.find((item) => item.id === appearance) || scene.appearances[0]
       base = meshesForAppearance(chosen)
     } else base = new Set(scene.meshes.map((mesh) => mesh.index))
-    // An all-hide choice is deliberately empty; never re-enable every mesh.
-    const chosen = scene.appearances.find((item) => item.id === appearance) || scene.appearances[0]
-    for (const item of scene.nativeMeshes || []) {
-      const rule = scene.componentRules.find((rule) => rule.target === item.target)
-      const operation = scene.componentRules.length
-        ? rule?.candidates.find((candidate) => evalWhen(candidate.when, optionState))?.operation
-        : chosen?.components.find((component) => component.target === item.target)?.operation
-      if (!operation || operation === 'keep') base.add(item.index)
-      else base.delete(item.index)
-    }
     const result = new Set()
     for (const index of base) if (!hidden[index]) result.add(index)
     return result
@@ -2425,10 +2334,17 @@ function PreviewView() {
   if (!latest?.id) {
     return h('div', { style: styles.empty },
       h('div', { style: styles.title }, t('empty')),
-      h('div', { style: { maxWidth: 420 } }, t('emptyHint')),
-      h(ResourcePanel, { t }))
+      h('div', { style: { maxWidth: 420 } }, t('emptyHint')))
   }
 
+  if (latest.gameViewer) {
+    const lang = navigator.language?.startsWith('zh') ? 'zh' : 'en'
+    return h('iframe', {
+      key: latest.id, title: t('view.preview'),
+      src: API + 'viewer/' + latest.id + '/index.html?lang=' + lang,
+      style: { width: '100%', height: '100%', flex: 1, border: 0 },
+    })
+  }
   if (!scene) {
     return h('div', { style: styles.empty }, h('div', null, t('loading')))
   }
@@ -2456,9 +2372,6 @@ function PreviewView() {
           status.errors.size > 0 ? ` · ${status.errors.size} ${t('decodeFailed')}` : ''),
       ),
       h('div', { style: styles.panel },
-        h(ResourcePanel, { t, gl: stageRef.current?.gl }),
-        scene.nativeCompletion ? h('div', { style: { ...styles.muted, padding: '4px 0 12px', overflowWrap: 'anywhere' }, title: scene.nativeCompletion.message || scene.nativeCompletion.reason },
-          `${t('nativeCompletion')}: ${t('native_' + scene.nativeCompletion.reason)} · ${scene.nativeCompletion.meshes} ${t('parts')}`) : null,
         scene.appearances.length > 0
           ? h('div', { style: styles.section },
             h('div', { style: styles.sectionTitle }, t('appearance')),

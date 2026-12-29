@@ -28,8 +28,8 @@ import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { resolve, join, delimiter } from 'node:path'
 
-import { inspect, validate, preview, getScene, latestSceneId, initialSelection } from './bem/preview.js'
-import { previewResourcesStatus, configurePreviewResources } from './bem/resources.js'
+import { inspect, validate, preview, getScene, latestSceneId, initialSelection, disposePreviews } from './bem/preview.js'
+import { previewTools } from './bem/preview-host.mjs'
 
 export const name = 'bem-creator'
 export const inject = ['skills']
@@ -131,31 +131,6 @@ function sendJson(res, status, value) {
   send(res, status, Buffer.from(JSON.stringify(value), 'utf8'), 'application/json; charset=utf-8')
 }
 
-function selectResources(path, platform) {
-  const result = configurePreviewResources(path, platform)
-  if (result.ok) {
-    const current = getScene(latestSceneId())
-    if (current) result.previewId = preview(current.path).id
-  }
-  return result
-}
-
-async function updateResources(req, res) {
-  try {
-    if (req.headers?.origin && new URL(req.headers.origin).host !== req.headers.host) { sendJson(res, 403, { error: 'cross-origin resource configuration refused' }); return }
-    const chunks = []; let length = 0
-    for await (const chunk of req) {
-      length += Buffer.byteLength(chunk)
-      if (length > 8192) { sendJson(res, 413, { error: 'resource settings are too large' }); return }
-      chunks.push(Buffer.from(chunk))
-    }
-    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    if (typeof value.path !== 'string' || !value.path.trim() || !['windows', 'android'].includes(value.platform)) { sendJson(res, 400, { error: 'path and platform (windows=BC7 or android=ASTC) are required' }); return }
-    const result = selectResources(value.path, value.platform)
-    sendJson(res, result.ok ? 200 : 400, result)
-  } catch (error) { sendJson(res, 400, { error: error.message }) }
-}
-
 /**
  * Serve one path under the plugin prefix.
  *
@@ -172,10 +147,11 @@ function handleRequest(req, res, url) {
   // Tolerate the base alone, a trailing slash, and the doubled slash that the
   // old registration produced — a stale client may still ask for any of them.
   const rest = path.slice(ROUTE_BASE.length).replace(/^\/+/, '')
-  if (rest === 'api/resources') {
-    if (req.method === 'POST') { void updateResources(req, res); return }
-    if (req.method && req.method !== 'GET') { sendJson(res, 405, { error: 'use GET or POST' }); return }
-    sendJson(res, 200, previewResourcesStatus())
+  const viewer = /^viewer\/([a-z0-9-]+)\/(.*)$/.exec(rest)
+  if (viewer) {
+    const entry = getScene(viewer[1])
+    if (!entry?.viewer) return sendJson(res, 410, {error:'Preview expired'})
+    void entry.viewer.serve(req, res, viewer[2])
     return
   }
 
@@ -189,6 +165,7 @@ function handleRequest(req, res, url) {
     sendJson(res, 200, {
       id,
       name: entry.name,
+      gameViewer: Boolean(entry.viewer),
       path: entry.path,
       builtAt: entry.builtAt,
       package: entry.scene.package,
@@ -310,6 +287,7 @@ function mountService(ctx, serviceName, mount) {
 function registerRoutes(ctx) {
   mountService(ctx, 'webServer', (source, server) => {
     if (typeof server.register !== 'function') return false
+    source.effect(() => disposePreviews)
     source.effect(() => server.register({
       kind: 'prefix',
       path: ROUTE_BASE,
@@ -344,7 +322,6 @@ const TOOL_DESCRIPTION = [
   '  inspect  - manifest summary (format, target, counts) without decoding payloads.',
   '  validate - preview-side integrity checks (index ranges, payload lengths, mesh refs).',
   '  preview  - build a render scene and open it in the conversation 预览 tab.',
-  '  resources - inspect local optional preview resources; pass path and platform to select an extracted BC7/windows or ASTC/android pack. Never downloads.',
   '  convert  - run the BEM Tools CLI, which this bundle does not ship; doctor',
   '             reports whether one is reachable and from where.',
   '  doctor   - report which parts of the surface are available on this host.',
@@ -727,7 +704,7 @@ function remedyFor(failures) {
   return `${missing.command} -m pip install zstandard`
 }
 
-const ACTIONS = ['inspect', 'validate', 'preview', 'resources', 'convert', 'doctor']
+const ACTIONS = ['inspect', 'validate', 'preview', 'convert', 'doctor']
 
 /**
  * Drop every `undefined` before the value leaves the plugin.
@@ -762,9 +739,6 @@ async function runTool(args) {
   // check, which would report a confusing "path is required for action wat".
   if (!ACTIONS.includes(action)) throw new Error(`unknown action ${action}; expected one of ${ACTIONS.join(' | ')}`)
 
-  if (action === 'resources') {
-    return args.path ? selectResources(args.path, args.platform) : { ok: true, ...previewResourcesStatus(undefined, args.platform) }
-  }
   if (action === 'doctor') {
     return {
       ok: true,
@@ -777,7 +751,7 @@ async function runTool(args) {
         ready: true,
         decoders: ['bc1', 'bc3', 'bc4', 'bc5', 'bc7', 'rgba32'],
         astc: 'requires WEBGL_compressed_texture_astc in the viewing browser',
-        resources: previewResourcesStatus(),
+        gameViewer: Boolean(previewTools()),
       },
       cli: await resolveCli(),
     }
@@ -848,16 +822,16 @@ async function runTool(args) {
     return { ok: report.ok, ...report }
   }
   if (action === 'preview') {
-    const result = preview(absolute, { resourcesPath: args.resourcesPath, platform: args.platform })
+    const result = preview(absolute)
     return {
       ok: true,
       previewId: result.id,
       name: result.name,
       path: result.path,
       stats: result.scene.stats,
-      nativeCompletion: result.scene.nativeCompletion,
+      gameViewer: Boolean(result.viewer),
       selection: initialSelection(result.scene),
-      url: `${ROUTE_PREFIX}api/scene/${result.id}`,
+      url: result.viewer ? ROUTE_PREFIX + 'viewer/' + result.id + '/index.html' : `${ROUTE_PREFIX}api/scene/${result.id}`,
       hint: 'open the 预览 tab in this conversation; the stage updates as soon as a preview is registered',
     }
   }
@@ -885,8 +859,6 @@ function registerTool(ctx) {
           action: { type: 'string', enum: ACTIONS },
           path: { type: 'string', description: 'absolute path to a .bem file, or a source path for convert' },
           args: { type: 'array', items: { type: 'string' }, description: 'arguments for the CLI when action=convert' },
-          resourcesPath: { type: 'string', description: 'local resources root or extracted preview pack directory for action=preview; no download' },
-          platform: { type: 'string', enum: ['windows', 'android'], description: 'user-selected preview texture pack: windows=BC7; android=ASTC (requires viewing browser GPU support). Independent of host OS.' },
         },
         required: ['action'],
         additionalProperties: false,

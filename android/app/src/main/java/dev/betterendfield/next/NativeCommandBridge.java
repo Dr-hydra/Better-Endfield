@@ -25,8 +25,8 @@ final class NativeCommandBridge {
     /** Queues a prepared BEM snapshot; Unity applies it on a later frame. */
     static native boolean updateCustomModelConfig(String configuration);
     static native boolean requestModelSceneProbe();
-    static native boolean setCustomModelDriver(String id, int state, int speedMillis);
-    static native String customModelDriverStatus();
+    /** Null id reads the active generation. State -1 changes only speed. Null result rejects a stale command. */
+    static native String modelDrivers(String generation, String id, int state, int speedMillis);
     static native void frame();
     static native boolean mediaScreen(int action, double value);
     static native String mediaScreenStatus();

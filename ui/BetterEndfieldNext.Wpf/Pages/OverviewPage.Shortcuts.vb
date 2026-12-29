@@ -65,6 +65,7 @@ Partial Public Class OverviewPage
         Dashboard.Visibility = If(show, Visibility.Collapsed, Visibility.Visible)
         Editor.Visibility = If(show, Visibility.Visible, Visibility.Collapsed)
         If show Then
+            FeatureSearch.Clear()
             Summary.Visibility = Visibility.Collapsed
             BuildEditor()
             Done.Focus()

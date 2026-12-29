@@ -29,6 +29,8 @@
     <string name="enhancement_page">Enhancements</string>
     <string name="home_page">Home</string>
     <string name="home_title">Enabled features</string>
+    <string name="home_search">Search features or settings</string>
+    <string name="home_search_empty">No matching features. Try another keyword.</string>
     <string name="home_count">%1$d features enabled</string>
     <plurals name="home_count_unit">
         <item quantity="one">feature enabled</item>
@@ -291,7 +293,6 @@
     <string name="library_convert_info">Convert textures to ASTC, or RGBA32 on devices without ASTC support. This can fix black, pink or distorted textures.</string>
     <string name="library_convert_apply">Convert</string>
     <string name="library_experimental">Experimental</string>
-    <string name="library_compose">Combine models</string>
     <string name="library_restore">Author defaults</string>
     <string name="library_group_add">Add to groups</string>
     <string name="library_remove_title">Remove “%1$s”?</string>

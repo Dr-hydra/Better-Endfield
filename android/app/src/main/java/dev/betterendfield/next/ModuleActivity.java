@@ -1,6 +1,7 @@
 package dev.betterendfield.next;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.os.Bundle;
 
 import androidx.activity.ComponentActivity;
@@ -13,11 +14,21 @@ abstract class ModuleActivity extends ComponentActivity {
     private String displayedAppearance;
     private UiSkin displayedSkin;
 
+    /** A full-screen host may own its background and update its controls in place. */
+    protected boolean handlesAppearanceChanges() { return false; }
+
     @Override protected void attachBaseContext(Context base) {
         Context localized = AppLanguage.wrap(base);
         displayedLanguage = AppLanguage.tag();
         displayedAppearance = AppTheme.selected(base);
-        super.attachBaseContext(AppTheme.wrap(localized));
+        if (handlesAppearanceChanges()) {
+            // Only override the locale. Pinning uiMode here would mask subsequent night-mode changes.
+            Configuration language = new Configuration();
+            language.setLocales(localized.getResources().getConfiguration().getLocales());
+            super.attachBaseContext(base.createConfigurationContext(language));
+        } else {
+            super.attachBaseContext(AppTheme.wrap(localized));
+        }
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -32,15 +43,14 @@ abstract class ModuleActivity extends ComponentActivity {
     @Override protected void onPostCreate(Bundle state) {
         super.onPostCreate(state);
         // MainActivity builds its phone/tablet shell after inflating the legacy page roots.
-        if (!(this instanceof FrameworkBootstrapActivity)) ThemeBackgrounds.attach(this);
+        if (!(this instanceof FrameworkBootstrapActivity) && !handlesAppearanceChanges()) ThemeBackgrounds.attach(this);
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (!(this instanceof FrameworkBootstrapActivity) &&
-                (!AppLanguage.tag().equals(displayedLanguage)
-                || AppTheme.skin(this) != displayedSkin
-                || !AppTheme.selected(this).equals(displayedAppearance))) {
+        if (this instanceof FrameworkBootstrapActivity) return;
+        if (!AppLanguage.tag().equals(displayedLanguage) || (!handlesAppearanceChanges() &&
+                (AppTheme.skin(this) != displayedSkin || !AppTheme.selected(this).equals(displayedAppearance)))) {
             recreate();
         }
     }

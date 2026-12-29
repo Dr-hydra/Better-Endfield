@@ -5,6 +5,7 @@
 #include "BetterEndfieldNext/ModuleApi.h"
 #include "BetterEndfieldNext/CustomModelGeometry.h"
 #include "bem.h"
+#include "bem_skin.h"
 #include "async_loading.h"
 #include "model_content_identity.h"
 #include "native_mesh_layout.h"
@@ -22,6 +23,7 @@
 #include "android_lod_relations.generated.h"
 #include "android_bem2_mapping.h"
 #include "android_texture_budget_policy.h"
+#include "../../shared/third_party/nlohmann/json.hpp"
 #endif
 #if defined(_WIN32)
 #include <Windows.h>
@@ -56,8 +58,7 @@
 #include <vector>
 #if defined(__ANDROID__)
 namespace betterendfieldnext {
-bool AndroidSetCustomModelDriver(const char* id, int state, int speed_millis);
-std::string AndroidGetCustomModelDriversJson();
+std::string AndroidModelDrivers(const char* generation, const char* id, int state, int speed_millis);
 }
 #endif
 namespace BetterEndfieldNext::CustomModel {
@@ -6384,33 +6385,34 @@ void ReapplyAndroidDriverOverrides() {
     }
 }
 
-bool SetAndroidDriver(const char* id, int state, int speed_millis) {
-    if (!id || *id == '\0') return false;
+// BemInstalledResources materializes each immutable generation as <generation>.bem.
+// Match and mutate under the same lock: a queued command must not hit a newly
+// selected model that happens to declare an identically named driver.
+std::string AndroidDriverPanel(const char* generation, const char* id, int state, int speed_millis) {
     std::lock_guard lock(g_state_mutex);
-    if (g_driver_resources.empty() || g_animation_driver.DriverCount()==0) return false;
-    const int clamped = state < 0 ? 0 : (state > 2 ? 2 : state);
-    const uint32_t sp = (speed_millis >= 250 && speed_millis <= 4000)
-        ? static_cast<uint32_t>(speed_millis) : 1000;
-    s_driver_overrides[id] = AndroidDriverOverride{clamped, sp};
-    g_animation_driver.ApplyState(id, static_cast<DriverState>(clamped));
-    g_animation_driver.SetSpeedMillis(id, sp);
-    return true;
-}
-
-std::string GetAndroidDriversJson() {
-    std::lock_guard lock(g_state_mutex);
-    std::string json = "[";
-    bool first = true;
-    for (const auto& s : g_animation_driver.Summaries()) {
-        if (!first) json += ",";
-        first = false;
-        json += "{\"id\":\"" + s.id + "\",\"name\":\"" + s.name +
-            "\",\"state\":" + std::to_string(static_cast<int>(s.state)) +
-            ",\"once\":" + (s.playback == DriverPlayback::Once ? "true" : "false") +
-            ",\"speed_millis\":" + std::to_string(s.speed_millis) + "}";
+    if (!generation || std::strlen(generation)!=36 || g_driver_resources.empty() ||
+        !g_animation_driver.LoadedPath().ends_with(std::string("/")+generation+".bem"))
+        return id ? "" : "[]";
+    if (id) {
+        const auto current=g_animation_driver.Summaries();
+        const auto it=std::find_if(current.begin(),current.end(),[id](const auto& driver){return driver.id==id;});
+        if (it==current.end()) return {};
+        if (state==-1) {
+            if (speed_millis<250 || speed_millis>4000) return {};
+            g_animation_driver.SetSpeedMillis(id,static_cast<uint32_t>(speed_millis));
+        } else {
+            if (state<0 || state>2 || (state==2 && it->state!=DriverState::Playing)) return {};
+            g_animation_driver.ApplyState(id,static_cast<DriverState>(state));
+        }
+        s_driver_overrides[id]={state==-1 ? static_cast<int>(it->state) : state,
+                                state==-1 ? static_cast<uint32_t>(speed_millis) : it->speed_millis};
     }
-    json += "]";
-    return json;
+    auto result=nlohmann::json::array();
+    for (const auto& driver:g_animation_driver.Summaries())
+        result.push_back({{"id",driver.id},{"name",driver.name},{"state",static_cast<int>(driver.state)},
+                          {"speed",driver.speed_millis}});
+    // ASCII JSON is safe for JNI NewStringUTF, including supplementary characters.
+    return result.dump(-1,' ',true,nlohmann::json::error_handler_t::replace);
 }
 #endif
 
@@ -6834,12 +6836,9 @@ namespace betterendfieldnext {
 bool AndroidRequestModelSceneProbe() {
     return BetterEndfieldNext::CustomModel::RequestSceneProbe();
 }
-bool AndroidSetCustomModelDriver(const char* id, int state, int speed_millis) {
-    return BetterEndfieldNext::CustomModel::SetAndroidDriver(id, state, speed_millis);
-}
 
-std::string AndroidGetCustomModelDriversJson() {
-    return BetterEndfieldNext::CustomModel::GetAndroidDriversJson();
+std::string AndroidModelDrivers(const char* generation, const char* id, int state, int speed_millis) {
+    return BetterEndfieldNext::CustomModel::AndroidDriverPanel(generation, id, state, speed_millis);
 }
 } // namespace betterendfieldnext
 #endif

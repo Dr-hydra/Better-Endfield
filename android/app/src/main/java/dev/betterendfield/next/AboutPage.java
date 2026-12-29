@@ -112,16 +112,14 @@ final class AboutPage {
 
         rows.add(new BemCaption("resource_caption", Text.of("资源更新")));
         rows.add(new BemText("resource_text",
-                Text.of("游戏资源包决定登录场景模型、预览资源与语音规则，更新后需重启应用及游戏生效。")));
+                Text.of("基础资源包提供登录场景模型和语音规则，更新后需重启应用及游戏生效。")));
         rows.add(new BemActions("resource_pack_actions", Arrays.asList(
-                new BemActionItem(Text.of("导入资源包"), true,
+                new BemActionItem(Text.of("导入基础资源"), true,
                         () -> activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .setType("application/zip")
                                 .addCategory(Intent.CATEGORY_OPENABLE), IMPORT_RESOURCE_PACK)),
-                new BemActionItem(Text.of("更新基础资源"), false, () -> updateResources("core")))));
-        rows.add(new BemActions("resource_online_actions", Arrays.asList(
-                new BemActionItem(Text.of("下载预览资源"), false, () -> updateResources("preview")),
-                new BemActionItem(Text.of("恢复自动更新"), false, () -> updateResources("resume")))));
+                new BemActionItem(Text.of("更新基础资源"), false, () -> updateResources(false)),
+                new BemActionItem(Text.of("恢复自动更新"), false, () -> updateResources(true)))));
         // Cancelling is only meaningful while a download is running.
         if (resourceBusy) rows.add(new BemAction("update_cancel", Text.of("取消下载"), false,
                 () -> DistributionUpdater.cancelled.set(true)));
@@ -230,10 +228,8 @@ final class AboutPage {
         });
     }
 
-    private void updateResources(String mode) {
+    private void updateResources(boolean resume) {
         if (closed || resourceBusy) return;
-        final boolean preview = mode.equals("preview");
-        final boolean resume = mode.equals("resume");
         resourceBusy = true;
         resourceStatus = Text.of("正在下载并校验资源…");
         render();
@@ -241,7 +237,7 @@ final class AboutPage {
             String message;
             try {
                 message = Text.of("资源检查完成，重启应用及游戏后生效。") + "\n"
-                        + DistributionUpdater.update(activity.getApplicationContext(), preview, resume);
+                        + DistributionUpdater.update(activity.getApplicationContext(), resume);
             } catch (Exception failure) {
                 String detail = failure.getMessage();
                 message = Text.of("资源更新失败：") + (detail == null ? "" : detail);

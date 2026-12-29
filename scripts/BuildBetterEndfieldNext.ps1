@@ -189,11 +189,24 @@ if ($LASTEXITCODE -ne 0) {
     -SkipSigning:$SkipSigning -SkipDshPlugin:$SkipDshPlugin
 $bemTools = Join-Path $ws.paths.build "tools\bem\dist\BetterEndfieldNext.BemConverter"
 New-Item -ItemType Directory -Force -Path (Join-Path $publishDir "tools") | Out-Null
-Copy-Item -LiteralPath $bemTools -Destination (Join-Path $publishDir "tools\BemConverter") -Recurse -Force
+# The standalone creator ZIP keeps its composer. Exclude it and its commands
+# from the installed manager, even when both share the same converter build.
+$managerTools = Join-Path $publishDir "tools\BemConverter"
+New-Item -ItemType Directory -Force -Path $managerTools | Out-Null
+Get-ChildItem -LiteralPath $bemTools -Force |
+    Where-Object { $_.Name -ne 'BemCompose' } |
+    Copy-Item -Destination $managerTools -Recurse -Force
+foreach ($creatorFile in @('docs\BEM_COMPOSER_PC.md',
+    'skills\bem-creator\references\BEM_COMPOSER_PC.md',
+    'skills\bem-creator\references\BEM_COMPOSITION.md',
+    'skills\bem-creator\scripts\bem_compose.py')) {
+    $file = Join-Path $managerTools $creatorFile
+    if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $publishDir "docs") | Out-Null
 $documentNames = @("BEM_CREATOR_GUIDE.md", "BEM_FORMAT_SPEC.md", "BEM_V1_4_SPEC.md", "BEM_V1_6_SPEC.md",
     "BEM_V2_AUTHORING.md", "MODEL_SCENE_PROBE.md", "BEM_PREVIEW.md", "BEM_WEB_UI.md", "ANDROID_BEM_ZIP_IMPORT.md",
-    "BEM_RUNTIME_COMPATIBILITY.md", "BEM_SOURCE_MOD_CONVERSION.md", "BEM_COMPOSER_PC.md", "STEAM_CN_LAUNCH.md")
+    "BEM_RUNTIME_COMPATIBILITY.md", "BEM_SOURCE_MOD_CONVERSION.md", "STEAM_CN_LAUNCH.md")
 $resolveDocuments = @'
 import json, sys
 from pathlib import Path
@@ -239,7 +252,15 @@ Copy-Item -LiteralPath (Join-Path $nativeStage "runtime") -Destination $publishD
 Copy-Item -LiteralPath (Join-Path $nativeStage "modules") -Destination $publishDir -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $nativeStage "loaders") -Destination $publishDir -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $nativeStage "payloads") -Destination $publishDir -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $nativeStage "tools") -Destination $publishDir -Recurse -Force
+# Creator tools may have compiled BemCompose in this staging tree.
+Copy-Item -LiteralPath (Join-Path $nativeStage "tools\BemPreview") -Destination (Join-Path $publishDir "tools") -Recurse -Force
+
+# Direct game-resource extractor used by the BEM previewer (Windows game or Android ADB).
+$nativePreviewProject = Join-Path $repoRoot "tools\CustomModel\NativePreview\NativePreview.csproj"
+$nativePreviewOut = Join-Path $publishDir "tools\BemPreview\NativePreview"
+& $dotnet publish $nativePreviewProject -c $Configuration -o $nativePreviewOut --no-self-contained `
+    "-p:BEWorkspaceBuildRoot=$($ws.paths.build)"
+if ($LASTEXITCODE -ne 0) { throw "Native preview extractor build failed with exit code $LASTEXITCODE." }
 
 $resourceArgs = @((Join-Path $PSScriptRoot 'BuildResourcePacks.py'), '--platform', 'windows', '--type', 'core', '--bundled', '--output', (Join-Path $publishDir 'resources'))
 foreach ($legacyData in @('model-character-names.json','model-character-names-en.json','actions/pose_aglina.bin','actions/pose_liino.bin','combat-semantics.besem','buff-sources.bemap')) {
@@ -273,9 +294,16 @@ $requiredReleaseFiles = @(
     "BetterEndfieldNext.Host.exe",
     "loaders\BetterEndfieldNext.Launcher.exe",
     "tools\BemConverter\BetterEndfieldNext.BemConverter.exe",
-    "tools\BemCompose\BetterEndfieldNext.BemCompose.exe",
+    "tools\BemPreview\BetterEndfieldNext.BemPreview.exe",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.exe",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.dll",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.runtimeconfig.json",
+    "tools\BemPreview\NativePreview\BetterEndfield.NativePreview.deps.json",
+    "tools\BemPreview\NativePreview\AnimeStudio.dll",
+    "tools\BemPreview\NativePreview\AnimeStudio-LICENSE.txt",
+    "tools\BemPreview\NativePreview\Texture2DDecoderNative.dll",
+    "tools\BemPreview\NativePreview\bem_acl.exe",
     "docs\BEM_CREATOR_GUIDE.md",
-    "docs\BEM_COMPOSER_PC.md",
     "docs\BEM_V1_4_SPEC.md",
     "docs\STEAM_CN_LAUNCH.md",
     "modules\BetterEndfieldNext.CustomModel.dll",

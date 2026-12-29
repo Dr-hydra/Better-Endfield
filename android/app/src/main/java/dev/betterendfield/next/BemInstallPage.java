@@ -145,14 +145,11 @@ final class BemInstallPage {
                     () -> BemInstaller.cancel()));
         }
         if (library.isBrowsing()) {
-            rows.add(new BemActions("library_actions", List.of(
-                    new BemActionItem(activity.getString(R.string.bem_import), !busy, () ->
-                            activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                                    .setType("*/*")
-                                    .putExtra(Intent.EXTRA_TITLE, Text.of("选择 BEM 或 ZIP"))
-                                    .addCategory(Intent.CATEGORY_OPENABLE), PICK)),
-                    new BemActionItem(activity.getString(R.string.library_compose), false,
-                            () -> BemComposeActivity.open(activity)))));
+            rows.add(new BemAction("library_actions", activity.getString(R.string.bem_import), !busy,
+                    () -> activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .setType("*/*")
+                            .putExtra(Intent.EXTRA_TITLE, Text.of("选择 BEM 或 ZIP"))
+                            .addCategory(Intent.CATEGORY_OPENABLE), PICK)));
         }
 
         if (!incomingNotice.isEmpty()) {
@@ -541,6 +538,11 @@ final class BemInstallPage {
             receiveImport(selected);
         }
         return true;
+    }
+
+    void showTab(int section) {
+        library.browse();
+        library.tab(section);
     }
 
     void resume() {

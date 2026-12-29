@@ -2002,7 +2002,8 @@ bool LogContains(std::string_view text) {
     return std::any_of(captured_logs.begin(),captured_logs.end(),[&](const auto& line){return line.find(text)!=line.npos;});
 }
 void AsyncGeometryAndFallbackTests(const std::filesystem::path& path) {
-    const bool diagnostics_before=g_model_runtime_diagnostics.exchange(true);
+    // Successful registration and fallback traces are opt-in at runtime.
+    const bool previousDiagnostics=g_model_runtime_diagnostics.exchange(true);
     BemPocData payload;std::string error;Check(LoadBem(path,payload,error),error.c_str());
     Check(!payload.components.empty() && !(payload.components[0].info.flags&kComponentFlagNoGeometry) &&
         !payload.components[0].bones.empty(),"fixture lost its skinned geometry component");
@@ -2340,8 +2341,8 @@ void AsyncGeometryAndFallbackTests(const std::filesystem::path& path) {
     g_model_clone_coverage=false;g_model_pump_ms=0;g_model_verify_interval_ms=500;g_model_build_mesh=&BuildModelMesh;
     g_static_get=nullptr;g_static_set=nullptr;for (auto& field:g_lod.fields) field.resolved.field_info=nullptr;
     Check(roots==0 && tracked_handles.empty(),"fallback/async geometry tests leaked GC handles");
+    g_model_runtime_diagnostics=previousDiagnostics;
     g_weak_new=nullptr;g_weak_target=nullptr;g_host=nullptr;
-    g_model_runtime_diagnostics.store(diagnostics_before);
     std::cout<<"PASS async geometry Job commit, pump-not-started/stalled synchronous fallback, chained clone hooks/refusal fallback, early clone replaced by frame-sliced commit, natural clone reuse, Job-failure fallback, per-texture synchronous decode and diagnostics\n";
 }
 void ResourceTypeBoundaryTests(const std::filesystem::path& package_path) {

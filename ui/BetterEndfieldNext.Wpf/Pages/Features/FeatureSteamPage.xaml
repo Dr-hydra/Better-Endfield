@@ -39,7 +39,7 @@
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <DockPanel Margin="0,0,0,12">
                     <Button x:Name="StartButton" DockPanel.Dock="Right" Content="从 Steam 启动国服"
-                            Style="{DynamicResource UiPrimaryButton}" Height="36" Padding="18,0" Margin="10,0,0,0"/>
+                            IsEnabled="False" Style="{DynamicResource UiPrimaryButton}" Height="36" Padding="18,0" Margin="10,0,0,0"/>
                     <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"/>
                 </DockPanel>
                 <UniformGrid Columns="3" Margin="-3,0">

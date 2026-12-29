@@ -54,6 +54,33 @@ internal class LibraryModel(val entry: JSONObject, names: JSONObject, context: C
     fun matches(query: String) = query.isBlank() || searchTerms.any { it.contains(query, ignoreCase = true) }
 }
 
+internal fun modelTargetCatalog(context: Context): Map<String, String> {
+    // The character-only core predates weapon targets. Share the workshop's
+    // display labels for those items and any new targets missing from the core.
+    return try {
+        val records = context.assets.open("icons/targets.json").bufferedReader().use { JSONArray(it.readText()) }
+        buildMap {
+            for (i in 0 until records.length()) {
+                val item = records.getJSONObject(i)
+                val label = if (AppLanguage.isEnglish()) item.optString("nameEn") else ""
+                put(item.getString("id"), label.ifBlank { item.getString("name") })
+            }
+        }
+    } catch (_: Exception) { emptyMap<String, String>() }
+}
+
+internal fun libraryModels(context: Context, entries: JSONArray, names: JSONObject): List<LibraryModel> =
+    List(entries.length()) { LibraryModel(entries.getJSONObject(it), names, context) }
+        .sortedWith(compareBy<LibraryModel> { it.target }
+            .thenBy(java.text.Collator.getInstance()) { it.name }.thenBy { it.entry.optString("package_id") })
+
+internal interface ModelCardActions {
+    val shelf: BemLibraryGroups
+    val busy: Boolean
+    fun open(model: LibraryModel)
+    fun setEnabled(items: List<LibraryModel>, enable: Boolean)
+}
+
 /** The two activity hosts share this controller. Package changes always go through BemInstaller. */
 internal class BemLibraryView(
     private val activity: Activity,
@@ -63,7 +90,7 @@ internal class BemLibraryView(
     saved: Bundle?,
     private val leave: Runnable,
     private val refresh: Runnable,
-) {
+) : ModelCardActions {
     companion object {
         const val MODELS = 0
         const val SETTINGS = 1
@@ -75,7 +102,7 @@ internal class BemLibraryView(
         const val GROUP = "group:"
     }
 
-    val shelf = BemLibraryGroups(activity)
+    override val shelf = BemLibraryGroups(activity)
     var section by mutableIntStateOf(saved?.getInt("bem.section") ?: MODELS)
         private set
     private var detailId by mutableStateOf(saved?.getString("bem.detail"))
@@ -83,24 +110,11 @@ internal class BemLibraryView(
     private var offset = saved?.getInt("bem.offset") ?: 0
     private var closed = false
     private var cachedIndex: String? = null
-    private val catalog by lazy {
-        // The character-only core predates weapon targets. Share the workshop's
-        // display labels for those items and any new targets missing from the core.
-        try {
-            val records = activity.assets.open("icons/targets.json").bufferedReader().use { JSONArray(it.readText()) }
-            buildMap {
-                for (i in 0 until records.length()) {
-                    val item = records.getJSONObject(i)
-                    val label = if (AppLanguage.isEnglish()) item.optString("nameEn") else ""
-                    put(item.getString("id"), label.ifBlank { item.getString("name") })
-                }
-            }
-        } catch (_: Exception) { emptyMap<String, String>() }
-    }
+    private val catalog by lazy { modelTargetCatalog(activity) }
     private var checkedGenerations: List<String>? = null
     var models by mutableStateOf(emptyList<LibraryModel>())
         private set
-    var busy by mutableStateOf(false)
+    override var busy by mutableStateOf(false)
         private set
     var query by mutableStateOf(saved?.getString("bem.search").orEmpty())
     var target by mutableStateOf(saved?.getString("bem.character_filter").orEmpty())
@@ -142,10 +156,7 @@ internal class BemLibraryView(
             if (entries.length() > 0) {
                 for ((id, label) in catalog) if (!names.has(id)) names.put(id, label)
             }
-            val namesOrder = java.text.Collator.getInstance()
-            models = List(entries.length()) { LibraryModel(entries.getJSONObject(it), names, activity) }
-                .sortedWith(compareBy<LibraryModel> { it.target }.thenComparator { a, b -> namesOrder.compare(a.name, b.name) }
-                    .thenBy { it.entry.optString("package_id") })
+            models = libraryModels(activity, entries, names)
             if (models.none { it.targetKey == target }) target = ""
             if (group.isNotEmpty() && group !in shelf.groups) filter = ""
             if (detailId != null && current == null) {
@@ -218,7 +229,7 @@ internal class BemLibraryView(
         restoreOffset(0)
     }
 
-    fun open(model: LibraryModel) {
+    override fun open(model: LibraryModel) {
         if (model.web) {
             try {
                 BemWebActivity.open(activity, model.generation)
@@ -331,7 +342,7 @@ internal class BemLibraryView(
         }
     }
 
-    fun setEnabled(items: List<LibraryModel>, enable: Boolean) {
+    override fun setEnabled(items: List<LibraryModel>, enable: Boolean) {
         if (items.isEmpty()) return
         try {
             if (enable && items.size > 1) {

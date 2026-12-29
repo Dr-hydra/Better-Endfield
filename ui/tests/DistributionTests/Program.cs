@@ -31,13 +31,12 @@ try
         new{packageType="core",platform="windows",version="1.6.3.3",gameVersion="1.6.3",resourceApi=1},
         new{packageType="core",platform="windows",version="1.7.2.2",gameVersion="1.7.2",resourceApi=1},
         new{packageType="preview",platform="android",version="1.6.4.3",gameVersion="1.6.4",resourceApi=1},
-        new{packageType="preview",platform="windows",version="1.6.3.3",gameVersion="1.6.3",resourceApi=1}}})))
+        new{packageType="preview",platform="windows",version="99.6.3.3",gameVersion="99.6.3",resourceApi=1}}})))
     {
-        Check(DistributionService.SelectLatestCandidate(doc.RootElement,"core")?.GetProperty("version").GetString()=="1.7.2.2","select latest core regardless of baseline");
-        Check(DistributionService.SelectLatestCandidate(doc.RootElement,"preview")?.GetProperty("version").GetString()=="1.6.3.3","select latest preview across game versions");
+        Check(DistributionService.SelectLatestCandidate(doc.RootElement)?.GetProperty("version").GetString()=="1.7.2.2","select latest Windows core even when the index still lists newer preview resources");
         var snap=new GameResourceStore.Snapshot(temp,"1.6.3.3",doc.RootElement);
-        Check(DistributionService.IsUpToDate(snap,"1.6.3.3"),"cross-baseline installed preview does not re-download");
-        Check(!DistributionService.IsUpToDate(snap,"1.7.2.1"),"newer preview version triggers upgrade");
+        Check(DistributionService.IsUpToDate(snap,"1.6.3.3"),"installed core does not re-download");
+        Check(!DistributionService.IsUpToDate(snap,"1.7.2.1"),"newer core version triggers upgrade");
     }
     await Reject(Archive(traversal:true),"reject archive traversal");
     await Reject(Archive(platform:"android"),"reject wrong platform");
@@ -51,8 +50,8 @@ try
     string windows=Path.Combine(root,"core","windows");
     string old=Path.Combine(windows,"91.2.3.1"), active=Path.Combine(windows,"91.2.3.0");
     Check(!Directory.Exists(old) && Directory.Exists(active),"ZIP rollback prunes the superseded version");
-    var pinned = await DistributionService.UpdatePackagesAsync(null,false,false,CancellationToken.None);
-    Check(pinned.Count==1 && pinned[0].Status=="pinned","startup skips pinned core and missing optional preview without network access");
+    var pinned = await DistributionService.UpdatePackagesAsync(null,false,CancellationToken.None);
+    Check(pinned.Count==1 && pinned[0].Status=="pinned","startup skips pinned core without network access");
     await DistributionService.SetPinnedAsync("core","91.2.3.0",false,CancellationToken.None);
     Check(!DistributionService.IsPinned("core"),"resume automatic updates without downloading");
     try {await DistributionService.SetPinnedAsync("core","91.2.3.9",true,CancellationToken.None);throw new Exception("missing version activated");}
@@ -83,15 +82,13 @@ try
     Check(GameResourceStore.Resolve("core")?.Version=="91.2.3.1" && !Directory.Exists(active) && !DistributionService.IsPinned("core"),"software install adopts verified core then prunes stale pack");
     await DistributionService.ImportAsync(Archive("91.2.3.0"),CancellationToken.None);
     Check(!File.Exists(marker) && !Directory.Exists(old) && DistributionService.IsPinned("core"),"ZIP rollback retires obsolete bundled marker");
-    await DistributionService.ImportAsync(Archive(packageType:"preview"),CancellationToken.None);
-    var preview=GameResourceStore.Resolve("preview")!;
-    using (preview.Hold())
-    {
-        await DistributionService.ImportAsync(Archive("91.2.3.0",packageType:"preview"),CancellationToken.None);
-        Check(File.Exists(preview.File("characters.json")),"preview in use remains readable");
-    }
-    await DistributionService.SyncBundledCoreAsync(CancellationToken.None);
-    Check(!Directory.Exists(preview.Root) && GameResourceStore.Resolve("preview")?.Version=="91.2.3.0" && Directory.Exists(active),"preview cleanup cannot delete the active core");
+    await Reject(Archive(packageType:"preview"),"reject legacy preview resource ZIP");
+    Check(!Directory.Exists(Path.Combine(root,"preview")) && Directory.Exists(active),"preview import cannot change the installed core");
+    string retired = Path.Combine(root,"preview","windows","91.2.3.1");
+    ZipFile.ExtractToDirectory(Archive(packageType:"preview"),retired);
+    var startup = await DistributionService.UpdatePackagesAsync(null,false,CancellationToken.None);
+    Check(startup is [{PackageType:"core",Status:"pinned"}] && File.Exists(Path.Combine(retired,"characters.json")),
+        "startup ignores existing preview files without fetching or deleting them");
     ZipFile.ExtractToDirectory(Archive(),old);
     File.WriteAllText(marker,"91.2.3.1\nbad-release\n");
     File.Delete(Path.Combine(old,"voice","voice-catalog-index.json"));

@@ -148,6 +148,11 @@ jobs:
         shell: pwsh
         run: |
           $publish = 'build/next/windows/win-x64/Release/publish'
+          python -X utf8 tools/CustomModel/NativePreview/verify_release.py "$publish/tools/BemPreview/NativePreview"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows preview runtime check failed.' }
+          $env:BEM_ACL_EXE = (Resolve-Path "$publish/tools/BemPreview/NativePreview/bem_acl.exe").Path
+          python -X utf8 tools/CustomModel/NativePreview/acl/test_acl.py
+          if ($LASTEXITCODE -ne 0) { throw 'Preview animation sampler check failed.' }
           & "$publish/BetterEndfieldNext.exe" --check-core-resources | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Desktop resource check failed.' }
           python -X utf8 ui/tests/Test-SharedHostRpc.py "$publish/BetterEndfieldNext.Host.exe"
@@ -199,6 +204,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      # The Gradle preBuild task now compiles the managed extractor. Its
+      # project restores the arm64 Mono runtime pack without an Android workload.
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
 
       - uses: actions/setup-python@v7
         with:
@@ -273,6 +284,7 @@ jobs:
           # so the APK is not at android/app/build.
           apk=$(find build -path '*/outputs/apk/release/*.apk' -type f | head -1)
           test -n "$apk"
+          python3 tools/CustomModel/NativePreview/verify_release.py "$apk"
           cp "$apk" "payload/$name"
           python3 - "$version" "$name" <<'PY'
           import json, sys
@@ -377,6 +389,8 @@ jobs:
           $toolZip = Get-ChildItem -LiteralPath $releaseDir -Filter 'BEM-Tools-*-win-x64.zip' |
             Select-Object -First 1
           if (-not $toolZip) { throw "BEM Tools archive is missing in $releaseDir" }
+          python -X utf8 tools/CustomModel/NativePreview/verify_release.py $toolZip.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Creator preview runtime check failed.' }
           $toolVersion = ($toolZip.Name -replace '^BEM-Tools-', '') -replace '-win-x64\.zip$', ''
 
           $androidBundle = Join-Path 'build/tools/bem-android/dist' 'BEM-Tools-android-arm64.tar.gz'

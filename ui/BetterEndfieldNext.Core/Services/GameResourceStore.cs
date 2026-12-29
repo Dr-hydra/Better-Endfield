@@ -10,7 +10,7 @@ internal static class GameResourceStore
 {
     internal sealed record Snapshot(string Root, string Version, JsonElement Manifest)
     {
-        // A preview can read files lazily. Hold the manifest open until it is done.
+        // Keep the manifest open while a consumer reads files from this version.
         public FileStream Hold() => System.IO.File.OpenRead(Path.Combine(Root, "manifest.json"));
 
         public string File(string relative)
@@ -54,17 +54,15 @@ internal static class GameResourceStore
         ResolveRoot(Environment.ProcessPath, AppContext.BaseDirectory);
     public static Snapshot? Resolve(string type, string? resourceRoot = null)
     {
+        if (type != "core") return null;
         string baseRoot = resourceRoot ?? Root;
         string directory = Path.Combine(baseRoot, type, "windows");
         if (!Directory.Exists(directory)) return null;
         string? selected = null;
         string state = Path.Combine(baseRoot, "state.json");
-        (string Version, string? Token)? bundled = null;
-        if (type == "core")
-        {
-            try { bundled = ReadBundledMarker(directory); }
-            catch (Exception ex) when (ex is IOException or InvalidDataException) { return null; }
-        }
+        (string Version, string? Token)? bundled;
+        try { bundled = ReadBundledMarker(directory); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException) { return null; }
         if (System.IO.File.Exists(state))
         {
             try
@@ -100,6 +98,7 @@ internal static class GameResourceStore
 
     internal static IEnumerable<Snapshot> Installed(string type, string? resourceRoot = null, string? selected = null)
     {
+        if (type != "core") yield break;
         string directory = Path.Combine(resourceRoot ?? Root, type, "windows");
         if (!Directory.Exists(directory)) yield break;
         var candidates = Directory.GetDirectories(directory)

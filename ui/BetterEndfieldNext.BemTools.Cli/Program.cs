@@ -1,8 +1,32 @@
 using System.Text;
+using System.Diagnostics;
 using System.Text.Json;
 using BetterEndfieldNext.BemTools.Cli;
 
 Console.OutputEncoding = Encoding.UTF8;
+if (args.FirstOrDefault() == "preview")
+{
+    string host = Path.Combine(AppContext.BaseDirectory, "BemPreview", "preview.mjs");
+    if (!File.Exists(host))
+    {
+        Console.Error.WriteLine("Missing BemPreview/preview.mjs. Extract the complete BEM Tools archive.");
+        return 1;
+    }
+    var start = new ProcessStartInfo("node") { UseShellExecute = false };
+    start.ArgumentList.Add(host);
+    foreach (var argument in args.Skip(1)) start.ArgumentList.Add(argument);
+    try
+    {
+        using var child = Process.Start(start) ?? throw new InvalidOperationException("Unable to start Node.js.");
+        await child.WaitForExitAsync();
+        return child.ExitCode;
+    }
+    catch (System.ComponentModel.Win32Exception)
+    {
+        Console.Error.WriteLine("Preview requires Node.js 18+ on PATH.");
+        return 1;
+    }
+}
 if (args.Length == 0 && !Console.IsInputRedirected && !Console.IsOutputRedirected)
 {
     Console.Title = "BEM Tools";
@@ -41,6 +65,8 @@ static async Task<int> RunAsync(string[] arguments, bool json)
         if (!json)
         {
             Console.Write(output);
+            if (arguments[0] == "--help")
+                Console.WriteLine("\nBetterEndfieldNext.BemTools.exe preview package.bem [--game GAME_DIRECTORY]");
             Console.Error.Write(error);
         }
         else if (code == 0)

@@ -12,7 +12,7 @@ import bem_v1 as bem
 import bem_projects
 import bem_v2
 
-TOOL_VERSION = "1.7.5"
+TOOL_VERSION = "1.7.6"
 FORMAT_VERSIONS = {0: '1.0', 1: '1.1', 2: '1.2', 3: '1.3', 4: '1.4', 5: '1.5', 6: '1.6'}
 from convert_efmi_poc import Source
 from efmi_source import sections, analyze_source

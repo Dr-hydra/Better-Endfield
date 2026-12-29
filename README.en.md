@@ -8,7 +8,7 @@ Better Endfield Next is an open-source modular toolkit for *Arknights: Endfield*
 
 **Third-party modules and first person have moved to [Endfield Mod Loader (E Mod Loader)](https://github.com/Dr-hydra/Endfield-Mod-Loader).** The **0.1.1-dev Windows preview** includes the Windows loader, Android APK and a standalone first-person module. **[Download EML and the first-person module](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest)** · [First-person guide](https://github.com/Dr-hydra/Endfield-Mod-Loader/blob/main/examples/first-person/README.md). Workshop entries on both platforms remain available; BE continues to maintain its general Host, built-in module loading and shared Hook chains. Gameplay and Android device behavior have not been tested.
 
-The current release is **4.4.4**, with BEM Tools and DSH at **1.7.5**. Windows and Android now let you choose an original title screen character, replace profile voice lines, and enable or reorder voice packs. Windows restores the card-based model overlay and fixes a flash of the old interface on startup. Android now uses the same character and action names as Windows. See the [4.4.4 release notes](docs/workspace/releases/4.4.4/RELEASE_4_4_4.md).
+The current release is **4.4.5**, with BEM Tools and DSH at **1.7.6**. Windows and Android now support home page search and previews of character models and animations. The Android in-game overlay adds model cards and creator pages. Windows improves XInput launch guidance. See the [4.4.5 release notes](docs/workspace/releases/4.4.5/RELEASE_4_4_5.md).
 
 Next 4.0.x retains its installation identity. Next is an independent installation from 3.x with new internal identifiers and release signing keys. When upgrading from 3.x, uninstall the previous version (including the Windows XInput proxy), reinstall, and configure features again. On Android, enable the new module and select the game scope again. Existing settings are not migrated; BEM/MMD files can be imported manually. The Logo is unchanged. First person is now available as an [independent E Mod Loader module](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest). See [implementation and build notes](docs/workspace/NEXT_IMPLEMENTATION.md).
 
@@ -37,6 +37,8 @@ Supported means an implementation and controls exist; it does not mean every cha
 
 The Windows app includes Chinese/English localization, light/dark themes, runtime status and logs, game-path discovery, launch arguments, shortcuts, update checks and XInput autostart management. Android has automatically saved category pages, package import and a collapsible in-game control deck.
 
+On either platform, search Home for a feature or setting such as “Hide UID”, “Media Screen” or “FOV”. Select a result to open its page, even if the feature is off. On Windows, use the arrow keys to select a result, Enter to open it and Esc to clear the search.
+
 ## Install and start
 
 ### Windows
@@ -46,7 +48,7 @@ Windows 10/11 x64 requires the [.NET 10 Desktop Runtime (x64)](https://dotnet.mi
 Download the Windows installer from [Releases](https://github.com/Dr-hydra/Better-Endfield/releases), open Better Endfield Next, check the game path, enable the features you need and launch the game.
 
 - **Built-in injector:** the default mode. Better Endfield Next launches the game and loads Host/modules from the application directory, without deploying Better Endfield Next runtime files into the game directory.
-- **XInput autostart:** optionally install the `xinput1_4.dll` proxy in Settings to load through the official launcher or a game shortcut. Installation/removal checks ownership and does not overwrite another tool's existing file.
+- If you select **XInput autostart** and the proxy is missing or outdated, choose **Install / Update** in the loader settings to enable both regular and Steam launches in the manager. Once installed, the proxy also works with the official launcher and game shortcuts. Installation and removal check file ownership and leave other tools’ `xinput1_4.dll` files untouched.
 
 OptiScaler is a separate deployment feature that writes to the game directory and applies on the next launch. Launch arguments also apply to generated one-click shortcuts.
 

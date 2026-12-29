@@ -8,7 +8,7 @@ Better Endfield Next 是面向《明日方舟：终末地》的开源模块化�
 
 **第三方模块与第一人称已迁移至独立项目 [Endfield Mod Loader（E Mod Loader）](https://github.com/Dr-hydra/Endfield-Mod-Loader)。** EML **0.1.1-dev Windows 开发预览**现已提供 Windows 加载器、Android APK 和独立第一人称模块。**[下载 EML 与第一人称模块](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest)** · [第一人称使用说明](https://github.com/Dr-hydra/Endfield-Mod-Loader/blob/main/examples/first-person/README.md)。Windows、Android 的创意工坊入口继续保留；BE 的通用 Host、内置模块加载及共享 Hook 链继续维护。游戏及 Android 设备效果尚未实机验证。
 
-当前发布版为 **4.4.4**，独立 BEM Tools / DSH 为 **1.7.5**。Windows 和 Android 新增原版开屏角色选择，自定义语音包可替换档案语音，并支持启停和排序。Windows 修复模型悬浮窗回退旧版和打开时闪烁的问题，Android 的角色和动作名称与电脑版对齐。详见 [4.4.4 更新记录](docs/workspace/releases/4.4.4/RELEASE_4_4_4.md)。
+当前发布版为 **4.4.5**，独立 BEM Tools / DSH 为 **1.7.6**。Windows 和 Android 新增主页搜索，支持在第三方模型库中预览角色外观与动作。Android 游戏悬浮窗新增模型卡片和作者页面，Windows 完善了 XInput 启动提示。详见 [4.4.5 更新记录](docs/workspace/releases/4.4.5/RELEASE_4_4_5.md)。
 
 Next 4.0.x 沿用现有安装身份。Next 使用新的安装身份、内部标识和发布签名，与 3.x 旧版独立。从 3.x 升级时，请先卸载旧版（Windows 同时卸载旧 XInput 代理），重新安装并设置；Android 需重新启用模块和游戏作用域。旧设置不迁移，BEM/MMD 文件可手动重新导入。Logo 保留。第一人称功能现由 [E Mod Loader 独立模块](https://github.com/Dr-hydra/Endfield-Mod-Loader/releases/latest) 提供。[实施与构建说明](docs/workspace/NEXT_IMPLEMENTATION.md)。
 
@@ -37,6 +37,8 @@ Next 4.0.x 沿用现有安装身份。Next 使用新的安装身份、内部标�
 
 Windows 提供中文/英文界面、明暗主题、运行状态和日志、游戏路径发现、启动参数、快捷方式、更新检查和 XInput 自启动管理。Android 提供自动保存的分类设置、包导入和游戏内可收起控制面板。
 
+双端都可以在主页搜索功能或设置。输入“隐藏 UID”“媒体屏”或“FOV”，点击结果即可打开对应页面，无需先启用功能。Windows 还可以用方向键选择、回车跳转、Esc 清空。
+
 ## 安装与启动
 
 ### Windows
@@ -46,7 +48,7 @@ Windows 10/11 x64 需要 [.NET 10 桌面运行时（x64）](https://dotnet.micro
 从 [Releases](https://github.com/Dr-hydra/Better-Endfield/releases) 下载 Windows 安装包，启动 Better Endfield Next，检查游戏路径并开启需要的功能，然后保存并启动游戏。
 
 - **内置注入器**：默认方式，由 Better Endfield Next 启动游戏，Host 和模块从软件目录加载，不把 Better Endfield Next 运行文件写入游戏目录。
-- **XInput 自启动**：设置页可安装可选的 `xinput1_4.dll` 代理，此后从官方启动器或游戏快捷方式启动也能加载。安装与卸载核对归属记录；已有其他工具的同名文件时不会覆盖。
+- 选择 **XInput 自启动** 后，如果代理尚未安装或需要更新，请先到「设置 → 加载方式」点击「安装或更新」。完成后，管理器的普通启动和 Steam 启动按钮才会恢复。安装后从官方启动器或游戏快捷方式启动也能加载。安装与卸载时会核对文件归属，保留其他工具的同名 `xinput1_4.dll`。
 
 OptiScaler 是独立部署功能，会写入游戏目录并在下次启动时生效。游戏启动参数也会用于一键启动快捷方式。
 

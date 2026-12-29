@@ -117,6 +117,7 @@ Public Partial Class FormMain
                         RectLeftShadow.Visibility = If(PageTheme.UsesTechnicalControls, Visibility.Collapsed, Visibility.Visible)
                         ApplyTitleTheme()
                         LoadBackgroundImage()
+                        BemPreviewWindow.RefreshOpenThemes()
                     End Sub
                 End If
                 If SettingsMenu Is Nothing Then SettingsMenu = New DesktopSidebar("settings", AddressOf SelectSetting)
@@ -202,9 +203,14 @@ Public Partial Class FormMain
 
     Private Async Function NavigateToAsync(id As String) As Task
         Dim packageId As String = Nothing
+        Dim anchor As String = Nothing
         If id.StartsWith("package/", StringComparison.Ordinal) Then
             packageId = id.Substring("package/".Length)
             id = "packages"
+        ElseIf id.Contains("#"c) Then
+            Dim parts = id.Split("#"c, 2)
+            id = parts(0)
+            anchor = parts(1)
         End If
         Select Case id
             Case "appearance", "custom-model" : id = "packages"
@@ -239,8 +245,16 @@ Public Partial Class FormMain
             Case Else
                 Return
         End Select
+        Dim destination = PageRight
         If Backend.Connected Then Await RefreshCurrentAsync()
         If packageId IsNot Nothing AndAlso Primary = 1 Then Appearance.OpenPackage(packageId)
+        If anchor Is Nothing Then Return
+        ' MyCard 在 Loaded 时才绑定折叠内容。等目标页完成布局再展开并定位。
+        Await Dispatcher.InvokeAsync(Sub()
+            If PageRight IsNot destination Then Return
+            Dim scope As FrameworkElement = If(section = "features", FeaturePage.ActiveContent(id), destination)
+            If scope IsNot Nothing Then OverviewSearch.Reveal(scope, anchor)
+        End Sub, System.Windows.Threading.DispatcherPriority.Loaded)
     End Function
 
     Private Shared Function GetAppearanceFiles(e As DragEventArgs) As String()

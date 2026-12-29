@@ -5,11 +5,7 @@ import android.app.AlertDialog;
 import android.app.Application;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,7 +20,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
-import android.widget.Toast;
+import android.widget.Switch;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -33,58 +29,49 @@ import java.util.Locale;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** In-Activity hotkey deck, not a second settings screen or overlay service. */
-final class GameOverlay {
-    private static final int INK = 0xFFF2F2EF, MUTED = 0xFF9DA6AC, GOLD = 0xFFE6CD82;
-    private static final int SURFACE = 0xF2161B20, TILE = 0xFF242B31, EDGE = 0xFF3B434A;
-    private static float savedX = 0.02f, savedY = 0.32f;
-    // Deliberately process-local: Activity recreation must not undo "本次关闭".
-    private static boolean sessionDismissed;
-    private static final int HUD = 0, CAMERA = 1, PAUSE = 2, MMD = 4, GLOBAL_FOV = 5, MODELS = 6, MEDIA = 7;
-    private TextView mediaStatus;
-    private OverlaySettingsPage settingsPage;
-    private final Set<String> expandedModels = new HashSet<>();
-    private String modelCharacter = "";
-    private final Activity activity;
+/** The game keeps the touch, focus and window lifecycle. Only the model viewport is hosted remotely. */
+final class GameOverlay extends OverlayUi {
+    private static final int QUICK = 0, CAMERA = 1, GLOBAL_FOV = 2, MMD = 3, MODELS = 4, MEDIA = 5;
+    private static float savedX = .02f, savedY = .32f;
+    private static boolean sessionDismissed, savedLarge;
+    private static int savedTab = QUICK;
+
     private final boolean preview;
     private final Supplier<SharedPreferences> settings;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final FrameLayout host;
-    private final View handle;
-    private final LinearLayout panel;
-    private final ScrollView content;
-    private final LinearLayout navigation;
-    private final LinearLayout body;
-    private final TextView status;
-    private final ArrayList<Tile> tiles = new ArrayList<>();
+    private final ControlIcon handle;
+    private final LinearLayout panel, navigation, page, header, body;
+    private final ScrollView content, rail;
     private final ArrayList<View> heldControls = new ArrayList<>();
     private final Set<Integer> heldKeys = new HashSet<>();
     private final ArrayList<DragTouch> dragGestures = new ArrayList<>();
-    private final ArrayList<MmdButton> mmdButtons = new ArrayList<>();
     private final ArrayList<Runnable> cancelGestures = new ArrayList<>();
-    private int selectedTab = CAMERA;
+    private final Set<String> expandedModels = new HashSet<>();
+
+    private OverlayMediaPage media;
+    private OverlayMmdPage player;
+    private OverlaySettingsPage settingsPage;
+    private OverlayModelSurface modelSurface;
+    private String modelCharacter = "";
+    private boolean simpleModels, syncingSwitches;
+    private TextView status, summary, frozenNotice;
+    private Switch hudSwitch, pauseSwitch, cameraSwitch;
     private CameraSlider speedSlider, fovSlider;
     private float cameraSpeed = 5f, cameraFov = 60f;
-    private JSONObject mmd = new JSONObject();
-    private boolean mmdConnected, seeking;
-    private TextView mmdSummary, mmdTime, mmdMessage, mmdKeys;
-    private SeekBar timeline;
-    private LinearLayout library;
-    private String librarySignature = "";
-    private final ArrayList<String> workFolders = new ArrayList<>();
-    private final ArrayList<TextView> workRows = new ArrayList<>();
     private RuntimeSnapshot snapshot = RuntimeSnapshot.offline();
     private OverlayFeatures shown = OverlayFeatures.off();
     private String shownLanguage = "";
-    private boolean resumed, closed, details, bridgeError, movementAllowed;
+    private boolean resumed, closed, details, bridgeError, movementAllowed, large;
+    private int selectedTab;
     private boolean autoSnap, docked;
     private OverlayGeometry.Rect lastSafeArea;
     private float x = savedX, y = savedY;
+    private float panelX = Float.NaN, panelY;
     private final Runnable pulse = new Runnable() {
         @Override public void run() {
             if (!resumed || closed) return;
@@ -93,7 +80,7 @@ final class GameOverlay {
             OverlayFeatures current = readFeatures();
             if (!current.panel() && !preview) { pause(); return; }
             if (!current.equals(shown) || !AppLanguage.tag().equals(shownLanguage)) rebuild();
-            refreshState();
+            else if (isOpen()) refreshState();
             main.postDelayed(this, 500);
         }
     };
@@ -138,7 +125,11 @@ final class GameOverlay {
         resume(true);
     }
     private GameOverlay(Activity activity, boolean preview, Supplier<SharedPreferences> settings) {
-        this.activity = activity; this.preview = preview; this.settings = settings;
+        super(activity, Palette.DARK);
+        this.preview = preview;
+        this.settings = settings;
+        selectedTab = preview ? QUICK : savedTab;
+        large = !preview && savedLarge;
         host = new FrameLayout(activity) {
             @Override public void onWindowFocusChanged(boolean focused) {
                 super.onWindowFocusChanged(focused);
@@ -154,8 +145,8 @@ final class GameOverlay {
         host.setClipChildren(true);
         host.setClickable(false); // Outside the deck, touches belong to the game.
         host.setMotionEventSplittingEnabled(true);
-        handle = new ControlIcon(activity, ControlIcon.HANDLE, GOLD);
-        handle.setBackground(surface(SURFACE, 16, EDGE));
+        handle = new ControlIcon(activity, ControlIcon.HANDLE, style.accent());
+        handle.setBackground(surface(style.tile(), 16, style.line()));
         handle.setElevation(dp(8));
         handle.setPadding(dp(11), dp(11), dp(11), dp(11));
         handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -163,22 +154,30 @@ final class GameOverlay {
         handle.setOnClickListener(view -> toggle());
         handle.setOnTouchListener(new DragTouch(true));
         host.addView(handle, new FrameLayout.LayoutParams(dp(48), dp(48)));
-        body = new LinearLayout(activity); body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(12), dp(10), dp(12), dp(12));
-        panel = row(); panel.setGravity(Gravity.TOP); panel.setClickable(true);
-        panel.setBackground(surface(SURFACE, 20, EDGE)); panel.setElevation(dp(12));
+        panel = row();
+        panel.setGravity(Gravity.TOP);
+        panel.setClickable(true);
+        panel.setElevation(dp(10));
         panel.setClipToOutline(true);
-        ScrollView rail = new ScrollView(activity); rail.setVerticalScrollBarEnabled(false);
-        navigation = column(); navigation.setPadding(dp(6), dp(8), dp(6), dp(8));
-        rail.addView(navigation); panel.addView(rail, new LinearLayout.LayoutParams(dp(76), -1));
-        content = new ScrollView(activity); content.setFillViewport(false); content.setVerticalScrollBarEnabled(true);
-        content.setNestedScrollingEnabled(true);
-        content.addView(body); panel.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+        rail = new ScrollView(activity);
+        rail.setFillViewport(true);
+        rail.setVerticalScrollBarEnabled(false);
+        navigation = column();
+        navigation.setPadding(dp(6), dp(6), dp(6), dp(6));
+        rail.addView(navigation);
+        panel.addView(rail, new LinearLayout.LayoutParams(dp(72), -1));
+        page = column();
+        header = row();
+        page.addView(header, height(50));
+        body = column();
+        content = new ScrollView(activity);
+        content.setVerticalScrollBarEnabled(true);
+        content.setMotionEventSplittingEnabled(true);
+        content.addView(body);
+        page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        panel.addView(page, new LinearLayout.LayoutParams(0, -1, 1));
         panel.setVisibility(preview ? View.VISIBLE : View.GONE);
-        host.addView(panel, new FrameLayout.LayoutParams(dp(480), dp(560)));
-        status = text("", 11, MUTED);
-        status.setPadding(dp(2), dp(10), 0, 0);
-        status.setOnLongClickListener(v -> { showDiagnostics(); return true; });
+        host.addView(panel, new FrameLayout.LayoutParams(dp(560), dp(390)));
         host.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets safe = insets.getInsets(android.view.WindowInsets.Type.systemBars()
@@ -198,18 +197,33 @@ final class GameOverlay {
             cameraSpeed = finiteNumber(ModuleSettings.getCameraSpeed(activity), 5f, ModuleSettings.SPEED_MINIMUM, ModuleSettings.SPEED_MAXIMUM);
             cameraFov = finiteNumber(ModuleSettings.getCameraFieldOfView(activity), 60f, ModuleSettings.FOV_MINIMUM, ModuleSettings.FOV_MAXIMUM);
         }
-        rebuild();
     }
 
+    private boolean isOpen() { return resumed && !closed && panel.getVisibility() == View.VISIBLE; }
+
     private void resume(boolean visible) {
-        if (closed || (!preview && sessionDismissed)) { pause(); return; }
-        resumed = visible; host.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible || closed || (!preview && sessionDismissed)) { pause(); return; }
+        resumed = true;
+        host.setVisibility(View.VISIBLE);
         main.removeCallbacks(pulse);
-        if (visible) { rebuild(); reconcileHost(); main.post(pulse); }
-        else releaseHeldKeys();
+        reconcileHost();
+        rebuild();
+        main.post(pulse);
+        OverlaySettingsClient.call(activity, "read_panel_style", null, null, reply -> {
+            if (!resumed || closed || !reply.getBoolean("ok")) return;
+            Palette next = Palette.from(reply);
+            if (!next.equals(style)) {
+                style = next;
+                rebuild();
+            }
+        });
     }
+
     private void pause() {
-        resumed = false; main.removeCallbacks(pulse); releaseHeldKeys(); host.setVisibility(View.GONE);
+        resumed = false;
+        main.removeCallbacks(pulse);
+        clearPage();
+        host.setVisibility(View.GONE);
     }
     private void reconcileHost() {
         if (!(activity.getWindow().getDecorView() instanceof ViewGroup)) return;
@@ -218,92 +232,231 @@ final class GameOverlay {
             releaseHeldKeys();
             if (host.getParent() instanceof ViewGroup) ((ViewGroup) host.getParent()).removeView(host);
             root.addView(host, new ViewGroup.LayoutParams(-1, -1)); host.requestApplyInsets();
+            if (modelSurface != null) rebuild();
         }
         // SDKs can replace Activity content or append their own surface later.
         // This check only runs while resumed, not from an immortal background task.
         if (root.indexOfChild(host) != root.getChildCount() - 1) host.bringToFront();
     }
     private void toggle() {
-        releaseHeldKeys(); panel.animate().cancel();
-        boolean open = panel.getVisibility() != View.VISIBLE;
-        panel.setVisibility(open ? View.VISIBLE : View.GONE);
-        if (open) {
-            setDocked(false);
-            rebuild(); panel.setAlpha(0); panel.animate().alpha(1).setDuration(120).start();
-        } else {
-            panel.setAlpha(1);
+        panel.animate().cancel();
+        if (isOpen()) {
+            clearPage();
+            panel.setVisibility(View.GONE);
+            panel.setAlpha(1f);
             if (autoSnap) snapToEdge();
+        } else {
+            setDocked(false);
+            panel.setVisibility(View.VISIBLE);
+            rebuild();
+            panel.setAlpha(0f);
+            panel.animate().alpha(1f).setDuration(120).start();
         }
         position();
     }
 
-    private void rebuild() {
-        if (settingsPage != null) { modelCharacter = settingsPage.character(); settingsPage.close(); settingsPage = null; }
-        releaseHeldKeys(); tiles.clear(); heldControls.clear(); cancelGestures.clear();
-        mmdButtons.clear(); workRows.clear(); workFolders.clear(); librarySignature = "";
-        // Keep the handle gesture; drop listeners belonging to the old title.
+    private void clearPage() {
+        releaseHeldKeys();
+        if (settingsPage != null) {
+            modelCharacter = settingsPage.character();
+            settingsPage.close();
+            settingsPage = null;
+        }
+        if (media != null) media.close();
+        if (modelSurface != null) {
+            modelSurface.close();
+            page.removeView(modelSurface);
+            modelSurface = null;
+        }
+        content.setVisibility(View.VISIBLE);
+        media = null; player = null;
+        speedSlider = fovSlider = null;
+        cameraSwitch = hudSwitch = pauseSwitch = null;
+        summary = frozenNotice = null;
+        cancelGestures.clear(); heldControls.clear();
         dragGestures.removeIf(gesture -> !gesture.clickable);
-        speedSlider = null; fovSlider = null; timeline = null; library = null;
-        mmdSummary = null; mmdTime = null; mmdMessage = null; mmdKeys = null; mediaStatus = null;
-        body.removeAllViews(); navigation.removeAllViews();
+        body.removeAllViews(); header.removeAllViews(); navigation.removeAllViews();
+    }
+
+    private void rebuild() {
+        clearPage();
         shown = readFeatures();
         shownLanguage = AppLanguage.tag();
+        handle.tint(style.accent());
+        handle.setBackground(surface(style.tile(), docked ? 7 : 15, style.line()));
         handle.setContentDescription(Text.of("快捷控制，点按展开，拖动移动"));
-        if (!hasTab(selectedTab)) {
-            selectedTab = -1;
-            for (int tab = 0; tab <= MEDIA; tab++) if (hasTab(tab)) { selectedTab = tab; break; }
-        }
-        addNavigation(HUD, Text.of("界面"), ControlIcon.HUD);
+        panel.setBackground(surface(style.bg(), style.radius() + 6, style.line()));
+        if (!isOpen()) return;
+        if (!hasTab(selectedTab)) selectedTab = QUICK;
+        addNavigation(QUICK, Text.of("快捷控制"), ControlIcon.HANDLE);
         addNavigation(CAMERA, Text.of("自由镜头"), ControlIcon.CAMERA);
-        addNavigation(PAUSE, Text.of("冻结时间"), ControlIcon.PAUSE);
-        addNavigation(MMD, "MMD", ControlIcon.MMD);
         addNavigation(GLOBAL_FOV, Text.of("游戏视野"), ControlIcon.EYE);
-        addNavigation(MODELS, Text.of("模型管理"), ControlIcon.MMD);
-        addNavigation(MEDIA, Text.of("媒体屏"), ControlIcon.EYE);
-        TextView brand = text("BETTER ENDFIELD", 9, GOLD); brand.setLetterSpacing(0.14f);
-        brand.setMinimumHeight(dp(32)); brand.setGravity(Gravity.CENTER_VERTICAL);
-        brand.setContentDescription(Text.of("拖动标题移动悬浮窗")); brand.setOnTouchListener(new DragTouch(false));
-        body.addView(brand); body.addView(text(tabTitle(), 18, INK), stacked(6));
-        LinearLayout windowActions = row();
-        TextView collapse = smallButton(preview ? Text.of("完成") : Text.of("收起"));
-        collapse.setOnClickListener(v -> { if (preview) remove(); else toggle(); });
-        windowActions.addView(collapse, weighted(0));
-        if (!preview) {
-            TextView dismiss = smallButton(Text.of("本次关闭"));
-            dismiss.setContentDescription(Text.of("本次关闭悬浮窗，保留功能状态，游戏重启后可再次出现"));
-            dismiss.setOnClickListener(v -> { sessionDismissed = true; remove(); });
-            windowActions.addView(dismiss, weighted(1));
-        }
-        body.addView(windowActions, stacked(10));
+        addNavigation(MMD, "MMD", ControlIcon.MMD);
+        addNavigation(MODELS, Text.of("模型管理"), ControlIcon.MODELS);
+        addNavigation(MEDIA, Text.of("媒体屏"), ControlIcon.MEDIA);
+        buildHeader();
         switch (selectedTab) {
-            case HUD: body.addView(tile(Text.of("隐藏 / 恢复 HUD"), "0", ControlIcon.HUD, Hotkeys.HIDE_HUD, 0), stacked(10)); break;
-            case CAMERA:
-                body.addView(tile(Text.of("启用 / 退出自由镜头"), "9", ControlIcon.CAMERA, Hotkeys.FREE_CAMERA, 1), stacked(10));
-                speedSlider = new CameraSlider(Text.of("移动速度"), "", ModuleSettings.SPEED_MINIMUM, ModuleSettings.SPEED_MAXIMUM, true);
-                fovSlider = new CameraSlider(Text.of("自由镜头 FOV"), "°", ModuleSettings.FOV_MINIMUM, ModuleSettings.FOV_MAXIMUM, false);
-                body.addView(speedSlider, stacked(8)); body.addView(fovSlider, stacked(4));
-                addCameraControls(); break;
-            case PAUSE:
-                body.addView(tile(Text.of("冻结 / 恢复时间"), "8", ControlIcon.PAUSE, Hotkeys.WORLD_PAUSE, 8), stacked(10));
-                body.addView(text(Text.of("冻结时间可独立使用。关闭悬浮窗会保留冻结状态；请先点按恢复，或在设置中关闭后重启游戏。"), 12, MUTED), stacked(10)); break;
-            case MMD: addMmdControls(); break;
-            case MEDIA: addMediaControls(); break;
-            case GLOBAL_FOV:
-            case MODELS:
-                settingsPage = new OverlaySettingsPage(activity, selectedTab == MODELS, preview, expandedModels, modelCharacter);
-                body.addView(settingsPage.root, stacked(10)); break;
-            default: body.addView(text(Text.of("尚未配置功能。请在增强设置中选择。"), 12, MUTED), stacked(14));
+            case QUICK -> addQuickControls();
+            case CAMERA -> addCameraControls();
+            case MMD -> player = new OverlayMmdPage(activity, style, preview, this::canSend, content, body);
+            case MEDIA -> media = new OverlayMediaPage(activity, style, preview, this::canSend, body);
+            case MODELS, GLOBAL_FOV -> {
+                if (selectedTab == MODELS && Build.VERSION.SDK_INT >= 30 && !simpleModels) {
+                    content.setVisibility(View.GONE);
+                    modelSurface = new OverlayModelSurface(activity, preview, () -> {
+                        if (isOpen() && selectedTab == MODELS) { simpleModels = true; rebuild(); }
+                    });
+                    page.addView(modelSurface, new LinearLayout.LayoutParams(-1, 0, 1));
+                } else {
+                    settingsPage = new OverlaySettingsPage(activity, style, selectedTab == MODELS, preview, expandedModels, modelCharacter);
+                    body.addView(settingsPage.root, stacked(0));
+                }
+            }
         }
-        LinearLayout foot = row();
-        TextView settings = text(Text.of("增强设置"), 11, MUTED); settings.setMinimumHeight(dp(40));
-        settings.setGravity(Gravity.CENTER_VERTICAL); settings.setOnClickListener(v -> openSettings());
-        foot.addView(settings, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView info = text(Text.of("状态"), 11, MUTED); info.setMinimumHeight(dp(40)); info.setGravity(Gravity.CENTER);
-        info.setOnClickListener(v -> showDiagnostics()); foot.addView(info, new LinearLayout.LayoutParams(dp(48), -2));
-        body.addView(foot, stacked(2));
-        View rule = new View(activity); rule.setBackgroundColor(EDGE); body.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
-        body.addView(status); refreshState(); host.post(this::position);
+        content.scrollTo(0, 0);
+        refreshState();
+        host.post(this::position);
     }
+
+    private boolean hasTab(int tab) {
+        return switch (tab) {
+            case CAMERA -> preview || shown.freeCamera();
+            case MMD -> preview || shown.mmd();
+            case QUICK, GLOBAL_FOV, MODELS, MEDIA -> true;
+            default -> false;
+        };
+    }
+
+    private void addNavigation(int tab, String label, int kind) {
+        if (!hasTab(tab)) return;
+        boolean selected = tab == selectedTab;
+        LinearLayout item = column();
+        item.setGravity(Gravity.CENTER);
+        item.setPadding(dp(1), dp(3), dp(1), dp(3));
+        item.setBackground(selected ? surface(style.signal(), style.radius(), Color.TRANSPARENT) : buttonBackground());
+        item.setSelected(selected);
+        item.setContentDescription(label);
+        item.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        int color = selected ? style.onSignal() : style.muted();
+        item.addView(new ControlIcon(activity, kind, color), new LinearLayout.LayoutParams(dp(21), dp(21)));
+        TextView name = text(label, 10, color);
+        name.setGravity(Gravity.CENTER); name.setMaxLines(2);
+        name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        item.addView(name, stacked(3));
+        item.setOnClickListener(v -> {
+            if (selectedTab == tab) return;
+            selectedTab = tab;
+            if (!preview) savedTab = tab;
+            rebuild();
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(49), 1);
+        if (navigation.getChildCount() > 0) params.topMargin = dp(5);
+        navigation.addView(item, params);
+        if (selected) item.post(() -> {
+            if (item.getParent() != navigation) return;
+            if (item.getBottom() > rail.getHeight() + rail.getScrollY()) rail.scrollTo(0, item.getBottom() - rail.getHeight() + dp(5));
+            else if (item.getTop() < rail.getScrollY()) rail.scrollTo(0, item.getTop() - dp(5));
+        });
+    }
+
+    private void buildHeader() {
+        String title = switch (selectedTab) {
+            case CAMERA -> Text.of("自由镜头");
+            case GLOBAL_FOV -> Text.of("游戏视野");
+            case MMD -> Text.of("MMD 控制台");
+            case MODELS -> Text.of("模型管理");
+            case MEDIA -> Text.of("媒体屏");
+            default -> Text.of("快捷控制");
+        };
+        LinearLayout drag = column();
+        drag.setGravity(Gravity.CENTER_VERTICAL);
+        drag.setContentDescription(Text.of("拖动标题移动悬浮窗"));
+        drag.setOnTouchListener(new DragTouch(false));
+        TextView name = text(title, 16, style.ink());
+        name.setMaxLines(1); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        drag.addView(name);
+        status = text("", 11, style.accent());
+        status.setMaxLines(1); status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        drag.addView(status, stacked(1));
+        header.addView(drag, new LinearLayout.LayoutParams(0, -1, 1));
+        if (selectedTab == MODELS && Build.VERSION.SDK_INT >= 30) {
+            TextView simple = action(Text.of(simpleModels ? "卡片" : "简版"), () -> {
+                simpleModels = !simpleModels;
+                rebuild();
+            });
+            simple.setMinWidth(dp(46)); simple.setMinimumHeight(dp(38));
+            simple.setPadding(dp(8), 0, dp(8), 0);
+            header.addView(simple);
+        }
+        windowAction(large ? ControlIcon.RESTORE : ControlIcon.EXPAND, Text.of(large ? "还原大小" : "放大悬浮窗"), () -> {
+            releaseHeldKeys();
+            large = !large;
+            if (!preview) savedLarge = large;
+            header.removeAllViews();
+            dragGestures.removeIf(gesture -> !gesture.clickable);
+            buildHeader();
+            position();
+            refreshState();
+        });
+        if (!preview) windowAction(ControlIcon.COLLAPSE, Text.of("收起悬浮窗"), this::toggle);
+        windowAction(preview ? ControlIcon.DONE : ControlIcon.CLOSE,
+                Text.of(preview ? "完成" : "本次关闭悬浮窗，保留功能状态，游戏重启后可再次出现"), () -> {
+                    if (!preview) sessionDismissed = true;
+                    remove();
+                });
+    }
+
+    private void windowAction(int kind, String label, Runnable action) {
+        ControlIcon icon = new ControlIcon(activity, kind, style.ink());
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        icon.setContentDescription(label);
+        icon.setPadding(dp(10), dp(10), dp(10), dp(10));
+        icon.setBackground(buttonBackground());
+        icon.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(39), dp(39));
+        params.leftMargin = dp(5);
+        header.addView(icon, params);
+    }
+
+    private void addQuickControls() {
+        if (preview || shown.hideHud()) {
+            hudSwitch = runtimeToggle(Text.of("隐藏 HUD"), Hotkeys.HIDE_HUD);
+            body.addView(switchRow(Text.of("隐藏 HUD"), ControlIcon.HUD, hudSwitch), stacked(2));
+        }
+        if (preview || shown.worldPause()) {
+            pauseSwitch = runtimeToggle(Text.of("冻结时间"), Hotkeys.WORLD_PAUSE);
+            body.addView(switchRow(Text.of("冻结时间"), ControlIcon.PAUSE, pauseSwitch), stacked(7));
+            frozenNotice = text(Text.of("冻结时间可独立使用。关闭悬浮窗会保留冻结状态；请先点按恢复，或在设置中关闭后重启游戏。"),
+                    12, style.accent());
+            body.addView(frozenNotice, stacked(6));
+        }
+        if (preview || shown.freeCamera()) {
+            cameraSwitch = runtimeToggle(Text.of("自由镜头"), Hotkeys.FREE_CAMERA);
+            body.addView(switchRow(Text.of("自由镜头"), ControlIcon.CAMERA, cameraSwitch), stacked(7));
+        }
+        summary = text("", 13, style.muted());
+        summary.setOnLongClickListener(v -> { showDiagnostics(); return true; });
+        body.addView(summary, stacked(12));
+        body.addView(strip(action(Text.of("增强设置"), this::openSettings),
+                action(Text.of("运行状态"), this::showDiagnostics)), stacked(9));
+    }
+
+    private Switch runtimeToggle(String title, int key) {
+        Switch button = toggle(title);
+        button.setOnCheckedChangeListener((v, on) -> {
+            if (!syncingSwitches && !preview) send(key, NativeCommandBridge.KEY_PULSE);
+        });
+        return button;
+    }
+
+    private void updateSwitch(Switch view, boolean ready, boolean on) {
+        if (view == null || preview) return;
+        available(view, ready);
+        syncingSwitches = true;
+        try { view.setChecked(on); }
+        finally { syncingSwitches = false; }
+    }
+
     private OverlayFeatures readFeatures() {
         try {
             SharedPreferences current = settings.get();
@@ -325,13 +478,14 @@ final class GameOverlay {
         boolean enableSnap = appearance.autoSnap() && !autoSnap;
         boolean disableSnap = !appearance.autoSnap() && autoSnap;
         autoSnap = appearance.autoSnap();
-        if (enableSnap && dragGestures.stream().noneMatch(gesture -> gesture.pointer >= 0)) snapToEdge();
+        if (enableSnap && !isOpen() && dragGestures.stream().noneMatch(gesture -> gesture.pointer >= 0)) snapToEdge();
         if (disableSnap) { setDocked(false); position(); }
     }
     private void snapToEdge() {
         if (!autoSnap || dragGestures.stream().anyMatch(gesture -> gesture.pointer >= 0)) return;
         releaseHeldKeys();
         savedX = x = OverlayGeometry.nearestHorizontalEdge(x);
+        clearPage();
         panel.animate().cancel(); panel.setAlpha(1); panel.setVisibility(View.GONE);
         setDocked(true);
         position();
@@ -342,7 +496,7 @@ final class GameOverlay {
         // ControlIcon draws within the padding, so the tag's mark scales down to 16dp.
         int horizontal = dp(compact ? 4 : 11), vertical = dp(compact ? 12 : 11);
         handle.setPadding(horizontal, vertical, horizontal, vertical);
-        handle.setBackground(surface(SURFACE, compact ? 8 : 16, EDGE));
+        handle.setBackground(surface(style.tile(), compact ? 7 : 15, style.line()));
     }
     private final class DragTouch implements View.OnTouchListener {
         final boolean clickable;
@@ -354,14 +508,14 @@ final class GameOverlay {
             boolean drag = pointer >= 0 && moved;
             pointer = -1;
             if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(false);
-            if (drag) snapToEdge();
+            if (drag && clickable) snapToEdge();
             if (click) view.performClick();
         }
         @Override public boolean onTouch(View view, MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     pointer = event.getPointerId(0); downX = event.getRawX(); downY = event.getRawY();
-                    OverlayGeometry.Rect start = geometry().handle();
+                    OverlayGeometry.Rect start = clickable ? geometry().handle() : geometry().panel();
                     originX = start.left(); originY = start.top(); moved = false;
                     view.getParent().requestDisallowInterceptTouchEvent(true); return true;
                 case MotionEvent.ACTION_MOVE:
@@ -377,9 +531,16 @@ final class GameOverlay {
                     }
                     if (moved) {
                         OverlayGeometry.Layout geometry = geometry();
-                        x = OverlayGeometry.normalized(originX + dx, geometry.safe().left(), geometry.safe().width(), geometry.handle().width());
-                        y = OverlayGeometry.normalized(originY + dy, geometry.safe().top(), geometry.safe().height(), geometry.handle().height());
-                        savedX = x; savedY = y; position();
+                        if (clickable) {
+                            panelX = Float.NaN;
+                            x = OverlayGeometry.normalized(originX + dx, geometry.safe().left(), geometry.safe().width(), geometry.handle().width());
+                            y = OverlayGeometry.normalized(originY + dy, geometry.safe().top(), geometry.safe().height(), geometry.handle().height());
+                            savedX = x; savedY = y;
+                        } else {
+                            panelX = OverlayGeometry.normalized(originX + dx, geometry.safe().left(), geometry.safe().width(), geometry.panel().width());
+                            panelY = OverlayGeometry.normalized(originY + dy, geometry.safe().top(), geometry.safe().height(), geometry.panel().height());
+                        }
+                        position();
                     }
                     return true;
                 case MotionEvent.ACTION_POINTER_UP:
@@ -393,65 +554,6 @@ final class GameOverlay {
             }
         }
     }
-    private boolean hasTab(int tab) {
-        if (preview) return tab >= HUD && tab <= MEDIA;
-        switch (tab) {
-            case HUD: return shown.hideHud();
-            case CAMERA: return shown.freeCamera();
-            case PAUSE: return shown.worldPause();
-            case MMD: return shown.mmd();
-            case GLOBAL_FOV:
-            case MODELS: return true;
-            case MEDIA: return true;
-            default: return false;
-        }
-    }
-    private String tabTitle() {
-        switch (selectedTab) {
-            case HUD: return Text.of("界面控制");
-            case CAMERA: return Text.of("自由镜头");
-            case PAUSE: return Text.of("冻结时间");
-            case MMD: return Text.of("MMD 控制台");
-            case GLOBAL_FOV: return Text.of("游戏视野");
-            case MODELS: return Text.of("模型管理");
-            case MEDIA: return Text.of("会客室媒体屏");
-            default: return Text.of("快捷控制");
-        }
-    }
-    private void addNavigation(int tab, String label, int kind) {
-        if (!hasTab(tab)) return;
-        LinearLayout item = column(); item.setGravity(Gravity.CENTER);
-        item.setPadding(dp(2), dp(10), dp(2), dp(10)); item.setMinimumHeight(dp(72));
-        item.setBackground(buttonBackground()); item.setSelected(selectedTab == tab);
-        item.setContentDescription(label); item.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        item.addView(new ControlIcon(activity, kind, selectedTab == tab ? GOLD : MUTED), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        TextView name = text(label, 10, selectedTab == tab ? GOLD : INK); name.setGravity(Gravity.CENTER);
-        name.setMaxLines(2); name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); item.addView(name, stacked(6));
-        item.setOnClickListener(v -> { if (selectedTab != tab) { selectedTab = tab; rebuild(); content.scrollTo(0, 0); } });
-        navigation.addView(item, stacked(4));
-    }
-    private Tile tile(String title, String keyName, int icon, int key, int capability) {
-        Tile tile = new Tile(title, keyName, icon, key, capability); tiles.add(tile); return tile;
-    }
-    private final class Tile extends LinearLayout {
-        final int key, capability; final ControlIcon icon;
-        Tile(String title, String keyName, int kind, int key, int capability) {
-            super(activity); this.key = key; this.capability = capability;
-            setOrientation(VERTICAL); setGravity(Gravity.CENTER); setPadding(dp(2), dp(8), dp(2), dp(8));
-            setMinimumHeight(dp(78)); setBackground(buttonBackground());
-            icon = new ControlIcon(activity, kind, MUTED); addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-            TextView name = text(title, 11, INK); name.setGravity(Gravity.CENTER); addView(name, stacked(5));
-            TextView keycap = text(keyName, 9, MUTED); keycap.setTypeface(Typeface.MONOSPACE); keycap.setGravity(Gravity.CENTER);
-            addView(keycap, stacked(2)); setContentDescription(title + Text.of("，对应热键 ") + keyName);
-            setOnClickListener(v -> send(key, NativeCommandBridge.KEY_PULSE));
-        }
-        void update() {
-            boolean available = preview || (capability == 0 ? snapshot.ready("betterendfieldnext.ui") : snapshot.cameraAvailable(capability));
-            setEnabled(available); setAlpha(available ? 1 : 0.38f);
-            boolean active = !preview && (capability == 0 ? snapshot.hudHidden() : snapshot.cameraActive(capability));
-            setSelected(active); icon.tint(active ? GOLD : INK);
-        }
-    }
     private final class CameraSlider extends LinearLayout {
         final SeekBar bar;
         final TextView label;
@@ -462,9 +564,9 @@ final class GameOverlay {
         CameraSlider(String title, String unit, float minimum, float maximum, boolean speed) {
             super(activity); this.title = title; this.unit = unit; this.minimum = minimum;
             this.maximum = maximum; this.speed = speed;
-            setOrientation(VERTICAL); label = text("", 12, GOLD); addView(label);
+            setOrientation(VERTICAL); label = text("", 12, style.accent()); addView(label);
             bar = new SeekBar(activity); styleSlider(bar); bar.setMax(1000); bar.setContentDescription(title);
-            addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+            addView(bar, new LinearLayout.LayoutParams(-1, dp(36)));
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                     float value = minimum + (maximum - minimum) * progress / 1000f;
@@ -487,223 +589,67 @@ final class GameOverlay {
         void update() {
             if (!tracking) bar.setProgress(Math.round(((speed ? cameraSpeed : cameraFov) - minimum) / (maximum - minimum) * 1000f));
             boolean available = preview || snapshot.cameraAvailable(1);
-            bar.setEnabled(available); setAlpha(available ? 1f : 0.35f);
+            bar.setEnabled(available); setAlpha(available ? 1f : 0.55f);
             // setProgress(0) need not invoke the listener.
             label.setText(String.format(Locale.ROOT, "%s  %.1f%s", title,
                     minimum + (maximum - minimum) * bar.getProgress() / 1000f, unit));
         }
-    }
-    private void styleSlider(SeekBar bar) {
-        bar.setProgressTintList(ColorStateList.valueOf(GOLD));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(EDGE));
-        bar.setThumbTintList(ColorStateList.valueOf(GOLD));
-        bar.setSplitTrack(false); bar.setPadding(dp(12), 0, dp(12), 0);
-    }
-
-    private void addMmdControls() {
-        mmdSummary = text(Text.of("等待 MMD 运行状态"), 12, GOLD); body.addView(mmdSummary, stacked(12));
-        body.addView(text(Text.of("作品库"), 13, INK), stacked(12));
-        body.addView(mmdButton(Text.of("不选作品"), 6, 0, 0, "", () -> !mmd.optString("work").isEmpty()), stacked(4));
-        // A bounded inner list keeps transport reachable even with hundreds of works.
-        ScrollView works = new ScrollView(activity); works.setFillViewport(false);
-        works.setNestedScrollingEnabled(true);
-        library = column(); works.addView(library); body.addView(works, new LinearLayout.LayoutParams(-1, dp(156)));
-        mmdTime = text("00:00 / 00:00", 12, INK); body.addView(mmdTime, stacked(10));
-        timeline = new SeekBar(activity); styleSlider(timeline); timeline.setMax(1000);
-        timeline.setContentDescription(Text.of("MMD 播放进度")); body.addView(timeline, new LinearLayout.LayoutParams(-1, dp(48)));
-        timeline.setOnTouchListener((view, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) seeking = false;
-            return false;
-        });
-        timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (fromUser) mmdTime.setText(time(duration() * progress / 1000d) + " / " + time(duration()));
-                // Accessibility edits don't produce a tracking gesture.
-                if (fromUser && !seeking && activeMmd()) sendMmd(4, 0, duration() * progress / 1000d, "");
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {
-                seeking = true; bar.getParent().requestDisallowInterceptTouchEvent(true);
-            }
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                boolean commit = seeking; seeking = false;
-                bar.getParent().requestDisallowInterceptTouchEvent(false);
-                if (commit && activeMmd()) sendMmd(4, 0, duration() * bar.getProgress() / 1000d, "");
-            }
-        });
-        body.addView(padRow(mmdButton(Text.of("−5 秒"), 3, 0, -5, "", this::activeMmd),
-                mmdButton(Text.of("播放"), 1, 0, 0, "", () -> mmd.optInt("state") != 1),
-                mmdButton(Text.of("+5 秒"), 3, 0, 5, "", this::activeMmd)), stacked(4));
-        LinearLayout transport = row();
-        transport.addView(mmdButton(Text.of("停止"), 2, 0, 0, "", () -> mmd.optInt("state") != 0), weighted(0));
-        transport.addView(mmdButton(Text.of("循环"), 7, 0, 0, "", () -> true), weighted(1)); body.addView(transport, stacked(4));
-        body.addView(text(Text.of("镜头模式"), 13, INK), stacked(12));
-        body.addView(padRow(mmdButton("VMD", 5, 0, 0, "", () -> true),
-                mmdButton(Text.of("自由"), 5, 1, 0, "", () -> (mmd.optInt("available") & 8) != 0),
-                mmdButton(Text.of("游戏"), 5, 2, 0, "", () -> true)), stacked(4));
-        mmdKeys = text(Text.of("机位 · 0 个"), 13, INK); body.addView(mmdKeys, stacked(12));
-        body.addView(padRow(mmdButton(Text.of("记录"), 8, 0, 0, "", this::freeMmd),
-                mmdButton(Text.of("播放"), 9, 0, 0, "", () -> freeMmd() && mmd.optInt("keyframe_count") >= 2),
-                mmdButton(Text.of("清空"), 10, 0, 0, "", () -> freeMmd() && mmd.optInt("keyframe_count") > 0)), stacked(4));
-        body.addView(padRow(mmdButton(Text.of("保存"), 11, 0, 0, "", () -> mmd.optInt("keyframe_count") > 0),
-                mmdButton(Text.of("读取"), 12, 0, 0, "", () -> true),
-                mmdButton(Text.of("运镜"), 13, 0, 0, "", this::freeMmd)), stacked(4));
-        body.addView(mmdButton(Text.of("自由视角"), 14, 0, 0, "", () -> (mmd.optInt("available") & 8) != 0), stacked(4));
-        mmdMessage = text("", 11, MUTED); body.addView(mmdMessage, stacked(10));
-    }
-    private final class MmdButton {
-        final TextView view; final int type, argument; final BooleanSupplier allowed;
-        MmdButton(TextView view, int type, int argument, BooleanSupplier allowed) {
-            this.view = view; this.type = type; this.argument = argument; this.allowed = allowed;
-        }
-        void update() {
-            boolean enabled = preview || (mmdConnected && allowed.getAsBoolean());
-            view.setEnabled(enabled); view.setAlpha(enabled ? 1f : 0.35f);
-            boolean selected = (type == 5 && mmd.optInt("camera_mode") == argument)
-                    || (type == 7 && flag(mmd, "loop")) || (type == 14 && freeMmd())
-                    || (type == 1 && mmd.optInt("state") == 2);
-            view.setSelected(!preview && mmdConnected && selected);
-            if (type == 1) view.setText(mmd.optInt("state") == 2 ? Text.of("暂停") : Text.of("播放"));
-            if (type == 14) view.setText(freeMmd() ? Text.of("退出自由视角") : Text.of("自由视角"));
-        }
-    }
-    private TextView mmdButton(String title, int type, int argument, double value, String work, BooleanSupplier allowed) {
-        TextView button = smallButton(title);
-        mmdButtons.add(new MmdButton(button, type, argument, allowed));
-        button.setOnClickListener(v -> { if (preview || (mmdConnected && allowed.getAsBoolean())) sendMmd(type, argument, value, work); });
-        return button;
-    }
-    private boolean activeMmd() { return mmd.optInt("state") == 2 || mmd.optInt("state") == 3; }
-    private boolean freeMmd() { return flag(mmd, "free_camera_active"); }
-    private double duration() { return finiteNumber(mmd.optString("duration"), 0f, 0f, Float.MAX_VALUE); }
-    private static boolean flag(JSONObject value, String key) { return value.optBoolean(key, false) || value.optInt(key, 0) != 0; }
-    private static String time(double seconds) {
-        long value = (long) Math.max(0d, seconds);
-        return String.format(Locale.ROOT, "%02d:%02d", value / 60, value % 60);
-    }
-    private void sendMmd(int type, int argument, double value, String work) {
-        if (!canSend() || !mmdConnected) return;
-        try {
-            JSONObject command = new JSONObject().put("type", type).put("argument", argument)
-                    .put("value", value).put("text", work);
-            if (!NativeCommandBridge.mmdCommand(command.toString())) toast(Text.of("MMD 指令被拒绝或队列已满"));
-        } catch (JSONException | RuntimeException | LinkageError error) { toast(Text.of("MMD 控制桥不可用")); }
-    }
-    private void refreshMmd() {
-        if (library == null) return;
-        mmdConnected = false;
-        if (!preview && RuntimeBootstrap.loaded()) {
-            try {
-                String json = NativeCommandBridge.mmdStatus();
-                if (json != null && json.length() <= 1048576) {
-                    JSONObject next = new JSONObject(json);
-                    if (next.has("state")) { mmd = next; mmdConnected = snapshot.ready("betterendfieldnext.camera"); }
-                }
-            } catch (JSONException | RuntimeException | LinkageError error) { /* Disabled until the next valid observation. */ }
-        }
-        if (!mmdConnected) mmd = new JSONObject();
-        int state = mmd.optInt("state");
-        String stateText = state == 1 ? Text.of("加载中") : state == 2 ? Text.of("播放中") : state == 3 ? Text.of("已暂停") : Text.of("空闲");
-        mmdSummary.setText(preview ? Text.of("预览模式") : mmdConnected ? stateText : Text.of("等待 MMD 运行状态"));
-        JSONArray works = mmd.optJSONArray("library");
-        String signature = (preview ? "preview:" : mmdConnected ? "connected:" : "waiting:")
-                + (works == null ? "[]" : works.toString());
-        if (!signature.equals(librarySignature)) {
-            librarySignature = signature; library.removeAllViews(); workRows.clear(); workFolders.clear();
-            if (works != null) for (int i = 0; i < works.length(); i++) {
-                JSONObject work = works.optJSONObject(i); if (work == null) continue;
-                String folder = work.optString("folder"); if (folder.isEmpty()) continue;
-                TextView item = smallButton(work.optString("name", folder)); item.setPadding(dp(6), dp(4), dp(6), dp(4));
-                item.setGravity(Gravity.CENTER_VERTICAL); item.setContentDescription(Text.of("选择作品 ") + work.optString("name", folder));
-                item.setOnClickListener(v -> sendMmd(6, 0, 0, folder));
-                library.addView(item, stacked(4)); workRows.add(item); workFolders.add(folder);
-            }
-            if (workRows.isEmpty()) library.addView(text(preview ? Text.of("预览不读取作品库。") : mmdConnected
-                    ? Text.of("还没有作品。请在管理器的 MMD 作品库中导入。") : Text.of("连接后显示已安装作品。"), 12, MUTED), stacked(8));
-        }
-        for (int i = 0; i < workRows.size(); i++) {
-            workRows.get(i).setSelected(workFolders.get(i).equals(mmd.optString("work")));
-            workRows.get(i).setEnabled(mmdConnected);
-        }
-        double seconds = finiteNumber(mmd.optString("seconds"), 0f, 0f, (float) duration());
-        if (!seeking) {
-            timeline.setProgress(duration() <= 0 ? 0 : (int) Math.round(seconds / duration() * 1000));
-            mmdTime.setText(time(seconds) + " / " + time(duration()));
-        }
-        boolean canSeek = preview || (mmdConnected && activeMmd() && duration() > 0);
-        if (!canSeek && seeking) { seeking = false; timeline.getParent().requestDisallowInterceptTouchEvent(false); }
-        timeline.setEnabled(canSeek); timeline.setAlpha(canSeek ? 1f : 0.35f);
-        mmdKeys.setText(Text.of("机位 · ") + mmd.optInt("keyframe_count") + Text.of(" 个"));
-        String message = mmdMessage();
-        if (activeMmd() && mmd.optBoolean("terrain_requested") && !mmd.optBoolean("terrain_available"))
-            message += Text.of("\n地形跟随未启用 · ") + mmd.optString("terrain_reason", Text.of("接口不可用，继续普通动作播放"));
-        mmdMessage.setText(message);
-        for (MmdButton button : mmdButtons) button.update();
-    }
-    private String mmdMessage() {
-        String[] messages = {"", Text.of("正在加载"), Text.of("开始播放"), Text.of("已暂停"), Text.of("已停止"), Text.of("播放完成"), Text.of("请先选择作品"), Text.of("作品配置无法读取"),
-                Text.of("没有可播放的内容，请检查动作 / 镜头 / 音乐开关"), Text.of("动作加载失败"), Text.of("镜头加载失败"), Text.of("音乐加载失败"),
-                Text.of("音乐模块未加载"), Text.of("自由镜头未启用"), Text.of("角色动作未启用"), Text.of("已切换镜头模式"), Text.of("已选择作品"), Text.of("已切换循环")};
-        int code = mmd.optInt("message_code"); String detail = mmd.optString("message");
-        String message = code >= 0 && code < messages.length ? messages[code] : "";
-        return detail.isEmpty() ? message : message.isEmpty() ? detail : message + " · " + detail;
     }
     private static float finiteNumber(String text, float fallback, float min, float max) {
         try { float value = Float.parseFloat(text); return Float.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback; }
         catch (NumberFormatException | NullPointerException invalid) { return fallback; }
     }
     private void addCameraControls() {
-        LinearLayout controls = row(); LinearLayout pad = column();
-        pad.addView(padRow(hold(Text.of("升"), Hotkeys.MOVE_UP), hold("↑", Hotkeys.MOVE_FORWARD), hold(Text.of("降"), Hotkeys.MOVE_DOWN)));
-        pad.addView(padRow(hold("←", Hotkeys.MOVE_LEFT), stopButton(), hold("→", Hotkeys.MOVE_RIGHT)), stacked(4));
-        pad.addView(padRow(hold(Text.of("慢"), 0x11), hold("↓", Hotkeys.MOVE_BACK), hold(Text.of("快"), 0x10)), stacked(4));
-        controls.addView(pad, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView look = smallButton(Text.of("划动转向\nLOOK")); look.setTextSize(12); look.setTextColor(MUTED);
-        class LookTouch implements View.OnTouchListener {
-            float px, py; int pointer = -1;
-            void cancel() { pointer = -1; look.setPressed(false); look.getParent().requestDisallowInterceptTouchEvent(false); }
-            @Override public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        if (!preview && (!canSend() || !snapshot.cameraActive(1))) return false;
-                        pointer = e.getPointerId(0);
-                        px = e.getX(); py = e.getY(); v.setPressed(true);
-                        v.getParent().requestDisallowInterceptTouchEvent(true); return true;
-                    case MotionEvent.ACTION_MOVE:
-                        int index = e.findPointerIndex(pointer);
-                        if (index < 0) return true;
-                        float dx = e.getX(index) - px, dy = e.getY(index) - py; px = e.getX(index); py = e.getY(index);
-                        if (canSend() && snapshot.cameraActive(1)) {
-                            try { NativeCommandBridge.look(Math.round(dx), Math.round(dy)); }
-                            catch (RuntimeException | LinkageError error) { bridgeError = true; }
-                        }
-                        return true;
-                    case MotionEvent.ACTION_POINTER_UP:
-                        if (e.getPointerId(e.getActionIndex()) != pointer) return true;
-                        cancel(); return true;
-                    case MotionEvent.ACTION_UP:
-                        if (pointer >= 0) v.performClick();
-                    case MotionEvent.ACTION_CANCEL:
-                        cancel(); return true;
-                    default: return true;
-                }
-            }
-        }
-        LookTouch lookTouch = new LookTouch(); look.setOnTouchListener(lookTouch); cancelGestures.add(lookTouch::cancel);
-        LinearLayout.LayoutParams lookParams = new LinearLayout.LayoutParams(0, dp(152), 1); lookParams.leftMargin = dp(10);
-        controls.addView(look, lookParams); heldControls.add(look); body.addView(controls, stacked(4));
-        body.addView(padRow(hold(Text.of("左滚"), 0x67), tap(Text.of("复位"), 0x68), hold(Text.of("右滚"), 0x69)), stacked(8));
-        body.addView(cameraAction(Text.of("运镜"), 13), stacked(4));
-        TextView more = smallButton(details ? Text.of("收起关键帧") : Text.of("关键帧热键"));
-        more.setOnClickListener(v -> { details = !details; rebuild(); }); body.addView(more, stacked(6));
+        LinearLayout top = row();
+        cameraSwitch = runtimeToggle(Text.of("自由镜头"), Hotkeys.FREE_CAMERA);
+        top.addView(switchRow(Text.of("自由镜头"), ControlIcon.CAMERA, cameraSwitch),
+                new LinearLayout.LayoutParams(0, -2, 1.85f));
+        if (!details) top.addView(cameraAction(Text.of("运镜"), 13), cell(7));
+        TextView frames = action(Text.of(details ? "镜头控制" : "关键帧"), () -> { details = !details; rebuild(); });
+        top.addView(frames, cell(7));
+        body.addView(top);
+        speedSlider = new CameraSlider(Text.of("移动速度"), "", ModuleSettings.SPEED_MINIMUM, ModuleSettings.SPEED_MAXIMUM, true);
+        fovSlider = new CameraSlider("FOV", "°", ModuleSettings.FOV_MINIMUM, ModuleSettings.FOV_MAXIMUM, false);
+        body.addView(strip(speedSlider, fovSlider), stacked(7));
         if (details) {
-            body.addView(padRow(cameraAction(Text.of("添加帧"), 8), cameraAction(Text.of("播放帧"), 9), cameraAction(Text.of("清空帧"), 10)), stacked(4));
-            body.addView(padRow(cameraAction(Text.of("保存机位"), 11), cameraAction(Text.of("读取机位"), 12), stopButton()), stacked(4));
+            body.addView(strip(cameraAction(Text.of("添加帧"), 8), cameraAction(Text.of("播放帧"), 9),
+                    cameraAction(Text.of("清空帧"), 10)), stacked(8));
+            body.addView(strip(cameraAction(Text.of("保存机位"), 11), cameraAction(Text.of("读取机位"), 12),
+                    cameraAction(Text.of("运镜"), 13)), stacked(6));
+            body.addView(stopButton(), stacked(6));
+            return;
         }
+        OverlayCameraPad.Input input = new OverlayCameraPad.Input() {
+            @Override public void key(int key, int action) { send(key, action); }
+            @Override public void look(int dx, int dy) {
+                if (!canSend() || !snapshot.cameraActive(1)) return;
+                try { NativeCommandBridge.look(dx, dy); }
+                catch (RuntimeException | LinkageError error) { bridgeError = true; }
+            }
+        };
+        LinearLayout pads = row();
+        pads.addView(cameraPad(true, input), new LinearLayout.LayoutParams(0, dp(106), 1));
+        LinearLayout height = column();
+        height.addView(hold(Text.of("升"), Hotkeys.MOVE_UP), height(49));
+        LinearLayout.LayoutParams down = height(49); down.topMargin = dp(7);
+        height.addView(hold(Text.of("降"), Hotkeys.MOVE_DOWN), down);
+        LinearLayout.LayoutParams lift = new LinearLayout.LayoutParams(dp(47), -2);
+        lift.leftMargin = lift.rightMargin = dp(7);
+        pads.addView(height, lift);
+        pads.addView(cameraPad(false, input), new LinearLayout.LayoutParams(0, dp(106), 1));
+        body.addView(pads, stacked(4));
+        body.addView(strip(hold(Text.of("慢"), 0x11), hold(Text.of("快"), 0x10), stopButton(),
+                hold(Text.of("左滚"), 0x67), tap(Text.of("复位"), 0x68), hold(Text.of("右滚"), 0x69)), stacked(7));
     }
-    private LinearLayout padRow(View a, View b, View c) {
-        LinearLayout row = row(); row.setMotionEventSplittingEnabled(true);
-        row.addView(a, cell(0)); row.addView(b, cell(4)); row.addView(c, cell(4)); return row;
+
+    private View cameraPad(boolean move, OverlayCameraPad.Input input) {
+        OverlayCameraPad pad = new OverlayCameraPad(activity, style, move, input);
+        pad.setBackground(surface(style.field(), style.radius(), style.line()));
+        heldControls.add(pad);
+        cancelGestures.add(pad::reset);
+        return pad;
     }
+
     private View stopButton() {
         TextView stop = smallButton(Text.of("停")); stop.setOnClickListener(v -> releaseHeldKeys()); heldControls.add(stop); return stop;
     }
@@ -715,7 +661,7 @@ final class GameOverlay {
         TextView view = smallButton(label); view.setContentDescription(label + Text.of("，按住生效")); heldControls.add(view);
         class HoldTouch implements View.OnTouchListener {
             int pointer = -1;
-            void cancel() { pointer = -1; view.setPressed(false); view.getParent().requestDisallowInterceptTouchEvent(false); }
+            void cancel() { pointer = -1; view.setPressed(false); if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(false); }
             @Override public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
@@ -738,25 +684,41 @@ final class GameOverlay {
     }
 
     private void refreshState() {
-        if (preview) { status.setText(Text.of("预览模式 · 不发送任何游戏指令")); }
-        else if (RuntimeBootstrap.loaded()) {
+        if (!isOpen()) return;
+        if (!preview && RuntimeBootstrap.loaded()) {
             try { snapshot = RuntimeSnapshot.parse(NativeCommandBridge.runtimeStatus()); bridgeError = false; }
             catch (RuntimeException | LinkageError error) { snapshot = RuntimeSnapshot.offline(); bridgeError = true; }
-            status.setText(bridgeError ? Text.of("控制桥绑定失败 · 请查看日志") : snapshot.summary());
-        } else { snapshot = RuntimeSnapshot.offline(); status.setText(RuntimeBootstrap.failure()); }
-        for (Tile tile : tiles) tile.update();
+        } else snapshot = RuntimeSnapshot.offline();
+        String hint = preview ? Text.of("预览模式") : !snapshot.connected ? Text.of("等待运行时连接") :
+                snapshot.cameraActive(8) ? Text.of("冻结中") : Text.of("已连接");
+        if (selectedTab == MODELS && !preview) {
+            boolean hot = BemHotSwitchUpdater.running && snapshot.ready("betterendfieldnext.custom_model");
+            hint = Text.of(hot ? "热切换：已启用" : "热切换：未启用");
+        }
+        if (!hint.contentEquals(status.getText())) status.setText(hint);
+        if (summary != null) summary.setText(preview ? Text.of("预览模式 · 不发送任何游戏指令")
+                : bridgeError ? Text.of("控制桥绑定失败 · 请查看日志") : !RuntimeBootstrap.loaded() ? RuntimeBootstrap.failure() : snapshot.summary());
+        updateSwitch(hudSwitch, snapshot.ready("betterendfieldnext.ui"), snapshot.hudHidden());
+        updateSwitch(cameraSwitch, snapshot.cameraAvailable(1), snapshot.cameraActive(1));
+        updateSwitch(pauseSwitch, snapshot.cameraAvailable(8), snapshot.cameraActive(8));
+        if (frozenNotice != null) frozenNotice.setVisibility(pauseSwitch.isChecked() ? View.VISIBLE : View.GONE);
         boolean movable = preview || (snapshot.cameraAvailable(1) && snapshot.cameraActive(1));
         if (movementAllowed && !movable) releaseHeldKeys();
         movementAllowed = movable;
-        for (View view : heldControls) { view.setEnabled(movable); view.setAlpha(movable ? 1 : 0.35f); }
-        cameraSpeed = finiteNumber(snapshot.values.get("camera.speed"), cameraSpeed, ModuleSettings.SPEED_MINIMUM, ModuleSettings.SPEED_MAXIMUM);
-        cameraFov = finiteNumber(snapshot.values.get("camera.fov"), cameraFov, ModuleSettings.FOV_MINIMUM, ModuleSettings.FOV_MAXIMUM);
-        if (speedSlider != null) speedSlider.update(); if (fovSlider != null) fovSlider.update();
-        refreshMmd();
-        refreshMedia();
+        for (View view : heldControls) available(view, movable);
+        if (speedSlider != null && !speedSlider.tracking) {
+            cameraSpeed = finiteNumber(snapshot.values.get("camera.speed"), cameraSpeed, ModuleSettings.SPEED_MINIMUM, ModuleSettings.SPEED_MAXIMUM);
+            speedSlider.update();
+        }
+        if (fovSlider != null && !fovSlider.tracking) {
+            cameraFov = finiteNumber(snapshot.values.get("camera.fov"), cameraFov, ModuleSettings.FOV_MINIMUM, ModuleSettings.FOV_MAXIMUM);
+            fovSlider.update();
+        }
+        if (player != null) player.refresh(snapshot);
+        if (media != null) media.refresh();
         if (settingsPage != null) {
             settingsPage.runtime(snapshot);
-            if (panel.getVisibility() == View.VISIBLE) settingsPage.refresh();
+            settingsPage.refresh();
         }
     }
     private View cameraAction(String label, int type) {
@@ -772,38 +734,7 @@ final class GameOverlay {
         heldControls.add(view); return view;
     }
     private boolean canSend() {
-        return !preview && resumed && !closed && !sessionDismissed && host.hasWindowFocus() && RuntimeBootstrap.loaded();
-    }
-    private void addMediaControls() {
-        mediaStatus = text(Text.of("空闲"), 12, GOLD); body.addView(mediaStatus, stacked(10));
-        String[] labels = {Text.of("开始 / 恢复原画"), Text.of("停止"), Text.of("暂停 / 继续")};
-        for (int i = 0; i < labels.length; ++i) {
-            int action = i; TextView button = smallButton(labels[i]);
-            button.setOnClickListener(v -> {
-                if (!canSend()) return;
-                try { if (!NativeCommandBridge.mediaScreen(action, 0)) toast(Text.of("媒体屏模块未就绪")); }
-                catch (RuntimeException | LinkageError error) { toast(Text.of("媒体屏控制不可用")); }
-            }); body.addView(button, stacked(8));
-        }
-        android.widget.EditText position = new android.widget.EditText(activity);
-        position.setSingleLine(true); position.setHint(Text.of("跳转秒数")); position.setTextColor(INK);
-        position.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        body.addView(position, stacked(8)); TextView seek = smallButton(Text.of("跳转"));
-        seek.setOnClickListener(v -> {
-            if (!canSend()) return;
-            try { double value = Double.parseDouble(position.getText().toString());
-                if (!Double.isFinite(value) || value < 0 || !NativeCommandBridge.mediaScreen(3, value)) toast(Text.of("跳转未执行"));
-            } catch (RuntimeException | LinkageError error) { toast(Text.of("请输入有效秒数")); }
-        }); body.addView(seek, stacked(8));
-    }
-    private void refreshMedia() {
-        if (mediaStatus == null || preview || !RuntimeBootstrap.loaded()) return;
-        try {
-            String value = NativeCommandBridge.mediaScreenStatus(); if (value == null) return;
-            mediaStatus.setText(value.startsWith("playing:") ? Text.of("播放中") : value.startsWith("loading:") ? Text.of("加载中") :
-                value.startsWith("paused:") ? Text.of("已暂停") : value.startsWith("ended:") ? Text.of("播放结束") :
-                value.startsWith("error:") ? Text.of("操作失败：") + value.substring(6) : Text.of("空闲"));
-        } catch (RuntimeException | LinkageError ignored) { mediaStatus.setText(Text.of("控制不可用")); }
+        return !preview && isOpen() && !sessionDismissed && host.hasWindowFocus() && RuntimeBootstrap.loaded();
     }
     private void send(int key, int action) {
         if (preview) return;
@@ -826,8 +757,8 @@ final class GameOverlay {
         for (View view : heldControls) view.setPressed(false);
         for (Runnable cancel : cancelGestures) cancel.run();
         for (DragTouch gesture : dragGestures) gesture.cancel();
-        heldKeys.clear(); seeking = false;
-        if (timeline != null) timeline.getParent().requestDisallowInterceptTouchEvent(false);
+        heldKeys.clear();
+        if (player != null) player.cancel();
         if (speedSlider != null) speedSlider.tracking = false;
         if (fovSlider != null) fovSlider.tracking = false;
         if (body != null && body.getParent() != null) body.getParent().requestDisallowInterceptTouchEvent(false);
@@ -853,7 +784,6 @@ final class GameOverlay {
         catch (RuntimeException error) { toast(Text.of("无法打开增强设置")); }
     }
     void remove() {
-        if (settingsPage != null) { settingsPage.close(); settingsPage = null; }
         closed = true; pause(); panel.animate().cancel();
         if (host.getParent() instanceof ViewGroup) ((ViewGroup) host.getParent()).removeView(host);
     }
@@ -866,28 +796,36 @@ final class GameOverlay {
                 host.getPaddingLeft(), host.getPaddingTop(), host.getPaddingRight(), host.getPaddingBottom());
         if (previousSafeArea != null && !previousSafeArea.equals(lastSafeArea)) {
             // A rotation/inset change invalidates pixel drag origins and held input.
-            boolean interruptedDrag = dragGestures.stream().anyMatch(gesture -> gesture.pointer >= 0 && gesture.moved);
+            boolean interruptedDrag = dragGestures.stream().anyMatch(gesture -> gesture.clickable && gesture.pointer >= 0 && gesture.moved);
             releaseHeldKeys();
             if (autoSnap && interruptedDrag) {
                 savedX = x = OverlayGeometry.nearestHorizontalEdge(x);
+                clearPage();
                 panel.animate().cancel(); panel.setAlpha(1); panel.setVisibility(View.GONE);
                 setDocked(true);
                 geometry = geometry();
             }
         }
         place(handle, geometry.handle()); place(panel, geometry.panel());
-        LinearLayout.LayoutParams rail = (LinearLayout.LayoutParams) panel.getChildAt(0).getLayoutParams();
-        int railWidth = Math.min(dp(76), geometry.panel().width() / 4);
-        if (rail.width != railWidth) { rail.width = railWidth; panel.getChildAt(0).setLayoutParams(rail); }
-        int padding = Math.min(dp(12), Math.max(0, (geometry.panel().width() - railWidth) / 16));
-        body.setPadding(padding, dp(10), padding, dp(12));
+        LinearLayout.LayoutParams nav = (LinearLayout.LayoutParams) rail.getLayoutParams();
+        int railWidth = Math.min(dp(72), geometry.panel().width() / 5);
+        if (nav.width != railWidth) { nav.width = railWidth; rail.setLayoutParams(nav); }
+        int pad = Math.min(dp(9), Math.max(0, (geometry.panel().width() - railWidth) / 30));
+        page.setPadding(pad / 2, 0, pad, pad);
         if (panel.getVisibility() == View.VISIBLE) panel.bringToFront(); else handle.bringToFront();
     }
+
     private OverlayGeometry.Layout geometry() {
-        return OverlayGeometry.layout(host.getWidth(), host.getHeight(), host.getPaddingLeft(), host.getPaddingTop(),
+        OverlayGeometry.Layout layout = OverlayGeometry.layout(host.getWidth(), host.getHeight(), host.getPaddingLeft(), host.getPaddingTop(),
                 host.getPaddingRight(), host.getPaddingBottom(), dp(8), dp(docked ? 24 : 48),
-                dp(docked ? 40 : 48), dp(480), dp(560), dp(8), x, y, docked);
+                dp(docked ? 40 : 48), dp(large ? 744 : 560), dp(large ? 550 : 390), dp(8), x, y, docked);
+        if (Float.isNaN(panelX)) return layout;
+        OverlayGeometry.Rect area = layout.safe(), box = layout.panel();
+        return new OverlayGeometry.Layout(area, layout.handle(), new OverlayGeometry.Rect(
+                area.left() + Math.round(panelX * (area.width() - box.width())),
+                area.top() + Math.round(panelY * (area.height() - box.height())), box.width(), box.height()));
     }
+
     private void place(View view, OverlayGeometry.Rect rect) {
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
         if (params.width != rect.width() || params.height != rect.height()) {
@@ -897,29 +835,5 @@ final class GameOverlay {
         // must be relative to that origin, including before the first layout.
         view.setTranslationX(rect.left() - host.getPaddingLeft());
         view.setTranslationY(rect.top() - host.getPaddingTop());
-    }
-    private int dp(int n) { return Math.round(n * activity.getResources().getDisplayMetrics().density); }
-    private void toast(String text) { Toast.makeText(activity, text, Toast.LENGTH_SHORT).show(); }
-    private LinearLayout column() { LinearLayout v = new LinearLayout(activity); v.setOrientation(LinearLayout.VERTICAL); return v; }
-    private LinearLayout row() { LinearLayout v = new LinearLayout(activity); v.setOrientation(LinearLayout.HORIZONTAL); v.setGravity(Gravity.CENTER_VERTICAL); return v; }
-    private LinearLayout.LayoutParams stacked(int margin) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(margin); return p; }
-    private LinearLayout.LayoutParams weighted(int index) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1); if (index > 0) p.leftMargin = dp(5); return p; }
-    private LinearLayout.LayoutParams cell(int margin) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1); p.leftMargin = dp(margin); return p; }
-    private TextView text(String value, int size, int color) {
-        TextView v = new TextView(activity); v.setText(value); v.setTextSize(size); v.setTextColor(color);
-        v.setIncludeFontPadding(false); v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); return v;
-    }
-    private TextView smallButton(String title) {
-        TextView v = text(title, 12, INK); v.setGravity(Gravity.CENTER); v.setMinimumHeight(dp(48));
-        v.setBackground(buttonBackground()); return v;
-    }
-    private GradientDrawable surface(int color, int radius, int border) {
-        GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); d.setStroke(dp(1), border); return d;
-    }
-    private StateListDrawable buttonBackground() {
-        StateListDrawable d = new StateListDrawable();
-        d.addState(new int[]{android.R.attr.state_pressed}, surface(0xFF454339, 12, GOLD));
-        d.addState(new int[]{android.R.attr.state_selected}, surface(0xFF35342B, 12, 0xFF82744E));
-        d.addState(new int[]{}, surface(TILE, 12, Color.TRANSPARENT)); return d;
     }
 }

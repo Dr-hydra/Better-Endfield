@@ -1,0 +1,132 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BEM preview WebGL2 regression</title>
+<canvas width="320" height="320" style="width:320px;height:320px"></canvas>
+<pre id="result">Test did not complete</pre>
+<script src="../../resources/bem-preview/skinning.js"></script>
+<script src="../../resources/bem-preview/renderer.js"></script>
+<script>
+async function exercise() {
+  const canvas = document.querySelector('canvas')
+  let stage
+  try {
+    stage = new BemRenderer.Stage(canvas, new BemRenderer.Decoder())
+  } catch (error) {
+    if (error.message === 'WebGL2 is unavailable in this browser') return 'SKIP WebGL2 unavailable'
+    throw error
+  }
+  stage.paused = true // Drive render explicitly so readPixels runs in the same browser task.
+  const gl = stage.gl
+  function check(ok, message) { if (!ok) throw new Error(message) }
+  let uploads = 0
+  const upload = gl.texSubImage2D.bind(gl)
+  gl.texSubImage2D = (...args) => { uploads++; upload(...args) }
+  const blobs = {
+    points: new Float32Array([-.26, -.20, 0, .26, -.20, 0, 0, .20, 0]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    uv: new Float32Array([0, 0, 1, 0, .5, 1]),
+    indices: new Uint16Array([0, 1, 2]),
+    // Unused weight slots include invalid palette indices, as in packed mesh padding.
+    joints: new Uint16Array([0, 1, 2, 65535, 0, 1, 2, 65535, 0, 1, 2, 65535]),
+    weights: new Float32Array([.25, .75, 0, 0, .25, .75, 0, 0, .25, .75, 0, 0]),
+    red: new Uint8Array([255, 0, 0, 255])
+  }
+  window.fetch = async path => {
+    const bytes = blobs[path.split('/').pop()]
+    return { ok: !!bytes, arrayBuffer: async () => bytes.buffer }
+  }
+  const mesh = {
+    index: 0, positionsBlob: 'points', uvsBlob: 'uv',
+    draws: [{ indicesBlob: 'indices', count: 3, textures: [0] }]
+  }
+  const base = {
+    textures: [{ index: 0, blob: 'red', width: 1, height: 1, family: 'rgba32' }],
+    channels: [], meshes: [mesh]
+  }
+  const root = [0, 0, 0, 1, 0, 0, 0, 1, 1, 1], child = root.slice()
+  child[4] = .25
+  const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], inverse = identity.slice()
+  inverse[12] = -.25
+  const skin = { jointsBlob: 'joints', weightsBlob: 'weights', bones: [0, 1], bindposes: [identity, inverse] }
+  const skinned = { ...mesh, normalsBlob: 'normals', skin }
+  const rig = { ...base, skeleton: [{ parent: -1, rest: root }, { parent: 0, rest: child }], meshes: [skinned] }
+
+  async function load(scene, id) {
+    await stage.load(scene, id)
+    if (stage.pendingDecodes) {
+      await new Promise(done => { stage.onStatus = state => { if (!state.pending) done() } })
+      stage.onStatus = null
+    }
+    check(!stage.textureErrors.size, 'Texture decoding failed')
+    stage.camera = { yaw: 0, pitch: 0, distance: 2, target: [0, 0, 0] }
+  }
+
+  function frame(label, centerX, expectedPixelX, textured = true) {
+    stage.render()
+    const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight
+    const pixels = new Uint8Array(width * height * 4)
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    check(gl.getError() === gl.NO_ERROR, label + ' GL error')
+    check(pixels[3] === 0, label + ' opaque clear')
+    let count = 0, sumX = 0, red = 0
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] <= 128) continue
+      count++
+      sumX += (i / 4) % width
+      if (pixels[i] > 200 && pixels[i + 1] < 100) red++
+    }
+    check(count > 1500, label + ' missing triangle')
+    check(textured ? red > count * .9 : red === 0, label + ' albedo/skin sampler conflict')
+    check(Math.abs(sumX / count / width * 320 - expectedPixelX) < 3, label + ' GPU position')
+    const bounds = stage.posedBounds()
+    check(Math.abs(bounds.center[0] - centerX) < 1e-5, label + ' CPU position')
+    return bounds
+  }
+
+  await load(base, 'static')
+  frame('static', 0, 160)
+  check(uploads === 0, 'Static scene uploaded a palette')
+  await load(rig, 'rig')
+  frame('rest', 0, 160)
+  const pose = new Float32Array([...root, ...child])
+  pose[14] += .4
+  stage.onFrame = now => {
+    check(Number.isFinite(now), 'Frame clock')
+    stage.setPose(pose)
+  }
+  frame('weighted shift', .3, 229)
+  const initial = uploads
+  frame('paused', .3, 229)
+  check(uploads === initial, 'Unchanged palette uploaded again')
+  stage.onFrame = null
+  check(!stage.pickBodyTriangle && !stage.setVisibility, 'Manager exposed editing tools')
+  pose[4] += .1
+  stage.setPose(pose)
+  frame('shared pose buffer', .4, 252)
+  stage.setPose(null)
+  frame('back to rest', 0, 160)
+
+  await load({ ...rig, skeletonMirrored: true }, 'mirror')
+  stage.setPose(pose)
+  frame('mirror', -.4, 66)
+  pose[4] = 0
+  pose[2] = pose[3] = Math.SQRT1_2
+  stage.setPose(pose)
+  const bounds = frame('rotated parent', 0, 144)
+  stage.resetView()
+  check(Math.abs(stage.camera.target[1] - .3) < 1e-5 && Math.abs(bounds.radius - .328024) < 1e-5,
+    'Framing ignored parent rotation or bind pose')
+
+  await load(base, 'legacy')
+  stage.setTextureMode(false)
+  frame('static after skin', 0, 160, false)
+  await load({ ...rig, meshes: [skinned, { ...mesh, index: 1 }] }, 'mixed')
+  stage.setPose(pose)
+  frame('mixed static and animated', 0, 167, false)
+  stage.dispose(false)
+  check(gl.getError() === gl.NO_ERROR, 'Disposal GL error')
+  return 'PASS'
+}
+exercise().then(text => document.querySelector('#result').textContent = text,
+  error => document.querySelector('#result').textContent = String(error.stack || error))
+</script>

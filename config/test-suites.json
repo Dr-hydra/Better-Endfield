@@ -350,6 +350,7 @@
           "ui/tests/ModelOverlaySettings/ModelOverlaySettings.csproj",
           "ui/tests/ModelOverlaySettings/Program.cs",
           "ui/tests/ModelOverlaySettings/VirtualKeyFixture.cs",
+          "ui/BetterEndfieldNext.Core/Services/BemPreviewFiles.cs",
           "ui/BetterEndfieldNext.Core/Services/BemRuntimeSettings.cs",
           "ui/BetterEndfieldNext.Core/Services/HotkeyService.cs",
           "ui/tests/ModelOverlaySettings/ServiceFixtures.cs",

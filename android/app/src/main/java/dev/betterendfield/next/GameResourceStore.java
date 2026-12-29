@@ -46,11 +46,7 @@ final class GameResourceStore {
             JSONObject files=snapshot.manifest().getJSONObject("files");
             Iterator<String> it=files.keys();
             while(it.hasNext())snapshot.file(it.next());
-            if("core".equals(snapshot.manifest().getString("packageType"))) {
-                snapshot.file("model/character-presets.json");
-                snapshot.file("model/character-names.json");
-                snapshot.file("voice/voice-catalog-index.json");
-            }
+            requireCoreFiles(snapshot);
             return true;
         }catch(Exception invalid){return false;}
     }
@@ -62,7 +58,7 @@ final class GameResourceStore {
         if(stampFile.isFile()) {
             String savedStamp=new String(Files.readAllBytes(stampFile.toPath()),StandardCharsets.UTF_8).trim();
             if(currentStamp.equals(savedStamp)) {
-                Snapshot current=resolve(context,"core");
+                Snapshot current=resolveCore(context);
                 if(current!=null && verifySnapshotFiles(current))return;
             }
         }
@@ -90,20 +86,21 @@ final class GameResourceStore {
         for(int i=0;i<4;i++){int c=Long.compare(Long.parseLong(x[i]),Long.parseLong(y[i]));if(c!=0)return c;}return 0;
     }
     static boolean version(String s) { return s.matches("[0-9]{1,9}(\\.[0-9]{1,9}){3}"); }
-    static Snapshot resolve(Context context,String type) {
+    static Snapshot resolveCore(Context context) {
         try {
-            File base=new File(root(context),type+"/android");
+            File base=new File(root(context),"core/android");
             File[] dirs=base.listFiles(File::isDirectory);if(dirs==null)return null;
             dirs=Arrays.stream(dirs).filter(d->version(d.getName())).toArray(File[]::new);
             String selected=null;File state=new File(root(context),"state.json");
-            if(state.isFile())selected=json(state).optString(type+".android",null);
+            if(state.isFile())selected=json(state).optString("core.android",null);
             Arrays.sort(dirs,(a,b)->-compare(a.getName(),b.getName()));
             for(File dir:dirs) {
                 if(!version(dir.getName()) || (selected!=null && !selected.equals(dir.getName())))continue;
                 try {
                     JSONObject m=json(new File(dir,"manifest.json"));
                     validate(m);
-                    if(type.equals(m.getString("packageType")) && dir.getName().equals(m.getString("version")))return new Snapshot(dir,dir.getName(),m);
+                    if(!dir.getName().equals(m.getString("version")))continue;
+                    return new Snapshot(dir,dir.getName(),m);
                 }catch(Exception invalid){}
             }
         }catch(Exception invalid){}
@@ -115,7 +112,7 @@ final class GameResourceStore {
             if(context.getApplicationInfo().uid!=android.os.Process.myUid() || !BuildConfig.APPLICATION_ID.equals(context.getPackageName()))
                 return OverlaySettingsClient.openCore(context,name);
             ensureBundledCore(context);
-            Snapshot snapshot=resolve(context,"core");
+            Snapshot snapshot=resolveCore(context);
             if(snapshot==null)throw new IOException("Missing Android core resource pack");
             File file=snapshot.file(name);
             return new VersionedInput(new FileInputStream(file),snapshot.version(),file.length());
@@ -124,15 +121,21 @@ final class GameResourceStore {
     static void validate(JSONObject m) throws Exception {
         if(m.getInt("schemaVersion")!=1 || !"betterendfield-resource-pack".equals(m.getString("kind")) ||
                 !"android".equals(m.getString("platform")) || !version(m.getString("version")) ||
-                !Set.of("core","preview").contains(m.getString("packageType")))throw new IOException("Wrong platform or unsupported resource package");
+                !"core".equals(m.getString("packageType")))throw new IOException(Text.of("请选择 Android 基础资源包。"));
         m.getJSONObject("files");
+    }
+
+    private static void requireCoreFiles(Snapshot snapshot) throws Exception {
+        snapshot.file("model/character-presets.json");
+        snapshot.file("model/character-names.json");
+        snapshot.file("voice/voice-catalog-index.json");
     }
 
     private static Snapshot extractAndValidate(Context context,InputStream source,JSONObject expected,Set<String> outNames) throws Exception {
         File stage=new File(root(context),"staging/"+UUID.randomUUID());
         if(!stage.mkdirs())throw new IOException("Cannot create resource staging directory");
         try {
-            long total=0;
+            JSONObject m=null;
             try(ZipInputStream zip=new ZipInputStream(source)) {
                 ZipEntry entry;byte[] buffer=new byte[65536];
                 while((entry=zip.getNextEntry())!=null) {
@@ -141,11 +144,13 @@ final class GameResourceStore {
                     if(!outNames.add(name) || outNames.size()>200000)throw new IOException("Duplicate or excessive resource entries");
                     if(!out.getParentFile().isDirectory() && !out.getParentFile().mkdirs())throw new IOException("Cannot create resource directory");
                     try(FileOutputStream sink=new FileOutputStream(out)) {
-                        int n;while((n=zip.read(buffer))!=-1){total+=n;if(stage.getUsableSpace()<n+1024L*1024)throw new IOException("Insufficient storage");sink.write(buffer,0,n);}sink.getFD().sync();
+                        int n;while((n=zip.read(buffer))!=-1){if(stage.getUsableSpace()<n+1024L*1024)throw new IOException("Insufficient storage");sink.write(buffer,0,n);}sink.getFD().sync();
                     }
+                    // Reject incompatible archives as soon as their manifest arrives.
+                    if(name.equals("manifest.json")){m=json(out);validate(m);}
                 }
             }
-            JSONObject m=json(new File(stage,"manifest.json"));validate(m);
+            if(m==null)throw new IOException(Text.of("请选择 Android 基础资源包。"));
             if(!m.getString("gameVersion").equals(m.getString("version").substring(0,m.getString("version").lastIndexOf('.'))))throw new IOException("Resource game version mismatch");
             if(expected!=null)for(String key:List.of("packageType","platform","version","gameVersion"))
                 if(!expected.getString(key).equals(m.getString(key)))throw new IOException("Downloaded resource identity mismatch");
@@ -153,17 +158,15 @@ final class GameResourceStore {
             JSONObject files=m.getJSONObject("files");Iterator<String> it=files.keys();
             while(it.hasNext())snapshot.file(it.next());
             if(outNames.size()!=files.length()+1)throw new IOException("Unlisted resource entries");
-            String type=m.getString("packageType");
-            if(type.equals("preview"))snapshot.file("characters.json");
-            else {snapshot.file("model/character-presets.json");snapshot.file("model/character-names.json");snapshot.file("voice/voice-catalog-index.json");}
+            requireCoreFiles(snapshot);
             return snapshot;
         }catch(Exception error){remove(stage);throw error;}
     }
 
-    private static void writeState(Context context,String type,String version,boolean automatic) throws Exception {
+    private static void writeState(Context context,String version,boolean automatic) throws Exception {
         File state=new File(root(context),"state.json");JSONObject active=state.isFile()?json(state):new JSONObject();
-        active.put(type+".android",version);
-        active.put("auto."+type+".android",automatic);
+        active.put("core.android",version);
+        active.put("auto.core.android",automatic);
         File pending=new File(root(context),"state.json.tmp");
         try(FileOutputStream output=new FileOutputStream(pending)){output.write(active.toString().getBytes(StandardCharsets.UTF_8));output.getFD().sync();}
         Files.move(pending.toPath(),state.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
@@ -180,14 +183,13 @@ final class GameResourceStore {
         Snapshot snapshot=extractAndValidate(context,source,null,names);
         File stage=snapshot.root();
         try {
-            if(!"core".equals(snapshot.manifest().getString("packageType")))throw new IOException("Bundled core pack has wrong packageType");
             File coreAndroid=new File(root(context),"core/android");
             if(coreAndroid.exists())remove(coreAndroid);
             if(!coreAndroid.isDirectory() && !coreAndroid.mkdirs())throw new IOException("Cannot create core resource directory");
             File target=new File(coreAndroid,snapshot.version());
             Files.move(stage.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
             writeTextAtomic(new File(coreAndroid,".bundled-stamp"),currentStamp+"\n");
-            writeState(context,"core",snapshot.version(),true);
+            writeState(context,snapshot.version(),true);
         }finally{remove(stage);}
     }
 
@@ -199,15 +201,14 @@ final class GameResourceStore {
         Snapshot snapshot=extractAndValidate(context,source,expected,names);
         File stage=snapshot.root();
         try {
-            String type=snapshot.manifest().getString("packageType");
-            File target=new File(root(context),type+"/android/"+snapshot.version());
+            File target=new File(root(context),"core/android/"+snapshot.version());
             boolean existing=target.exists();
             if(existing)for(String name:names)if(!sameFile(inside(stage,name),inside(target,name)))
                 throw new IOException("Existing resource version differs; increment its revision");
             if(!target.getParentFile().isDirectory() && !target.getParentFile().mkdirs())throw new IOException("Cannot create resource directory");
             if(!existing)Files.move(stage.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            writeState(context,type,snapshot.version(),automatic);
-            return type+" "+snapshot.version();
+            writeState(context,snapshot.version(),automatic);
+            return "core "+snapshot.version();
         }finally{remove(stage);}
     }
     private static boolean sameFile(File a,File b) throws IOException {

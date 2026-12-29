@@ -91,7 +91,7 @@ internal static partial class DistributionService
         {
             var installed = GameResourceStore.Installed("core", selected: marker.Version).FirstOrDefault()
                 ?? throw new InvalidDataException("Bundled core resources are missing.");
-            ValidatePack(installed, "core");
+            ValidatePack(installed);
         }
         catch (Exception ex) when (MaintenanceError(ex))
         {
@@ -99,7 +99,7 @@ internal static partial class DistributionService
             if (state["core.windows"]?.GetValue<string>() is not { } previous || previous == marker.Version) throw;
             var fallback = GameResourceStore.Installed("core", selected: previous).FirstOrDefault();
             if (fallback is null) throw;
-            ValidatePack(fallback, "core");
+            ValidatePack(fallback);
             RetireBundle(state, marker);
             GameResourceStore.RefreshCore();
             return;
@@ -122,7 +122,6 @@ internal static partial class DistributionService
             using var writer = LockResourceStore();
             SyncBundledCoreState();
             PruneInactive("core");
-            PruneInactive("preview");
             CleanInterruptedDownloads();
         }
         finally { Gate.Release(); }
@@ -165,7 +164,7 @@ internal static partial class DistributionService
         {
             using var writer = LockResourceStore();
             SyncBundledCoreState();
-            if (type is not ("core" or "preview") || GameResourceStore.Resolve(type)?.Version != version)
+            if (type != "core" || GameResourceStore.Resolve(type)?.Version != version)
                 throw new InvalidDataException("Resource version has changed.");
             token.ThrowIfCancellationRequested();
             Activate(type, version, !pinned);
@@ -173,10 +172,11 @@ internal static partial class DistributionService
         finally { Gate.Release(); }
     }
 
-    private static void VerifyRequiredFiles(GameResourceStore.Snapshot snapshot, string type)
+    private static void VerifyRequiredFiles(GameResourceStore.Snapshot snapshot)
     {
-        if (type == "preview") snapshot.File("characters.json");
-        else { snapshot.File("model/character-presets.json"); snapshot.File("model/character-names.json"); snapshot.File("voice/voice-catalog-index.json"); }
+        snapshot.File("model/character-presets.json");
+        snapshot.File("model/character-names.json");
+        snapshot.File("voice/voice-catalog-index.json");
     }
 
     private static string SafePath(string root, string name)
@@ -198,6 +198,19 @@ internal static partial class DistributionService
         try
         {
             using var zip = ZipFile.OpenRead(archive);
+            var descriptor = zip.GetEntry("manifest.json") ?? throw new InvalidDataException("Missing resource manifest.");
+            using var stream = descriptor.Open();
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: token);
+            var manifest = document.RootElement;
+            string type = manifest.GetProperty("packageType").GetString()!;
+            string version = manifest.GetProperty("version").GetString()!;
+            if (manifest.GetProperty("schemaVersion").GetInt32() != 1 || manifest.GetProperty("kind").GetString() != "betterendfield-resource-pack" ||
+                manifest.GetProperty("platform").GetString() != "windows" || type != "core" ||
+                version.Split('.').Length != 4 || !Version.TryParse(version, out var number) || number.Revision < 0 ||
+                manifest.GetProperty("gameVersion").GetString() != string.Join('.', version.Split('.').Take(3)))
+                throw new InvalidDataException("Wrong platform or unsupported resource manifest.");
+            if (expected is { } target && new[] { "packageType", "platform", "version", "gameVersion" }.Any(key => target.GetProperty(key).GetString() != manifest.GetProperty(key).GetString()))
+                throw new InvalidDataException("Downloaded resource identity does not match the index.");
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in zip.Entries)
             {
@@ -211,22 +224,11 @@ internal static partial class DistributionService
                 await input.CopyToAsync(output, token);
                 if (output.Length != entry.Length) throw new InvalidDataException("Truncated resource entry.");
             }
-            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(staging, "manifest.json"), token));
-            var manifest = document.RootElement;
-            string type = manifest.GetProperty("packageType").GetString()!;
-            string version = manifest.GetProperty("version").GetString()!;
-            if (manifest.GetProperty("schemaVersion").GetInt32() != 1 || manifest.GetProperty("kind").GetString() != "betterendfield-resource-pack" ||
-                manifest.GetProperty("platform").GetString() != "windows" || type is not ("core" or "preview") ||
-                version.Split('.').Length != 4 || !Version.TryParse(version, out var number) || number.Revision < 0 ||
-                manifest.GetProperty("gameVersion").GetString() != string.Join('.', version.Split('.').Take(3)))
-                throw new InvalidDataException("Wrong platform or unsupported resource manifest.");
-            if (expected is { } target && new[] { "packageType", "platform", "version", "gameVersion" }.Any(key => target.GetProperty(key).GetString() != manifest.GetProperty(key).GetString()))
-                throw new InvalidDataException("Downloaded resource identity does not match the index.");
             var files = manifest.GetProperty("files");
             var snapshot = new GameResourceStore.Snapshot(staging, version, manifest);
             foreach (var file in files.EnumerateObject()) { token.ThrowIfCancellationRequested(); snapshot.File(file.Name); }
             if (files.EnumerateObject().Count() + 1 != names.Count) throw new InvalidDataException("Resource inventory mismatch.");
-            VerifyRequiredFiles(snapshot, type);
+            VerifyRequiredFiles(snapshot);
             string installed = Path.Combine(root, type, "windows", version);
             if (Directory.Exists(installed))
             {
@@ -246,7 +248,7 @@ internal static partial class DistributionService
             }
             else { token.ThrowIfCancellationRequested(); Directory.CreateDirectory(Path.GetDirectoryName(installed)!); Directory.Move(staging, installed); }
             Activate(type, version, automatic);
-            if (type == "core") GameResourceStore.RefreshCore();
+            GameResourceStore.RefreshCore();
             PruneInactive(type);
             return type + " " + version;
         }
@@ -265,10 +267,10 @@ internal static partial class DistributionService
         finally { Gate.Release(); }
     }
 
-    internal static JsonElement? SelectLatestCandidate(JsonElement index, string type)
+    internal static JsonElement? SelectLatestCandidate(JsonElement index)
     {
         var candidates = index.GetProperty("resources").EnumerateArray().Where(e =>
-            e.GetProperty("packageType").GetString() == type &&
+            e.GetProperty("packageType").GetString() == "core" &&
             e.GetProperty("platform").GetString() == "windows" &&
             e.GetProperty("resourceApi").GetInt32() == 1 &&
             Version.TryParse(e.GetProperty("version").GetString(), out _))
@@ -283,12 +285,6 @@ internal static partial class DistributionService
 
     internal sealed record ResourceResult(string PackageType, string Status, string? Version, string? LatestVersion);
 
-    public static async Task<string> UpdateResourcesAsync(bool includePreview, bool resumeAutomatic, CancellationToken token)
-    {
-        var results = await UpdatePackagesAsync(null, includePreview, resumeAutomatic, token);
-        return Describe(results);
-    }
-
     internal static string Describe(IEnumerable<ResourceResult> results) =>
         string.Join("; ", results.Select(item => item.PackageType + " " + (item.Status switch
         {
@@ -298,7 +294,7 @@ internal static partial class DistributionService
         })));
 
     internal static async Task<List<ResourceResult>> UpdatePackagesAsync(
-        string? packageType, bool includePreview, bool resumeAutomatic, CancellationToken token,
+        string? packageType, bool resumeAutomatic, CancellationToken token,
         Action<string, long, long>? progress = null)
     {
         await Gate.WaitAsync(token);
@@ -306,63 +302,55 @@ internal static partial class DistributionService
         {
             using var writer = LockResourceStore();
             SyncBundledCoreState();
-            JsonElement? index = null;
-            var results = new List<ResourceResult>();
-            foreach (string type in new[] { "core", "preview" })
+            const string type = "core";
+            if (packageType is not (null or type)) throw new ArgumentException("Unknown resource type.");
+            var current = GameResourceStore.Resolve(type);
+            bool pinned = IsPinned(type) && !resumeAutomatic;
+            if (pinned && packageType is null) return [new(type, "pinned", current?.Version, null)];
+            var index = await IndexAsync(token) ?? throw new IOException("Resource release is not available yet.");
+            if (SelectLatestCandidate(index) is not { } candidate)
+                return [new(type, "unavailable", current?.Version, null)];
+            string version = candidate.GetProperty("version").GetString()!;
+            if (IsUpToDate(current, version))
             {
-                if (packageType is not null && type != packageType) continue;
-                var current = GameResourceStore.Resolve(type);
-                if (type == "preview" && current is null && !includePreview && packageType is null) continue;
-                bool pinned = IsPinned(type) && !resumeAutomatic;
-                if (pinned && packageType is null)
-                { results.Add(new(type, "pinned", current?.Version, null)); continue; }
-                index ??= await IndexAsync(token) ?? throw new IOException("Resource release is not available yet.");
-                if (SelectLatestCandidate(index.Value, type) is not { } candidate)
-                { results.Add(new(type, "unavailable", current?.Version, null)); continue; }
-                string version = candidate.GetProperty("version").GetString()!;
-                if (IsUpToDate(current, version))
-                {
-                    if (resumeAutomatic) Activate(type, current!.Version, true);
-                    PruneInactive(type);
-                    results.Add(new(type, "current", current!.Version, version));
-                    continue;
-                }
-                string asset = candidate.GetProperty("asset").GetString()!, url = candidate.GetProperty("url").GetString()!;
-                if (Path.GetFileName(asset) != asset || url != DownloadRoot + asset) throw new InvalidDataException("Untrusted resource URL.");
-                long expectedBytes = candidate.GetProperty("bytes").GetInt64();
-                if (expectedBytes <= 0) throw new InvalidDataException("Invalid resource archive size.");
-                string downloads = Path.Combine(GameResourceStore.Root, "downloads"); Directory.CreateDirectory(downloads);
-                string temporary = Path.Combine(downloads, Guid.NewGuid() + ".part");
-                try
-                {
-                    progress?.Invoke(type, 0, expectedBytes);
-                    using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
-                    response.EnsureSuccessStatusCode();
-                    await using (var input = await response.Content.ReadAsStreamAsync(token))
-                    await using (var output = File.Create(temporary))
-                    {
-                        byte[] buffer = new byte[65536];
-                        long total = 0, lastReport = Environment.TickCount64;
-                        int n;
-                        while ((n = await input.ReadAsync(buffer, token)) != 0)
-                        {
-                            total += n;
-                            if (total > expectedBytes) throw new InvalidDataException("Resource size exceeds index.");
-                            await output.WriteAsync(buffer.AsMemory(0, n), token);
-                            if (total == expectedBytes || Environment.TickCount64 - lastReport >= 200)
-                            {
-                                progress?.Invoke(type, total, expectedBytes);
-                                lastReport = Environment.TickCount64;
-                            }
-                        }
-                        if (total != expectedBytes) throw new InvalidDataException("Incomplete resource download.");
-                    }
-                    await InstallCoreAsync(temporary, !pinned, candidate, token);
-                    results.Add(new(type, "updated", version, version));
-                }
-                finally { if (File.Exists(temporary)) File.Delete(temporary); }
+                if (resumeAutomatic) Activate(type, current!.Version, true);
+                PruneInactive(type);
+                return [new(type, "current", current!.Version, version)];
             }
-            return results;
+            string asset = candidate.GetProperty("asset").GetString()!, url = candidate.GetProperty("url").GetString()!;
+            if (Path.GetFileName(asset) != asset || url != DownloadRoot + asset) throw new InvalidDataException("Untrusted resource URL.");
+            long expectedBytes = candidate.GetProperty("bytes").GetInt64();
+            if (expectedBytes <= 0) throw new InvalidDataException("Invalid resource archive size.");
+            string downloads = Path.Combine(GameResourceStore.Root, "downloads"); Directory.CreateDirectory(downloads);
+            string temporary = Path.Combine(downloads, Guid.NewGuid() + ".part");
+            try
+            {
+                progress?.Invoke(type, 0, expectedBytes);
+                using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+                response.EnsureSuccessStatusCode();
+                await using (var input = await response.Content.ReadAsStreamAsync(token))
+                await using (var output = File.Create(temporary))
+                {
+                    byte[] buffer = new byte[65536];
+                    long total = 0, lastReport = Environment.TickCount64;
+                    int n;
+                    while ((n = await input.ReadAsync(buffer, token)) != 0)
+                    {
+                        total += n;
+                        if (total > expectedBytes) throw new InvalidDataException("Resource size exceeds index.");
+                        await output.WriteAsync(buffer.AsMemory(0, n), token);
+                        if (total == expectedBytes || Environment.TickCount64 - lastReport >= 200)
+                        {
+                            progress?.Invoke(type, total, expectedBytes);
+                            lastReport = Environment.TickCount64;
+                        }
+                    }
+                    if (total != expectedBytes) throw new InvalidDataException("Incomplete resource download.");
+                }
+                await InstallCoreAsync(temporary, !pinned, candidate, token);
+                return [new(type, "updated", version, version)];
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         finally { Gate.Release(); }
     }

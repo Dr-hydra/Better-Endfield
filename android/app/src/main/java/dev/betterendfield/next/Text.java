@@ -27,7 +27,7 @@ final class Text {
         put("下载页", "Releases");
         put("开源许可", "License");
         put("恢复自动更新", "Resume auto-update");
-        put("游戏资源包决定登录场景模型、预览资源与语音规则，更新后需重启应用及游戏生效。", "Resource packs provide title screen models, previews and voice rules. Restart the app and game after updating.");
+        put("基础资源包提供登录场景模型和语音规则，更新后需重启应用及游戏生效。", "Core resources provide title screen models and voice rules. Restart the app and game after updating.");
         put("B站主页", "Bilibili");
         put("小黑盒主页", "HeyBox");
         put("复制 QQ 群", "Copy QQ group ID");
@@ -111,28 +111,9 @@ final class Text {
         put("补全", "Fill in");
         put("转 ASTC", "Convert to ASTC");
         put("已转码", "Converted");
-        put("选项 ▾", "Options ▾");
-        put("收起 ▴", "Collapse ▴");
-        put("展开 ▾", "Expand ▾");
-        put("切换选项 ▾", "Switch option ▾");
-        put("分区预览", "Region preview");
-        put("当前选择", "Current selection");
-        put("绘制记录", "Edit history");
-        put("该选项当前不可用", "This option is unavailable");
-        put("修正区域", "Edit region");
         put("将为缺少版本信息的模型包补记创建时的游戏版本，不会修改模型内容。来源版本无法识别的包会跳过。", "Fill in the game version for packs missing that information. Model content stays unchanged. Packs with unknown source versions are skipped.");
         put("赞助完全自愿，不影响任何功能。支付由各平台自行处理。", "Support is optional and has no effect on features. Payments are handled by the respective platforms.");
-        put("检查软件版本并自动更新未固定的资源（更新安装包时自动重置为内置基础资源），预览包首次按需下载","Check software and update unpinned resources (resets core resources to bundled version on APK updates); preview resources are an optional first download");
-        put("未下载预览资源","Preview resources are not downloaded");
-        put("基础资源随安装包内置并强制使用，仅支持导入预览资源包","Core resources are bundled with the app package; only preview packs can be imported");
-        put("导入预览包 / 回退","Import / roll back preview");
-        put("恢复预览自动更新","Resume preview auto-update");
-        put("预览资源检查完成，重新打开预览即可生效。","Preview resource check complete; reopen preview to apply updates.");
         put("更新基础资源","Update core resources");
-        put("下载预览资源","Download preview resources");
-        put("未下载预览资源。请前往「关于」页点击「下载预览资源」，下载完成后重新打开预览。",
-            "Preview resources are not downloaded. Go to About and select Download preview resources. Reopen the preview after the download completes.");
-        put("恢复资源自动更新","Resume resource auto-update");
         put("取消下载","Cancel download");
         put("正在下载并校验资源…","Downloading and validating resources…");
         put("资源检查完成，重启应用及游戏后生效。","Resource check complete; restart the app and game to apply changes.");
@@ -143,7 +124,8 @@ final class Text {
         put("无法读取已安装的游戏版本，请确认游戏已安装并更新管理器。", "Cannot read the installed game version. Check that the game is installed and update the manager.");
         put("已固定版本","Version pinned");
         put("暂无兼容资源","No compatible resources available");
-        put("导入资源包","Import resource pack");
+        put("导入基础资源","Import core resources");
+        put("请选择 Android 基础资源包。","Select an Android core resource pack.");
         put("资源包已导入：","Resource pack imported: ");
         put("资源包导入失败：","Resource import failed: ");
         overlay();
@@ -151,69 +133,6 @@ final class Text {
         mmd();
         app();
         characters();
-        composer();
-    }
-
-    private static void composer() {
-        put("外观组合", "Appearance composer");
-        put("选择来源", "Select sources");
-        put("选择至少两个已安装的包", "Select at least two installed packages");
-        put("请选择 2 至 16 个来源包", "Select 2 to 16 source packages");
-        put("组合名称", "Composition name");
-        put("组合名称不能为空", "Composition name is required");
-        put("我的外观组合", "My appearance composition");
-        put("分析组合", "Analyze composition");
-        put("正在分析组合…", "Analyzing composition\u2026");
-        put("分析完成", "Analysis complete");
-        put("重新分析", "Analyze again");
-        put("预览与分区修正", "Preview and edit regions");
-        put("保留原版 / 不加入", "Original / exclude");
-        put("自定义分段", "Custom segments");
-        put("展开细分", "Expand parts");
-        put("收起细分", "Collapse parts");
-        put("启用所选", "Enable selected");
-        put("停用所选", "Disable selected");
-        put("高亮所选", "Highlight selected");
-        put("共用选项：", "Shared options: ");
-        put("固定部分", "Fixed parts");
-        put("展开绘制记录", "Expand draws");
-        put("收起绘制记录", "Collapse draws");
-        put("绘制段 ", "Draw ");
-        put("启用", "Enable");
-        put("停用", "Disable");
-        put("已启用", "Enabled");
-        put("已停用", "Disabled");
-        put("部分启用", "Partially enabled");
-        put("未提供", "Unavailable");
-        put("未分类", "Unclassified");
-        put(" 个三角形", " triangles");
-        put("请先选择绘制段", "Select draw segments first");
-        put("所选段的顶点布局不兼容，请分别查看", "Selected segments have incompatible vertex layouts. Inspect them separately.");
-        put("不启用", "Disabled");
-        put("切换选项", "Source options");
-        put("重叠部分会同时绘制；不会自动裁剪或消除穿模。", "Overlapping parts render together. Clipping and intersections are not repaired automatically.");
-        put("生成并安装组合", "Generate and install composition");
-        put("请先开启保留本地副本", "Enable Keep local copies first");
-        put("颈部", "Neck");
-        put("头部", "Head");
-        put("躯干", "Torso");
-        put("骨盆", "Pelvis");
-        put("左臂", "Left arm");
-        put("右臂", "Right arm");
-        put("左腿", "Left leg");
-        put("右腿", "Right leg");
-        put("返回组合", "Back to composer");
-        put("预览包", "Preview package");
-        put("预览包 ", "Preview package ");
-        put("点面修正", "Edit faces");
-        put("结束修正", "Finish editing");
-        put("撤销", "Undo");
-        put("自动分区", "Automatic regions");
-        put("已应用到组合", "Applied to composition");
-        put("选择", "Select ");
-        put("正在生成组合…", "Generating composition\u2026");
-        put("组合已安装", "Composition installed");
-        put("组合安装未完成：", "Composition installation incomplete: ");
     }
 
     /** Source text in, display text out. */
@@ -228,12 +147,29 @@ final class Text {
 
     /** In-game overlay deck and the panel it embeds. */
     private static void overlay() {
+        put("放大悬浮窗", "Enlarge panel");
+        put("还原大小", "Restore size");
+        put("移动摇杆", "Move camera");
+        put("划动转向", "Swipe to look");
+        put("关键帧", "Keyframes");
+        put("未选择作品", "No work selected");
+        put("播放器", "Player");
+        put("视频定位", "Video position");
+        put("恢复原画", "Restore screen");
+        put("已连接", "Connected");
+        put("收起悬浮窗", "Collapse panel");
+        put("镜头控制", "Camera controls");
+        put("冻结中", "Frozen");
+        put("隐藏 HUD", "Hide HUD");
         put("快捷控制，点按展开，拖动移动", "Quick controls. Tap to expand, drag to move");
         put("界面", "UI");
         put("自由镜头", "Free camera");
         put("冻结时间", "Freeze time");
         put("游戏视野", "Game FOV");
         put("模型管理", "Models");
+        put("简版", "Basic");
+        put("卡片", "Cards");
+        put("搜索", "Search");
         put("媒体屏", "Media screen");
         put("拖动标题移动悬浮窗", "Drag the title to move the overlay");
         put("完成", "Done");
@@ -376,6 +312,7 @@ final class Text {
         put("外观", "Appearance");
         put("作者默认值", "Author defaults");
         put("动效", "Animation");
+        put("当前模型动效不可用", "Animation unavailable for this model");
         put("重播", "Replay");
         put("开始", "Start");
         put("继续", "Resume");

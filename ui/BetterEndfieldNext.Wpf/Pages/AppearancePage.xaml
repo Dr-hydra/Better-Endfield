@@ -84,7 +84,6 @@
                 </local:MyCard>
                 <local:MyCard Title="模型工具" UseAnimation="False" Margin="{DynamicResource UiCardMargin}">
                     <WrapPanel Margin="{DynamicResource UiCardContentMargin}">
-                        <Button x:Name="ComposeButton" Content="组合已安装包" Style="{DynamicResource UiPrimaryButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
                         <Button x:Name="BackfillButton" Content="补全版本信息" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
                         <Button x:Name="CreatorButton" Content="打开创作者工具终端" Style="{DynamicResource UiActionButton}" Height="34" Padding="11,0" Margin="0,0,8,8"/>
                     </WrapPanel>

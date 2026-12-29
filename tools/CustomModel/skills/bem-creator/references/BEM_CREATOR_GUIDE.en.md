@@ -15,7 +15,7 @@ BEM is the model replacement format for Better Endfield Next. Start with a sourc
 | An EFMI or 3DMigoto source Mod | Run `inspect` to identify the entry point and conversion requirements | A source ready to convert or a list of missing mappings |
 | A `.bem` you want to edit | Run `unpack` into a new directory | `project.json` and editable resource files |
 | A Blender model or your own exporter | Export geometry, weights, texture bindings and target information | A project for `pack` |
-| Several packages whose parts you want to combine | Choose **Combine models** in the manager | One or more new model packages |
+| Several packages whose parts you want to combine | Use the composer in the standalone Windows tools | One or more new model packages |
 | Independent works you want players to download together | Validate each, then run `bundle` | One ZIP collection retaining the separate works |
 
 ### Tools and example
@@ -27,7 +27,7 @@ BEM is the model replacement format for Better Endfield Next. Start with a sourc
 
 This guide covers BEM 1.0–1.6. Run the examples in the Windows tools directory. Substitute your own paths and quote paths containing spaces.
 
-**Adding a physics chain, lights or events?** See the experimental [BEM 2.0 authoring guide (Chinese)](BEM_V2_AUTHORING.md). Upgrade a copy of an existing work or create a separate attachment for nodes or events. Both the tools bundled with 4.4.4 and development builds may report version `1.7.5`. Check that the supported formats in the first command below include `2.0`.
+**Adding a physics chain, lights or events?** See the experimental [BEM 2.0 authoring guide (Chinese)](BEM_V2_AUTHORING.md). Upgrade a copy of an existing work or create a separate attachment for nodes or events. Both the tools bundled with 4.4.5 and development builds may report version `1.7.6`. Check that the supported formats in the first command below include `2.0`.
 
 ```powershell
 .\BetterEndfieldNext.BemConverter.exe --version
@@ -110,7 +110,7 @@ Check the generated `target.kind` and `target.id` for the character or weapon. I
 
 ### Combine existing works
 
-Choose sources and parts for the same character in **Combine models**, preview them, then generate the final output. Select weapons and ultimate resources as whole units. Check every entry in the report's `outputs`. Use `draft` only for previews. The composer supports a subset of the features available in a single package. For unsupported morphs, material overrides or 1.6 skeletons, work with the original projects. See [Appearance composition (Chinese)](BEM_COMPOSER_PC.md).
+Use the standalone Windows creator tools to choose sources and parts for the same character. The manager no longer includes the composer. Select weapons and ultimate resources as whole units. Check every entry in the report's `outputs`. Use `draft` only for previews. The composer supports a subset of the features available in a single package. For unsupported morphs, material overrides or 1.6 skeletons, work with the original projects. See the composition guide in the standalone tools.
 
 ## 3. Save an export task
 
@@ -284,7 +284,7 @@ Both are optional. Use a PNG up to 8 MiB and a web directory with a nonempty `in
 .\BetterEndfieldNext.BemConverter.exe extract-assets model.bem -o review
 ```
 
-Use a new directory for `review`. The cover belongs to the whole package. Windows extracts assets by the installed filename and Android by the installation record. Both managers and the Windows in-game overlay support [custom panels (Chinese SDK reference)](BEM_WEB_UI.md). Only the Windows in-game panel offers live driver controls through the SDK. The Android in-game overlay uses its native interface. Keep all settings accessible through the standard panel.
+Use a new directory for `review`. The cover belongs to the whole package. Windows extracts assets by the installed filename and Android by the installation record. Both managers, the Windows overlay and the Android 11+ in-game card overlay support [custom panels (Chinese SDK reference)](BEM_WEB_UI.md). The two in-game author panels can control live drivers for the loaded package. The compact Android list uses native controls. Keep all settings accessible through the standard panel.
 
 ## 5. Validate and test
 
@@ -301,7 +301,7 @@ Use a new directory for `review`. The cover belongs to the whole package. Window
 **Leave normal validation enabled for acceptance testing.** Disabling model validation or forcing changes is for diagnostics. The first can temporarily clamp some out-of-range material values on load. The second changes how the runtime handles failed writes. Neither repairs the source package. The runtime can retain original parts or skip individual replacements. Read warnings even after a successful import.
 
 1. **Import.** On Windows, import a BEM or ZIP under **Appearance** and enable a new package manually. On Android, use the third-party models page or open or share the file from a file manager. New packages are enabled by default. Check whether conflicting packages were disabled.
-2. **Compare.** Check the world, character details and team screen. Change appearances and sliders, then check animation, shadows, materials and clipping. Equip independent weapons and trigger ultimate forms. A [model preview (Chinese)](BEM_PREVIEW.md) shows only the geometry and textures it can load.
+2. **Compare.** Check the world, character details and team screen. Change appearances and sliders, then check animation, shadows, materials and clipping. Equip independent weapons and trigger ultimate forms. A [model preview (Chinese)](BEM_PREVIEW.md) can play matching local animations. Verify physics and events in the game.
 3. **Test updates.** Changes take effect at the next game launch by default. This development branch permits installing, updating and removing packages while playing. For live tests, enable hot swapping and restart the game once. Enable, update, switch and remove the model in the same scene, checking saved choices and restoration of the original.
 4. **Check each platform.** Android 1.x legacy characters usually lack native World LOD0. Check UI LOD0 against World LOD1. Explicit resources use their own bindings. For 2.0, also enter the world without first opening character details. Upload in batches defaults to off. Turn it on to reduce upload peaks. Both modes keep texture dimensions and mip levels.
 

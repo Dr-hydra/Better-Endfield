@@ -5,6 +5,8 @@
 
 BEM（Better Endfield Next Model）是《终末地》的角色与武器模型替换包，扩展名为 `.bem`。Windows 与 Android 可以读取同一文件，但各自需要能匹配游戏资源的目标声明。
 
+两端管理器、Windows 游戏悬浮窗及 Android 11 及以上的游戏悬浮窗卡片模式可读取模型包的可选网页资源，详见 [BEM 自定义详情页规范与 JavaScript SDK 参考](BEM_WEB_UI.md)。网页协议独立于 BEM 二进制格式版本。
+
 **范围。** 本文定义 1.x。开发分支另有 [2.0 实验格式](BEM_V2_AUTHORING.md)，它使用 `major=2, minor=0` 和清单 `schema=2`，可沿用固定外观或可组合规则。读取版本时同时检查主、次版本，不能把 2.0 当成 1.0。
 
 ### 从工程到发布

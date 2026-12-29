@@ -36,7 +36,6 @@ scripts/*
 !scripts/BuildResourcePacks.py
 !scripts/PublishResourceRelease.py
 !scripts/ExportDeviceResources.py
-!scripts/BuildPreviewResources.py
 !scripts/BuildBetterEndfieldNext.ps1
 !scripts/BuildWeb.ps1
 !scripts/PublishRelease.py

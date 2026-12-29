@@ -36,7 +36,7 @@ Read the [project commands](references/BEM_PROJECT.md) before using a JSON patch
 
 ### 2. Check the tool you actually have
 
-From the skill directory, use `python scripts/bem_project.py doctor` to locate a trusted converter. Pass `--cli` after a subcommand, set `BEM_CLI`, or point `BEM_REPO` at a checkout. A metadata audit works without one. CLI commands below omit the executable. Run its `--version` and `--help`. The 4.4.4 release and a development CLI may both report BEM Tools 1.7.5. Check the supported formats and subcommands before choosing a workflow. The game build, tool version, BEM format and author's release version are separate. Use the installed tool's reported capabilities.
+From the skill directory, use `python scripts/bem_project.py doctor` to locate a trusted converter. Pass `--cli` after a subcommand, set `BEM_CLI`, or point `BEM_REPO` at a checkout. A metadata audit works without one. CLI commands below omit the executable. Run its `--version` and `--help`. The 4.4.5 release and a development CLI may both report BEM Tools 1.7.6. Check the supported formats and subcommands before choosing a workflow. The game build, tool version, BEM format and author's release version are separate. Use the installed tool's reported capabilities.
 
 | Host | Launcher | Available features |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ For a directory with a single reviewed ComponentN entry, use `python scripts/bem
 - **Materials and motion.** For 1.5+ configure `material_overrides` on the relevant draw, or `material_parameter_bindings` for a slider. Map only supported native properties and keywords. Verify capabilities, native receiver slots, driver bindings, playback and optional sound references. Keep sound IDs tied to existing payloads. With `skip_validation`, the native loader can clamp draw floats, color channels and vectors temporarily. The switch does not repair source values. `force_apply` affects publication and rollback. Test with both switches off.
 - **Skeletons and placement.** Use 1.6 for character height, bone edits and animation retargeting. Keep source rest poses intact. Use `--deep --section rig` without a filter first. Use each returned `resource` ID to read the relevant roots and `root_translation` in a rig patch to set the desired absolute parent-local position. Verify each World and UI skeleton, driver and palette. Zero top-level `drivers` can coexist with active per-node animation retargeting. This runtime ignores 1.5 `root_offset` and `visual_root_offset` while preserving other features. If a package carries historical placement data, use the explicit [migration procedure](references/BEM_RIG.md) after checking the original node and parent space. Do not add the same displacement twice.
 - **Attachments.** For a prop alone, measure its socket and local baseline, then use `target.prop_offsets`. Run `python scripts/bem_rig.py check-bindpose rest.json` for measured bind matrices or `python scripts/bem_rig.py fit-attachment current.json reference.json` for held-prop samples. Review residuals and coordinate frames before using a fit. For skinned replacements verify palette requirements in the intended native reader.
-- **Package assets.** All 1.x versions accept optional package-level `preview` and `ui`. Use `pack project.json -o model.bem --preview cover.png --ui panel/` or top-level project paths. Do not put preview fields on individual appearances or choices. Use `extract-assets model.bem -o NEW_DIRECTORY` to inspect the files without executing page scripts. WPF and Android managers edit saved settings. The Windows game overlay additionally supports live driver controls. The Android game overlay keeps its native interface.
+- **Package assets.** All 1.x versions accept optional package-level `preview` and `ui`. Use `pack project.json -o model.bem --preview cover.png --ui panel/` or top-level project paths. Do not put preview fields on individual appearances or choices. Use `extract-assets model.bem -o NEW_DIRECTORY` to inspect the files without executing page scripts. WPF and Android managers edit saved settings. Both in-game author panels support live drivers. Android requires card mode on Android 11 or newer. Keep the standard fallback accessible.
 - **Composition.** Use `scripts/bem_compose.py` with a Windows native composer. Generate a plan, read `summary` for real IDs, select defaults, and run `build` for delivery. `draft` is preview-only. A target of `android-arm64` selects output resources. The Windows executable still needs a Windows host. Check all entries in `outputs`. Inspect each package for its own baseline. The native composer can omit `game_baseline` even if the inputs carry it.
 
 ### 6. Validate and preview
@@ -162,11 +162,26 @@ For a single-model ZIP, use `pack-zip result.bem -o model.zip` and `validate mod
 | `validate` | Run preview-side checks. Also run the creator CLI validator for schema and resource checks |
 | `convert` | Forward the selected command and its arguments to the CLI. The bundled source distribution handles directories and ZIP. For RAR or 7z use the full Windows backend or extract first |
 | `preview` | Build a static scene in the **预览** tab. Check choices, sliders, visibility and textures |
-| `resources` | Inspect available local packs and optionally select one for the current session. Read [Preview resources](references/PREVIEW_RESOURCES.md) before selecting one |
 
 DSH's Python CLI needs Python 3.10+ and a zstd backend. Python 3.14+ supplies one in the standard library. On older versions check for `zstandard`. A separate frozen converter can be selected with `BEM_CLI`. Use the actual `doctor` result for the current install.
 
-The viewing browser may be on a different machine from DSH. Respect the user's BC7 or ASTC choice, check browser ASTC support and reuse matching local data. Matching preview resources can fill untouched `keep` geometry. A missing resource may leave only the authored meshes visible. Inspect `nativeCompletion`. Neither preview mode proves that the game uses the same shader, skeleton or LOD.
+**Local model preview.** On Windows, `BetterEndfieldNext.BemTools.exe preview package.bem`
+starts a read-only browser session. Node.js 18+ runs the host. The .NET 10 extractor reads the
+character model, skeleton, textures and actions from the installed game. Pass `--game DIRECTORY`,
+set `BE_GAME_DIR`, or use the game path saved by Better Endfield. Open the loopback URL printed
+by the command and press Ctrl+C to stop the session.
+
+**The 预览 tab.** Use `{ "action": "preview", "path": "…/x.bem" }` to display a package in
+the conversation. For the shared Windows viewer set `BEM_PREVIEW_TOOLS` to the extracted
+BEM Tools directory or Better Endfield installation directory. The viewer applies keep, hide
+and replace operations to the original model, and lets you inspect appearances, option groups,
+parameters and compatible animations. Changes are temporary.
+
+If the game cannot be read, only content supplied by the package is available. A texture-only
+package may have no geometry of its own. Without the Windows host, the built-in JavaScript
+viewer can still inspect package content. Verify materials and runtime effects in the game.
+
+For BEM 2.0, inspect `prefabSummary` and check game-only operations in the actual client. The offline viewer does not simulate cloth, events or in-game motion edits.
 
 ### 7. Deliver the result
 

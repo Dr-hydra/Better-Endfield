@@ -289,7 +289,9 @@ internal fun ThinSlider(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     label: String = "",
+    onFinished: (() -> Unit)? = null,
 ) {
+    val finish by rememberUpdatedState(onFinished)
     val p = LocalBemPalette.current
     val v = value.coerceIn(0f, 1f)
     val changeValue by rememberUpdatedState(onChange)
@@ -305,14 +307,20 @@ internal fun ThinSlider(
                 if (!enabled) disabled()
                 else setProgress {
                     changeValue(it.coerceIn(0f, 1f))
+                    finish?.invoke()
                     true
                 }
             }
             .pointerInput(enabled, radius) {
-                if (enabled) detectTapGestures { changeValue(fraction(it.x, size.width, radius.toPx())) }
+                if (enabled) detectTapGestures {
+                    changeValue(fraction(it.x, size.width, radius.toPx()))
+                    finish?.invoke()
+                }
             }
             .pointerInput(enabled, radius) {
-                if (enabled) detectHorizontalDragGestures { change, _ ->
+                if (enabled) detectHorizontalDragGestures(
+                    onDragEnd = { finish?.invoke() }, onDragCancel = { finish?.invoke() },
+                ) { change, _ ->
                     changeValue(fraction(change.position.x, size.width, radius.toPx()))
                 }
             },

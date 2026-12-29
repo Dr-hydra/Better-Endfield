@@ -112,6 +112,7 @@ public final class MmdLibraryActivity extends ModuleActivity {
         list.add(new BemToggle("enabled", getString(R.string.mmd_enable), enabled, usable, checked -> {
             enabled = checked;
             ModuleSettings.setMmdEnabled(this, checked);
+            render();
         }));
         list.add(new BemChoice("work", getString(R.string.mmd_active_work), workLabel(), () -> {
             if (!usable || folders.size() < 2) return;
@@ -128,7 +129,6 @@ public final class MmdLibraryActivity extends ModuleActivity {
                         if (folder.equals(selectedFolder)) return;
                         selectedFolder = folder;
                         saveSettings();
-                        render();
                     })
                     .setNegativeButton(Text.of("取消"), null).show();
         }));
@@ -169,7 +169,6 @@ public final class MmdLibraryActivity extends ModuleActivity {
                                 if (which == selectedClothMode) return;
                                 selectedClothMode = which;
                                 saveSettings();
-                                render();
                             })
                             .setNegativeButton(Text.of("取消"), null).show();
                 }));
@@ -188,7 +187,6 @@ public final class MmdLibraryActivity extends ModuleActivity {
                                 if (preset.equals(selectedPreset)) return;
                                 selectedPreset = preset;
                                 saveSettings();
-                                render();
                             })
                             .setNegativeButton(Text.of("取消"), null).show();
                 }));
@@ -275,7 +273,7 @@ public final class MmdLibraryActivity extends ModuleActivity {
                 valid("seek", seekField, 0.5, 60, ModuleSettings.getMmdSeekSeconds(this), 5),
                 valid("gain", gainField, 0, 1, ModuleSettings.getMmdMusicGain(this), 1),
                 valid("offset", offsetField, -600, 600, ModuleSettings.getMmdAudioOffset(this), 0), extras);
-        if (!errors.isEmpty()) render();
+        render();
     }
 
     private double valid(String id, BemField field, double minimum, double maximum,

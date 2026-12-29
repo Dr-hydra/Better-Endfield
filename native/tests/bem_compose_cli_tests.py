@@ -178,7 +178,7 @@ class ComposerTests(unittest.TestCase):
         self.assertTrue(all(d['composition_body_region']=='torso' for d in draws));self.assertEqual(sum(d['count'] for d in draws),6)
         self.assertEqual(report['defaults']['body_edits'],defaults['body_edits'])
         out=self.root/'body-scene';self.cli('preview','--package',report['outputs'][0],'--output-dir',out,'--gpu',json.dumps({'desktop':True}))
-        scene=json.loads((out/'scene.json').read_text());mapped=[d for mesh in scene['meshes'] for d in mesh['draws'] if d.get('bodyDraw')]
+        scene=json.loads((out/'scene.json').read_text(encoding='utf-8'));mapped=[d for mesh in scene['meshes'] for d in mesh['draws'] if d.get('bodyDraw')]
         self.assertEqual(sum(len(d['bodyTriangles']) for d in mapped),2)
         self.assertEqual({d['bodyRegion'] for d in mapped},{'torso'})
         # A saved manual assignment remains meaningful when used as a new source.

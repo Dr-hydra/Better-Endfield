@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.betterendfield.nativepreview.lab"
+    android:versionCode="2" android:versionName="2.0-lab">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <application android:allowBackup="false" android:debuggable="true" android:extractNativeLibs="true"
+        android:usesCleartextTraffic="false" android:hardwareAccelerated="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:label="Better Endfield · 预览实验室">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
