@@ -864,12 +864,23 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
         void* submitted{};
         int opens=0,closes=0,completions=0,renames=0;
         bool discarded=false,same_native_root=false;
+        Fake* visualOwner=nullptr;
+        Fake* visualRoot=nullptr;
+        Fake* visualBundle=nullptr;
+        int refreshStep=0,weaponRetries=0;
+        bool missingWeapon=false,throwOnWeaponReload=false;
+        Fake* destroyedWeapon=nullptr;
+        int visualCalls=0,visualLoads=0,poolDiscards=0;
+        bool visualOverride=false,refuseVisual=false;
     } fixture;
     auto host=shared;
     host.context=&fixture;
     host.object_new=NewFake;
     host.string_new=[](void*,const char* text)->void*{return Make(text);};
     host.field_get_value_object=[](void*,const void* field,void* object)->void* {
+        if (field && field==g_game_instance_model_manager_field.field_info) return object;
+        if (field && field==WeaponRecovery::owner_field.field_info) return static_cast<Fake*>(object)->parent;
+        if (field && field==WeaponRecovery::static_field.field_info) return Scalar(0);
         Check(field==g_bundle_asset_field.field_info,"unexpected prefab source field");
         return static_cast<Fake*>(object)->mesh;
     };
@@ -878,6 +889,14 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
         *out=g_game_object_class;return BE_Result_Ok;
     };
     host.resolve_field=[](void* context,const BE_FieldDescriptorV1* desc,BE_ResolvedFieldV1* out) {
+        if (std::string_view(desc->class_name)=="WeaponComponent.WeaponBundle") {
+            auto& m=*static_cast<Mock*>(context);
+            const std::string_view field=desc->field_name;
+            if (field=="m_comp") out->field_info=m.visualOwner;
+            else if (field=="isStaticWeapon") out->field_info=m.visualBundle;
+            else return BE_Result_NotFound;
+            return BE_Result_Ok;
+        }
         if (std::string_view(desc->class_name)!="EntityRenderHelper") return BE_Result_NotFound;
         out->field_info=context;
         return BE_Result_Ok;
@@ -892,6 +911,65 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
     host.runtime_invoke=[](void* data,const void* method,void* object,void** args,void** error)->void* {
         auto& m=*static_cast<Mock*>(data);
         auto at=m.tags.find(method);
+        if (m.visualOwner) {
+            if (method==Contract("model.visual_override")) return Scalar(m.visualOverride);
+            if (method==Contract("entity.is_valid")) return Scalar(1);
+            if (method==Contract("entity.uid")) return Scalar(77);
+            if (method==Contract("entity.get_model_com")) return m.visualOwner;
+            if (method==Contract("model.get_model_go")) return m.visualRoot;
+            if (method==Contract("entity.weapon_component") || method==Contract("weapon.root_component")) return m.visualOwner;
+            if (method==Contract("weapon.valid")) return Scalar(1);
+            if (method==Contract("weapon.inner_state")) return Scalar(7); // hidden until the next attack
+            if (method==Contract("weapon.invalidate_mounts")) {Check(m.refreshStep++==0,"late invalidation");return nullptr;}
+            if (method==Contract("weapon.update_mounts")) {Check(m.refreshStep++==1,"mounts before invalidation");return nullptr;}
+            if (method==Contract("weapon.part")) return m.visualBundle;
+            if (method==Contract("weapon.reload")) {
+                Check(m.refreshStep++==2 && !*static_cast<uint8_t*>(args[0]) && (m.missingWeapon || m.throwOnWeaponReload),
+                    "weapon recovery must use refreshed mounts and preserve static props");
+                ++m.weaponRetries;
+                if (m.throwOnWeaponReload) {*error=Make("disposed weapon");return nullptr;}
+                m.missingWeapon=false;return Scalar(1);
+            }
+            if (method==Contract("weapon.view")) return m.missingWeapon?m.destroyedWeapon:m.visualRoot;
+            if (method==Contract("weapon.restore_visuals")) {
+                Check(!WeaponRecovery::capturing && object==m.visualBundle && m.refreshStep++==2,"wrong visual replay");
+                return nullptr;
+            }
+            if (method==Contract("weapon.reapply_alpha")) {Check(m.refreshStep++==3,"early dither");return nullptr;}
+            if (method==Contract("game_instance.get_instance")) return m.visualOwner;
+            if (method==Contract("path_hash.from_string")) {
+                Check(static_cast<Fake*>(args[0])->name==m.expected_path,"wrong path discarded");
+                return Scalar(735);
+            }
+            if (method==Contract("path_hash.value")) return Scalar(735);
+            if (method==Contract("model_manager.discard_pool")) {
+                Check(!g_owner_prefab_request && m.visualLoads==1 && *static_cast<uint64_t*>(args[0])==735,
+                    "discard must be scoped to the correct visual load, outside clone capture");
+                ++m.poolDiscards;
+                return nullptr;
+            }
+            if (method==Contract("model.replace_visual")) {
+                Check(object==m.visualOwner && static_cast<Fake*>(args[0])->name==m.expected_path &&
+                      !*static_cast<uint8_t*>(args[1]),"wrong native visual path or memory shell");
+                Check(g_in_delivery && g_owner_prefab_request &&
+                      g_owner_prefab_request->resource=="chr_test_postmodel","missing owner request in native visual reload");
+                ++m.visualCalls;
+                Check(!m.poolDiscards,"discard ran before native removal");
+                if (!m.refuseVisual) {
+                    VisualLoadHook(m.visualRoot,false,&m); // unrelated nested owner
+                    VisualLoadHook(object,true,&m);
+                    VisualLoadHook(object,true,&m); // no second discard on native retry
+                    WeaponRecovery::ObserveRestore(m.visualBundle,nullptr);
+                    WeaponRecovery::ObserveRestore(m.visualBundle,nullptr);
+                    WeaponRecovery::ObserveRestore(Make("unrelated slot"),nullptr);
+                }
+                return Scalar(!m.refuseVisual);
+            }
+            Check(method!=Contract("entity.get_animator_com"),"native visual reload rebound animation twice");
+        }
+        if (method==Contract("prefab_proxy.disposed")) return Scalar(0);
+        if (method==Contract("prefab_proxy.uid")) return Scalar(81);
+        if (method==Contract("asset_proxy.path_hash")) return Scalar(735);
         if (method==Contract("prefab_proxy.asset_handles")) return static_cast<Fake*>(object)->parent;
         if (method==Contract("prefab_proxy.instance")) return static_cast<Fake*>(object)->game_object;
         if (method==Contract("owner.find_object")) {
@@ -1044,6 +1122,114 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
         auto previous=g_original_clone_single;
         g_original_clone_single=[](void* data,void*)->void* {return data;};
         g_registry.enabled.clear();
+        {
+            ConstructionScope owner_scope;
+            OwnerReloadTask task;
+            task.resource="chr_test_postmodel";task.entity_uid=77;
+            auto* old=GameObject(task.resource+"(Clone)");
+            task.old_root_id=ModelInstanceId(old);
+            fixture.visualOwner=component;
+            fixture.visualRoot=GameObject(task.resource+"(Clone)");
+            fixture.visualBundle=Make("weapon slot");fixture.visualBundle->parent=component;
+            Check(!Contract("model.remove_main_part") && !Contract("model.load_main_model_sync") &&
+                  !Contract("animator.change_animation_config"),"retired owner APIs still registered");
+            const auto priorManager=g_game_instance_model_manager_field;
+            const auto priorMono=g_object_mono_class;
+            const auto priorEntity=g_object_mono_entity_field;
+            g_object_mono_class.type_object=component;
+            g_object_mono_entity_field.field_info=component;
+            g_game_instance_model_manager_field.field_info=&fixture;
+            VisualLoadFn nativeLoad=[](void* self,bool preserve,void* method) {
+                auto& m=*static_cast<Mock*>(method);
+                const bool target=self==m.visualOwner;
+                Check(preserve==target && m.poolDiscards==int(target) && g_owner_prefab_request &&
+                      g_owner_prefab_request->visual_pool_cleared==target,"wrong owner, timing or original arguments");
+                ++m.visualLoads;
+            };
+            WeaponRecovery::RestoreFn nativeRestore=[](void*,void*){};
+            auto* load=Contract("model.load_visual_sync");
+            auto* restore=Contract("weapon.restore_visuals");
+            load->pointer=reinterpret_cast<void*>(nativeLoad);
+            restore->pointer=reinterpret_cast<void*>(nativeRestore);
+            host.create_hook=[](void*,const char*,void* target,void* detour,void** original) {
+                Check((target==Contract("model.load_visual_sync")->pointer && detour==reinterpret_cast<void*>(&VisualLoadHook)) ||
+                      (target==Contract("weapon.restore_visuals")->pointer && detour==reinterpret_cast<void*>(&WeaponRecovery::ObserveRestore)),
+                      "unexpected visual hook");
+                *original=target;return BE_Result_Ok;
+            };
+            g_hot_switch_runtime=false;InstallOwnerReloadProxyHooks();
+            Check(!g_visual_load_installed && !WeaponRecovery::original_restore,"hot switch off installed owner hooks");
+            g_hot_switch_runtime=true;InstallOwnerReloadProxyHooks();
+            Check(g_visual_load_installed && WeaponRecovery::original_restore==nativeRestore &&
+                  g_visual_load_original==nativeLoad,"hot switch did not activate native visual replacement");
+            fixture.visualOverride=true;
+            ReloadOwnerModel(task,component,component,old);
+            Check(!fixture.visualCalls && WeaponRecovery::pending.empty(),"visual override must be preserved");
+            fixture.visualOverride=false;fixture.refuseVisual=true;
+            ReloadOwnerModel(task,component,component,old);
+            Check(fixture.visualCalls==1 && !g_owner_prefab_request && WeaponRecovery::pending.empty(),
+                "native refusal was retried or marked committed");
+            fixture.refuseVisual=false;
+            ReloadOwnerModel(task,component,component,old);
+            Check(fixture.visualCalls==2 && !g_owner_prefab_request && fixture.visualLoads==3 &&
+                  fixture.poolDiscards==1,"visual rebind did not complete exactly once");
+            auto& pending=WeaponRecovery::pending;
+            Check(pending.size()==1 && pending[0].bundles.size()==2 &&
+                  !fixture.refreshStep && !WeaponRecovery::capturing,"weapon pass not deferred or duplicate capture");
+            auto* current=fixture.visualRoot;
+            fixture.visualRoot=old;
+            WeaponRecovery::Refresh(pending[0]);
+            Check(!fixture.refreshStep,"stale owner refreshed");
+            fixture.visualRoot=current;
+            WeaponRecovery::Refresh(pending[0]);
+            Check(fixture.refreshStep==4 && !fixture.weaponRetries,"intact weapon was unnecessarily reloaded");
+            fixture.refreshStep=0;fixture.missingWeapon=true;
+            WeaponRecovery::Refresh(pending[0]);
+            Check(!fixture.refreshStep && !fixture.weaponRetries,"empty hidden slot triggered a weapon reload");
+
+            // All four dynamic weapons in the field report were hidden while
+            // the previous hierarchy destroyed their newly created models.
+            fixture.destroyedWeapon=GameObject("wpn_funnel_test(Clone)");
+            fixture.destroyedWeapon->alive=false;
+            fixture.refreshStep=0;fixture.missingWeapon=true;
+            const auto due=pending.front().due;
+            WeaponRecovery::Pump(due-1);
+            Check(!fixture.refreshStep && pending.size()==1,"weapon pass ran too early");
+            WeaponRecovery::Pump(due);
+            WeaponRecovery::Pump(due+500);
+            Check(fixture.refreshStep==4 && pending.empty() && fixture.weaponRetries==1,
+                "destroyed weapon must be reloaded once, without repeat polling");
+
+            // Hosts without the optional slot observer still detect missing
+            // inactive renderers. A newer owner generation replaces stale work.
+            fixture.refreshStep=0;fixture.missingWeapon=true;
+            for (const auto id:{task.old_root_id,ModelInstanceId(current)}) {
+                WeaponRecovery::Pass pass;
+                Check(WeaponRecovery::Begin(pass,component,current),"weapon renderer snapshot missing");
+                pass.renderers.insert("S_wpn_funnel_test_01_lod0");
+                WeaponRecovery::Schedule(std::move(pass),77,id,task.resource);
+            }
+            Check(pending.size()==1 && pending[0].root_id==ModelInstanceId(current),"stale weapon pass not coalesced");
+            WeaponRecovery::Pump(pending.front().due);
+            Check(pending.empty() && fixture.weaponRetries==2 && fixture.refreshStep==4,
+                  "missing renderer did not trigger a single equipped-weapon load");
+            WeaponRecovery::Pass interrupted;
+            Check(WeaponRecovery::Begin(interrupted,component,current),"weapon failure capture missing");
+            interrupted.renderers.insert("S_wpn_funnel_test_01_lod0");
+            Check(interrupted.bundles.emplace_back().Set(fixture.visualBundle),"live slot capture failed");
+            WeaponRecovery::Schedule(std::move(interrupted),77,ModelInstanceId(current),task.resource);
+            fixture.throwOnWeaponReload=true;fixture.refreshStep=0;
+            WeaponRecovery::Pump(pending.front().due);
+            Check(pending.empty() && fixture.weaponRetries==3 && fixture.refreshStep==3,
+                  "weapon exception replayed obsolete slots or scheduled retries");
+            WeaponRecovery::owner_field={};WeaponRecovery::static_field={};WeaponRecovery::original_restore=nullptr;
+            g_visual_load_installed=false;
+            g_visual_load_original=nullptr;
+            load->pointer=nullptr;restore->pointer=nullptr;host.create_hook=nullptr;
+            g_object_mono_class=priorMono;g_object_mono_entity_field=priorEntity;
+            g_game_instance_model_manager_field=priorManager;
+            fixture.visualOwner=nullptr;
+        }
         // Beyond's direct path consumes the bundle slot without calling a
         // single Unity clone hook. Each preload must see its selected asset.
         auto* bundle=Make("bundle");bundle->mesh=cached;
@@ -1163,6 +1349,9 @@ void PreparedPrefabTests(const std::filesystem::path& output,BE_HostApiV1& share
         Check(Prefab::HasRoute(configured,"world"),"an existing 1.x cache did not use the 2.0 reader");
         configured.migrate_legacy=false;
         Check(!Prefab::HasRoute(configured,"world"),"compatibility mode read a dormant 1.x cache");
+        Check(g_prefab_proxy_watch.size()==1 && g_prefab_proxy_watch.at(81).path_hash==735,
+              "hot reload lost the proxy watch or duplicated a reused instance");
+        ResetModelOwnerReload();
         g_prefab_proxy_preload_original=priorPreload;g_set_bundle_asset=priorSet;
         g_bundle_asset_field=priorField;g_bundle_asset_proxy_class=priorClass;
         g_original_clone_single=previous;

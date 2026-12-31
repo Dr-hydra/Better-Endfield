@@ -150,7 +150,12 @@ __pycache__/
 /manifests/shared/resource-manifest-report.md
 # Retired 2.x archives (IL2CPP dumps, animation clips, extracted tables) stay on
 # disk as reference material but are not distribution content.
-/legacy/
+/legacy/*
+# Only the retired custom model owner reload source and its provenance are versioned.
+!/legacy/custom-model-owner-reload/
+/legacy/custom-model-owner-reload/*
+!/legacy/custom-model-owner-reload/model_owner_reload.inc
+!/legacy/custom-model-owner-reload/README.md
 
 # Workspace maintenance entry points and suite metadata.
 !scripts/workspace_config.py

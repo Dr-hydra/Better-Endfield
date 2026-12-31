@@ -231,7 +231,7 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
         }
         Check(g_model_jobs.empty() && g_model_targets.size()==(static_mesh?1u:2u),"natural clones leaked into targets or competing Jobs survived");
         if (!static_mesh) {
-            // The owner can reject removal, or the pool can produce another
+            // The owner can reject replacement, or the pool can produce another
             // clone of the stale prefab. Neither arrives through Finish again.
             auto active=receiver(owner->world+"(Clone)#41");
             auto recycled=natural_clone(prefab,owner->world+"(Clone)#42");
@@ -241,23 +241,27 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
                 if (key=="entity.is_valid" || key=="entity.uid") return Scalar(1);
                 if (key=="entity.get_model_com") return object;
                 if (key=="model.get_model_go") return static_cast<Fake*>(object)->game_object;
-                if (key=="model.remove_main_part") {*exception=Make();return nullptr;}
-                if (key=="entity.get_animator_com") return nullptr;
+                if (key=="model.visual_override") return Scalar(0);
+                if (key=="model.active_visual_path") return Make("Assets/Characters/scene_world.prefab");
+                if (key=="entity.weapon_component") return nullptr;
+                if (key=="model.replace_visual") {*exception=Make();return nullptr;}
                 return InvokeFake(ctx,method,object,args,exception);
             };
             auto task=std::make_unique<OwnerReloadTask>();task->entity_uid=1;task->resource=owner->world;
             task->old_root_id=ModelInstanceId(active.root);task->revision=g_model_revision;
             Check(task->entity.Set(component) && task->component.Set(component) && task->root.Set(active.root),"owner fixture rooting failed");
             for (auto& target:g_model_targets) target.verified_selection.clear();
+            g_visual_load_installed=true;
             g_owner_reload_tasks.push_back(std::move(task));g_pump_thread=GetCurrentThreadId();PumpOwnerReload();g_pump_thread=0;
+            g_visual_load_installed=false;
             Check(g_owner_reload_tasks.empty() && g_instance_rebind_queue.size()==1 &&
-                g_instance_rebind_queue.front()->Get()==active.root && LogContains("Managed exception from model.remove_main_part"),
-                "owner removal refusal stalled or dropped the active clone");
+                g_instance_rebind_queue.front()->Get()==active.root && LogContains("Managed exception from model.replace_visual"),
+                "owner replacement refusal stalled or dropped the active clone");
             {ConstructionScope scope;PumpInstanceRebind(++fake_frame);}
             Check(IsCompletedResource(owner->adapter,active.root,d.selection_key),"failed owner reload did not recover in place");
             component->game_object=recycled.root;g_registry.enabled.clear();++g_model_revision;
             OwnerReloadTask disabled;disabled.resource=owner->world;
-            {ConstructionScope scope;FinishOwnerReload(disabled,component);FinishOwnerReload(disabled,component);}
+            {ConstructionScope scope;FinishOwnerReload(disabled,recycled.root);FinishOwnerReload(disabled,recycled.root);}
             Check(g_instance_rebind_queue.size()==1 && g_instance_rebind_queue.front()->Get()==recycled.root,
                 "disable missed a pooled predecessor or queued it twice");
             g_instance_rebind_handled=g_model_revision;

@@ -1341,8 +1341,11 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
         // started to build. Keep that current Job if both use the async path.
         // An owner about to be removed must not keep a builder of its own.
         const bool registered=std::any_of(g_model_targets.begin(),g_model_targets.end(),[&](const auto& target){return target.root.Is(object);});
-        const bool owner_reload=g_owner_reload_runtime.load() && IsClonedModelInstanceRoot(object) &&
-            base.find("_uimodel")==std::string_view::npos;
+        // Explicit world resources need not end in "_postmodel". The owner
+        // lookup below also verifies that this is the entity's main root.
+        const bool owner_reload=g_hot_switch_runtime.load() && base==role.world_resource &&
+            base.find("_uimodel")==std::string_view::npos && (!active || !active->weapon) &&
+            IsClonedModelInstanceRoot(object);
         const bool async=active && !ModelAsyncDeliveryBlocker(GetTickCount64());
         std::erase_if(g_model_jobs,[&](const auto& job) {
             if (!SameAdapter(*job->mod.adapter,role)) return false;

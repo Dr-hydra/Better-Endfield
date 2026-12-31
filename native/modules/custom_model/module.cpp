@@ -400,13 +400,23 @@ MethodContract g_methods[]{
     {"prefab.cloth_import", {"BeyondDynamicBone.dll","BeyondDynamicBone","ClothSerializeData","Import",
         "BeyondDynamicBone.ClothSerializeData|System.Boolean","System.Void",2},false},
     {"component.get_component_in_parent", {"UnityEngine.CoreModule.dll","UnityEngine","Component","GetComponentInParent","System.Type","UnityEngine.Component",1},false},
-    {"model.remove_main_part", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","RemoveMainPart",nullptr,"System.Void",0},false},
-    {"model.load_main_model_sync", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","LoadMainModelSync",nullptr,"System.Void",0},false},
+    {"model.load_visual_sync", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","LoadMainModelSync","System.Boolean","System.Void",1},false},
+    {"model.replace_visual", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ModelComponent","_ReplaceVisualModelSync","System.String|System.Boolean","System.Boolean",2},false},
+    {"model.visual_override", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","get_hasVisualModelPathOverride",nullptr,"System.Boolean",0},false},
+    {"entity.weapon_component", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_weaponCom",nullptr,"Beyond.Gameplay.View.WeaponComponent",0},false},
+    {"weapon.valid", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","WeaponComponent","get_isValid",nullptr,"System.Boolean",0},false},
+    {"weapon.root_component", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_rootCom",nullptr,"Beyond.Gameplay.Core.RootComponent",0},false},
+    {"weapon.invalidate_mounts", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","RootComponent","InvalidateMountPointCache",nullptr,"System.Void",0},false},
+    {"weapon.update_mounts", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","WeaponComponent","UpdateAllWeaponMountPoint",nullptr,"System.Void",0},false},
+    {"weapon.reload", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","WeaponComponent","TryReloadWeapon","System.Boolean","System.Boolean",1},false},
+    {"weapon.reapply_alpha", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","WeaponComponent","ReapplyDitherAlpha",nullptr,"System.Void",0},false},
+    {"weapon.restore_visuals", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","WeaponComponent.WeaponBundle","RestoreVisuals",nullptr,"System.Void",0},false},
+    {"weapon.part", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","WeaponComponent.WeaponBundle","get_part",nullptr,"Beyond.Gameplay.View.WeaponModelViewPart",0},false},
+    {"weapon.inner_state", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","WeaponComponent.WeaponBundle","get_currentState",nullptr,"Beyond.Gameplay.View.WeaponComponent.WeaponInnerState",0},false},
+    {"weapon.view", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelViewPart","get_model",nullptr,"UnityEngine.GameObject",0},false},
     {"model.get_model_go", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","GetModelGo",nullptr,"UnityEngine.GameObject",0},false},
     {"entity.get_model_com", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_modelCom",nullptr,"Beyond.Gameplay.View.ModelComponent",0},false},
     {"entity.get_animator_com", {"Gameplay.Beyond.dll","Beyond.Gameplay.Core","Entity","get_animatorCom",nullptr,"Beyond.Gameplay.View.ComplexAnimatorComponent",0},false},
-    {"animator.get_data", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ComplexAnimatorComponent","get_data",nullptr,"Beyond.Gameplay.View.ComplexAnimatorComponentData",0},false},
-    {"animator.change_animation_config", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","ComplexAnimatorComponent","ChangeAnimationConfig","Beyond.Gameplay.View.ComplexAnimatorComponentData|System.Boolean","System.Boolean",2},false},
     {"model.get_model_path", {"Gameplay.Beyond.dll","Beyond.Gameplay.View","BaseModelComponent","get_modelPath",nullptr,"System.String",0},false},
     {"path_hash.from_string", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","op_Implicit","System.String","Beyond.Resource.StringPathHash",1},false},
     {"path_hash.create", {"Common.Beyond.dll","Beyond.Resource","StringPathHash","CreateStringPathHash","System.String","Beyond.Resource.StringPathHash",1},false},
@@ -5545,6 +5555,10 @@ const CompletedResource* PrivatePrefabRecord(void* root);
 thread_local OwnerPrefabRequest* g_owner_prefab_request=nullptr;
 struct OwnerPrefabRequest {
     std::string_view resource;
+    // Armed only around _ReplaceVisualModelSync on this thread.
+    void* visual_owner=nullptr;
+    bool visual_load_seen=false;
+    bool visual_pool_cleared=false;
     void* native=nullptr;
     void* handle=nullptr;
     void* selected=nullptr;
@@ -5570,8 +5584,7 @@ using RetireHooksFn=BE_Result(BE_CALL*)(void*,const char*);
 DeliveryFn g_original_finish=nullptr;
 PumpFn g_original_pump=nullptr;
 RetireHooksFn g_retire_hooks=nullptr;
-// Owner reload experiment (defined in model_owner_reload.inc after the job runtime).
-extern std::atomic_bool g_owner_reload_runtime;
+// World model ownership and replacement (defined after the job runtime).
 bool IsClonedModelInstanceRoot(void* root);
 bool QueueModelOwnerReload(void* root,const std::string& resource,std::string& reason);
 void PumpOwnerReload();
@@ -6459,9 +6472,6 @@ bool ReadRuntimeRegistry() {
     g_registry_retry_due=GetTickCount64()+250;
     g_hot_switch_runtime.store(g_registry.hot_switch);
     g_force_apply_runtime.store(g_registry.force_apply);
-    // Hot switch owns the whole live-instance refresh; owner reload is no
-    // longer a separate experimental selection.
-    g_owner_reload_runtime.store(g_registry.hot_switch);
     // Private templates need clone notification for per-instance retargeting.
     // A legacy selection still respects the explicit clone hook preference.
     g_model_clone_hooks_requested=g_registry.clone_support || g_registry.hot_switch ||
@@ -6488,6 +6498,8 @@ bool ResolveRuntimeContracts() {
     const bool models=!g_registry.enabled.empty() || g_probe.active || g_registry.hot_switch || g_registry.probe_level!=0;
     for (auto& method:g_methods) {
         const std::string_view key(method.key);
+        if (!g_registry.hot_switch && (key.starts_with("weapon.") || key=="entity.weapon_component" ||
+                key=="model.load_visual_sync" || key=="model.replace_visual" || key=="model.visual_override")) continue;
         if (key.starts_with("probe.") && !g_probe.active && !g_registry.probe_level) continue;
         if (key.starts_with("scene.") && !g_registry.probe_level && !ModelRuntimeDiagnosticsEnabled()) continue;
 #if defined(__ANDROID__)
@@ -6801,7 +6813,6 @@ void BE_CALL ShutdownResourceModule() {
     g_cpu_geometry.clear();g_cpu_geometry_bytes=0;g_cpu_geometry_serial=0;
     g_hot_switch_runtime.store(false);
     g_force_apply_runtime.store(false);
-    g_owner_reload_runtime.store(false);
     ResetModelOwnerReload();
     // Model bindings are intentionally not rolled back on module shutdown.
 }
