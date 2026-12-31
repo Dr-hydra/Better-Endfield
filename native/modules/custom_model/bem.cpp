@@ -649,7 +649,7 @@ struct Container {
                     else if (cap == "multi-resource-targets" || cap == "static-meshes" ||
                              cap == "multi-resource-v1" || cap == "static-mesh-v1")
                         minor = std::max<uint16_t>(minor, 4);
-                    else if (cap == "body-parameters" || cap == "mesh-position-deltas")
+                    else if (cap == "body-parameters" || cap == "mesh-position-deltas" || cap == "option-morphs-v1")
                         minor = std::max<uint16_t>(minor, 3);
                     else if (cap == "texture-slots" || cap == "resource-bone-aliases")
                         minor = std::max<uint16_t>(minor, 2);
@@ -812,7 +812,7 @@ struct Container {
         if(!usesOptions) info.default_appearance=Id(m.at("default_appearance_id"));
         std::set<std::string> caps{"native-materials","palette-u8","indices-u32","fixed-appearances","texture-astc","composable-options","keep-material-textures"};
         if(Since(2)) caps.insert({"texture-slots","resource-bone-aliases"});
-        if(Since(3)) caps.insert({"body-parameters","mesh-position-deltas"});
+        if(Since(3)) caps.insert({"body-parameters","mesh-position-deltas","option-morphs-v1"});
         if(Since(4)) caps.insert({"multi-resource-targets","static-meshes"});
         if(Since(5)) caps.insert({"material-overrides-v1", kMaterialRenderStateCapability, "root-offset-v1", "dynamic-drivers-v1", kMaterialParameterCapability});
         if(Since(6)) caps.insert({"skeleton-v1", "skeleton-animation-retarget-v1", kPropOffsetCapability});
@@ -1156,12 +1156,26 @@ struct Container {
             Validate(runtime || m.at("mesh_deformations").size()<=4096,"More than 4096 mesh deformation channels");
             std::set<std::pair<uint32_t,std::string>> channels;
             for(const auto& channel:m.at("mesh_deformations")) {
-                const auto mesh=U(channel.at("mesh")); const auto id=Id(channel.at("parameter"));
-                Check(mesh<m.at("meshes").size() && channels.emplace(mesh,id).second,"Missing mesh or duplicate deformation channel");
-                const J* parameter=nullptr;size_t parameterIndex=0;
-                for(size_t index=0;index<parameters.size();++index) if(parameters.at(index).at("id")==id) {parameter=&parameters.at(index);parameterIndex=index;}
-                Check(parameter,"Unknown deformation parameter");
-                const auto min=U(parameter->at("min")),max=U(parameter->at("max")),neutral=U(parameter->at("neutral")),step=U(parameter->at("step"));
+                const auto mesh=U(channel.at("mesh"));
+                Check(mesh<m.at("meshes").size(),"Missing deformation mesh");
+                uint32_t min=0,max=1000,neutral=0,step=1;
+                size_t parameterIndex=0;
+                const bool automatic=channel.contains("when");
+                if(automatic) {
+                    Validate(declared.contains("option-morphs-v1"),"Option morph capability mismatch");
+                    Check(!channel.contains("parameter"),"Option morph cannot also reference a parameter");
+                    Condition(channel.at("when"),optionChoices);
+                    if(channel.contains("value")) Check(U(channel.at("value"))<=1000,"Invalid option morph value");
+                } else {
+                    const auto id=Id(channel.at("parameter"));
+                    Check(channels.emplace(mesh,id).second,"Duplicate deformation channel");
+                    for(;parameterIndex<parameters.size();++parameterIndex)
+                        if(parameters.at(parameterIndex).at("id")==id) break;
+                    Check(parameterIndex<parameters.size(),"Unknown deformation parameter");
+                    const auto& parameter=parameters.at(parameterIndex);
+                    min=U(parameter.at("min"));max=U(parameter.at("max"));
+                    neutral=U(parameter.at("neutral"));step=U(parameter.at("step"));
+                }
                 try {
                     const auto& frames=channel.at("frames");
                     Check(frames.is_array(),"Invalid deformation frames");
@@ -1193,6 +1207,7 @@ struct Container {
                     for(const auto& a:meshDefinition.at("attributes")) if(a.is_array() && a.size()==5 && U(a.at(0))==0)
                         validPosition=U(a.at(1))==0 && U(a.at(2))==3;
                     CheckData(validPosition,"Position deformations require Float32 XYZ position attribute");
+                    if(automatic) continue; // No UI slider or saved tick for an option channel.
                     auto& samples=info.parameter_frame_values.at(parameterIndex);
                     for(const auto& frame:frames) {
                         const auto value=U(frame.at("value"));
@@ -1378,12 +1393,16 @@ struct Container {
         return result;
     }
     struct WeightedFrame { const J* frame; double weight; };
-    std::vector<WeightedFrame> MorphFrames(uint32_t mesh,const ParameterTicks& ticks,bool includeNeutral=false) const {
+    static bool ActiveMorph(const J& channel,uint32_t mesh,const Selection& selection) {
+        return U(channel.at("mesh"))==mesh && (!channel.contains("when") ||
+            (channel.value("value",1000u)!=0 && Evaluate(channel.at("when"),selection.effective)));
+    }
+    std::vector<WeightedFrame> MorphFrames(uint32_t mesh,const ParameterTicks& ticks,const Selection& selection,bool includeNeutral=false) const {
         std::vector<WeightedFrame> result;
         if(!manifest.contains("mesh_deformations")) return result;
         for(const auto& channel:manifest.at("mesh_deformations")) {
-            if(U(channel.at("mesh"))!=mesh) continue;
-            const auto tick=ticks.at(channel.at("parameter").get<std::string>());
+            if(!ActiveMorph(channel,mesh,selection)) continue;
+            const auto tick=channel.contains("when") ? channel.value("value",1000u) : ticks.at(channel.at("parameter").get<std::string>());
             const auto& frames=channel.at("frames");
             auto right=std::lower_bound(frames.begin(),frames.end(),tick,[](const J& frame,uint32_t value){return U(frame.at("value"))<value;});
             Check(right!=frames.end(),"Deformation interpolation outside parameter range");
@@ -1412,12 +1431,12 @@ struct Container {
     // Playback retains all frame deltas even when the initial choice is
     // neutral. Account for them in scheduling without turning inactive frames
     // into selected payloads or imposing another package acceptance limit.
-    void ReserveMorph(uint32_t mesh,uint32_t vertices,BemLoadPlan& plan) const {
+    void ReserveMorph(uint32_t mesh,uint32_t vertices,BemLoadPlan& plan,const Selection& selection) const {
         if(!manifest.contains("mesh_deformations")) return;
         uint64_t records=0,temporary=0;
         bool present=false;
         for(const auto& channel:manifest.at("mesh_deformations")) {
-            if(U(channel.at("mesh"))!=mesh) continue;
+            if(!ActiveMorph(channel,mesh,selection)) continue;
             present=true;
             for(const auto& frame:channel.at("frames")) if(frame.contains("payload")) {
                 records+=U(frame.at("count"));
@@ -1435,8 +1454,8 @@ struct Container {
     }
     // Lower sparse frame records once on the worker. Selected frames also
     // apply their full-precision load-time weights to the owned position stream.
-    std::shared_ptr<BemMorphSet> CaptureMorph(uint32_t mesh,BemComponent& component,const ParameterTicks& ticks) {
-        const auto selected=MorphFrames(mesh,ticks,true);
+    std::shared_ptr<BemMorphSet> CaptureMorph(uint32_t mesh,BemComponent& component,const ParameterTicks& ticks,const Selection& selection) {
+        const auto selected=MorphFrames(mesh,ticks,selection,true);
         if(selected.empty()) return nullptr;
         const auto [stream,offset]=MorphAttribute(mesh);
         const uint32_t strides[]{component.info.stride0,component.info.stride1,component.info.stride2};
@@ -1455,9 +1474,10 @@ struct Container {
             domains.emplace(parameter.at("id").get<std::string>(),std::array<uint32_t,4>{
                 U(parameter.at("min")),U(parameter.at("max")),U(parameter.at("step")),U(parameter.at("neutral"))});
         for(const auto& channel:manifest.at("mesh_deformations")) {
-            if(U(channel.at("mesh"))!=mesh) continue;
-            BemMorphChannel lowered;lowered.parameter=channel.at("parameter").get<std::string>();
-            const auto& domain=domains.at(lowered.parameter);
+            if(!ActiveMorph(channel,mesh,selection)) continue;
+            // An empty parameter keeps automatic channels out of the driver's ID space.
+            BemMorphChannel lowered;lowered.parameter=channel.value("parameter",std::string{});
+            const auto domain=channel.contains("when") ? std::array<uint32_t,4>{0,1000,1,0} : domains.at(lowered.parameter);
             lowered.min_tick=domain[0];lowered.max_tick=domain[1];
             lowered.step=domain[2];lowered.neutral_tick=domain[3];
             lowered.frames.reserve(channel.at("frames").size());
@@ -1610,7 +1630,7 @@ struct Container {
                     const auto element=DataU(mesh.at("index_size"));
                     CheckData(element==2 || element==4,"Invalid geometry counts/index type");
                     for(const auto& stream:mesh.at("streams")) add(uses,stream.at("payload"));
-                    for(const auto& frame:MorphFrames(meshId,ticks)) add(uses,frame.frame->at("payload"));
+                    for(const auto& frame:MorphFrames(meshId,ticks,selection)) add(uses,frame.frame->at("payload"));
                     if(!usesOptions) add(uses,mesh.at("indices"),uint64_t(U(mesh.at("index_count")))*element);
                     for(const auto& draw:mesh.at("draws")) {
                         if(usesOptions && draw.contains("when") && !Evaluate(draw.at("when"),selection.effective)) continue;
@@ -1624,7 +1644,7 @@ struct Container {
                             add(uses,binding.at("poses"),uint64_t(U(binding.at("count")))*64);
                         }
                     }
-                    if(plan) ReserveMorph(meshId,vertices,*plan);
+                    if(plan) ReserveMorph(meshId,vertices,*plan,selection);
                     if(slot) for(const auto& [id,count]:uses) payloadUses[id]+=count;
                 } catch(const ComponentDataError& issue) {
                     if(!slot) throw;
@@ -1850,7 +1870,7 @@ struct Container {
                 std::vector<std::array<int32_t,4>>{{12,4,4,2},{13,6,4,2}};
             ValidateData(c.static_mesh || skinAttributes==expectedSkin,"Unsupported skin declaration");
             c.layout_crc=Crc(std::string_view(reinterpret_cast<const char*>(c.attributes.data()),c.attributes.size()*16));
-            c.morph=CaptureMorph(U(op.at("mesh")),c,ticks);
+            c.morph=CaptureMorph(U(op.at("mesh")),c,ticks,selection);
             auto indexBytes=uint64_t(h.index_count)*h.index_element_size; reserve(indexBytes);
             if(usesOptions) {
                 if(loading_optimization && chosenDraws.size()==1)

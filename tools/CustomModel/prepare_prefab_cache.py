@@ -107,13 +107,28 @@ def reader(args, output, mode, directory, warnings=None):
     return raw
 
 
-def selection(manifest, payloads, minor, appearance, options):
+def selection(manifest, payloads, minor, appearance, options, *, bake_options=True):
     if manifest.get("schema") == 2 and not bem_v2.model_present(manifest):
         return []
     if not minor:
         return next(a["components"] for a in manifest["appearances"] if a["id"] == appearance)
     import bem_v11
     plan = bem_v11.selection_plan(manifest, dict(opt.split("=", 1) for opt in options), minor=minor)
+    # Full archives and meshes that cannot be shortened need the selected pose.
+    # A light upload replaces the entire stream from the original BEM, never
+    # adds a second displacement on top of these coordinates.
+    if bake_options and any("when" in c for c in manifest.get("mesh_deformations", [])):
+        import bem_v13
+        _, channels = bem_v13.selected_deformations(manifest, plan)
+        samples = {}
+        for channel, frames in channels:
+            if "when" in channel:
+                samples.setdefault(channel["mesh"], []).append(frames)
+        for mid, frames in samples.items():
+            mesh = manifest["meshes"][mid]
+            stream = bem_v13.position_attribute(mesh)[3]
+            payloads.append(bem_v13.morph_positions(mesh, payloads, frames))
+            mesh["streams"][stream]["payload"] = len(payloads) - 1
     # Compile only the selected draw ranges, not every combination of the author's options.
     for op in plan["components"]:
         if op["operation"] != "replace":
@@ -162,7 +177,7 @@ def static_morph_meshes(manifest):
     # Light archives keep static vertex buffers intact. Live prefab binding
     # owns their slider updates, including initially neutral channels.
     return {c["mesh"] for c in manifest.get("mesh_deformations", [])
-            if manifest["meshes"][c["mesh"]].get("renderer_kind") == "static"
+            if "parameter" in c and manifest["meshes"][c["mesh"]].get("renderer_kind") == "static"
             and any(f.get("count") for f in c["frames"])}
 
 
@@ -188,8 +203,8 @@ def build(args, appearance, work):
     # A compact cache only needs the 2.0 assembly view, never a repacked BEM.
     if compact:
         manifest = assembly_manifest(manifest, platform, version)
-    selected = selection(manifest, payloads, minor, appearance, args.option)
     mobile = platform == "android-arm64"
+    selected = selection(manifest, payloads, minor, appearance, args.option, bake_options=not mobile)
     live_meshes = static_morph_meshes(manifest) if compact and not mobile else set()
     look = selection_key(manifest, appearance, args.option)
     if compact:
@@ -342,7 +357,7 @@ def build(args, appearance, work):
             summary = verify_graph(before, after, manifest, payloads, reports)
         times["independent_readback"] = round((perf_counter()-start)*1000)
     live = {"skeleton-animation-retarget-v1", "prop-offsets-v1", "dynamic-drivers-v1",
-            "body-parameters", "mesh-position-deltas", "material-parameter-bindings-v1", "root-offset-v1"}
+            "body-parameters", "mesh-position-deltas", "option-morphs-v1", "material-parameter-bindings-v1", "root-offset-v1"}
     if version[0] == 1 and version[1] < 6:
         live.discard("root-offset-v1")
     return dict(schema=1, platform=platform, package_id=manifest["package_id"], name=manifest["name"], appearance=appearance,

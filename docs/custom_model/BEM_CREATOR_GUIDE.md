@@ -221,6 +221,29 @@ BEM 是 Better Endfield Next 的模型替换格式。你可以从源 Mod、自�
 
 双向调节可写 `0`、`500`（中性）、`1000` 三帧。让身体、衣服和配饰共用同一个参数 ID 并分别写出形变。滑条只修改位置，请在两个端点和中间位置检查穿插与光照。如已安装 Python，在 Windows 工具目录运行 `python examples/body-slider/create_project.py --output slider-demo`，再用 `build slider-demo/export.bemproj.json` 生成三角形示例。
 
+### 选项驱动形变（1.3 扩展）
+
+戴上帽子时压低一簇头发，摘下时恢复原状。已有选项组 `hat` 和选项 `on` 时，可以在导出任务的 `deformations` 文件里这样写。示例只移动网格 0 的导出顶点 12，请替换为实际编号和位移。
+
+```json
+{
+  "schema": 1,
+  "kind": "bem-position-morphs",
+  "mesh_deformations": [
+    {
+      "mesh": 0,
+      "when": {"eq": ["hat", "on"]},
+      "frames": [
+        {"value": 0, "neutral": true},
+        {"value": 1000, "deltas": [[12, 0, 0, -0.002]]}
+      ]
+    }
+  ]
+}
+```
+
+工具会写入 `option-morphs-v1`。通道省略 `value` 时命中后取 1000，在 `when` 旁写 `"value": 500` 就会取中间刻度。可用 `all`、`any`、`not` 组合条件。多件服装分别写通道，同时打开时位移叠加。只调整位置，需切换法线、UV 或拓扑时仍要保留对应网格。请用支持该能力的客户端测试。
+
 ### 材质和光泽滑条（1.5）
 
 下例放在 `manifest.meshes[].draws[]` 的目标绘制段上。先确认原材质有对应属性。为固定属性声明 `material-overrides-v1`，为滑条声明 `body-parameters` 和 `material-parameter-bindings-v1`，并先在 `parameters` 定义 `gloss`。

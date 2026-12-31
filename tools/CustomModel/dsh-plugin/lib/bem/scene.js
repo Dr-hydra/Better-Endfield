@@ -178,6 +178,7 @@ function matchTexture(meshName, textures, wantSuffix) {
  * worse than one that shows too much.
  */
 export function evalWhen(when, state) {
+  if (typeof when === 'boolean') return when
   if (!when || typeof when !== 'object') return true
   if (Array.isArray(when.eq)) {
     const [group, choice] = when.eq
@@ -465,7 +466,10 @@ export function buildScene(pkg, { path } = {}) {
     }
     frames.sort((a, b) => a.value - b.value)
     if (frames.some((frame) => !frame.neutral)) {
-      channels.push({ mesh: channel.mesh, parameter: channel.parameter, frames })
+      const source = 'when' in channel
+        ? { when: channel.when, value: channel.value ?? 1000 }
+        : { parameter: channel.parameter }
+      channels.push({ mesh: channel.mesh, ...source, frames })
     }
   }
 
@@ -513,6 +517,7 @@ export function buildScene(pkg, { path } = {}) {
       id: group.id,
       name: group.name || group.id,
       default: group.default ?? group.choices?.[0]?.id ?? null,
+      availableWhen: group.available_when ?? null,
       choices: (group.choices || []).map((choice) => ({ id: choice.id, name: choice.name || choice.id })),
     })),
     componentRules: (m.component_rules || []).map((rule) => ({

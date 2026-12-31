@@ -215,10 +215,17 @@ export function validate(path) {
   }
   for (const channel of m.mesh_deformations || []) checkMeshRef(channel.mesh, `mesh_deformations ${channel.parameter}`)
 
-  const byMesh = new Map((m.mesh_deformations || []).map((channel) => [`${channel.mesh}/${channel.parameter}`, channel]))
   const parameterIds = new Set((m.parameters || []).map((parameter) => parameter.id))
-  for (const key of byMesh.keys()) {
-    const parameter = key.split('/')[1]
+  for (const channel of m.mesh_deformations || []) {
+    if ('when' in channel) {
+      const value = channel.value ?? 1000
+      if ('parameter' in channel || !Number.isInteger(value) || value < 0 || value > 1000 ||
+          !m.required_capabilities?.includes('option-morphs-v1')) {
+        issues.push({ code: 'OPTION_MORPH_INVALID', message: '选项形变的来源、刻度或能力声明无效' })
+      }
+      continue
+    }
+    const parameter = channel.parameter
     if (!parameterIds.has(parameter)) {
       issues.push({ code: 'CHANNEL_PARAMETER_UNKNOWN', message: `形变通道引用了未声明的参数 ${parameter}` })
     }

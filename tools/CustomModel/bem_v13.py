@@ -12,6 +12,8 @@ import bem_v1 as bem
 import bem_v11 as options
 
 CAPABILITIES = ('body-parameters', 'mesh-position-deltas')
+OPTION_MORPHS = 'option-morphs-v1'
+OPTION_DOMAIN = dict(min=0, max=1000, neutral=0, step=1)
 ENCODING = 'sparse-position-f32'
 RECORD = struct.Struct('<I3f')
 MAX_PARAMETERS, MAX_CHANNELS, MAX_FRAMES = 64, 4096, 64
@@ -56,14 +58,25 @@ def validate_manifest(m, payload_count, minor=None):
         by_id[pid] = p
     pairs = set()
     for channel in channels:
-        bem.require(isinstance(channel, dict) and set(channel) == {'mesh', 'parameter', 'frames'},
-                    'Invalid mesh deformation fields')
-        mid, pid = channel['mesh'], channel['parameter']
-        bem.require(type(mid) is int and 0 <= mid < len(m['meshes']) and pid in by_id,
-                    'Unknown morph mesh/parameter')
-        bem.require((mid, pid) not in pairs, 'Duplicate mesh parameter channel')
-        pairs.add((mid, pid))
-        mesh, p, frames = m['meshes'][mid], by_id[pid], channel['frames']
+        bem.require(isinstance(channel, dict), 'Invalid mesh deformation fields')
+        if 'when' in channel:
+            bem.require(set(channel) - {'value'} == {'mesh', 'when', 'frames'} and OPTION_MORPHS in caps,
+                        'Option morph needs mesh/when/frames and option-morphs-v1')
+            options._condition(channel['when'], groups)
+            tick = channel.get('value', 1000)
+            bem.require(type(tick) is int and 0 <= tick <= 1000, 'Invalid option morph value')
+            p = OPTION_DOMAIN
+        else:
+            bem.require(set(channel) == {'mesh', 'parameter', 'frames'}, 'Invalid mesh deformation fields')
+            p = by_id.get(channel['parameter'])
+            bem.require(p is not None, 'Unknown morph mesh/parameter')
+        mid = channel['mesh']
+        bem.require(type(mid) is int and 0 <= mid < len(m['meshes']), 'Unknown morph mesh/parameter')
+        if 'parameter' in channel:
+            pair = (mid, channel['parameter'])
+            bem.require(pair not in pairs, 'Duplicate mesh parameter channel')
+            pairs.add(pair)
+        mesh, frames = m['meshes'][mid], channel['frames']
         position_attribute(mesh)
         bem.require(isinstance(frames, list) and 2 <= len(frames) <= MAX_FRAMES, 'Invalid morph frames')
         values, neutral_count = [], 0
@@ -157,8 +170,13 @@ def selected_deformations(m, plan, parameters=None):
     meshes = {c['mesh'] for c in plan['components'] if c['operation'] == 'replace'}
     selected = []
     for channel in m.get('mesh_deformations', []):
-        if channel['mesh'] in meshes:
-            selected.append((channel, bracket(channel['frames'], values[channel['parameter']])))
+        if channel['mesh'] not in meshes: continue
+        if 'when' in channel:
+            if not options.evaluate(channel['when'], plan['effective']): continue
+            tick = channel.get('value', 1000)
+        else:
+            tick = values[channel['parameter']]
+        selected.append((channel, bracket(channel['frames'], tick)))
     return values, selected
 
 
@@ -167,13 +185,20 @@ def morph_streams(m, payloads, mesh_id, parameters=None, option_values=None):
     plan = options.selection_plan(m, option_values)
     _, selected = selected_deformations(m, plan, parameters)
     mesh = m['meshes'][mesh_id]
-    result = [bytearray(payloads[s['payload']]) for s in mesh['streams']]
+    result = [payloads[s['payload']] for s in mesh['streams']]
+    stream = position_attribute(mesh)[3]
+    result[stream] = morph_positions(mesh, payloads, (frames for c, frames in selected if c['mesh'] == mesh_id))
+    return result
+
+
+def morph_positions(mesh, payloads, samples):
+    """Accumulate each selected channel against one pristine position stream."""
     attr = position_attribute(mesh)
     stream, offset = attr[3], attr[4]
     stride = mesh['streams'][stream]['stride']
+    result = bytearray(payloads[mesh['streams'][stream]['payload']])
     delta = {}
-    for channel, frames in selected:
-        if channel['mesh'] != mesh_id: continue
+    for frames in samples:
         for frame, weight in frames:
             if frame.get('neutral'): continue
             for vid, x, y, z in decode_deltas(payloads[frame['payload']], frame['count'], mesh['vertex_count']):
@@ -181,12 +206,12 @@ def morph_streams(m, payloads, mesh_id, parameters=None, option_values=None):
                 for axis, value in enumerate((x, y, z)): old[axis] += value * weight
     for vid, add in delta.items():
         start = vid * stride + offset
-        base = struct.unpack_from('<3f', result[stream], start)
+        base = struct.unpack_from('<3f', result, start)
         values = tuple(a + b for a, b in zip(base, add))
         bem.require(all(math.isfinite(v) and abs(v) <= 3.4028234663852886e38 for v in values),
                     'Morphed position is outside finite Float32 range')
-        struct.pack_into('<3f', result[stream], start, *values)
-    return [bytes(s) for s in result]
+        struct.pack_into('<3f', result, start, *values)
+    return bytes(result)
 
 
 def check_geometry(m, payloads, minor=None):
@@ -249,7 +274,7 @@ def apply_author_spec(manifest, payloads, spec_path):
     m, payloads = copy.deepcopy(manifest), list(payloads)
     bem.require(not m.get('parameters') and not m.get('mesh_deformations'),
                 'Package already has shape parameters; edit its existing manifest instead')
-    m['parameters'] = copy.deepcopy(spec['parameters']); m['mesh_deformations'] = []
+    m['parameters'] = copy.deepcopy(spec.get('parameters', [])); m['mesh_deformations'] = []
     for cap in CAPABILITIES:
         if cap not in m['required_capabilities']: m['required_capabilities'].append(cap)
     from bem_export import prepare_export
@@ -261,7 +286,9 @@ def apply_author_spec(manifest, payloads, spec_path):
         mesh = m['meshes'][mid]; vc = mesh['vertex_count']; attr = position_attribute(mesh)
         stream = mesh['streams'][attr[3]]
         base = [struct.unpack_from('<3f', payloads[stream['payload']], i * stream['stride'] + attr[4]) for i in range(vc)]
-        channel = dict(mesh=mid, parameter=authored['parameter'], frames=[])
+        channel = dict(authored, frames=[])
+        if 'when' in channel and OPTION_MORPHS not in m['required_capabilities']:
+            m['required_capabilities'].append(OPTION_MORPHS)
         for frame in authored['frames']:
             if frame.get('neutral'):
                 bem.require(set(frame) == {'value', 'neutral'}, 'Neutral author frame has extra inputs')
@@ -278,7 +305,7 @@ def apply_author_spec(manifest, payloads, spec_path):
             else:
                 from efmi_shapes import decode_binding
                 records, ev = decode_binding(frame['efmi'], spec_path.parent, vc)
-                evidence.append(dict(mesh=mid, parameter=authored['parameter'], value=frame['value'], **ev))
+                evidence.append(dict(mesh=mid, parameter=authored.get('parameter'), value=frame['value'], **ev))
             raw = encode_deltas(records, vc)
             try: pid = payloads.index(raw)
             except ValueError: pid = len(payloads); payloads.append(raw)

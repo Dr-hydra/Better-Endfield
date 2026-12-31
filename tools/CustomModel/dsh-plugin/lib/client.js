@@ -1269,6 +1269,7 @@ const en = {
 /* ------------------------------------------------------------------ */
 
 function evalWhen(when, state) {
+  if (typeof when === 'boolean') return when
   if (!when || typeof when !== 'object') return true
   if (Array.isArray(when.eq)) return state[when.eq[0]] === when.eq[1]
   if (Array.isArray(when.all)) return when.all.every((node) => evalWhen(node, state))
@@ -1841,7 +1842,9 @@ class Stage {
     if (!scene) return
     const channels = new Map()
     for (const channel of scene.channels) {
-      const value = state[channel.parameter]
+      const value = 'when' in channel
+        ? (evalWhen(channel.when, this.optionState || {}) ? channel.value : undefined)
+        : state[channel.parameter]
       if (value === undefined) continue
       if (!channels.has(channel.mesh)) channels.set(channel.mesh, [])
       channels.get(channel.mesh).push({ channel, value })
@@ -2262,10 +2265,18 @@ function PreviewView() {
     return () => { cancelled = true }
   }, [scene, latest?.id])
 
+  const effectiveOptions = React.useMemo(() => {
+    const active = Object.create(null)
+    for (const group of scene?.optionGroups || []) {
+      if (evalWhen(group.availableWhen, active)) active[group.id] = optionState[group.id] ?? group.default
+    }
+    return active
+  }, [scene, optionState])
+
   const activeMeshes = React.useMemo(() => {
     if (!scene) return new Set()
     let base
-    if (scene.componentRules.length > 0) base = meshesForRules(scene.componentRules, optionState)
+    if (scene.componentRules.length > 0) base = meshesForRules(scene.componentRules, effectiveOptions)
     else if (scene.appearances.length > 0) {
       const chosen = scene.appearances.find((item) => item.id === appearance) || scene.appearances[0]
       base = meshesForAppearance(chosen)
@@ -2273,7 +2284,7 @@ function PreviewView() {
     const result = new Set()
     for (const index of base) if (!hidden[index]) result.add(index)
     return result
-  }, [scene, optionState, appearance, hidden])
+  }, [scene, effectiveOptions, appearance, hidden])
 
   /**
    * A parameter can be scoped to an option choice (`available_when`), so the
@@ -2281,16 +2292,16 @@ function PreviewView() {
    * is kept, so re-selecting the option restores the pose the user left.
    */
   const visibleParameters = React.useMemo(
-    () => (scene?.parameters || []).filter((parameter) => evalWhen(parameter.availableWhen, optionState)),
-    [scene, optionState],
+    () => (scene?.parameters || []).filter((parameter) => evalWhen(parameter.availableWhen, effectiveOptions)),
+    [scene, effectiveOptions],
   )
 
   React.useEffect(() => {
     const stage = stageRef.current
     if (!stage || !scene) return
-    stage.setVisibility(activeMeshes, optionState)
+    stage.setVisibility(activeMeshes, effectiveOptions)
     stage.appearance = appearance || scene.defaultAppearance || scene.appearances[0]?.id
-  }, [activeMeshes, optionState, appearance, scene])
+  }, [activeMeshes, effectiveOptions, appearance, scene])
 
   React.useEffect(() => {
     const stage = stageRef.current

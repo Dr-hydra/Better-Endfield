@@ -415,8 +415,12 @@ def analyze_selection_space(m, payloads=None, minor=None):
             # needs only the one/two interpolation endpoints at a saved tick.
             for channel in m.get('mesh_deformations', []):
                 if channel['mesh'] != mesh_id: continue
-                parameter = next(p for p in m['parameters'] if p['id'] == channel['parameter'])
-                predicate = logic.both(active, logic.condition(parameter.get('available_when', True)))
+                if 'when' in channel:
+                    condition = channel['when']
+                else:
+                    parameter = next(p for p in m['parameters'] if p['id'] == channel['parameter'])
+                    condition = parameter.get('available_when', True)
+                predicate = logic.both(active, logic.condition(condition))
                 for frame in channel['frames']:
                     if 'payload' not in frame: continue
                     pid = frame['payload']
@@ -538,7 +542,7 @@ def selection_plan(manifest, options=None, minor=None, parameters=None):
     payloads.update(manifest['textures'][index]['payload'] for index in textures)
     plan = dict(saved=saved, effective=effective, components=operations, texture_slots=resolved,
                 textures=sorted(textures), payloads=sorted(payloads))
-    if manifest.get('parameters'):
+    if manifest.get('parameters') or manifest.get('mesh_deformations'):
         import bem_v13
         values, channels = bem_v13.selected_deformations(manifest, plan, parameters)
         for _, frames in channels:
@@ -576,7 +580,7 @@ def validate_manifest(m, payload_count, minor=None):
     if limit['minor'] >= 2:
         allowed |= set(V12_CAPABILITIES)
     if limit['minor'] >= 3:
-        allowed |= {'body-parameters', 'mesh-position-deltas'}
+        allowed |= {'body-parameters', 'mesh-position-deltas', 'option-morphs-v1'}
     if explicit:
         allowed |= set(bem_v14.CAPABILITIES)
     v1.require(isinstance(caps, list) and 'composable-options' in caps and

@@ -61,6 +61,34 @@ class Bem13Tests(unittest.TestCase):
         _, plan, decoded = bem_v11.read_selected_payloads(self.path, parameters={'body': 501})
         self.assertIn(delta_id, decoded); self.assertEqual(plan['parameters']['body'], 501)
 
+    def test_option_morph_authoring_and_effective_choices(self):
+        b = old_fixture()
+        spec = self.root / 'options.json'
+        frames = [dict(value=0, neutral=True), dict(value=1000, deltas=[[0, 2, 0, 0]])]
+        channels = [dict(mesh=0, when={'eq': ['part', 'on']}, frames=frames),
+                    dict(mesh=0, when={'all': [{'eq': ['outfit', 'b']}, {'eq': ['part', 'on']}]},
+                         value=250, frames=frames)]
+        spec.write_text(json.dumps(dict(schema=1, kind='bem-position-morphs', mesh_deformations=channels)))
+        b.m, b.payloads, _ = bem_v13.apply_author_spec(b.m, b.payloads, spec)
+        b.write(self.path)
+        self.assertEqual(bem.package_minor(self.path), 3)
+        m, p = bem.read_package(self.path)
+        self.assertEqual(m['parameters'], [])
+        self.native()
+        pid = m['mesh_deformations'][0]['frames'][1]['payload']
+        for outfit, part, x in [('a', 'on', 0), ('b', 'off', 0), ('b', 'on', 2.5), ('a', 'on', 0)]:
+            state = dict(outfit=outfit, part=part)
+            result = bem_v13.morph_streams(m, p, 0, option_values=state)
+            self.assertEqual(struct.unpack_from('<3f', result[0]), (x, 0, 0))
+            self.assertEqual(pid in bem_v11.selection_plan(m, state)['payloads'], bool(x))
+        import prepare_prefab_cache as cache
+        local, buffers = copy.deepcopy(m), list(p)
+        cache.selection(local, buffers, 3, None, ['outfit=b', 'part=on'])
+        self.assertEqual(struct.unpack_from('<3f', buffers[local['meshes'][0]['streams'][0]['payload']]), (2.5, 0, 0))
+        m['mesh_deformations'][0]['value'] = 1001
+        with self.assertRaisesRegex(ValueError, 'option morph value'):
+            bem.validate_manifest(m, len(p))
+
     def test_multiple_parameters_sum_absolute_deltas(self):
         m = self.b.m; second = copy.deepcopy(m['parameters'][0]); second['id'] = 'height'; m['parameters'].append(second)
         channel = copy.deepcopy(m['mesh_deformations'][0]); channel['parameter'] = 'height'; m['mesh_deformations'].append(channel)

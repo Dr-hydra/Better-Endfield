@@ -221,6 +221,29 @@ Choose one input per non-neutral frame. `target_positions` supplies every XYZ po
 
 For a bidirectional slider, define frames at `0`, `500` (neutral) and `1000`. Reuse the parameter ID across the body, clothes and accessories, with separate deformations for each mesh. Sliders change positions only. Check intersections and lighting at both ends and in the middle. With Python installed, run `python examples/body-slider/create_project.py --output slider-demo` from the Windows tools directory. Then run `build slider-demo/export.bemproj.json` with the converter to try the triangle example.
 
+### Option-driven morphs (1.3 extension)
+
+To flatten hair under a hat and restore it when removed, use this `deformations` file with an existing `hat` group and an `on` choice. Replace exported vertex 12 of mesh 0 and its displacement with your own data.
+
+```json
+{
+  "schema": 1,
+  "kind": "bem-position-morphs",
+  "mesh_deformations": [
+    {
+      "mesh": 0,
+      "when": {"eq": ["hat", "on"]},
+      "frames": [
+        {"value": 0, "neutral": true},
+        {"value": 1000, "deltas": [[12, 0, 0, -0.002]]}
+      ]
+    }
+  ]
+}
+```
+
+The exporter adds `option-morphs-v1`. A match samples tick 1000 by default. Add `"value": 500` next to `when` to sample the midpoint. Combine conditions with `all`, `any` and `not`. Separate channels for different items add together when active. Only positions change. Keep mesh variants for different normals, UVs or topology. Test with a client that recognizes this capability.
+
 ### Materials and gloss sliders (1.5)
 
 Put this fragment on the target draw in `manifest.meshes[].draws[]`. Verify that its native material exposes the properties first. Declare `material-overrides-v1` for static overrides and `body-parameters` and `material-parameter-bindings-v1` for the slider. Define `gloss` in `parameters` first.

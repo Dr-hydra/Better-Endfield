@@ -31,7 +31,7 @@ Keep four values separate. The binary header’s `minor` identifies the format. 
 | 1.0 | Complete fixed `appearances` | `fixed-appearances` |
 | 1.1 | `option_groups`, `component_rules`, conditional draws and texture swaps on an original mesh | `composable-options`. Add `keep-material-textures` when overriding a `keep` material |
 | 1.2 | Texture slots, resource-specific bone aliases, 32-byte skinning and larger budgets | Add `texture-slots` and `resource-bone-aliases` as needed |
-| 1.3 | Shape parameters and position deltas | `body-parameters` for parameters, plus `mesh-position-deltas` for deformation |
+| 1.3 | Shape parameters and position deltas | `body-parameters` for sliders, `mesh-position-deltas` for deformation, plus `option-morphs-v1` for option-driven channels |
 | 1.4 | Explicit resource and platform targets, static meshes | `multi-resource-targets`, plus `static-meshes` for static meshes |
 | 1.5 | Material properties, render state, material sliders and motion | Add `material-overrides-v1`, `material-render-state-v1`, `material-parameter-bindings-v1` and `dynamic-drivers-v1` as used |
 | 1.6 | Complete skeletons, root placement, animation mapping and native prop offsets | Add `skeleton-v1`, `skeleton-animation-retarget-v1` and `prop-offsets-v1` as used |
@@ -385,7 +385,10 @@ Shape evaluation follows EFMI ShapeKey semantics. `position = original position 
 
 **Deformation channels**
 
-- At most 4096. `mesh` is a mesh index and `parameter` is a parameter ID. Each `(mesh, parameter)` is unique.
+- Up to 4096 channels in total. `mesh` is a mesh index. Choose exactly one source per channel, either `parameter` or `when`.
+- A slider channel references a declared `parameter` ID. Each `(mesh, parameter)` is unique.
+- Option channels require `mesh-position-deltas` and `option-morphs-v1`. Evaluate `when` against effective choices using the draw condition grammar. Ticks range from 0 to 1000 in steps of 1 with neutral at 0. A match samples the optional integer channel `value` (default 1000). An unmatched channel contributes zero. There is no slider or saved tick.
+- Multiple option channels may share a mesh. Add all matching deltas and slider contributions to the base positions on each selection change. Use mutually exclusive conditions when only one contribution should apply. Older clients need an update to recognize the new capability.
 - A channel has 2–64 strictly increasing frames covering `min` and `max`, with exactly one `{"value": neutral, "neutral": true}` frame, which has no payload.
 - Other frames contain exactly `value`, `payload`, `count`, and `encoding`. Encoding is `sparse-position-f32`. `count` may be 0 and cannot exceed the mesh vertex count.
 - A deformation mesh must declare Float32 XYZ positions (semantic 0, format 0, dimension 3). A channel applies only when that mesh is selected for replacement. Shared meshes must produce equivalent geometry for the same settings.

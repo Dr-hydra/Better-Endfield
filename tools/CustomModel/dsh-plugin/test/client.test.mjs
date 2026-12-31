@@ -98,6 +98,7 @@ async function settle(rounds = 8) {
 /* ------------------------------------------------------------------ */
 
 const glCalls = []
+let uploadedY
 /** Shader text, for the one contract the fake context cannot render. */
 const shaderSources = []
 function makeGl() {
@@ -114,6 +115,7 @@ function makeGl() {
       }
       return (...args) => {
         glCalls.push(prop)
+        if (prop === 'bufferSubData') uploadedY = args[2][4]
         if (prop === 'shaderSource') shaderSources.push(String(args[1]))
         return { from: prop, args }
       }
@@ -249,9 +251,10 @@ const scene = {
       { value: 1000, neutral: false, count: 1, indicesBlob: 'b4', deltasBlob: 'b5' },
     ],
   }],
-  stats: { meshes: 1, vertices: 4, draws: 3, textures: 3, previewableTextures: 2, parameters: 1, channels: 1 },
+  stats: { meshes: 1, vertices: 4, draws: 3, textures: 3, previewableTextures: 2, parameters: 1, channels: 2 },
   selection: { mode: 'appearance', appearance: 'default', meshes: [0] },
 }
+scene.channels.push({ mesh: 0, when: { eq: ['outfit', 'b'] }, value: 1000, frames: structuredClone(scene.channels[0].frames) })
 
 const fetched = []
 globalThis.fetch = async (url) => {
@@ -477,6 +480,12 @@ await section('shape slider deforms the position buffer', async () => {
   const after = glCalls.filter((name) => name === 'bufferSubData').length
   assert.ok(after > before, 'a parameter change re-uploads positions')
   assert.ok(textOf(tree).includes('500'), 'the slider value is echoed next to its label')
+  assert.equal(uploadedY, 0.125)
+  for (const [label, expected] of [['战装', 0.375], ['便装', 0.125]]) {
+    find(tree, (node) => isButton(node) && textOf(node) === label).props.onClick()
+    await render()
+    assert.equal(uploadedY, expected, 'automatic shape should add to and restore the saved slider')
+  }
 })
 
 await section('part checkbox hides a mesh', async () => {

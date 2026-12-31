@@ -106,6 +106,33 @@ int main() {try {
         Check(!ReadBemManagementInfo(package.path, invalid, error), "Undeclared material slider accepted");
     }
     Check(ReadBemPackageInfo(file.path,info,error),error);Check(info.minor==3 && info.default_parameters=="width:0&height:500","Missing parameter metadata");
+    {
+        Fixture options=fixture;Temp package;
+        auto& m=options.manifest;
+        m["required_capabilities"].push_back("option-morphs-v1");
+        auto automatic=m["mesh_deformations"][0];
+        automatic.erase("parameter");
+        automatic["when"]={{"eq",J::array({"base","on"})}};
+        automatic["value"]=750;
+        m["mesh_deformations"].push_back(automatic);
+        package.Write(options.Pack());
+        BemPocData data;
+        Check(LoadBem(package.path,data,error,"base:on",nullptr,false,true,"width:500"),error);
+        Position(data,7,2,3); // base 1 + slider 2 + automatic 4
+        Check(LoadBem(package.path,data,error,"base:off",nullptr,false,true,"width:500"),error);
+        Position(data,3,2,3);
+        m.erase("parameters");
+        automatic.erase("value");
+        m["mesh_deformations"]=J::array({automatic,automatic});
+        package.Write(options.Pack());
+        BemPackageInfo managed;
+        Check(ReadBemManagementInfo(package.path,managed,error) && managed.default_parameters.empty(),"Unexpected slider");
+        Check(LoadBem(package.path,data,error,"base:on"),error);
+        Position(data,13,2,3);
+        Check(LoadBem(package.path,data,error,"base:off"),error);
+        Position(data,1,2,3);
+        Check(!data.components.at(0).morph,"Inactive option morph retained its deltas");
+    }
     {   // 1.5 extends 1.3: a header bump alone must not demand explicit resource targets.
         Temp bumped_file;bumped_file.Write(fixture.Pack(5));BemPackageInfo bumped;
         Check(ReadBemPackageInfo(bumped_file.path,bumped,error),error);

@@ -75,6 +75,8 @@ def prepare_export(manifest, payloads):
                 caps.append('static-meshes')
         for capability, used in (('resource-bone-aliases', aliases), ('texture-slots', slots),
             ('dynamic-drivers-v1', drivers),
+            ('mesh-position-deltas', manifest.get('mesh_deformations')),
+            ('option-morphs-v1', any('when' in c for c in manifest.get('mesh_deformations', []))),
             ('body-parameters', material_parameters),
             ('material-parameter-bindings-v1', material_parameters),
             ('keep-material-textures', any(c.get('material_overrides') for r in manifest['component_rules'] for c in r['candidates']))):

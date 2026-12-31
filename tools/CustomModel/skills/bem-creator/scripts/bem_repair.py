@@ -3475,6 +3475,8 @@ def deformation_audit(project_path: Path | str,
         required.add("body-parameters")
     if channels:
         required.add("mesh-position-deltas")
+        if isinstance(channels, list) and any(isinstance(c, dict) and "when" in c for c in channels):
+            required.add("option-morphs-v1")
     if material_draws:
         required.add("material-parameter-bindings-v1")
     for capability in sorted(required):
@@ -3563,22 +3565,32 @@ def deformation_audit(project_path: Path | str,
     checked_positions = set()
     for index, channel in enumerate(channels):
         where = f"mesh_deformations[{index}]"
-        if not isinstance(channel, dict) or set(channel) != {"mesh", "parameter", "frames"}:
+        automatic = isinstance(channel, dict) and "when" in channel
+        valid = (set(channel) - {"value"} == {"mesh", "when", "frames"} if automatic else
+                 isinstance(channel, dict) and set(channel) == {"mesh", "parameter", "frames"})
+        if not valid:
             bad("DEFORM_CHANNEL_FIELDS", where,
-                f"通道字段必须恰好是 mesh/parameter/frames，实际是 "
+                f"通道应使用 mesh/parameter/frames 或 mesh/when/frames（可选 value），实际是 "
                 f"{sorted(channel) if isinstance(channel, dict) else channel!r}")
             continue
-        mid, pid = channel["mesh"], channel["parameter"]
+        mid, pid = channel["mesh"], channel.get("parameter")
         if type(mid) is not int or not 0 <= mid < len(meshes):
             bad("DEFORM_CHANNEL_TARGET", where, f"mesh={mid!r} 不是 0..{len(meshes) - 1} 的网格下标")
             continue
-        parameter = declared.get(pid) if isinstance(pid, str) else None
+        if automatic:
+            _condition_groups(channel["when"], groups, where, bad, "DEFORM")
+            tick = channel.get("value", 1000)
+            if type(tick) is not int or not 0 <= tick <= 1000:
+                bad("DEFORM_FRAME_TICK", where, "选项形变 value 应是 0..1000 的整数")
+            parameter = dict(min=0, max=1000, step=1, neutral=0)
+        else:
+            parameter = declared.get(pid) if isinstance(pid, str) else None
         if parameter is None:
             bad("DEFORM_CHANNEL_TARGET", where, f"parameter={pid!r} 未在 parameters 中声明")
             continue
         if any(type(parameter[k]) is not int for k in ("min", "max", "neutral", "step")):
             continue  # The parameter finding above already explains the invalid ticks.
-        if (mid, pid) in seen_pairs:
+        if not automatic and (mid, pid) in seen_pairs:
             bad("DEFORM_CHANNEL_DUPLICATE", where, f"(mesh {mid}, {pid!r}) 通道重复")
         seen_pairs.add((mid, pid))
         mesh = meshes[mid]

@@ -186,7 +186,7 @@ def selection_plan(m, options=None, *, resource=None, platform=None, parameters=
         for material in component.get('material_overrides', []):
             textures.update(material['textures'])
     payloads.update(m['textures'][t]['payload'] for t in textures)
-    if m.get('parameters'):
+    if m.get('mesh_deformations'):
         _, channels = bem_v13.selected_deformations(m, plan, parameters)
         for _, frames in channels:
             payloads.update(f['payload'] for f, _ in frames if 'payload' in f)

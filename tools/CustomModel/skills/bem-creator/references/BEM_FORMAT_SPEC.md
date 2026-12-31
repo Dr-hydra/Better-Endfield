@@ -33,7 +33,7 @@ BEM（Better Endfield Next Model）是《终末地》的角色与武器模型替
 | 1.0 | 整套固定外观 `appearances` | `fixed-appearances` |
 | 1.1 | `option_groups`、`component_rules`、条件 draw 和原网格贴图替换 | `composable-options`。覆盖 `keep` 贴图另加 `keep-material-textures` |
 | 1.2 | 贴图槽、分资源骨骼别名、32 字节蒙皮、提高预算 | 按需追加 `texture-slots`、`resource-bone-aliases` |
-| 1.3 | 形态参数与位置增量 | 参数用 `body-parameters`，有形变再加 `mesh-position-deltas` |
+| 1.3 | 形态参数与位置增量 | 参数用 `body-parameters`，形变用 `mesh-position-deltas`，选项驱动另加 `option-morphs-v1` |
 | 1.4 | 显式资源和平台、静态网格 | `multi-resource-targets`，静态网格另加 `static-meshes` |
 | 1.5 | 材质属性、渲染状态、材质滑条、动效 | 按需追加 `material-overrides-v1`、`material-render-state-v1`、`material-parameter-bindings-v1`、`dynamic-drivers-v1` |
 | 1.6 | 完整骨架、根节点位置、动画映射、原生道具偏移 | 按需追加 `skeleton-v1`、`skeleton-animation-retarget-v1`、`prop-offsets-v1` |
@@ -385,7 +385,10 @@ WPF 管理器、Android 管理器与 Windows 游戏悬浮窗均可打开包内�
 - 设置保存为 `id:刻度&id:刻度`，按清单顺序。更新时保留稳定 ID 和合法刻度，避免旧值失效。
 
 **形变通道**
-- 最多 4096 个。`mesh` 是网格下标，`parameter` 是参数 ID，同一 `(mesh, parameter)` 唯一。
+- 两种通道合计最多 4096 个。`mesh` 是网格下标。每个通道在 `parameter` 与 `when` 中选一种驱动方式。
+- 滑条通道使用 `parameter` 引用已声明的参数 ID，同一 `(mesh, parameter)` 唯一。
+- 选项通道声明 `mesh-position-deltas` 和 `option-morphs-v1`，使用 `when` 匹配当前有效选项，条件语法与绘制段相同。刻度固定为 0–1000，步长 1，0 为中性帧。条件成立时按通道的可选整数 `value` 采样（默认 1000），否则贡献零位移。无需声明滑条或保存刻度。
+- 同一网格可有多个选项通道。所有命中通道与滑条的位移相加，切换时从基础位置重新求值。需要互斥时用条件明确排除重叠。旧客户端需升级才能识别新增能力。
 - 每个通道 2–64 帧，帧值严格递增，必须覆盖 `min` 和 `max`，并且恰好包含一个 `{"value":neutral,"neutral":true}`（中性帧不带 payload）。
 - 其他帧恰好包含 `value`、`payload`、`count`、`encoding`，`encoding` 固定为 `sparse-position-f32`。`count` 可以为 0（表示零效果端点），不超过网格顶点数。
 - 形变网格必须有 Float32 XYZ 位置属性（semantic 0、format 0、dimension 3）。通道只在该网格被选中替换时生效。多个部件共用同一网格时，相同设置下得到相同几何。
