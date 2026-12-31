@@ -146,7 +146,7 @@ def smoke(stage_directory):
 
     The staged tree is the only place where `lib/` and `skills/` sit beside each
     other the way they will after installation, so the plugin's own path
-    resolution is exercised for real. The two package paths are handed over as
+    resolution is exercised for real. The sample package paths are handed over as
     environment variables because the staged tree lives in a temp directory and
     cannot derive the repository root.
     """
@@ -158,16 +158,18 @@ def smoke(stage_directory):
     for variable, relative in (
         ('BEM_TEST_PACKAGE_10', 'artifacts/native-bem-tohsaka-aglina-20261008/dist/TohsakaRin-aglina-by-Dr-hydra.bem'),
         ('BEM_TEST_PACKAGE_15', 'temp/v3-check.bem'),
-        # The ASTC fixture is the only package where every texture is a format
-        # the browser cannot decode; without it the "ASTC is skipped" assertions
-        # pass vacuously on the 1.0 package, which carries none.
+        # A dedicated fixture exercises ASTC block delivery to capable GPUs.
         ('BEM_TEST_PACKAGE_ASTC', 'artifacts/native-bem-tohsaka-aglina-20261008/dist/TohsakaRin-aglina-native-test-0.3.2-android-astc.bem'),
     ):
-        environment[variable] = str(REPO/relative)
+        supplied = environment.get(variable)
+        environment[variable] = str(Path(supplied).resolve() if supplied else REPO / relative)
     summaries = []
-    for suite in ('test/smoke.mjs', 'test/host.test.mjs', 'test/client.test.mjs', 'test/preview-host.test.mjs', 'test/astc.test.mjs'):
+    for suite in ('test/smoke.mjs', 'test/host.test.mjs', 'test/client.test.mjs',
+                  'test/preview-host.test.mjs', 'test/astc.test.mjs', 'test/container.test.mjs'):
+        tap = suite in ('test/preview-host.test.mjs', 'test/astc.test.mjs', 'test/container.test.mjs')
+        node_args = ['--test', '--test-reporter=tap'] if tap else []
         result = subprocess.run(
-            [node_executable(), suite],
+            [node_executable(), *node_args, suite],
             cwd=stage_directory,
             capture_output=True,
             text=True,
@@ -178,9 +180,17 @@ def smoke(stage_directory):
         if result.returncode != 0:
             raise SystemExit(f'{suite} failed:\n{result.stdout}{result.stderr}')
         lines = [line for line in result.stdout.strip().splitlines() if line.strip()]
-        failures = [line for line in lines if 'FAIL' in line or 'skip' in line]
-        summaries.extend(['    ' + line for line in failures])
-        summaries.append(f'  {suite}: ' + (lines[-1] if lines else 'ok'))
+        if tap:
+            passed = re.search(r'^# pass (\d+)$', result.stdout, re.MULTILINE)
+            if not passed or not int(passed[1]):
+                raise SystemExit(f'{suite} did not run any tests:\n{result.stdout}')
+            counts = [line[2:] for line in lines if line.startswith(('# pass ', '# skipped ', '# todo '))]
+            summaries.append(f'  {suite}: ' + ', '.join(counts))
+        else:
+            if not lines or not lines[-1].startswith('ok:'):
+                raise SystemExit(f'{suite} did not complete:\n{result.stdout}')
+            summaries.append(f'  {suite}: {lines[-1]}')
+            summaries.extend(f'    {line.strip()}' for line in lines if line.strip().startswith('skip '))
     return summaries
 
 

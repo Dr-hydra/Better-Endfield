@@ -3,6 +3,7 @@
 // window following reuse the combat overlay's approach (GDI+ layered window
 // owned by the game window). The window never activates, so the game keeps
 // keyboard focus; commands go to BetterEndfieldNext.Camera through shared memory.
+#include "../../../shared/host/companion_logging.h"
 #include "../mmd_library.h"
 #include "../mmd_overlay_protocol.h"
 
@@ -82,8 +83,11 @@ HANDLE g_mapping = nullptr;
 Proto::Shared* g_shared = nullptr;
 Proto::Status g_status{};
 bool g_status_valid = false;
+Proto::StatusWatch g_watch;
+ULONGLONG g_command_error_until = 0;
 std::filesystem::path g_library_root;
-std::vector<MmdLibrary::Work> g_works;
+std::vector<MmdLibrary::Entry> g_works;
+size_t g_omitted = 0;
 ULONGLONG g_last_scan = 0;
 int g_scroll = 0;
 std::vector<Button> g_buttons;
@@ -99,7 +103,6 @@ POINT g_window_position{};
 HWND g_game_window = nullptr;
 HWND g_owned_game_window = nullptr;
 ULONG_PTR g_gdiplus_token = 0;
-std::filesystem::path g_log_path;
 
 std::filesystem::path DataDirectory() {
     wchar_t local_app_data[32768]{};
@@ -113,15 +116,9 @@ std::filesystem::path DataDirectory() {
     return directory;
 }
 
-void OverlayLog(std::string_view message) {
-    if (g_log_path.empty()) g_log_path = DataDirectory() / L"mmd-overlay.log";
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    char prefix[64]{};
-    std::snprintf(prefix, sizeof(prefix), "[%02u:%02u:%02u.%03u] ",
-        now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
-    std::ofstream output(g_log_path, std::ios::app | std::ios::binary);
-    if (output) output << prefix << message << "\r\n";
+void OverlayLog(BE_LogLevel level, std::string_view message) {
+    static BetterEndfieldNext::Host::CompanionLog logger("camera.overlay", L"mmd-overlay.log");
+    logger.Write(level, message);
 }
 
 std::wstring Utf8ToWide(std::string_view value) {
@@ -188,8 +185,12 @@ void DrawLabel(Graphics& graphics, const std::wstring& text, const Font& font, c
 // ---------------------------------------------------------------------------
 // Shared memory
 // ---------------------------------------------------------------------------
-bool ReadStatus() {
-    if (!g_shared) return false;
+bool SharedDataValid() {
+    return g_shared && g_shared->magic == Proto::kMagic && g_shared->version == Proto::kVersion &&
+        g_shared->structure_size == sizeof(Proto::Shared) && g_shared->game_pid == g_game_pid;
+}
+bool ReadStatus(ULONGLONG now) {
+    if (!SharedDataValid()) return false;
     for (int attempt = 0; attempt < 4; ++attempt) {
         const LONG before = g_shared->sequence;
         if (before & 1) {
@@ -203,32 +204,29 @@ bool ReadStatus() {
         if (before == g_shared->sequence) {
             status.work[sizeof(status.work) - 1] = '\0';
             status.message[sizeof(status.message) - 1] = '\0';
+            if (status.state > static_cast<uint32_t>(Proto::State::Paused) ||
+                    status.camera_mode > static_cast<uint32_t>(Proto::CameraMode::Game) ||
+                    !std::isfinite(status.seconds) || !std::isfinite(status.duration)) return false;
+            g_watch.Observe(static_cast<uint32_t>(before), now, g_game_process != nullptr);
             g_status = status;
-            return true;
+            return g_watch.Current(now);
         }
     }
-    return false;
+    return g_watch.Current(now); // brief contention may use the last live snapshot
 }
 
-void Send(Proto::CommandType type, int32_t argument = 0, double value = 0.0,
+bool Send(Proto::CommandType type, int32_t argument = 0, double value = 0.0,
     std::string_view text = {}) {
-    if (!g_shared) return;
-    const LONG write = g_shared->command_write;
-    const LONG read = g_shared->command_read;
-    if (static_cast<uint32_t>(write - read) >= Proto::kCommandCapacity) {
-        OverlayLog("command dropped (queue full) type=" + std::to_string(static_cast<uint32_t>(type)));
-        return;
+    const auto now = GetTickCount64();
+    if (!SharedDataValid() || !g_status_valid || !g_watch.Current(now) ||
+            !Proto::TrySend(*g_shared, type, argument, value, text)) {
+        g_command_error_until = now + 2000;
+        OverlayLog(BE_Log_Warn, "command not sent (stale status, queue full or invalid payload) type=" +
+            std::to_string(static_cast<uint32_t>(type)));
+        return false; // never retry a toggle or a relative seek
     }
-    Proto::Command& slot = g_shared->commands[static_cast<uint32_t>(write) % Proto::kCommandCapacity];
-    slot.type = static_cast<uint32_t>(type);
-    slot.argument = argument;
-    slot.value = value;
-    const size_t length = std::min(text.size(), sizeof(slot.text) - 1);
-    std::memcpy(slot.text, text.data(), length);
-    slot.text[length] = '\0';
-    MemoryBarrier();
-    InterlockedIncrement(&g_shared->command_write);
-    OverlayLog("command sent type=" + std::to_string(static_cast<uint32_t>(type)));
+    g_command_error_until = 0;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +357,8 @@ void DrawButton(Graphics& graphics, int id, const RectF& rect, const std::wstrin
 }
 
 std::wstring MessageText() {
+    if (GetTickCount64() < g_command_error_until)
+        return T(L"命令未发送，请稍后重试", L"Command was not sent. Try again later.");
     using Code = Proto::MessageCode;
     const std::wstring detail = Utf8ToWide(g_status.message);
     switch (static_cast<Code>(g_status.message_code)) {
@@ -370,6 +370,7 @@ std::wstring MessageText() {
     case Code::NoWork: return T(L"请先选择作品（在管理器里导入）", L"Select a work (import it in the manager)");
     case Code::WorkInvalid: return std::wstring(T(L"作品无效：", L"Invalid work: ")) + detail;
     case Code::NothingPlayable: return T(L"没有可播放的内容（检查动作/镜头/音乐开关）", L"Nothing playable (check motion/camera/music settings)");
+    case Code::FaceFallback: return T(L"独立表情不可用，继续播放身体动作", L"Optional face unavailable, continuing body motion");
     case Code::MotionFailed: return T(L"角色动作绑定失败，详见日志", L"Character motion failed; see the log");
     case Code::CameraFailed: return std::wstring(T(L"镜头 VMD 无效：", L"Camera VMD rejected: ")) + detail;
     case Code::MusicFailed: return std::wstring(T(L"音乐播放失败：", L"Music failed: ")) + detail;
@@ -441,8 +442,9 @@ void Render() {
         DrawButton(graphics, ButtonClose, RectF(kWidth - 42.0f, 12, 26, 26), L"×", strong);
 
         // Works
-        const std::wstring works_title = std::wstring(T(L"作品库", L"Works")) + L"  (" +
+        std::wstring works_title = std::wstring(T(L"作品库", L"Works")) + L"  (" +
             std::to_wstring(g_works.size()) + L")";
+        if (g_omitted) works_title += T(L"  已略过 ", L"  Omitted ") + std::to_wstring(g_omitted);
         DrawLabel(graphics, works_title, label, kMuted, RectF(20, 54, 200, 24));
         DrawButton(graphics, ButtonClearWork, RectF(kWidth - 170.0f, 54, 70, 24),
             T(L"不选作品", L"No work"), caption, g_status.work[0] != '\0');
@@ -471,9 +473,9 @@ void Render() {
             SolidBrush brush(fill);
             graphics.FillPath(&brush, &path);
             std::wstring tags;
-            if (!work.camera.empty()) tags += T(L" 镜头", L" cam");
-            if (!work.music.empty()) tags += T(L" 音乐", L" music");
-            if (!work.face.empty()) tags += T(L" 表情", L" face");
+            if (work.camera) tags += T(L" 镜头", L" cam");
+            if (work.music) tags += T(L" 音乐", L" music");
+            if (work.face) tags += T(L" 表情", L" face");
             DrawLabel(graphics, Utf8ToWide(work.name), label, kText,
                 RectF(rect.X + 10, rect.Y, rect.Width - 130, rect.Height));
             DrawLabel(graphics, tags, caption, kMuted,
@@ -536,7 +538,7 @@ void Render() {
         const bool free_camera = g_status.free_camera_active != 0;
         DrawButton(graphics, ButtonKeyAdd, tool_rect(0, kToolsTop), T(L"记录", L"Add"), caption, free_camera);
         DrawButton(graphics, ButtonKeyPlay, tool_rect(1, kToolsTop), T(L"播放", L"Play"), caption,
-            free_camera && g_status.keyframe_count >= 2);
+            free_camera && g_status.keyframe_count > 0);
         DrawButton(graphics, ButtonKeyClear, tool_rect(2, kToolsTop), T(L"清空", L"Clear"), caption,
             free_camera && g_status.keyframe_count > 0);
         DrawButton(graphics, ButtonKeySave, tool_rect(3, kToolsTop), T(L"保存", L"Save"), caption,
@@ -630,7 +632,12 @@ void Tick() {
         PostQuitMessage(0);
         return;
     }
-    g_status_valid = ReadStatus() || g_status_valid;
+    const ULONGLONG now = GetTickCount64();
+    g_status_valid = ReadStatus(now);
+    if (!g_game_process && !g_status_valid && g_watch.Abandoned(now)) {
+        PostQuitMessage(0);
+        return;
+    }
     RefreshGameWindowFromForeground();
     if (!g_game_window || !IsWindow(g_game_window)) g_game_window = FindGameWindow();
     BindOverlayToGameWindow();
@@ -638,10 +645,11 @@ void Tick() {
         ShowWindow(g_window, SW_HIDE);
         return;
     }
-    const ULONGLONG now = GetTickCount64();
     if (!g_last_scan || now - g_last_scan >= kScanIntervalMs) {
         g_last_scan = now;
-        g_works = MmdLibrary::Scan(g_library_root);
+        auto catalogue = MmdLibrary::Scan(g_library_root, Proto::kTextCapacity);
+        g_works = std::move(catalogue.items);
+        g_omitted = catalogue.omitted;
     }
     if (!IsWindowVisible(g_window)) {
         ShowWindow(g_window, SW_SHOWNOACTIVATE);
@@ -738,31 +746,32 @@ bool ParseArguments(std::wstring& mapping_name) {
 
 int Run(HINSTANCE instance) {
     g_instance = instance;
-    OverlayLog("companion starting pid=" + std::to_string(GetCurrentProcessId()));
+    OverlayLog(BE_Log_Info, "companion starting pid=" + std::to_string(GetCurrentProcessId()));
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::wstring mapping_name;
     if (!ParseArguments(mapping_name)) {
-        OverlayLog("argument parsing failed");
+        OverlayLog(BE_Log_Error, "argument parsing failed");
         return 2;
     }
     g_game_process = OpenProcess(SYNCHRONIZE, FALSE, g_game_pid);
     g_mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, mapping_name.c_str());
     if (!g_mapping) {
-        OverlayLog("OpenFileMapping failed error=" + std::to_string(GetLastError()));
+        OverlayLog(BE_Log_Error, "OpenFileMapping failed error=" + std::to_string(GetLastError()));
         return 3;
     }
     g_shared = static_cast<Proto::Shared*>(MapViewOfFile(g_mapping, FILE_MAP_READ | FILE_MAP_WRITE,
         0, 0, sizeof(Proto::Shared)));
-    if (!g_shared || g_shared->magic != Proto::kMagic || g_shared->version != Proto::kVersion ||
-        g_shared->structure_size != sizeof(Proto::Shared)) {
-        OverlayLog("shared memory rejected (missing or version mismatch)");
+    if (!SharedDataValid()) {
+        OverlayLog(BE_Log_Error, "shared memory rejected (missing or version mismatch)");
         return 4;
     }
-    g_shared->library_root[Proto::kPathCapacity - 1] = L'\0';
-    g_library_root = std::filesystem::path(g_shared->library_root);
+    g_watch.last_progress = GetTickCount64();
+    const size_t length = wcsnlen_s(g_shared->library_root, Proto::kPathCapacity);
+    if (length == Proto::kPathCapacity) return 4;
+    g_library_root = std::filesystem::path(std::wstring(g_shared->library_root, length));
     GdiplusStartupInput startup;
     if (GdiplusStartup(&g_gdiplus_token, &startup, nullptr) != Ok) {
-        OverlayLog("GDI+ startup failed");
+        OverlayLog(BE_Log_Error, "GDI+ startup failed");
         return 5;
     }
     LoadPosition();
@@ -775,7 +784,7 @@ int Run(HINSTANCE instance) {
     g_window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWindowClass,
         L"Better Endfield Next MMD", WS_POPUP, 0, 0, kWidth, kHeight, nullptr, nullptr, instance, nullptr);
     if (!g_window) {
-        OverlayLog("CreateWindowEx failed error=" + std::to_string(GetLastError()));
+        OverlayLog(BE_Log_Error, "CreateWindowEx failed error=" + std::to_string(GetLastError()));
         return 6;
     }
     SetTimer(g_window, 1, 100, nullptr);
@@ -790,7 +799,7 @@ int Run(HINSTANCE instance) {
     CloseHandle(g_mapping);
     if (g_game_process) CloseHandle(g_game_process);
     GdiplusShutdown(g_gdiplus_token);
-    OverlayLog("companion stopped normally");
+    OverlayLog(BE_Log_Info, "companion stopped normally");
     return 0;
 }
 

@@ -24,7 +24,6 @@ struct QualityOwner {
     void* component = nullptr;
     void* handle = nullptr;
     const LoopQualityData* data = nullptr;
-    bool diagnostics = false;
     QualityRoot rider, mount;
     int side = -1;
     bool rider_failed = false, seam_failed = false, seam_armed = false;
@@ -38,10 +37,8 @@ struct QualityOwner {
     bool sound_resolved = false;
 } g_quality;
 uint64_t g_quality_generation = 0;
-// il2cpp_string_new, resolved by Initialize; Transform.Find takes managed paths.
-void* (*g_quality_string_new)(const char*) = nullptr;
 void QualityLog(const char* text) {
-    if (g_quality.diagnostics) Log(text);
+    if (BE_LOG_ENABLED(Debug)) BE_LOG(Debug, text);
 }
 void FreeQualityRoot(QualityRoot& root) {
     if (root.lease && g_pose_leases) g_pose_leases->release(root.root, kId, root.lease);
@@ -51,11 +48,7 @@ void FreeQualityRoot(QualityRoot& root) {
     root = {};
 }
 bool QualityRootOwned(const QualityRoot& root) {
-#if defined(_WIN32) || defined(BE_TEST_PC_POSE)
     return root.root && g_pose_leases && g_pose_leases->owns(root.root, kId, root.lease);
-#else
-    return root.root != nullptr;
-#endif
 }
 bool QualityRootCurrent(const QualityRoot& root) {
     if (!QualityRootOwned(root) || !UnityObjectAlive(root.animator) || !UnityObjectAlive(root.root)) return false;
@@ -98,12 +91,12 @@ void ReleaseLoopQuality(bool restore) {
         RestoreQualityBones(*root, root->seam, generation);
         RestoreQualityBones(*root, root->accessory, generation);
     }
-    if (old.diagnostics && (old.seam_frames || old.accessory_frames)) {
+    if (BE_LOG_ENABLED(Debug) && (old.seam_frames || old.accessory_frames)) {
         char text[192];
         std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: released seam_frames=%u accessory_frames=%u mean_apply_us=%.1f max_apply_us=%.1f restored=%d.",
             old.seam_frames, old.accessory_frames, old.microseconds / std::max(1u, std::max(old.seam_frames, old.accessory_frames)),
             old.max_microseconds, restore);
-        Log(text);
+        BE_LOG(Debug, text);
     }
     FreeQualityRoot(old.rider);
     FreeQualityRoot(old.mount);
@@ -119,7 +112,6 @@ void BeginLoopQuality(void* component, const CharacterProfile* profile) {
     g_quality.component = component;
     g_quality.handle = g_session.handle;
     g_quality.data = profile->quality;
-    g_quality.diagnostics = config->diagnostics;
 }
 // Called from Cancel: no Unity calls here; the next TailLate restores the seam
 // bones and fades the accessory bones it last wrote.
@@ -142,10 +134,10 @@ void QualitySeamFailed(const char* reason) {
     if (g_quality.seam_failed) return;
     g_quality.seam_failed = true;
     g_quality.seam_armed = false;
-    if (g_quality.diagnostics) {
+    if (BE_LOG_ENABLED(Debug)) {
         char text[192];
         std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: seam unavailable (%s); lightweight crossfade kept.", reason);
-        Log(text);
+        BE_LOG(Debug, text);
     }
 }
 // Check the current components before submitting a hard cut in PreLate. Old
@@ -179,27 +171,24 @@ bool QualityReadState(void* animator, int& hash, float& time) {
 }
 bool BindQualityRoot(QualityRoot& root, void* animator, const QualityTree& tree, const QualitySeamEntry* seam,
     const LoopQualityData* accessory_data, size_t& missing, uint64_t generation) {
-    const auto string_new = g_quality_string_new;
     bool ok = true;
     root.animator = animator;
     root.root = Object(PoseComponentTransform, animator, ok);
-    if (!string_new || !ok || generation != g_quality_generation || !UnityObjectAlive(root.root)) return false;
+    if (!g_host->string_new || !ok || generation != g_quality_generation || !UnityObjectAlive(root.root)) return false;
     root.animator_pin = g_host->gchandle_new(g_host->context, animator, 1);
     root.root_pin = g_host->gchandle_new(g_host->context, root.root, 1);
     if (!root.animator_pin || !root.root_pin) return false;
-#if defined(_WIN32) || defined(BE_TEST_PC_POSE)
     // Same non-preemptive ownership as the pose overlay: a VMD or another
     // visual writer on this root keeps it, and this dash stays lightweight.
     if (!g_pose_leases || !(root.lease = g_pose_leases->acquire(root.root, kId))) {
-        Log("Sustained dash Jsspsi quality: pose ownership unavailable or another visual writer is active; lightweight loop kept.");
+        BE_LOG(Warn, "Sustained dash Jsspsi quality: pose ownership unavailable or another visual writer is active; lightweight loop kept.");
         return false;
     }
-#endif
     std::string path;
     auto find = [&](uint16_t node, QualityBone& bone) {
         if (!QualityPath(tree, node, path)) return false;
         bool found = true;
-        void* args[]{string_new(path.c_str())};
+        void* args[]{g_host->string_new(g_host->context,path.c_str())};
         if (!args[0]) return false;
         void* transform = Invoke(PoseFind, root.root, args, found);
         if (!found || !UnityObjectAlive(transform) || !PoseReadLocal(transform, bone.baseline)) return false;
@@ -254,16 +243,16 @@ void BindQualityRider(void* animator, int hash, uint64_t generation) {
         char text[192];
         std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: rider binding rejected: matched=%zu missing=%zu window=%d; lightweight loop kept.",
             matched, missing, window);
-        Log(text);
+        BE_LOG(Debug, text);
         FreeQualityRoot(g_quality.rider);
         g_quality.rider_failed = true;
         return;
     }
-    if (g_quality.diagnostics) {
+    if (BE_LOG_ENABLED(Debug)) {
         char text[192];
         std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: rider bound side=%s seam=%zu accessory=%zu missing=%zu.",
             g_quality.side == 0 ? "right" : "left", g_quality.rider.seam.size(), g_quality.rider.accessory.size(), missing);
-        Log(text);
+        BE_LOG(Debug, text);
     }
 }
 void BindQualityMount(uint64_t generation) {
@@ -281,10 +270,10 @@ void BindQualityMount(uint64_t generation) {
         QualitySeamFailed("mount binding rejected");
         return;
     }
-    if (g_quality.diagnostics) {
+    if (BE_LOG_ENABLED(Debug)) {
         char text[128];
         std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: mount bound seam=%zu missing=%zu.", g_quality.mount.seam.size(), missing);
-        Log(text);
+        BE_LOG(Debug, text);
     }
 }
 // Seam phase per root: the first natural lap enters at its target without the
@@ -417,7 +406,7 @@ void ApplyLoopQuality(void* component, float delta) {
     }
     if (rider.animator != animator || !QualityRootCurrent(rider)) {
         if (generation != g_quality_generation) return;
-        Log("Sustained dash Jsspsi quality: rider root or pose ownership changed; lightweight loop kept.");
+        BE_LOG(Debug, "Sustained dash Jsspsi quality: rider root or pose ownership changed; lightweight loop kept.");
         ReleaseLoopQuality(false);
         return;
     }
@@ -470,13 +459,13 @@ void ApplyLoopQuality(void* component, float delta) {
     double phase = 0;
     if (g_session.animation_replays && hash == rider_hash && QualityPhase(time, g_quality.data->begin, g_quality.data->target, phase)) {
         if (WriteQualityAccessory(rider, phase, -1, generation)) {
-            if (++g_quality.accessory_frames == 1 && g_quality.diagnostics) {
+            if (++g_quality.accessory_frames == 1 && BE_LOG_ENABLED(Debug)) {
                 char text[160];
                 std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: accessory lap started u=%.3f phi=%.3f bones=%zu.", time, phase, rider.accessory.size());
-                Log(text);
+                BE_LOG(Debug, text);
             }
         } else if (generation == g_quality_generation && !rider.accessory.empty()) {
-            Log("Sustained dash Jsspsi quality: accessory bone left its root; quality ended for this dash.");
+            BE_LOG(Debug, "Sustained dash Jsspsi quality: accessory bone left its root; quality ended for this dash.");
             ReleaseLoopQuality(true);
             return;
         }
@@ -500,6 +489,7 @@ void CaptureQualitySound(void* mono, uint32_t hash) {
     if (!g_quality.component || g_quality.fading || g_quality.sound_object || g_quality.sound_resolved ||
         !g_session.component || g_quality.component != g_session.component || g_session.animation_replays ||
         !g_session.profile || !g_session.profile->start_sound_event || hash != g_session.profile->start_sound_event ||
+        !g_methods[AudioMonoComponent].resolved.method_info ||
         !g_methods[JsspsiAudioObjectId].resolved.method_info || !g_methods[JsspsiStopSound].resolved.method_info) return;
     const uint64_t generation = g_quality_generation;
     bool ok = true;
@@ -521,7 +511,7 @@ void StopQualitySound() {
     uint32_t event = g_quality.sound_event, playing = 0;
     uint64_t object = g_quality.sound_object;
     int32_t action = kQualitySoundStop, fade = 300, curve = kQualitySoundLinear;
-    const bool diagnostics = g_quality.diagnostics;
+    const bool diagnostics = BE_LOG_ENABLED(Debug);
     void* args[]{&event, &action, &object, &fade, &curve, &playing};
     bool ok = true;
     const int32_t result = Unbox<int32_t>(Invoke(JsspsiStopSound, nullptr, args, ok), ok);
@@ -529,6 +519,6 @@ void StopQualitySound() {
         char text[192];
         std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: dash sound stop requested event=%u object=%llu result=%d ok=%d.",
             event, static_cast<unsigned long long>(object), result, ok && result == kQualitySoundSuccess);
-        Log(text);
+        BE_LOG(Debug, text);
     }
 }

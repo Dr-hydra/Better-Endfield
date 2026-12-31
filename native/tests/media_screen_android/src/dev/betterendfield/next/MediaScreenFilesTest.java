@@ -40,8 +40,39 @@ public final class MediaScreenFilesTest {
         String duplicate = new JSONArray().put(new JSONObject().put("remote", NAME).put("bytes", 4))
             .put(new JSONObject().put("remote", NAME).put("bytes", 4)).toString();
         prepare(context, "@" + NAME, duplicate, bytes); check(MediaScreenFiles.configuration.isEmpty(), "duplicate manifest accepted");
-        JSONArray excessive = new JSONArray(); for (int i = 0; i < 257; ++i) excessive.put(new JSONObject().put("remote", NAME).put("bytes", 4));
-        prepare(context, "@" + NAME, excessive.toString(), bytes); check(MediaScreenFiles.configuration.isEmpty(), "manifest count ignored");
+        JSONArray boundary = new JSONArray(manifest(NAME, 4));
+        for (int i = 1; i < 256; ++i)
+            boundary.put(new JSONObject().put("remote", "media-" + new UUID(0, i) + ".jpg").put("bytes", 4));
+        prepare(context, "@" + NAME, boundary.toString(), bytes);
+        check(!MediaScreenFiles.configuration.isEmpty(), "256 distinct entries rejected");
+        boundary.put(new JSONObject().put("remote", "media-" + new UUID(0, 256) + ".png").put("bytes", 4));
+        prepare(context, "@" + NAME, boundary.toString(), bytes);
+        check(MediaScreenFiles.configuration.isEmpty(), "257 distinct entries accepted");
+        var empty = new MediaScreenFiles.Selection("", "", "");
+        JSONArray current = new JSONArray();
+        for (int i = 0; i < 300; ++i) {
+            var next = MediaScreenFiles.replacement(current, empty, 1);
+            check(next.obsolete().size() == (i == 0 ? 0 : 1), "replacement orphaned old import");
+            current = next.manifest().put(new JSONObject().put("remote", "media-" + new UUID(0, i) + ".png").put("bytes", 4));
+        }
+        check(current.length() == 1, "lifetime import count leaked into playback budget");
+        try {MediaScreenFiles.replacement(current, empty, 257); throw new AssertionError("oversized batch accepted");}
+        catch (IOException expected) {}
+        String video = "media-" + new UUID(0, 7) + ".mp4";
+        File unmanaged = new File(cached.getParentFile(), "notes.txt");
+        Files.writeString(unmanaged.toPath(), "keep");
+        prepare(context, "@media-" + new UUID(0, 8) + ".jpg", manifest(NAME, 4), bytes);
+        check(cached.isFile(), "failed switch removed the previous active cache");
+        MediaScreenFiles.prepare(context, "enabled=true\nsource=video\nsource_path=@" + video + "\nimage_paths=@" + NAME + "\n",
+                manifest(video, 4), name -> {check(name.equals(video), "inactive slides opened"); return new ByteArrayInputStream(bytes);}, message -> {});
+        check(MediaScreenFiles.configuration.contains(video) && !MediaScreenFiles.configuration.contains(NAME), "missing slides blocked video");
+        check(!cached.exists() && unmanaged.isFile(), "retired cache leaked or unrelated data was deleted");
+        prepare(context, "@" + video, manifest(video, 4), bytes);
+        check(MediaScreenFiles.configuration.isEmpty(), "video accepted as a still");
+        byte[] png={(byte)137,80,78,71,13,10,26,10};
+        check(MediaScreenFiles.extension(png,png.length,false).equals(".png"), "signature rejected without MIME");
+        try {MediaScreenFiles.extension(bytes,bytes.length,false); throw new AssertionError("spoofed image accepted");}
+        catch(IOException expected) {}
         String second = "media-11111111-1111-1111-1111-111111111111.jpg";
         String two = new JSONArray().put(new JSONObject().put("remote", NAME).put("bytes", 4))
             .put(new JSONObject().put("remote", second).put("bytes", 4)).toString();
@@ -49,6 +80,9 @@ public final class MediaScreenFilesTest {
             two, name -> new ByteArrayInputStream(bytes), message -> {});
         check(MediaScreenFiles.configuration.contains("image_paths=" + cached.getAbsolutePath() + "|") &&
             !MediaScreenFiles.configuration.contains("@media-"), "slideshow token rewrite");
+        MediaScreenFiles.prepare(context, "enabled=false\nsource=video\n", manifest(video, 4),
+                name -> {throw new AssertionError("disabled configuration opened files");}, message -> {});
+        check(MediaScreenFiles.configuration.isEmpty(), "disabled INI left a configuration");
         MediaScreenFiles.prepare(context, "", "malformed", name -> { throw new AssertionError("disabled configuration opened files"); }, message -> {});
         check(MediaScreenFiles.configuration.isEmpty(), "disabled preparation kept stale configuration");
         Path link = new File(files, "betterendfieldnext/media/" + second + ".tmp").toPath();

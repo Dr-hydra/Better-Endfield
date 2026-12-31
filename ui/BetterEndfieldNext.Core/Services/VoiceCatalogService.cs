@@ -11,7 +11,16 @@ internal sealed record VoiceCatalogRequest(
     string? CharacterId,
     string Language);
 
-internal sealed record VoiceCatalogPreparation(IReadOnlyList<string> FileNames);
+internal sealed record VoiceCatalogPreparation(IReadOnlyList<string> FileNames) : IDisposable
+{
+    internal string? Staging { get; init; }
+    internal object Generation { get; init; } = GameResourceStore.Generation;
+
+    public void Dispose()
+    {
+        if (Staging is not null) VoicePublication.Clean(Staging, directory: true);
+    }
+}
 
 internal static class VoiceCatalogService
 {
@@ -26,7 +35,7 @@ internal static class VoiceCatalogService
     private static readonly string[] LanguageNames =
         ["Chinese", "English", "Japanese", "Korean"];
 
-    private static readonly Lazy<LoadedCatalogIndex> CatalogIndex = new(LoadIndex);
+    private static readonly GameResourceStore.Cache<LoadedCatalogIndex> CatalogIndex = new(LoadIndex);
 
     public static Task<VoiceCatalogPreparation> PrepareAsync(
         string gameExecutablePath,
@@ -36,33 +45,49 @@ internal static class VoiceCatalogService
             () => Prepare(gameExecutablePath, requests, cancellationToken),
             cancellationToken);
 
-    public static async Task CommitAsync(
-        VoiceCatalogPreparation preparation,
-        CancellationToken cancellationToken = default)
+    public static async Task CommitAsync(VoiceCatalogPreparation preparation,
+        CancellationToken cancellationToken = default, Func<Task>? saveSettings = null)
     {
-        string root = GetCatalogRoot();
-        Directory.CreateDirectory(root);
-        string registryPath = Path.Combine(root, CatalogRegistryFileName);
-        CatalogRegistry previous = await ReadRegistryAsync(registryPath, cancellationToken);
-        var desired = preparation.FileNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        foreach (string fileName in previous.FileNames)
+        using (preparation)
         {
-            if (desired.Contains(fileName) || !IsManagedCatalogFileName(fileName))
+            string root = GetCatalogRoot();
+            using var lease = VoicePublication.Acquire(root, ".voice-language.lock");
+            if (preparation.FileNames.Count > 0 && !ReferenceEquals(preparation.Generation, GameResourceStore.Generation))
+                throw new IOException("资源已更新，请重新生成语音目录。");
+            string registry = Path.Combine(root, CatalogRegistryFileName);
+            var previous = await ReadRegistryAsync(registry, cancellationToken);
+            var desired = preparation.FileNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var writes = new List<(string, string?)>();
+            foreach (string name in desired)
             {
-                continue;
+                if (!IsManagedCatalogFileName(name)) throw new InvalidDataException("语音目录文件名无效。");
+                string path = Path.Combine(root, name);
+                if (preparation.Staging is { } staging && File.Exists(Path.Combine(staging, name)))
+                {
+                    writes.Add((path, Path.Combine(staging, name)));
+                    writes.Add((path + ".json", Path.Combine(staging, name + ".json")));
+                }
+                else if (!File.Exists(path) || !File.Exists(path + ".json"))
+                    throw new IOException("语音目录已改变，请重试。");
             }
 
-            DeleteIfPresent(Path.Combine(root, fileName));
-            DeleteIfPresent(Path.Combine(root, fileName + ".json"));
+            var next = new CatalogRegistry { FileNames = desired.Order(StringComparer.OrdinalIgnoreCase).ToList() };
+            string pending = registry + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                await File.WriteAllTextAsync(pending, JsonSerializer.Serialize(next, JsonOptions), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                writes.Add((registry, pending));
+                await VoicePublication.PublishAsync(writes, saveSettings);
+            }
+            finally { VoicePublication.Clean(pending); }
+            foreach (string fileName in previous.FileNames ?? [])
+            {
+                if (desired.Contains(fileName) || !IsManagedCatalogFileName(fileName)) continue;
+                VoicePublication.Clean(Path.Combine(root, fileName));
+                VoicePublication.Clean(Path.Combine(root, fileName + ".json"));
+            }
         }
-
-        var next = new CatalogRegistry
-        {
-            FileNames = desired.OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
-                .ToList()
-        };
-        await WriteJsonAtomicallyAsync(registryPath, next, cancellationToken);
     }
 
     private static VoiceCatalogPreparation Prepare(
@@ -96,56 +121,67 @@ internal static class VoiceCatalogService
         string gameRoot = Path.GetDirectoryName(executable)
             ?? throw new InvalidOperationException("游戏路径没有有效的父目录。");
 
+        object generation = GameResourceStore.Generation;
         LoadedCatalogIndex index = CatalogIndex.Value;
         string catalogRoot = GetCatalogRoot();
         Directory.CreateDirectory(catalogRoot);
         var packages = new Dictionary<int, IReadOnlyList<PckIndex>>();
         var fileNames = new List<string>(selected.Length);
 
-        foreach (VoiceCatalogRequest request in selected)
+        string? staging = null;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            int language = LanguageIndex(request.Language);
-            string characterId = request.CharacterId ?? "*";
-            CatalogRouteSet routeSet = index.Value.Catalogs.FirstOrDefault(catalog =>
-                catalog.Language == language &&
-                catalog.CharacterId.Equals(characterId, StringComparison.OrdinalIgnoreCase))
-                ?? throw new InvalidOperationException(
-                    $"内置语音映射中没有 {characterId} / {request.Language}，请更新资源清单。");
-            if (routeSet.Routes.Count == 0 || routeSet.Routes.Count % 3 != 0)
+            foreach (VoiceCatalogRequest request in selected)
             {
-                throw new InvalidDataException("内置语音映射表损坏。");
-            }
-
-            if (!packages.TryGetValue(language, out IReadOnlyList<PckIndex>? languagePackages))
-            {
-                CatalogPackage[] descriptors = index.Value.Packages
-                    .Where(item => item.Language == language)
-                    .ToArray();
-                if (descriptors.Length == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+                int language = LanguageIndex(request.Language);
+                string characterId = request.CharacterId ?? "*";
+                CatalogRouteSet routeSet = index.Value.Catalogs.FirstOrDefault(catalog =>
+                    catalog.Language == language &&
+                    catalog.CharacterId.Equals(characterId, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException(
+                        $"内置语音映射中没有 {characterId} / {request.Language}，请更新资源清单。");
+                if (routeSet.Routes.Count == 0 || routeSet.Routes.Count % 3 != 0)
                 {
-                    throw new InvalidDataException("内置语音映射缺少语言包描述。");
+                    throw new InvalidDataException("内置语音映射表损坏。");
                 }
-                languagePackages = descriptors
-                    .Select(descriptor => LocateAndReadPackage(
-                        gameRoot,
-                        descriptor,
-                        cancellationToken))
-                    .ToArray();
-                packages.Add(language, languagePackages);
+
+                if (!packages.TryGetValue(language, out IReadOnlyList<PckIndex>? languagePackages))
+                {
+                    CatalogPackage[] descriptors = index.Value.Packages
+                        .Where(item => item.Language == language)
+                        .ToArray();
+                    if (descriptors.Length == 0)
+                    {
+                        throw new InvalidDataException("内置语音映射缺少语言包描述。");
+                    }
+                    languagePackages = descriptors
+                        .Select(descriptor => LocateAndReadPackage(
+                            gameRoot,
+                            descriptor,
+                            cancellationToken))
+                        .ToArray();
+                    packages.Add(language, languagePackages);
+                }
+
+                string fileName = CatalogFileName(language, characterId);
+                if (!IsManagedCatalogFileName(fileName)) throw new InvalidDataException("语音目录文件名无效。");
+                string outputPath = Path.Combine(catalogRoot, fileName);
+                if (!IsCurrentCatalog(outputPath, index.Identity, languagePackages, routeSet))
+                {
+                    staging ??= Directory.CreateDirectory(Path.Combine(catalogRoot, ".prepare-" + Guid.NewGuid().ToString("N"))).FullName;
+                    BuildCatalog(Path.Combine(staging, fileName), index.Identity, languagePackages, routeSet, cancellationToken);
+                }
+                fileNames.Add(fileName);
             }
 
-            string fileName = CatalogFileName(language, characterId);
-            string outputPath = Path.Combine(catalogRoot, fileName);
-            if (!IsCurrentCatalog(outputPath, index.Identity, languagePackages, routeSet))
-            {
-                BuildCatalog(outputPath, index.Identity, languagePackages, routeSet,
-                    cancellationToken);
-            }
-            fileNames.Add(fileName);
+            return new VoiceCatalogPreparation(fileNames) { Staging = staging, Generation = generation };
         }
-
-        return new VoiceCatalogPreparation(fileNames);
+        catch
+        {
+            if (staging is not null) VoicePublication.Clean(staging, directory: true);
+            throw;
+        }
     }
 
     private static LoadedCatalogIndex LoadIndex()
@@ -160,9 +196,7 @@ internal static class VoiceCatalogService
             JsonOptions) ?? throw new InvalidDataException("Voice catalog index is invalid.");
         if (value.SchemaVersion != 2 ||
             value.Kind != "betterendfield-voice-catalog-index" ||
-            Enumerable.Range(0, LanguageNames.Length).Any(language =>
-                !value.Packages.Any(package => package.Language == language)) ||
-            value.Catalogs.Count == 0)
+            value.Packages is null || value.Catalogs is not { Count: > 0 })
         {
             throw new InvalidDataException("Voice catalog index schema is unsupported.");
         }
@@ -178,6 +212,8 @@ internal static class VoiceCatalogService
     {
         string expectedPath = Path.GetFullPath(
             Path.Combine(gameRoot, descriptor.Source.Replace('/', Path.DirectorySeparatorChar)));
+        if (!expectedPath.StartsWith(Path.TrimEndingDirectorySeparator(gameRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("配音语言包路径超出游戏目录。");
         PckIndex? package = TryReadMatchingPackage(expectedPath, descriptor);
         if (package is not null)
         {
@@ -533,7 +569,6 @@ internal static class VoiceCatalogService
                 PayloadBytes = checked((long)(durationTableOffset - dataOffset)),
                 CatalogLength = info.Length,
                 CatalogLastWriteUtcTicks = info.LastWriteTimeUtc.Ticks,
-                CatalogSha256 = HashFile(outputPath),
                 CatalogIndexSha256 = indexIdentity,
                 SourcePackages = packages.Select(package => new CatalogSourcePackageReport
                 {
@@ -609,16 +644,22 @@ internal static class VoiceCatalogService
             {
                 return false;
             }
+            uint durationCount;
             using (var catalog = File.OpenRead(path))
             using (var reader = new BinaryReader(catalog, Encoding.UTF8, leaveOpen: false))
             {
                 if (catalog.Length < CatalogHeaderSize ||
                     !reader.ReadBytes(8).AsSpan().SequenceEqual("BEVCAT01"u8) ||
                     reader.ReadUInt16() != 3 ||
-                    reader.ReadUInt16() != routeSet.Language)
+                    reader.ReadUInt16() != routeSet.Language ||
+                    reader.ReadUInt32() != routeSet.Routes.Count / 3)
                 {
                     return false;
                 }
+                uint offset = reader.ReadUInt32();
+                if (offset < CatalogHeaderSize || offset > catalog.Length - 4) return false;
+                catalog.Position = offset;
+                durationCount = reader.ReadUInt32();
             }
             CatalogReport? report = JsonSerializer.Deserialize<CatalogReport>(
                 File.ReadAllText(path + ".json"),
@@ -627,21 +668,23 @@ internal static class VoiceCatalogService
             return report is not null &&
                 report.SchemaVersion == 3 &&
                 report.Kind == "betterendfield-voice-catalog" &&
-                report.CharacterId.Equals(
+                string.Equals(report.CharacterId,
                     routeSet.CharacterId,
                     StringComparison.OrdinalIgnoreCase) &&
-                report.TargetLanguage.Equals(
+                string.Equals(report.TargetLanguage,
                     LanguageNames[routeSet.Language],
                     StringComparison.OrdinalIgnoreCase) &&
                 report.EntryCount == routeSet.Routes.Count / 3 &&
-                report.CatalogIndexSha256.Equals(
+                string.Equals(report.CatalogIndexSha256,
                     indexIdentity,
                     StringComparison.OrdinalIgnoreCase) &&
                 report.CatalogVersion == 3 &&
-                report.DurationIdentityCount == CountDurationIdentities(routeSet) &&
-                report.SourcePackages.Count == packages.Count &&
+                report.DurationIdentityCount == durationCount &&
+                durationCount <= CountDurationIdentities(routeSet) &&
+                report.SourcePackages is not null && report.SourcePackages.Count == packages.Count &&
                 report.SourcePackages.Zip(packages).All(pair =>
-                    pair.First.SourcePackageHeaderSha256.Equals(
+                    pair.First is not null && string.Equals(pair.First.SourcePackage, pair.Second.Path, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(pair.First.SourcePackageHeaderSha256,
                         pair.Second.HeaderSha256,
                         StringComparison.OrdinalIgnoreCase) &&
                     pair.First.SourcePackageSize == pair.Second.Size &&
@@ -692,8 +735,8 @@ internal static class VoiceCatalogService
         "catalog");
 
     private static bool IsManagedCatalogFileName(string value) =>
-        value.Equals(Path.GetFileName(value), StringComparison.Ordinal) &&
-        value.StartsWith("voice.", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrEmpty(value) && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-') &&
+        LanguageNames.Any(language => value.StartsWith("voice." + language + ".", StringComparison.OrdinalIgnoreCase)) &&
         value.EndsWith(".becat", StringComparison.OrdinalIgnoreCase);
 
     private static IEnumerable<string> EnumerateFilesSafely(
@@ -790,12 +833,6 @@ internal static class VoiceCatalogService
         key = unchecked((key ^ ((seed >> 8) & 0xFF)) * MultiplyConstant);
         key = unchecked((key ^ ((seed >> 16) & 0xFF)) * MultiplyConstant);
         return unchecked((key ^ ((seed >> 24) & 0xFF)) * MultiplyConstant);
-    }
-
-    private static string HashFile(string path)
-    {
-        using FileStream stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream));
     }
 
     private static async Task<CatalogRegistry> ReadRegistryAsync(
@@ -931,7 +968,6 @@ internal static class VoiceCatalogService
         public long PayloadBytes { get; set; }
         public long CatalogLength { get; set; }
         public long CatalogLastWriteUtcTicks { get; set; }
-        public string CatalogSha256 { get; set; } = string.Empty;
         public string CatalogIndexSha256 { get; set; } = string.Empty;
         public List<CatalogSourcePackageReport> SourcePackages { get; set; } = [];
     }

@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -30,11 +29,22 @@ class ListingTests(unittest.TestCase):
                      self.row().replace('Size = 3',f'Size = {MAX_MEMBER+1}')]:
             with self.assertRaises(ValueError):parse_listing(text)
 
+    def test_broken_archive_is_reported_without_external_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'broken.rar';p.write_bytes(b'not-a-rar')
+            with patch('source_archive.backend', side_effect=AssertionError('unexpected external process')):
+                with self.assertRaisesRegex(ValueError, 'ARCHIVE_FORMAT'):
+                    Source(p)
+
 
 class ArchiveIntegrationTests(unittest.TestCase):
     def test_real_7z_conversion_matches_directory(self):
-        try: exe=backend()
-        except ValueError:self.skipTest('Build archive backend before integration test')
+        try:
+            exe = backend()
+        except ValueError as error:
+            if not str(error).startswith('ARCHIVE_BACKEND:'):
+                raise
+            self.skipTest(str(error))
         fixture=test_component_auto.AutoTests();fixture.setUp()
         try:
             folder,_=fixture.prepare()
@@ -43,7 +53,7 @@ class ArchiveIntegrationTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 archive=Path(tmp)/'mod.7z'
                 subprocess.run([str(exe),'a','-t7z',str(archive),'.'],cwd=fixture.root,
-                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,check=True,timeout=60)
                 source=Source(archive)
                 try:self.assertEqual(source.read_exact('中文 资源.txt'),b'archive-test')
                 finally:source.close()
@@ -56,11 +66,6 @@ class ArchiveIntegrationTests(unittest.TestCase):
                 self.assertEqual(manifest['meshes'],folder.m['meshes'])
                 self.assertEqual(payloads,folder.payloads)
         finally:fixture.doCleanups()
-
-    def test_broken_archive_is_reported_without_external_prompt(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/'broken.rar';p.write_bytes(b'not-a-rar')
-            with self.assertRaisesRegex(ValueError,'ARCHIVE_FORMAT'):Source(p)
 
 
 if __name__=='__main__':unittest.main()

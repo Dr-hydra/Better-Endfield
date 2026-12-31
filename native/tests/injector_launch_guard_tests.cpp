@@ -9,13 +9,16 @@ int wmain(int argc, wchar_t* argv[]) {
     const auto game = root / L"Endfield.exe";
     const auto proxy = root / L"xinput1_4.dll";
     if (std::filesystem::exists(proxy)) return 3;
-    if (better_endfield::HasLocalXInputProxy(game)) return 4;
+    std::error_code ec;
+    if (better_endfield::LocalXInputProxy(game, ec) != better_endfield::ProxyStatus::Missing) return 4;
     { std::ofstream file(proxy, std::ios::binary); file << "Synthetic proxy; never loaded."; }
-    if (!better_endfield::HasLocalXInputProxy(game)) return 5;
+    if (better_endfield::LocalXInputProxy(game, ec) != better_endfield::ProxyStatus::Present) return 5;
     std::filesystem::remove(proxy);
     std::filesystem::create_directory(proxy);
-    if (!better_endfield::HasLocalXInputProxy(game)) return 6;
+    if (better_endfield::LocalXInputProxy(game, ec) != better_endfield::ProxyStatus::Present) return 6;
     std::filesystem::remove(proxy);
-    std::cout << "Injector launch guard: 3 checks passed.\n";
+    const auto invalid = root / L"<invalid>" / L"Endfield.exe";
+    if (better_endfield::LocalXInputProxy(invalid, ec) != better_endfield::ProxyStatus::Unreadable || !ec) return 7;
+    std::cout << "Injector launch guard: 4 checks passed.\n";
     return 0;
 }

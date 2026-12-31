@@ -12,13 +12,40 @@ public final class BemInstallerTest extends Instrumentation {
     @Override public void onCreate(android.os.Bundle arguments) {method=arguments.getString("method","");realInput=arguments.getString("input","installer-real-input.bem");start();}
     @Override public void onStart() {
         android.os.Bundle result=new android.os.Bundle();
+        int passed=0, skipped=0;
+        StringBuilder stream=new StringBuilder();
         try {
+            var selected=java.util.Arrays.stream(getClass().getDeclaredMethods())
+                    .filter(test -> test.getName().startsWith("test") && test.getParameterCount()==0
+                            && java.lang.reflect.Modifier.isPublic(test.getModifiers())
+                            && (method.isEmpty() || method.equals(test.getName())))
+                    .sorted(java.util.Comparator.comparing(java.lang.reflect.Method::getName)).collect(java.util.stream.Collectors.toList());
+            if(selected.isEmpty()) fail("Unknown instrumentation test: "+method);
             setUp();
-            for(java.lang.reflect.Method test:getClass().getMethods()) if(test.getName().startsWith("test") && (method.isEmpty() || method.equals(test.getName()))) {
-                test.invoke(this);android.util.Log.i("BetterEndfieldNext.InstallTest","PASS "+test.getName());
+            for(var test:selected) {
+                if(test.getName().equals("testRealPackageConversionWhenProvided") && !realPackage().isFile()) {
+                    skipped++;
+                    stream.append("SKIP ").append(test.getName()).append(" missing input\n");
+                    continue;
+                }
+                test.invoke(this);
+                passed++;
+                android.util.Log.i("BetterEndfieldNext.InstallTest","PASS "+test.getName());
             }
-            result.putString("stream","PASS BEM installation tests\n");finish(-1,result);
-        } catch(Throwable error) {result.putString("stream","FAIL "+android.util.Log.getStackTraceString(error));finish(0,result);}
+            result.putInt("passed",passed);
+            result.putInt("skipped",skipped);
+            result.putString("stream",stream.append(passed>0?"PASS":"SKIP").append(" BEM installation tests passed=")
+                    .append(passed).append(" skipped=").append(skipped).append('\n').toString());
+            finish(passed>0 ? -1 : 0,result);
+        } catch(Throwable error) {
+            result.putInt("passed",passed);
+            result.putInt("skipped",skipped);
+            result.putString("stream",stream+"FAIL "+android.util.Log.getStackTraceString(error));
+            finish(0,result);
+        }
+    }
+    private File realPackage() throws IOException {
+        return GameResourceStore.inside(getTargetContext().getFilesDir(),realInput);
     }
     private Instrumentation getInstrumentation(){return this;}
     private static void assertTrue(boolean value){if(!value) throw new AssertionError("Expected true");}
@@ -27,9 +54,9 @@ public final class BemInstallerTest extends Instrumentation {
     private static void fail(String text){throw new AssertionError(text);}
     private void setUp() throws Exception {
         directory=new File(getInstrumentation().getTargetContext().getCacheDir(),"installer-tests");directory.mkdirs();
-        BemInstaller.loadCodec();
     }
     private File fixture() throws Exception {
+        BemInstaller.loadCodec();
         File file=new File(directory,"input.bem");
         try(InputStream in=getInstrumentation().getContext().getAssets().open("installer-fixture.bem");FileOutputStream out=new FileOutputStream(file)){in.transferTo(out);}
         return file;
@@ -121,6 +148,8 @@ public final class BemInstallerTest extends Instrumentation {
         assertTrue(DistributionUpdater.latestCore(candidates.put(core))==core);
         JSONObject newer=new JSONObject(core.toString()).put("version","1.7.2.10");
         assertTrue(DistributionUpdater.latestCore(candidates.put(newer))==newer);
+        JSONObject nextGame=new JSONObject(core.toString()).put("version","1.8.0.1").put("gameVersion","1.8.0");
+        assertTrue(DistributionUpdater.latestCore(candidates.put(nextGame))==nextGame);
         GameResourceStore.validate(core);
         try {GameResourceStore.validate(preview);fail("Accepted legacy preview pack");}
         catch(IOException expected){}
@@ -177,14 +206,20 @@ public final class BemInstallerTest extends Instrumentation {
         JSONObject entry=new JSONObject().put("generation",generation).put("remote","bem-"+generation+".bem")
             .put("bytes",input.length()).put("package_id","test.package").put("character_id","target")
             .put("default_appearance","hidden").put("appearances",new JSONArray().put("hidden"));
-        String config=BemInstalledResources.prepare(getInstrumentation().getTargetContext(),new JSONArray().put(entry).toString(),name->new FileInputStream(input),x->{});
-        assertTrue(config.contains("appearances=hidden"));assertTrue(config.contains("replace=1"));
-        entry.put("generation","../../bad");
-        try {BemInstalledResources.prepare(getInstrumentation().getTargetContext(),new JSONArray().put(entry).toString(),name->new FileInputStream(input),x->{});fail("Accepted path traversal");}catch(IOException expected){}
+        File sandbox=Files.createTempDirectory(directory.toPath(),"private-media-").toFile();
+        var app=new android.content.ContextWrapper(getTargetContext()) {
+            @Override public File getFilesDir(){return sandbox;}
+        };
+        try {
+            String config=BemInstalledResources.prepare(app,new JSONArray().put(entry).toString(),name->new FileInputStream(input),x->{});
+            assertTrue(config.contains("appearances=hidden"));assertTrue(config.contains("replace=1"));
+            entry.put("generation","../../bad");
+            try {BemInstalledResources.prepare(app,new JSONArray().put(entry).toString(),name->new FileInputStream(input),x->{});fail("Accepted path traversal");}catch(IOException expected){}
+        } finally {BemInstaller.deleteOwned(sandbox);}
     }
     public void testRealPackageConversionWhenProvided() throws Exception {
-        File input=new File(getInstrumentation().getTargetContext().getFilesDir(),realInput);
-        if(!input.isFile()) {if(method.equals("testRealPackageConversionWhenProvided")) fail("Missing real package");return;}
+        BemInstaller.loadCodec();
+        File input=realPackage();
         File output=new File(directory,"real-converted.bem");output.delete();String rules;
         try(InputStream in=GameResourceStore.openCore(getInstrumentation().getTargetContext(),"model/android-normal-rules.json")){rules=new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}
         long start=System.currentTimeMillis();

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include "android_cp932_table.h"
+#include "../../utf8.h"
 
 namespace BetterEndfieldNext::EiemAndroid {
 inline void AppendUtf8(std::string& out, uint32_t cp) {
@@ -40,28 +41,8 @@ inline std::string DecodeCp932(const char* data, size_t length) {
   }
   return out;
 }
-inline bool NextUtf8(const std::string& s, size_t& i, uint32_t& cp) {
-  const auto lead = static_cast<uint8_t>(s[i++]);
-  if (lead < 0x80) { cp = lead; return true; }
-  int extra;
-  uint32_t minimum;
-  if (lead >= 0xc2 && lead <= 0xdf) { extra = 1; minimum = 0x80; cp = lead & 31; }
-  else if (lead >= 0xe0 && lead <= 0xef) { extra = 2; minimum = 0x800; cp = lead & 15; }
-  else if (lead >= 0xf0 && lead <= 0xf4) { extra = 3; minimum = 0x10000; cp = lead & 7; }
-  else return false;
-  while (extra--) {
-    if (i == s.size()) return false;
-    const auto byte = static_cast<uint8_t>(s[i++]);
-    if ((byte & 0xc0) != 0x80) return false;
-    cp = (cp << 6) | (byte & 63);
-  }
-  return cp >= minimum && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
-}
-inline bool ValidUtf8(const std::string& s) {
-  size_t i = 0; uint32_t cp;
-  while (i < s.size()) if (!NextUtf8(s, i, cp)) return false;
-  return true;
-}
+using CameraText::NextUtf8;
+using CameraText::ValidUtf8;
 inline std::wstring Utf8ToWide(const std::string& s) {
   std::wstring out;
   size_t i = 0; uint32_t cp;

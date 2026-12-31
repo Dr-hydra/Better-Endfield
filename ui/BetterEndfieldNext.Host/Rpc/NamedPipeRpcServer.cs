@@ -42,17 +42,25 @@ public sealed class NamedPipeRpcServer(string pipeName, BeRpcDispatcher dispatch
     {
         await using var connection = pipe;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var outgoing = Channel.CreateBounded<byte[]>(64);
+        const int capacity = 64;
+        var outgoing = Channel.CreateBounded<byte[]>(capacity);
         var session = new RpcSession();
 
-        void OnNotification(RpcNotification notification) =>
+        void OnNotification(RpcNotification notification)
+        {
+            // Do not let a burst of download progress occupy the space needed
+            // for configuration notifications and request results.
+            if (notification.Method is "event.resourceProgress" or "event.progress" &&
+                outgoing.Reader.CanCount && outgoing.Reader.Count >= capacity * 3 / 4) return;
             outgoing.Writer.TryWrite(JsonSerializer.SerializeToUtf8Bytes(notification,
                 RpcJsonContext.Default.RpcNotification));
+        }
 
         dispatcher.NotificationProduced += OnNotification;
         Task writer = WriteRepliesAsync();
         Task? resourceUpdate = null;
         Task? preview = null;
+        Task? preparation = null;
         try
         {
             while (await RpcFraming.ReadFrameAsync(pipe, lifetime.Token) is { } frame)
@@ -77,6 +85,14 @@ public sealed class NamedPipeRpcServer(string pipeName, BeRpcDispatcher dispatch
                 {
                     if (preview is not null) await preview;
                     preview = DispatchAsync(request);
+                    continue;
+                }
+                if (RpcRequest.IsPreparation(request.Method, request.Params))
+                {
+                    // Keep reading while a dedicated worker prepares files or
+                    // waits for a response body, so disconnection cancels it.
+                    if (preparation is not null) await preparation;
+                    preparation = DispatchAsync(request);
                     continue;
                 }
                 if (request.Method is "resources.update" or "resources.check" or "resources.import" or "resources.setPinned")
@@ -107,7 +123,8 @@ public sealed class NamedPipeRpcServer(string pipeName, BeRpcDispatcher dispatch
             lifetime.Cancel();
             try
             {
-                await Task.WhenAll(resourceUpdate ?? Task.CompletedTask, preview ?? Task.CompletedTask, writer);
+                await Task.WhenAll(resourceUpdate ?? Task.CompletedTask, preview ?? Task.CompletedTask,
+                    preparation ?? Task.CompletedTask, writer);
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         }

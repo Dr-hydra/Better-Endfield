@@ -15,7 +15,8 @@ internal sealed class AppSettings
 
     public bool BypassOfficialLauncher { get; set; } = false;
 
-    public string LoaderMode { get; set; } = "none";
+    public const string DefaultLoaderMode = "none";
+    public string LoaderMode { get; set; } = DefaultLoaderMode;
 
     public string GameLaunchArguments { get; set; } = string.Empty;
 

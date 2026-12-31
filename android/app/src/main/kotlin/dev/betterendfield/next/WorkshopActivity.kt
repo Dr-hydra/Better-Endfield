@@ -30,7 +30,7 @@ import dev.betterendfield.next.ui.PageHeader
 
 /** A standalone web surface, isolated from the local BEM preview's native bridge. */
 internal class WorkshopActivity : ModuleActivity() {
-    private val home = Uri.parse("https://endfield.03250799.xyz/endfield/")
+    private val home = Uri.parse(WorkshopLinks.HOME)
     private lateinit var root: LinearLayout
     private lateinit var failure: LinearLayout
     private var browser: WebView? = null
@@ -96,8 +96,7 @@ internal class WorkshopActivity : ModuleActivity() {
 
     private fun currentUri() = Uri.parse(browser?.url.orEmpty())
 
-    private fun onSite(uri: Uri) = uri.scheme == "https" && uri.host == home.host &&
-        uri.userInfo == null && uri.port in listOf(-1, 443) && uri.path.orEmpty().startsWith("/endfield/")
+    private fun onSite(uri: Uri) = WorkshopLinks.workshop(uri.scheme, uri.host, uri.userInfo, uri.port, uri.path)
 
     // Only hand off normal workshop pages. Never forward a login callback or temporary query.
     private fun pageUri(): Uri {
@@ -111,7 +110,7 @@ internal class WorkshopActivity : ModuleActivity() {
     }
 
     private fun openExternal(uri: Uri) {
-        if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrEmpty() || uri.userInfo != null) return
+        if (!WorkshopLinks.browser(uri.scheme, uri.host, uri.userInfo)) return
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: RuntimeException) {
@@ -144,9 +143,8 @@ internal class WorkshopActivity : ModuleActivity() {
                     val target = request.url
                     if (onSite(target)) return false
                     // Keep GitHub sign-in and callback in the same cookie store.
-                    if (target.scheme == "https" && target.host == "github.com" &&
-                        target.userInfo == null && target.port in listOf(-1, 443) &&
-                        (target.path.orEmpty().startsWith("/login") || currentUri().host == "github.com")) return false
+                    if (WorkshopLinks.signIn(target.scheme, target.host, target.userInfo, target.port,
+                            target.path, currentUri().host)) return false
                     if (request.hasGesture()) openExternal(target)
                     return true
                 }

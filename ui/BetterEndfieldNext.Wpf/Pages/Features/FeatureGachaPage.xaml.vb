@@ -74,7 +74,11 @@ Partial Public Class FeatureGachaPage
                     ShowStatus(TrFormat(successKey, DesktopRpc.ValueText(result, "path")))
                 Else
                     Await RefreshAsync()
-                    ShowStatus(TrFormat(successKey, DesktopRpc.Field(result, "totalCount").GetInt32()))
+                    If method = "gacha.sync" AndAlso DesktopRpc.Field(result, "complete").ValueKind = JsonValueKind.False Then
+                        ShowStatus(TrSource(DesktopRpc.ValueText(result, "message")))
+                    Else
+                        ShowStatus(TrFormat(successKey, DesktopRpc.Field(result, "totalCount").GetInt32()))
+                    End If
                 End If
             Catch ex As Exception
                 ShowStatus(TrSource(ex.Message))

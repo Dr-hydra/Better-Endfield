@@ -221,17 +221,33 @@ int wmain(int argc, wchar_t* argv[]) {
             Check(WaitForGame(child_process.get(), child_exit_code, child_error), "Console test child wait failed.");
             Check(child_exit_code == 37, "Console detachment changed CLI behavior, process lifetime, or exit code.");
         }
-        Check(IsOfficialPublisher(L"Shanghai Hypergryph Network Technology Co., Ltd."), "Official publisher rejected.");
-        Check(!IsOfficialPublisher(L"Shanghai Hypergryph Network Technology Co., Ltd. Untrusted"), "Publisher suffix spoof accepted.");
-        Check(!IsOfficialPublisher(L"Microsoft Corporation"), "Different valid publisher accepted.");
-        const auto unsigned_parent = root / L"Games.exe";
-        { std::ofstream file(unsigned_parent); file << "Inert unsigned Games.exe; never executable."; }
+        const auto invalid_parent = root / L"Games.exe";
+        { std::ofstream file(invalid_parent); file << "Text fixture, not a Windows image"; }
         VerifiedLauncher launcher;
         std::wstring error;
-        Check(!VerifyOfficialLauncher(unsigned_parent, launcher, error), "Unsigned Games.exe accepted.");
+        Check(!VerifyOfficialLauncher(invalid_parent, launcher, error), "Non-PE accepted.");
+        const auto manual = root / L"Launcher.exe";
+        std::filesystem::copy_file(executable, manual);
+        Check(FindOfficialLauncher(manual, launcher, error) && launcher.executable == manual,
+            "Invalid Games.exe blocked the selected valid image.");
+        launcher.file.reset();
+        std::filesystem::copy_file(executable, invalid_parent, std::filesystem::copy_options::overwrite_existing);
+        Check(FindOfficialLauncher(manual, launcher, error) && launcher.executable == invalid_parent,
+            "Selected directory did not resolve Games.exe.");
+        launcher.file.reset();
+        // A failed resume must terminate just the new, suspended test process.
+        STARTUPINFOW suspended_start{sizeof(STARTUPINFOW)};
+        PROCESS_INFORMATION suspended{};
+        auto suspended_args = QuoteArgument(executable) + L" --console-child";
+        Check(CreateProcessW(executable, suspended_args.data(), nullptr, nullptr, FALSE,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &suspended_start, &suspended) != FALSE,
+            "Cannot create inert suspended child.");
+        Handle suspended_process(suspended.hProcess), suspended_thread(suspended.hThread);
+        Check(!ResumeOwnedGame(suspended_process.get(), nullptr, error) && !error.empty() &&
+            WaitForSingleObject(suspended_process.get(), 0) == WAIT_OBJECT_0, "Failed resume left child running.");
         if (argc == 3 && std::wstring(argv[2]) == L"--verify-installed") {
-            Check(FindOfficialLauncher({}, launcher, error), "Installed official launcher discovery/signature verification failed.");
-            std::wcout << L"Verified official launcher (not started): " << launcher.executable.wstring() << L'\n';
+            Check(FindOfficialLauncher({}, launcher, error), "Installed official launcher discovery/PE validation failed.");
+            std::wcout << L"Located launcher image (not started): " << launcher.executable.wstring() << L'\n';
         }
         std::wcout << L"Official launcher: " << checks << L" checks passed; no game or Steam processes started.\n";
         return 0;

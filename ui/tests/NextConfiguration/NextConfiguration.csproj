@@ -6,6 +6,7 @@
   <ItemGroup>
     <Compile Include="../../BetterEndfieldNext.Core/Services/HotkeyService.cs" Link="HotkeyService.cs" />
     <Compile Include="../ModelOverlaySettings/VirtualKeyFixture.cs" Link="VirtualKeyFixture.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/LoggingConfiguration.cs" Link="LoggingConfiguration.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Models/ModConfiguration.cs" Link="ModConfiguration.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Models/MediaScreenConfiguration.cs" Link="MediaScreenConfiguration.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Models/FreeCameraExtras.cs" Link="FreeCameraExtras.cs" />

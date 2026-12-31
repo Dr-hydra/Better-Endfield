@@ -16,22 +16,14 @@ static class Program
         ["Unknown"] = new(StringComparer.Ordinal) { ["author"] = "中文作者" }
     };
 
-    private static void MetadataFixture(string path, string id, string character)
+    private static void MetadataFixture(string path, string id, string character, bool withDrivers = false)
     {
-        byte[] metadata = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            schema = 1, package_id = id, name = "Test " + id, author = "Synthetic", version = "1.0",
-            target = new
-            {
-                platform = "windows-x64", character_id = character,
-                world_resource = character + ".world", ui_resource = character + ".ui"
-            },
-            default_appearance_id = "a", appearances = new[] { new { id = "a", name = "A" }, new { id = "b", name = "B" } }
-        });
-        using var writer = new BinaryWriter(File.Create(path));
-        writer.Write(new byte[] { 66, 69, 77, 0, 80, 75, 71, 0 }); writer.Write((ushort)1); writer.Write((ushort)0);
-        writer.Write(40u); writer.Write((ulong)(40 + metadata.Length)); writer.Write((ulong)metadata.Length);
-        writer.Write(0u); writer.Write(0u); writer.Write(metadata);
+        var manifest = BemTestFixture.Character(id, character);
+        if (withDrivers)
+            manifest["drivers"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"id":"driver_one"},{"id":"driver_two"}]""");
+        manifest["default_appearance_id"] = "a";
+        manifest["appearances"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"id":"a","name":"A"},{"id":"b","name":"B"}]""");
+        BemTestFixture.Write(path, manifest, (ushort)(withDrivers ? 5 : 0));
     }
 
     private static void CheckPreviewFiles(string root)
@@ -396,18 +388,6 @@ static class Program
             "A binding for a driver the package no longer declares must be dropped.");
         Expect(driverPackage.DriverHotkeys.Count == 0, "Stale driver bindings are cleared.");
 
-        // Reads the real deployed package, when present, to prove the GUI really
-        // surfaces its section 13 drivers. Read-only: nothing is written back.
-        const string realPackage = @"E:\Better Endfield\models\学院-完全版-anim.bem";
-        if (File.Exists(realPackage))
-        {
-            var real = BemPackageService.ReadMetadata(realPackage);
-            Expect(real.Drivers.Count == 4,
-                $"Real package must expose its 4 drivers, got {real.Drivers.Count}.");
-            Expect(real.Drivers.Any(x => x.Id == "driver_dildo"), "Real package exposes driver_dildo.");
-            Console.WriteLine("real drivers: " + string.Join(", ", real.Drivers.Select(x => x.Id)));
-        }
-
         // Regression: the clash check used to dereference a default KeyValuePair,
         // throwing before SaveAsync ran. Binding a key must never throw.
         {
@@ -423,44 +403,44 @@ static class Program
             Expect(probe.DriverHotkeyClash("a", "NUMPAD1") is null, "Distinct keys must not clash.");
         }
 
-        // End-to-end: the real package, the real service, a real write. This is the
-        // check that would have caught the binding silently never reaching disk.
+        async Task CheckBindingRoundTrip(string? source)
         {
-            var e2eRoot = Path.Combine(root, "e2e");
+            var e2eRoot = Path.Combine(root, "e2e-" + Guid.NewGuid().ToString("N"));
             var e2ePackages = Path.Combine(e2eRoot, "catalog", "custom-model", "packages");
             Directory.CreateDirectory(e2ePackages);
-            const string realSource = @"E:\Better Endfield\models\学院-完全版-anim.bem";
-            if (File.Exists(realSource))
+            string copied = Path.Combine(e2ePackages, "drivers.bem");
+            if (source is null) MetadataFixture(copied, "drivers", "character.fixture", withDrivers: true);
+            else File.Copy(source, copied);
+            var previousSettings = ConfigurationService.SettingsDirectory;
+            ConfigurationService.SettingsDirectory = e2eRoot;
+            try
             {
-                string copied = Path.Combine(e2ePackages, "school.bem");
-                File.Copy(realSource, copied, true);
-                var previousSettings = ConfigurationService.SettingsDirectory;
-                ConfigurationService.SettingsDirectory = e2eRoot;
-                try
-                {
-                    var e2e = new BemPackageService();
-                    e2e.Load();
-                    Expect(e2e.Packages.Count == 1, "E2E package did not load.");
-                    var pkg = e2e.Packages[0];
-                    Expect(pkg.Drivers.Count == 4, $"E2E expected 4 drivers, got {pkg.Drivers.Count}.");
-                    pkg.DriverHotkeys["driver_dildo"] = "F1";
-                    pkg.DriverHotkeys["driver_anal_plug"] = "CTRL+F2";
-                    await e2e.SaveAsync();
-                    string e2eIni = Path.Combine(e2eRoot, "catalog", "custom-model", "runtime.ini");
-                    var disk = BemRuntimeSettings.Read(e2eIni);
-                    string? written = disk.TryGetValue("Mod." + pkg.Id, out var section)
-                        ? section.GetValueOrDefault("driver_hotkeys") : null;
-                    Expect(written is not null, "E2E driver_hotkeys was never written to disk.");
-                    Expect(written!.Contains("driver_dildo:F1"), $"E2E wrote '{written}', expected driver_dildo:F1.");
-                    Expect(written.Contains("driver_anal_plug:CTRL+F2"), $"E2E lost the modifier binding: '{written}'.");
-                    e2e.Load();
-                    var reloaded = e2e.Packages[0];
-                    Expect(reloaded.DriverHotkeys.GetValueOrDefault("driver_dildo") == "F1",
-                        "E2E binding did not survive a reload.");
-                }
-                finally { ConfigurationService.SettingsDirectory = previousSettings; }
+                var e2e = new BemPackageService();
+                e2e.Load();
+                var package = e2e.Packages.Single();
+                string first = source is null ? "driver_one" : "driver_dildo";
+                string second = source is null ? "driver_two" : "driver_anal_plug";
+                Expect(package.Drivers.Count == (source is null ? 2 : 4), "Driver count does not match the fixture.");
+                Expect(package.Drivers.Any(x => x.Id == first) && package.Drivers.Any(x => x.Id == second),
+                    "Expected driver IDs were not loaded from the manifest.");
+                package.DriverHotkeys[first] = "F1";
+                package.DriverHotkeys[second] = "CTRL+F2";
+                await e2e.SaveAsync();
+                var disk = BemRuntimeSettings.Read(Path.Combine(e2eRoot, "catalog", "custom-model", "runtime.ini"));
+                string written = disk["Mod." + package.Id]["driver_hotkeys"];
+                Expect(written.Contains(first + ":F1") && written.Contains(second + ":CTRL+F2"),
+                    $"Driver hotkeys not persisted: {written}");
+                e2e.Load();
+                var reloaded = e2e.Packages.Single();
+                Expect(reloaded.DriverHotkeys.GetValueOrDefault(first) == "F1" &&
+                    reloaded.DriverHotkeys.GetValueOrDefault(second) == "CTRL+F2", "Driver bindings did not survive a reload.");
             }
+            finally { ConfigurationService.SettingsDirectory = previousSettings; }
         }
+        await CheckBindingRoundTrip(null);
+        if (Environment.GetEnvironmentVariable("BE_TEST_DRIVER_PACKAGE") is { Length: > 0 } source)
+            await CheckBindingRoundTrip(Path.GetFullPath(source));
+        else Console.WriteLine("SKIP optional four-driver package (BE_TEST_DRIVER_PACKAGE).");
         Console.WriteLine($"Model overlay settings: {checks} checks passed.");
         return 0;
     }

@@ -1,4 +1,7 @@
 #include "BetterEndfieldNext/ModuleApi.h"
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
 
 #include <cstdint>
 
@@ -38,6 +41,10 @@ namespace BetterEndfieldNext::Model {
 namespace {
 
 constexpr char kModuleId[] = "betterendfieldnext.model";
+// The broker rolls back whole owners. Keep the multi-hook actor transaction
+// separate so a failed animation hook cannot tear down the theme callbacks.
+constexpr char kActorHookOwner[] = "betterendfieldnext.model.actor";
+constexpr unsigned kContractRetryLimit = 3;
 constexpr uint8_t kMainCategory = 0;
 constexpr size_t kClipCount = 4;
 constexpr float kVerticalFollowResponseSeconds = 0.45f;
@@ -53,7 +60,6 @@ enum class ModuleState : uint8_t {
     Active,
     Disabled,
     ContractMismatch,
-    Failed,
     Stopped,
 };
 
@@ -117,7 +123,6 @@ struct ModelConfiguration {
     bool model_replacement_enabled = false;
     bool logo_theme_enabled = false;
     Color logo_theme_color{1.0f, 0.7882353f, 0.15686275f, 1.0f};
-    bool diagnostics = true;
     std::string character_id;
     std::string model_path;
     uint64_t model_path_hash = 0;
@@ -379,13 +384,28 @@ struct LoginBandGroupState {
     bool drift_logged = false;
 };
 
+// The first lookup is immediate. Empty results back off until the scene,
+// settings or resource callbacks supply a stronger signal.
+struct RetryWindow {
+    uint64_t due = 0;
+    uint64_t delay = 0;
+
+    bool Ready(uint64_t now) const { return now >= due; }
+
+    void Defer(uint64_t now, uint64_t first_ms, uint64_t maximum_ms) {
+        delay = delay ? std::min(delay * 2, maximum_ms) : first_ms;
+        due = now + delay;
+    }
+};
+
 struct LoginBandState {
     void* instance = nullptr;
     void* panel_transform = nullptr;
     std::vector<LoginBandGraphicState> graphics;
     std::vector<LoginBandGroupState> groups;
     std::vector<LoginBandSpriteCopy> sprites;
-    uint64_t next_discovery_tick = 0;
+    RetryWindow discovery;
+    uint64_t theme_revision = 0;
     bool apply_logged = false;
     bool sprite_contract_logged = false;
 };
@@ -409,22 +429,23 @@ struct LogoState {
     void* instance = nullptr;
     std::vector<LogoGraphicState> graphics;
     std::vector<LoginBandSpriteCopy> sprites;
-    uint64_t next_discovery_tick = 0;
+    RetryWindow discovery;
+    uint64_t theme_revision = 0;
     bool game_logo_found = false;
     bool game_logo_apply_logged = false;
     bool diagnostic_logged = false;
 };
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 RuntimeMethods g_methods;
 RuntimeClasses g_classes;
 RuntimeFields g_fields;
 std::atomic<ModuleState> g_state{ModuleState::Created};
-std::atomic_bool g_diagnostics{true};
 std::atomic_bool g_main_hash_ready{false};
 std::atomic_bool g_initial_hash_ready{false};
 std::atomic_bool g_cleanup_requested{false};
 std::atomic_uint64_t g_configuration_revision{0};
+std::atomic_uint64_t g_theme_revision{0};
 std::atomic_uint64_t g_loaded_revision{0};
 std::atomic<SequencePhase> g_requested_phase{SequencePhase::SitLoop};
 std::mutex g_configuration_mutex;
@@ -444,18 +465,20 @@ void* g_model_prefab = nullptr;
 uint32_t g_model_prefab_root = 0;
 std::array<void*, kClipCount> g_clips{};
 std::array<uint32_t, kClipCount> g_clip_roots{};
-uint64_t g_next_asset_retry_tick = 0;
-uint64_t g_next_actor_discovery_tick = 0;
+RetryWindow g_asset_retry;
+RetryWindow g_manager_retry;
+RetryWindow g_actor_discovery;
 bool g_assets_ready = false;
-bool g_hooks_installed = false;
+bool g_actor_hooks_attached = false;
+bool g_decorate_cleanup_installed = false;
+unsigned g_contract_retries = 0;
+std::string g_retry_configuration;
 bool g_model_contract_ready = false;
 bool g_logo_contract_ready = false;
 bool g_login_band_contract_ready = false;
-bool g_model_hooks_installed = false;
+std::atomic_bool g_model_hooks_installed{false};
 bool g_logo_hooks_installed = false;
-bool g_login_band_hook_installed = false;
-bool g_login_band_animation_hook_installed = false;
-bool g_login_band_canvas_hook_installed = false;
+std::atomic_bool g_login_band_hook_installed{false};
 bool g_login_band_sprite_contract_ready = false;
 
 using VoidInstanceFn = void(__fastcall*)(void*, void*);
@@ -555,8 +578,10 @@ bool ParseUInt64(std::string_view value, uint64_t& output) {
     const std::string copy(Trim(value));
     char* end = nullptr;
     errno = 0;
-    const unsigned long long result = std::strtoull(copy.c_str(), &end, 0);
-    if (copy.empty() || end == copy.c_str() || *end != '\0' || errno == ERANGE) {
+    const bool hex = copy.starts_with("0x") || copy.starts_with("0X");
+    const auto result = std::strtoull(copy.c_str(), &end, hex ? 16 : 10);
+    if (copy.empty() || copy.front() == '-' || end == copy.c_str() ||
+        *end != '\0' || errno == ERANGE) {
         return false;
     }
     output = static_cast<uint64_t>(result);
@@ -597,6 +622,9 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
     output.clips[0].loop = true;
     output.clips[3].loop = true;
     bool model_switch_present = false;
+    std::vector<std::pair<std::string, std::string_view>> settings;
+    std::string_view crossfade_switch;
+    error.clear();
     if (!text || *text == '\0') {
         return true;
     }
@@ -636,17 +664,35 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
                 error = "logo_theme_enabled must be a boolean";
                 return false;
             }
-        } else if (key == "logo_theme_color") {
-            if (!ParseHexColor(value, output.logo_theme_color)) {
+        } else if (key == "use_crossfade") {
+            crossfade_switch = value;
+        } else {
+            settings.emplace_back(key, value);
+        }
+    }
+
+    // Old profiles used enabled as the model switch. Newer ones include empty
+    // hashes for inactive presets, often before their feature switches.
+    if (!model_switch_present) {
+        output.model_replacement_enabled = output.module_enabled;
+    }
+    if (output.model_replacement_enabled && crossfade_switch.data() &&
+        !ParseBoolean(crossfade_switch, output.use_crossfade)) {
+        error = "use_crossfade must be a boolean";
+        return false;
+    }
+    for (const auto& [key, value] : settings) {
+        if (key == "logo_theme_color") {
+            if (output.logo_theme_enabled && !ParseHexColor(value, output.logo_theme_color)) {
                 error = "logo_theme_color must use #RRGGBB";
                 return false;
             }
-        } else if (key == "diagnostics") {
-            if (!ParseBoolean(value, output.diagnostics)) {
-                error = "diagnostics must be a boolean";
-                return false;
-            }
-        } else if (key == "character" || key == "character_id") {
+            continue;
+        }
+        if (!output.model_replacement_enabled) {
+            continue;
+        }
+        if (key == "character" || key == "character_id") {
             output.character_id.assign(value);
         } else if (key == "model_path") {
             output.model_path.assign(value);
@@ -656,9 +702,9 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
                 return false;
             }
         } else if (key == "scale") {
-            if (!ParseFloat(value, output.scale) || output.scale <= 0.0f ||
+            if (!ParseFloat(value, output.scale) || output.scale < 0.05f ||
                 output.scale > 10.0f) {
-                error = "scale must be in (0, 10]";
+                error = "scale must be in [0.05, 10]";
                 return false;
             }
         } else if (key == "start_yaw") {
@@ -695,24 +741,19 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
                 error = "force_loop must be a boolean";
                 return false;
             }
-        } else if (key == "use_crossfade") {
-            if (!ParseBoolean(value, output.use_crossfade)) {
-                error = "use_crossfade must be a boolean";
-                return false;
-            }
-        } else if (key == "loop_start") {
+        } else if (output.use_crossfade && key == "loop_start") {
             if (!ParseFloat(value, output.loop_start) ||
                 output.loop_start < 0.0f || output.loop_start > 30.0f) {
                 error = "loop_start must be in [0, 30]";
                 return false;
             }
-        } else if (key == "loop_end") {
+        } else if (output.use_crossfade && key == "loop_end") {
             if (!ParseFloat(value, output.loop_end) ||
                 output.loop_end < 0.05f || output.loop_end > 60.0f) {
                 error = "loop_end must be in [0.05, 60]";
                 return false;
             }
-        } else if (key == "crossfade_duration") {
+        } else if (output.use_crossfade && key == "crossfade_duration") {
             if (!ParseFloat(value, output.crossfade_duration) ||
                 output.crossfade_duration < 0.01f ||
                 output.crossfade_duration > 30.0f) {
@@ -750,17 +791,13 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
         }
     }
 
-    if (!model_switch_present) {
-        output.model_replacement_enabled = output.module_enabled;
-    }
-    if (output.loop_end < output.loop_start + 0.05f) {
-        error = "loop_end must be at least 0.05 seconds after loop_start";
-        return false;
-    }
-    const float maximum_crossfade =
-        (output.loop_end - output.loop_start) * 0.5f;
-    if (output.crossfade_duration > maximum_crossfade) {
-        output.crossfade_duration = maximum_crossfade;
+    if (output.use_crossfade) {
+        if (output.loop_end < output.loop_start + 0.05f) {
+            error = "loop_end must be at least 0.05 seconds after loop_start";
+            return false;
+        }
+        output.crossfade_duration = std::min(output.crossfade_duration,
+            (output.loop_end - output.loop_start) * 0.5f);
     }
     output.clips[3].loop = output.final_loop;
     if (output.model_replacement_enabled) {
@@ -823,7 +860,6 @@ const char* StateName(ModuleState state) {
     case ModuleState::Active: return "active";
     case ModuleState::Disabled: return "disabled";
     case ModuleState::ContractMismatch: return "contract-mismatch";
-    case ModuleState::Failed: return "failed";
     case ModuleState::Stopped: return "stopped";
     }
     return "unknown";
@@ -853,25 +889,25 @@ const char* PhaseName(SequencePhase phase) {
     return "unknown";
 }
 
-void Log(const std::string& message) {
-    if (g_host && g_host->log) {
-        g_host->log(g_host->context, kModuleId, message.c_str());
-    }
-}
 
 void LogState(ModuleState state, const char* reason) {
+    const bool failed = state == ModuleState::ContractMismatch;
+    if (!failed && !BE_LOG_ENABLED(Info)) return;
     std::string message = "[model-state] state=";
     message += StateName(state);
     if (reason && *reason) {
         message += " reason=";
         message += reason;
     }
-    Log(message);
+    if (failed) BE_LOG(Error, message);
+    else BE_LOG(Info, message);
 }
 
 bool Resolve(RuntimeMethod& output, const char* key, const char* assembly,
     const char* namespc, const char* klass, const char* method,
     const char* parameters, const char* return_type, uint32_t parameter_count) {
+    // Shared Unity methods may already be used by a live feature.
+    if (output.pointer && output.method_info) return true;
     output = {};
     output.key = key;
     const BE_MethodDescriptorV1 descriptor{
@@ -882,10 +918,10 @@ bool Resolve(RuntimeMethod& output, const char* key, const char* assembly,
     if (status == BE_Result_Ok && result.method_pointer && result.method_info) {
         output.pointer = result.method_pointer;
         output.method_info = result.method_info;
-        Log(std::string("[model-contract] resolved key=") + key);
+        BE_LOG(Info, std::string("[model-contract] resolved key=") + key);
         return true;
     }
-    Log(std::string("[model-contract] missing key=") + key +
+    BE_LOG(Warn, std::string("[model-contract] missing key=") + key +
         " result=" + ResultName(status));
     return false;
 }
@@ -893,16 +929,18 @@ bool Resolve(RuntimeMethod& output, const char* key, const char* assembly,
 bool ResolveField(BE_ResolvedFieldV1& output, const char* key,
     const char* assembly, const char* namespc, const char* klass,
     const char* field, const char* field_type) {
+    if (!g_host->resolve_field || !g_host->field_get_value_object) return false;
+    if (output.field_info && output.offset >= 0) return true;
     output = {};
     const BE_FieldDescriptorV1 descriptor{
         assembly, namespc, klass, field, field_type};
     const BE_Result status =
         g_host->resolve_field(g_host->context, &descriptor, &output);
     if (status == BE_Result_Ok && output.field_info && output.offset >= 0) {
-        Log(std::string("[model-contract] resolved key=") + key);
+        BE_LOG(Info, std::string("[model-contract] resolved key=") + key);
         return true;
     }
-    Log(std::string("[model-contract] missing key=") + key +
+    BE_LOG(Warn, std::string("[model-contract] missing key=") + key +
         " result=" + ResultName(status));
     output = {};
     return false;
@@ -910,18 +948,18 @@ bool ResolveField(BE_ResolvedFieldV1& output, const char* key,
 
 bool ResolveClass(BE_ResolvedClassV1& output, const char* assembly,
     const char* namespc, const char* klass, bool require_type_object) {
+    if (output.class_info && (!require_type_object || output.type_object)) return true;
     const BE_Result status = g_host->resolve_class(g_host->context, assembly,
         namespc, klass, &output);
     const bool resolved = status == BE_Result_Ok && output.class_info &&
         (!require_type_object || output.type_object);
-    Log(std::string("[model-contract] class=") + namespc + "." + klass +
+    BE_LOG(Info, std::string("[model-contract] class=") + namespc + "." + klass +
         " result=" + (resolved ? "ok" : ResultName(status)));
     return resolved;
 }
 
-bool ResolveRuntimeContract() {
-    g_state.store(ModuleState::Resolving, std::memory_order_release);
-    size_t missing = 0;
+void ResolveModelContract() {
+    size_t missing = g_host->gchandle_new && g_host->gchandle_free ? 0 : 1;
     auto required = [&missing](bool result) {
         if (!result) {
             ++missing;
@@ -1195,12 +1233,18 @@ bool ResolveRuntimeContract() {
         char message[128]{};
         std::snprintf(message, sizeof(message),
             "dynamic model contract missing=%zu", missing);
-        Log(std::string("[model-contract] feature=model result=unavailable reason=") +
+        BE_LOG(Warn, std::string("[model-contract] feature=model result=unavailable reason=") +
             message);
     } else {
-        Log("[model-contract] feature=model result=ready");
+        BE_LOG(Info, "[model-contract] feature=model result=ready");
     }
 
+}
+
+void ResolveThemeContracts() {
+    const bool visual_destroy = Resolve(g_methods.object_destroy,
+        "unity.object.destroy", "UnityEngine.CoreModule.dll", "UnityEngine",
+        "Object", "Destroy", "UnityEngine.Object", "System.Void", 1);
     const bool visual_component_game_object = Resolve(g_methods.component_game_object,
         "unity.component.game_object.visual", "UnityEngine.CoreModule.dll",
         "UnityEngine", "Component", "get_gameObject", nullptr,
@@ -1250,12 +1294,13 @@ bool ResolveRuntimeContract() {
     logo_required(Resolve(g_methods.login_decorate_release,
         "login.decorate.release", "Entry.Beyond.dll", "Beyond.Login",
         "LoginDecorateUI", "OnRelease", nullptr, "System.Void", 0));
-    logo_required(ResolveField(g_fields.logo_canvas_group, "login.decorate.logo",
+    // GameLogoRaw is an independent exact-name fallback for unavailable fields.
+    ResolveField(g_fields.logo_canvas_group, "login.decorate.logo",
         "Entry.Beyond.dll", "Beyond.Login", "LoginDecorateUI", "_imgLogo",
-        "UnityEngine.CanvasGroup"));
-    logo_required(ResolveField(g_fields.logo_glow_target,
+        "UnityEngine.CanvasGroup");
+    ResolveField(g_fields.logo_glow_target,
         "login.decorate.glow", "Entry.Beyond.dll", "Beyond.Login",
-        "LoginDecorateUI", "_targetGlow", "UnityEngine.Animator"));
+        "LoginDecorateUI", "_targetGlow", "UnityEngine.Animator");
     logo_required(Resolve(g_methods.component_game_object,
         "unity.component.game_object", "UnityEngine.CoreModule.dll", "UnityEngine",
         "Component", "get_gameObject", nullptr, "UnityEngine.GameObject", 0));
@@ -1301,11 +1346,12 @@ bool ResolveRuntimeContract() {
         "UnityEngine.CoreModule.dll", "UnityEngine", "Material", "GetColor",
         "System.String", "UnityEngine.Color", 1);
     g_logo_contract_ready = logo_missing == 0;
-    Log(std::string("[model-contract] feature=logo result=") +
+    BE_LOG(Info, std::string("[model-contract] feature=logo result=") +
         (g_logo_contract_ready ? "ready" : "unavailable") +
         " missing=" + std::to_string(logo_missing));
 
-    size_t login_band_missing = 0;
+    // Material and Sprite copies must have a matching destruction path.
+    size_t login_band_missing = g_host->object_new && visual_destroy ? 0 : 1;
     auto login_band_required = [&login_band_missing](bool result) {
         if (!result) {
             ++login_band_missing;
@@ -1447,8 +1493,8 @@ bool ResolveRuntimeContract() {
         "unity.graphics.blit.login_band", "UnityEngine.CoreModule.dll",
         "UnityEngine", "Graphics", "Blit",
         "UnityEngine.Texture|UnityEngine.RenderTexture", "System.Void", 2));
-    g_login_band_sprite_contract_ready = sprite_missing == 0;
-    Log(std::string("[model-contract] feature=login-band-sprite result=") +
+    g_login_band_sprite_contract_ready = sprite_missing == 0 && g_host->object_new && visual_destroy;
+    BE_LOG(Info, std::string("[model-contract] feature=login-band-sprite result=") +
         (g_login_band_sprite_contract_ready ? "ready" : "unavailable") +
         " missing=" + std::to_string(sprite_missing));
     login_band_required(Resolve(g_methods.object_get_type,
@@ -1511,21 +1557,10 @@ bool ResolveRuntimeContract() {
         "UnityEngine.CoreModule.dll", "UnityEngine", "Material", ".ctor",
         "UnityEngine.Material", "System.Void", 1));
     g_login_band_contract_ready = login_band_missing == 0;
-    Log(std::string("[model-contract] feature=login-band result=") +
+    BE_LOG(Info, std::string("[model-contract] feature=login-band result=") +
         (g_login_band_contract_ready ? "ready" : "unavailable") +
         " missing=" + std::to_string(login_band_missing));
 
-    if (!g_model_contract_ready && !g_logo_contract_ready &&
-        !g_login_band_contract_ready) {
-        g_state.store(ModuleState::ContractMismatch, std::memory_order_release);
-        LogState(ModuleState::ContractMismatch,
-            "model, logo, and login-band contracts are all unavailable");
-        return false;
-    }
-    g_state.store(ModuleState::Ready, std::memory_order_release);
-    LogState(ModuleState::Ready,
-        "feature contracts resolved independently through IL2CPP metadata");
-    return true;
 }
 
 void* Invoke(const RuntimeMethod& method, void* instance, void** parameters,
@@ -1537,7 +1572,7 @@ void* Invoke(const RuntimeMethod& method, void* instance, void** parameters,
     void* result = g_host->runtime_invoke(g_host->context, method.method_info,
         instance, parameters, &exception);
     if (exception) {
-        Log(std::string("[model-runtime] managed exception operation=") + operation);
+        BE_LOG(Error, std::string("[model-runtime] managed exception operation=") + operation);
         return nullptr;
     }
     return result;
@@ -1552,7 +1587,7 @@ bool InvokeVoid(const RuntimeMethod& method, void* instance, void** parameters,
     g_host->runtime_invoke(g_host->context, method.method_info, instance,
         parameters, &exception);
     if (exception) {
-        Log(std::string("[model-runtime] managed exception operation=") + operation);
+        BE_LOG(Error, std::string("[model-runtime] managed exception operation=") + operation);
         return false;
     }
     return true;
@@ -1662,7 +1697,7 @@ bool TryDestroyPlayableGraph(PlayableData* graph) {
 
 void DestroyPlayableGraph() {
     if (g_actor.graph.handle && !TryDestroyPlayableGraph(&g_actor.graph)) {
-        Log("[model-animation] native exception destroying PlayableGraph");
+        BE_LOG(Error, "[model-animation] native exception destroying PlayableGraph");
     }
     g_actor.graph = {};
     g_actor.playable = {};
@@ -1930,8 +1965,8 @@ bool CreateNeutralTextureCopy(void* source, const Rect& rect, const char* label,
     const int rect_y = static_cast<int>(std::lround(rect.y));
     if (rect_x < 0 || rect_y < 0 || rect_x + width > source_width ||
         rect_y + height > source_height) {
-        if (g_diagnostics.load()) {
-            Log("[login-band-sprite] readback-rect-out-of-bounds " +
+        if (BE_LOG_ENABLED(Debug)) {
+            BE_LOG(Debug, "[login-band-sprite] readback-rect-out-of-bounds " +
                 std::string(label ? label : "") +
                 " rect=" + std::to_string(rect_x) + "," + std::to_string(rect_y) +
                 "," + std::to_string(width) + "x" + std::to_string(height) +
@@ -2044,7 +2079,7 @@ bool CreateNeutralTextureCopy(void* source, const Rect& rect, const char* label,
     if (!has_accent(opaque, changed)) {
         DestroyObject(texture);
         texture = nullptr;
-        if (g_diagnostics.load()) {
+        if (BE_LOG_ENABLED(Debug)) {
             std::string detail = "[login-band-sprite] neutral " +
                 std::string(label ? label : "") +
                 " rect=" + std::to_string(rect_x) + "," + std::to_string(rect_y) +
@@ -2062,12 +2097,12 @@ bool CreateNeutralTextureCopy(void* source, const Rect& rect, const char* label,
                     " mirroredTexels=" +
                     SampleTexels(mirrored.pixels, width, height);
             }
-            Log(detail + " result=kept-original");
+            BE_LOG(Debug, detail + " result=kept-original");
         }
         return false;
     }
     if (chosen.y != rect_y) {
-        Log("[login-band-sprite] readback-used-mirrored-row " +
+        BE_LOG(Info, "[login-band-sprite] readback-used-mirrored-row " +
             std::string(label ? label : "") + " rect=" + std::to_string(rect_x) +
             "," + std::to_string(rect_y) + " mirroredY=" + std::to_string(chosen.y));
     }
@@ -2155,7 +2190,7 @@ bool CreateNeutralSpriteCopy(void* sprite, LoginBandSpriteCopy& output) {
     output.sprite = copy;
     output.texture = texture;
     output.name = name;
-    Log("[login-band-sprite] neutralized sprite=" + output.name +
+    BE_LOG(Info, "[login-band-sprite] neutralized sprite=" + output.name +
         " size=" + std::to_string(width) + "x" + std::to_string(height) +
         " opaque=" + std::to_string(opaque) +
         " texelsChanged=" + std::to_string(changed));
@@ -2193,7 +2228,7 @@ bool CreateNeutralRawTextureCopy(void* source, LoginBandSpriteCopy& output) {
     output.texture = texture;
     output.raw_texture = true;
     output.name = name;
-    Log("[login-band-sprite] neutralized texture=" + output.name +
+    BE_LOG(Debug, "[login-band-sprite] neutralized texture=" + output.name +
         " size=" + std::to_string(width) + "x" + std::to_string(height) +
         " opaque=" + std::to_string(opaque) +
         " texelsChanged=" + std::to_string(changed));
@@ -2288,7 +2323,7 @@ void DestroyNeutralSprites(std::vector<LoginBandSpriteCopy>& cache,
         }
     }
     if (destroyed > 0) {
-        Log(std::string("[") + owner + "-sprite] copies destroyed=" +
+        BE_LOG(Info, std::string("[") + owner + "-sprite] copies destroyed=" +
             std::to_string(destroyed));
     }
     cache.clear();
@@ -2326,9 +2361,9 @@ bool MaintainNeutralSprite(std::vector<LoginBandSpriteCopy>& cache, void* image,
         return false;
     }
     themed_sprite = neutral;
-    if (g_diagnostics.load() && !swap_logged) {
+    if (BE_LOG_ENABLED(Debug) && !swap_logged) {
         swap_logged = true;
-        Log(std::string("[") + owner + "-sprite] applied target=" + label +
+        BE_LOG(Debug, std::string("[") + owner + "-sprite] applied target=" + label +
             " phase=" + (phase ? phase : "unknown") +
             " sprite=" + VisualObjectName(current));
     }
@@ -2367,9 +2402,9 @@ bool MaintainNeutralRawTexture(std::vector<LoginBandSpriteCopy>& cache,
         return false;
     }
     themed_texture = neutral;
-    if (g_diagnostics.load() && !swap_logged) {
+    if (BE_LOG_ENABLED(Debug) && !swap_logged) {
         swap_logged = true;
-        Log(std::string("[") + owner + "-sprite] applied target=" + label +
+        BE_LOG(Debug, std::string("[") + owner + "-sprite] applied target=" + label +
             " phase=" + (phase ? phase : "unknown") +
             " texture=" + VisualObjectName(current));
     }
@@ -2464,7 +2499,7 @@ std::string ColorText(const Color& color) {
 }
 
 void LogMaterialColors(void* material) {
-    if (!material || !g_diagnostics.load() ||
+    if (!material || !BE_LOG_ENABLED(Debug) ||
         !g_methods.material_has_property.method_info ||
         !g_methods.material_get_color.method_info || !g_host ||
         !g_host->string_new) {
@@ -2484,7 +2519,7 @@ void LogMaterialColors(void* material) {
         Color color{};
         if (Unbox(Invoke(g_methods.material_get_color, material, parameters,
                 "Material.GetColor"), color)) {
-            Log(std::string("[logo-diag] materialProperty=") + property +
+            BE_LOG(Info, std::string("[logo-diag] materialProperty=") + property +
                 " color=" + ColorText(color));
         }
     }
@@ -2492,7 +2527,7 @@ void LogMaterialColors(void* material) {
 
 void LogLogoGraphic(void* graphic, const Color& color, int index,
     const char* root_role) {
-    if (!g_diagnostics.load()) {
+    if (!BE_LOG_ENABLED(Debug)) {
         return;
     }
     void* material = g_methods.graphic_get_material.method_info
@@ -2504,7 +2539,7 @@ void LogLogoGraphic(void* graphic, const Color& color, int index,
     void* shader = material && g_methods.material_get_shader.method_info
         ? Invoke(g_methods.material_get_shader, material, nullptr,
             "Material.get_shader") : nullptr;
-    Log("[logo-diag] index=" + std::to_string(index) +
+    BE_LOG(Info, "[logo-diag] index=" + std::to_string(index) +
         " rootRole=" + (root_role ? root_role : "unknown") +
         " graphic=" + VisualObjectName(graphic) +
         " color=" + ColorText(color) +
@@ -2546,7 +2581,7 @@ size_t AppendLogoGraphicsFromRoot(void* root, const char* root_role) {
         g_logo.graphics.push_back(std::move(state));
         LogLogoGraphic(graphic, color, index, root_role);
     }
-    Log("[logo-diag] rootRole=" + std::string(root_role ? root_role : "unknown") +
+    BE_LOG(Warn, "[logo-diag] rootRole=" + std::string(root_role ? root_role : "unknown") +
         " root=" + VisualObjectName(root) +
         " graphicsAdded=" + std::to_string(g_logo.graphics.size() - before));
     return g_logo.graphics.size() - before;
@@ -2580,8 +2615,9 @@ bool DiscoverGameLogoRaw() {
     }
     const size_t added = AppendLogoGraphicsFromRoot(
         game_logo, "login-game-logo");
+    if (!added) return false;
     g_logo.game_logo_found = true;
-    Log("[logo-diag] exact target=GameLogoRaw result=found graphicsAdded=" +
+    BE_LOG(Info, "[logo-diag] exact target=GameLogoRaw result=found graphicsAdded=" +
         std::to_string(added) +
         " source=login world hierarchy");
     return true;
@@ -2595,15 +2631,8 @@ bool DiscoverLogoGraphics(void* instance) {
     const size_t logo_count = AppendLogoGraphics(canvas_group, "logo");
     const size_t glow_count = AppendLogoGraphics(glow_target, "glow");
     const bool game_logo_found = DiscoverGameLogoRaw();
-    if (g_logo.graphics.empty()) {
-        const uint64_t now = GetTickCount64();
-        if (now >= g_logo.next_discovery_tick) {
-            Log("[logo-diag] _imgLogo and _targetGlow have no Graphic children");
-            g_logo.next_discovery_tick = now + 1000;
-        }
-        return false;
-    }
-    Log("[logo-diag] discovered logoGraphics=" + std::to_string(logo_count) +
+    if (g_logo.graphics.empty()) return false;
+    BE_LOG(Info, "[logo-diag] discovered logoGraphics=" + std::to_string(logo_count) +
         " glowGraphics=" + std::to_string(glow_count) +
         " gameLogoRaw=" + (game_logo_found ? "true" : "false") +
         " source=LoginDecorateUI fields and exact login target");
@@ -2634,14 +2663,15 @@ void RestoreLogoColors(const char* reason) {
     }
     DestroyNeutralSprites(g_logo.sprites, "logo");
     if (!g_logo.graphics.empty()) {
-        Log("[logo-theme] restored=" + std::to_string(restored) +
+        BE_LOG(Info, "[logo-theme] restored=" + std::to_string(restored) +
             " reason=" + (reason ? reason : "unknown"));
     }
     g_logo.graphics.clear();
     g_logo.diagnostic_logged = false;
 }
 
-void ApplyLogoTheme(void* instance, const ModelConfiguration& configuration) {
+void ApplyLogoTheme(void* instance, const ModelConfiguration& configuration,
+    uint64_t now = GetTickCount64()) {
     if (g_logo.instance != instance) {
         g_logo = {};
         g_logo.instance = instance;
@@ -2650,14 +2680,24 @@ void ApplyLogoTheme(void* instance, const ModelConfiguration& configuration) {
         RestoreLogoColors("configuration-disabled");
         return;
     }
-    if (g_logo.graphics.empty() && !DiscoverLogoGraphics(instance)) {
-        return;
+    const auto revision = g_theme_revision.load(std::memory_order_acquire);
+    if (g_logo.theme_revision != revision) {
+        g_logo.discovery = {};
+        g_logo.theme_revision = revision;
     }
-    const uint64_t now = GetTickCount64();
-    if (!g_logo.game_logo_found && now >= g_logo.next_discovery_tick) {
-        DiscoverGameLogoRaw();
-        g_logo.next_discovery_tick = now + 500;
+    if (g_logo.discovery.Ready(now)) {
+        if (g_logo.graphics.empty()) {
+            if (!DiscoverLogoGraphics(instance) && !g_logo.discovery.delay) {
+                BE_LOG(Info, "[logo-diag] logo targets have no Graphic children yet");
+            }
+        } else if (!g_logo.game_logo_found) {
+            DiscoverGameLogoRaw();
+        }
+        if (!g_logo.game_logo_found) {
+            g_logo.discovery.Defer(now, 100, 2000);
+        }
     }
+    if (g_logo.graphics.empty()) return;
     size_t applied = 0;
     size_t game_logo_applied = 0;
     for (LogoGraphicState& state : g_logo.graphics) {
@@ -2684,7 +2724,7 @@ void ApplyLogoTheme(void* instance, const ModelConfiguration& configuration) {
         }
     }
     if (applied > 0 && g_logo.diagnostic_logged) {
-        Log("[logo-theme] applied=#" +
+        BE_LOG(Debug, "[logo-theme] applied=#" +
             [&configuration]() {
                 char rgb[7]{};
                 std::snprintf(rgb, sizeof(rgb), "%02X%02X%02X",
@@ -2698,7 +2738,7 @@ void ApplyLogoTheme(void* instance, const ModelConfiguration& configuration) {
         g_logo.diagnostic_logged = false;
     }
     if (game_logo_applied > 0 && !g_logo.game_logo_apply_logged) {
-        Log("[logo-theme] exact target=GameLogoRaw applied=" +
+        BE_LOG(Info, "[logo-theme] exact target=GameLogoRaw applied=" +
             std::to_string(game_logo_applied) + " alpha=preserved");
         g_logo.game_logo_apply_logged = true;
     }
@@ -2709,7 +2749,7 @@ void RestoreOriginalRenderers() {
         SetRendererEnabled(renderer, true);
     }
     if (!g_actor.disabled_renderers.empty()) {
-        Log("[model-render] original renderer hierarchy restored count=" +
+        BE_LOG(Info, "[model-render] original renderer hierarchy restored count=" +
             std::to_string(g_actor.disabled_renderers.size()));
     }
     g_actor.disabled_renderers.clear();
@@ -2735,7 +2775,7 @@ bool DisableOriginalRenderers() {
         g_actor.original, g_classes.renderer.type_object);
     const int renderer_count = ManagedArrayLength(renderers);
     if (!renderers || renderer_count <= 0) {
-        Log("[model-render] original renderer enumeration returned no objects");
+        BE_LOG(Info, "[model-render] original renderer enumeration returned no objects");
         return false;
     }
     g_actor.disabled_renderers.clear();
@@ -2748,7 +2788,7 @@ bool DisableOriginalRenderers() {
         g_actor.disabled_renderers.push_back(renderer);
     }
     g_actor.original_renderers_hidden = true;
-    Log("[model-render] original visuals hidden; root and Animator remain active "
+    BE_LOG(Info, "[model-render] original visuals hidden; root and Animator remain active "
         "renderers=" + std::to_string(renderer_count) +
         " animators=" + std::to_string(animator_count));
     return true;
@@ -2859,8 +2899,8 @@ bool SnapshotLoginBandGraphic(LoginBandGraphicState& state, const char* phase,
             state.last_main_texture != main_texture_name ||
             state.last_sprite != sprite_name ||
             state.last_raw_texture != raw_texture_name);
-    if (g_diagnostics.load() && (force_log || changed || !state.initialized)) {
-        Log("[login-band-diag] phase=" + std::string(phase ? phase : "unknown") +
+    if (BE_LOG_ENABLED(Debug) && (force_log || changed || !state.initialized)) {
+        BE_LOG(Warn, "[login-band-diag] phase=" + std::string(phase ? phase : "unknown") +
             " changed=" + (changed ? "true" : "false") +
             " path=" + state.path +
             " type=" + state.type +
@@ -2980,7 +3020,7 @@ size_t CaptureLoginBandGroups(void* line_transform) {
         state.original_color = color;
         state.last_color = color;
         g_login_band.groups.push_back(std::move(state));
-        Log("[login-band-group] path=" + g_login_band.groups.back().path +
+        BE_LOG(Info, "[login-band-group] path=" + g_login_band.groups.back().path +
             " color=" + ColorText(color) +
             " alpha=" + std::to_string(alpha) +
             " tinted=" + (RgbDiffer(color, Color{1.0f, 1.0f, 1.0f, color.a})
@@ -3004,7 +3044,7 @@ void FinishPendingLoginBandClear() {
     g_login_band = {};
     const uint64_t generation =
         g_login_band_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-    Log("[login-band] clear completed generation=" +
+    BE_LOG(Info, "[login-band] clear completed generation=" +
         std::to_string(generation));
 }
 
@@ -3018,7 +3058,7 @@ void BeginLoginBandScene(const char* source) {
             g_login_band_scene_begin_pending.exchange(true,
                 std::memory_order_acq_rel);
         if (!already_pending) {
-            Log("[login-band] scene activation deferred until current apply returns");
+            BE_LOG(Info, "[login-band] scene activation deferred until current apply returns");
         }
         return;
     }
@@ -3029,7 +3069,7 @@ void BeginLoginBandScene(const char* source) {
         g_login_band_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     g_login_scene_releasing.store(false, std::memory_order_release);
     g_login_band_release_skip_logged.store(false, std::memory_order_release);
-    Log("[login-band] scene active generation=" + std::to_string(generation) +
+    BE_LOG(Info, "[login-band] scene active generation=" + std::to_string(generation) +
         " source=" + std::string(source ? source : "unknown"));
 }
 
@@ -3114,7 +3154,7 @@ bool CaptureLoginBand(void* instance, void* panel_game_object, const char* sourc
     void* scan_root = middle ? middle : panel_transform;
     const size_t line_count = AppendLoginBandGraphics(scan_root, panel_transform);
     for (auto& state : g_login_band.graphics) {
-        SnapshotLoginBandGraphic(state, "initial", g_diagnostics.load());
+        SnapshotLoginBandGraphic(state, "initial", BE_LOG_ENABLED(Debug));
     }
     // Promote Images whose sprite texels are themselves accent-colored: the
     // color/name/path rules cannot see baked texture color, but the
@@ -3136,14 +3176,14 @@ bool CaptureLoginBand(void* instance, void* panel_game_object, const char* sourc
         state.material_color_property =
             SelectMaterialColorProperty(state.source_material);
         ++promoted;
-        Log("[login-band-diag] promoted path=" + state.path +
+        BE_LOG(Info, "[login-band-diag] promoted path=" + state.path +
             " reason=accent-colored-sprite sprite=" + VisualObjectName(sprite));
     }
     const size_t group_count = CaptureLoginBandGroups(line ? line : scan_root);
     const size_t target_count = static_cast<size_t>(std::count_if(
         g_login_band.graphics.begin(), g_login_band.graphics.end(),
         [](const LoginBandGraphicState& state) { return state.theme_target; }));
-    Log("[login-band] captured source=" +
+    BE_LOG(Info, "[login-band] captured source=" +
         std::string(source ? source : "unknown") +
         " panel=" + VisualObjectName(panel_game_object) +
         " middlePanel=" + (middle ? "found" : "missing") +
@@ -3152,7 +3192,12 @@ bool CaptureLoginBand(void* instance, void* panel_game_object, const char* sourc
         " themeTargets=" + std::to_string(target_count) +
         " promoted=" + std::to_string(promoted) +
         " canvasGroups=" + std::to_string(group_count));
-    return target_count > 0;
+    if (target_count) return true;
+    // The panel can be visible before its children. It has no applied
+    // materials yet, and must not count as a successful cached capture.
+    DestroyNeutralSprites(g_login_band.sprites, "login-band");
+    g_login_band = {};
+    return false;
 }
 
 bool CaptureLoginBandFromInstance(void* instance, const char* source) {
@@ -3253,7 +3298,7 @@ void RestoreLoginBandTheme(const char* reason) {
     }
     DestroyNeutralSprites(g_login_band.sprites, "login-band");
     if (g_login_band.panel_transform) {
-        Log("[login-band] restored=" + std::to_string(restored) +
+        BE_LOG(Info, "[login-band] restored=" + std::to_string(restored) +
             " materialsDestroyed=" + std::to_string(materials_destroyed) +
             " reason=" +
             std::string(reason ? reason : "unknown"));
@@ -3279,7 +3324,7 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
     if (g_login_scene_releasing.load(std::memory_order_acquire)) {
         if (!g_login_band_release_skip_logged.exchange(true,
                 std::memory_order_acq_rel)) {
-            Log("[login-band] tick skipped scene-releasing");
+            BE_LOG(Warn, "[login-band] tick skipped scene-releasing");
         }
         return;
     }
@@ -3295,27 +3340,32 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
         return;
     }
     const uint64_t now = GetTickCount64();
-    if (panel_instance &&
-        (g_login_band.instance != panel_instance ||
+    const auto revision = g_theme_revision.load(std::memory_order_acquire);
+    if (g_login_band.theme_revision != revision) {
+        g_login_band.discovery = {};
+        g_login_band.theme_revision = revision;
+    }
+    if (panel_instance && (g_login_band.instance != panel_instance ||
             !g_login_band.panel_transform)) {
+        // OnValueChanged signals a fresh panel even during polling backoff.
         if (!CaptureLoginBandFromInstance(panel_instance,
-                "LoginEnterGamePanel.OnValueChanged.postfix") ||
-            !apply_scope.IsValid()) {
+                "LoginEnterGamePanel.OnValueChanged.postfix") || !apply_scope.IsValid()) {
             return;
         }
     }
     if (!g_login_band.panel_transform) {
-        if (now < g_login_band.next_discovery_tick) {
-            return;
-        }
+        if (!g_login_band.discovery.Ready(now)) return;
+        auto retry = g_login_band.discovery;
         void* panel = FindNamedGameObject("EnterGamePanel");
         if (!CaptureLoginBand(nullptr, panel, "scene-fallback")) {
-            g_login_band.next_discovery_tick = now + 500;
+            if (apply_scope.IsValid()) {
+                retry.Defer(now, 250, 2000);
+                g_login_band.discovery = retry;
+                g_login_band.theme_revision = revision;
+            }
             return;
         }
-        if (!apply_scope.IsValid()) {
-            return;
-        }
+        if (!apply_scope.IsValid()) return;
     }
 
     size_t applied = 0;
@@ -3343,8 +3393,8 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
             state.material_color_property = color_property;
             if (!state.source_material || state.material_color_property.empty()) {
                 ++remap_failed;
-                if (g_diagnostics.load()) {
-                    Log("[login-band-remap] unavailable path=" + state.path +
+                if (BE_LOG_ENABLED(Debug)) {
+                    BE_LOG(Warn, "[login-band-remap] unavailable path=" + state.path +
                         " reason=no-source-material-color-property");
                 }
                 continue;
@@ -3374,13 +3424,13 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
                 }
                 state.themed_material = nullptr;
                 state.themed_material_owned = false;
-                if (g_diagnostics.load()) {
+                if (BE_LOG_ENABLED(Debug)) {
                     const std::string source_name =
                         VisualObjectName(state.source_material);
                     if (!apply_scope.IsValid()) {
                         break;
                     }
-                    Log("[login-band-remap] failed path=" + state.path +
+                    BE_LOG(Error, "[login-band-remap] failed path=" + state.path +
                         " sourceMaterial=" + source_name +
                         " property=" + state.material_color_property);
                 }
@@ -3393,7 +3443,7 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
             state.material_remap_applied = true;
             state.themed_color = themed_color;
             ++applied;
-            if (g_diagnostics.load()) {
+            if (BE_LOG_ENABLED(Debug)) {
                 const std::string source_name =
                     VisualObjectName(state.source_material);
                 if (!apply_scope.IsValid()) {
@@ -3404,7 +3454,7 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
                 if (!apply_scope.IsValid()) {
                     break;
                 }
-                Log("[login-band-remap] applied path=" + state.path +
+                BE_LOG(Info, "[login-band-remap] applied path=" + state.path +
                     " sourceMaterial=" + source_name +
                     " themedMaterial=" + themed_name +
                     " property=" + state.material_color_property +
@@ -3428,14 +3478,14 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
                 break;
             }
             if (current_material != state.themed_material) {
-                if (g_diagnostics.load() && !state.material_drift_logged) {
+                if (BE_LOG_ENABLED(Debug) && !state.material_drift_logged) {
                     state.material_drift_logged = true;
                     const std::string current_name =
                         VisualObjectName(current_material);
                     if (!apply_scope.IsValid()) {
                         break;
                     }
-                    Log("[login-band-drift] kind=material phase=" +
+                    BE_LOG(Debug, "[login-band-drift] kind=material phase=" +
                         std::string(phase ? phase : "unknown") +
                         " path=" + state.path + " material=" + current_name);
                 }
@@ -3465,10 +3515,10 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
         if (RgbDiffer(current, neutral)) {
             // A yellow RGB here after the first apply means the game rewrote
             // Graphic.color behind us (animation write-back).
-            if (g_diagnostics.load() && state.neutral_color_applied &&
+            if (BE_LOG_ENABLED(Debug) && state.neutral_color_applied &&
                 !state.color_drift_logged) {
                 state.color_drift_logged = true;
-                Log("[login-band-drift] kind=graphic-color phase=" +
+                BE_LOG(Info, "[login-band-drift] kind=graphic-color phase=" +
                     std::string(phase ? phase : "unknown") +
                     " path=" + state.path + " color=" + ColorText(current));
             }
@@ -3497,9 +3547,9 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
             }
             Color renderer_neutral{1.0f, 1.0f, 1.0f, renderer_color.a};
             if (RgbDiffer(renderer_color, renderer_neutral)) {
-                if (g_diagnostics.load() && !state.renderer_drift_logged) {
+                if (BE_LOG_ENABLED(Debug) && !state.renderer_drift_logged) {
                     state.renderer_drift_logged = true;
-                    Log("[login-band-drift] kind=canvas-renderer-color phase=" +
+                    BE_LOG(Info, "[login-band-drift] kind=canvas-renderer-color phase=" +
                         std::string(phase ? phase : "unknown") +
                         " path=" + state.path +
                         " color=" + ColorText(renderer_color));
@@ -3530,10 +3580,10 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
         }
         Color neutral{1.0f, 1.0f, 1.0f, current.a};
         if (RgbDiffer(current, neutral)) {
-            if (g_diagnostics.load() && !group.drift_logged &&
+            if (BE_LOG_ENABLED(Debug) && !group.drift_logged &&
                 RgbDiffer(current, group.last_color)) {
                 group.drift_logged = true;
-                Log("[login-band-drift] kind=canvas-group-color phase=" +
+                BE_LOG(Info, "[login-band-drift] kind=canvas-group-color phase=" +
                     std::string(phase ? phase : "unknown") +
                     " path=" + group.path + " color=" + ColorText(current));
             }
@@ -3546,13 +3596,13 @@ void ApplyLoginBandTheme(const ModelConfiguration& configuration,
         group.last_color = neutral;
     }
     if (!apply_scope.IsValid()) {
-        Log("[login-band] apply aborted after scene release generation=" +
+        BE_LOG(Info, "[login-band] apply aborted after scene release generation=" +
             std::to_string(g_login_band_generation.load(
                 std::memory_order_acquire)));
         return;
     }
     if ((applied > 0 || remap_failed > 0) && !g_login_band.apply_logged) {
-        Log("[login-band] theme applied graphics=" + std::to_string(applied) +
+        BE_LOG(Info, "[login-band] theme applied graphics=" + std::to_string(applied) +
             " remapFailed=" + std::to_string(remap_failed) +
             " mode=material-clone sprite-preserved=true alpha=preserved");
         g_login_band.apply_logged = true;
@@ -3569,7 +3619,7 @@ void ClearLoginBandState(const char* reason) {
         if (!already_releasing) {
             const bool during_apply =
                 g_login_band_applying.load(std::memory_order_acquire);
-            Log("[login-band] release requested generation=" +
+            BE_LOG(Info, "[login-band] release requested generation=" +
                 std::to_string(g_login_band_generation.load(
                     std::memory_order_acquire)) +
                 " duringApply=" + (during_apply ? "true" : "false") +
@@ -3633,7 +3683,7 @@ bool AlignReplacementAnchor(bool snap_vertical, float delta_time = 0.0f) {
             static_cast<double>(original_position.z - replacement_position.z),
             static_cast<double>(aligned.x), static_cast<double>(aligned.y),
             static_cast<double>(aligned.z));
-        Log(message);
+        BE_LOG(Info, message);
     }
     return true;
 }
@@ -3664,7 +3714,7 @@ bool ApplyPhaseFacing(SequencePhase phase) {
         "[model-facing] phase=%s localYaw=%.1f%s",
         PhaseName(phase), static_cast<double>(yaw),
         phase == SequencePhase::SitToWalk ? " smooth-to-zero=true" : "");
-    Log(message);
+    BE_LOG(Info, message);
     return true;
 }
 
@@ -3689,10 +3739,12 @@ void CleanupScene(const char* reason) {
         DestroyObject(g_actor.replacement);
     }
     if (g_actor.original || g_actor.replacement) {
-        Log(std::string("[model-cleanup] reason=") + reason);
+        BE_LOG(Info, std::string("[model-cleanup] reason=") + reason);
     }
     g_actor = {};
-    g_next_actor_discovery_tick = 0;
+    g_actor_discovery = {};
+    g_asset_retry = {};
+    g_manager_retry = {};
 }
 
 bool ResourcesReady() {
@@ -3718,7 +3770,7 @@ void* LoadAsset(uint64_t path_hash, void* type_object, const char* label) {
     std::snprintf(message, sizeof(message),
         "[model-load] asset=%s hash=%016llX result=%p",
         label, static_cast<unsigned long long>(path_hash), asset);
-    Log(message);
+    BE_LOG(Info, message);
     return asset;
 }
 
@@ -3747,27 +3799,30 @@ bool ValidateLoadedClips(const ModelConfiguration& configuration) {
             empty_readable ? "true" : "false", empty ? "true" : "false",
             human_readable ? "true" : "false",
             human_motion ? "true" : "false");
-        Log(message);
+        BE_LOG(Info, message);
         return false;
     }
     return true;
 }
 
-bool LoadConfiguredAssets() {
+bool LoadConfiguredAssets(uint64_t now = GetTickCount64()) {
     if (g_assets_ready) {
         return true;
     }
-    const uint64_t now = GetTickCount64();
-    if (now < g_next_asset_retry_tick || !g_initial_hash_ready.load()) {
+    if (!g_asset_retry.Ready(now) || !g_manager_retry.Ready(now) ||
+        !g_initial_hash_ready.load(std::memory_order_acquire) ||
+        !g_main_hash_ready.load(std::memory_order_acquire)) {
         return false;
     }
     // Wait for the real InitMain hook. Forcing readiness once the
     // resource manager reports initialized loads the prefab before its
     // dependency set is complete; the clone then carries an Animator with
     // avatar=null / human=false (verified on Android 1.5.3).
-    if (!g_main_hash_ready.load(std::memory_order_acquire) || !ResourcesReady()) {
+    if (!ResourcesReady()) {
+        g_manager_retry.Defer(now, 50, 500);
         return false;
     }
+    g_manager_retry = {};
     const ModelConfiguration configuration = ConfigurationSnapshot();
     if (!configuration.model_replacement_enabled) {
         return false;
@@ -3780,7 +3835,7 @@ bool LoadConfiguredAssets() {
         g_model_prefab_root =
             g_host->gchandle_new(g_host->context, g_model_prefab, 0);
     }
-    for (size_t index = 0; index < g_clips.size() && g_model_prefab; ++index) {
+    for (size_t index = 0; index < g_clips.size() && g_model_prefab_root; ++index) {
         g_clips[index] = LoadAsset(configuration.clips[index].path_hash,
             g_classes.animation_clip.type_object,
             configuration.clips[index].label.c_str());
@@ -3788,6 +3843,7 @@ bool LoadConfiguredAssets() {
             g_clip_roots[index] =
                 g_host->gchandle_new(g_host->context, g_clips[index], 0);
         }
+        if (!g_clip_roots[index]) break;
     }
     g_assets_ready = g_model_prefab && g_model_prefab_root != 0 &&
         std::all_of(g_clips.begin(), g_clips.end(),
@@ -3797,13 +3853,15 @@ bool LoadConfiguredAssets() {
         ValidateLoadedClips(configuration);
     if (!g_assets_ready) {
         ReleaseAssets();
-        g_next_asset_retry_tick = now + 2000;
-        Log("[model-load] configured sequence incomplete; retry scheduled");
+        g_asset_retry.Defer(now, 2000, 30000);
+        BE_LOG(Warn, "[model-load] configured sequence incomplete; retry ms=" +
+            std::to_string(g_asset_retry.delay));
         return false;
     }
+    g_asset_retry = {};
     g_loaded_revision.store(g_configuration_revision.load(),
         std::memory_order_release);
-    Log("[model-load] model and all four animation clips are resident");
+    BE_LOG(Info, "[model-load] model and all four animation clips are resident");
     return true;
 }
 
@@ -3858,7 +3916,7 @@ bool CopyTransformAndLayer(void* original, void* replacement, float scale_factor
         "[model-transform] scaleFactor=%.3f localPosition=(%.3f,%.3f,%.3f) layer=%d",
         static_cast<double>(scale_factor), static_cast<double>(position.x),
         static_cast<double>(position.y), static_cast<double>(position.z), layer);
-    Log(message);
+    BE_LOG(Info, message);
     g_actor.original_transform = original_transform;
     g_actor.replacement_transform = replacement_transform;
     g_actor.original_anchor = FindTransformByName(
@@ -3866,7 +3924,7 @@ bool CopyTransformAndLayer(void* original, void* replacement, float scale_factor
     g_actor.replacement_anchor = FindTransformByName(
         replacement_transform, "Bip001_Pelvis");
     if (!g_actor.original_anchor || !g_actor.replacement_anchor) {
-        Log("[model-anchor] Bip001_Pelvis missing; copied sibling root pose retained");
+        BE_LOG(Warn, "[model-anchor] Bip001_Pelvis missing; copied sibling root pose retained");
     }
     return true;
 }
@@ -4056,7 +4114,7 @@ bool StartPhase(SequencePhase phase, const char* source) {
     Unbox(Invoke(g_methods.clip_length, clip, nullptr,
         "AnimationClip.get_length"), length);
     if (!(length > 0.0f)) {
-        Log("[model-sequence] clip length is invalid");
+        BE_LOG(Warn, "[model-sequence] clip length is invalid");
         return false;
     }
     DestroyPlayableGraph();
@@ -4066,7 +4124,7 @@ bool StartPhase(SequencePhase phase, const char* source) {
     PlayableData mixer{};
     if (!BuildPlayableGraph(g_actor.animator, clip, speed, playback_loop,
             sample_time, use_mixer, graph, primary, secondary, mixer)) {
-        Log(std::string("[model-animation] PlayableGraph setup failed phase=") +
+        BE_LOG(Error, std::string("[model-animation] PlayableGraph setup failed phase=") +
             PhaseName(phase));
         return false;
     }
@@ -4093,7 +4151,7 @@ bool StartPhase(SequencePhase phase, const char* source) {
     }
     g_actor.phase_elapsed = 0.0;
     if (!ApplyPhaseFacing(phase)) {
-        Log("[model-facing] warning: phase-facing update failed");
+        BE_LOG(Error, "[model-facing] warning: phase-facing update failed");
     }
     char message[384]{};
     std::snprintf(message, sizeof(message),
@@ -4104,7 +4162,7 @@ bool StartPhase(SequencePhase phase, const char* source) {
         configuration.clips[clip_index].label.c_str(),
         static_cast<double>(length), static_cast<double>(g_actor.phase_length),
         speed, playback_loop ? "true" : "false", sample_time);
-    Log(message);
+    BE_LOG(Info, message);
     char graph_message[420]{};
     std::snprintf(graph_message, sizeof(graph_message),
         "[model-animation] graph started phase=%s graph=%p version=%u "
@@ -4113,7 +4171,7 @@ bool StartPhase(SequencePhase phase, const char* source) {
         PhaseName(phase), graph.handle, graph.version, g_actor.playable.handle,
         speed, playback_loop ? "true" : "false", sample_time,
         hold_forward_pose ? "true" : "false", use_mixer ? "true" : "false");
-    Log(graph_message);
+    BE_LOG(Info, graph_message);
     return true;
 }
 
@@ -4122,7 +4180,7 @@ bool PrepareAnimation(void* replacement) {
         replacement, g_classes.animator.type_object);
     const int animator_count = ManagedArrayLength(animators);
     if (!animators || animator_count <= 0) {
-        Log("[model-animation] replacement has no Animator");
+        BE_LOG(Info, "[model-animation] replacement has no Animator");
         return false;
     }
 
@@ -4180,7 +4238,7 @@ bool PrepareAnimation(void* replacement) {
             status.initialized_readable ? "true" : "false",
             status.human ? "true" : "false",
             status.human_readable ? "true" : "false", status.avatar);
-        Log(readiness);
+        BE_LOG(Info, readiness);
     };
 
     std::vector<AnimatorStatus> candidates;
@@ -4190,7 +4248,7 @@ bool PrepareAnimation(void* replacement) {
     for (int index = 0; index < animator_count; ++index) {
         void* candidate = ManagedArrayValue(animators, index);
         if (!candidate || !configure(candidate)) {
-            Log("[model-animation] candidate setup failed index=" +
+            BE_LOG(Error, "[model-animation] candidate setup failed index=" +
                 std::to_string(index + 1));
             continue;
         }
@@ -4220,7 +4278,7 @@ bool PrepareAnimation(void* replacement) {
                 index + 1, original_count,
                 ObjectName(original_status.animator).c_str(),
                 original_status.avatar);
-            Log(message);
+            BE_LOG(Info, message);
             if (!fallback_avatar && original_status.avatar) {
                 fallback_avatar = original_status.avatar;
             }
@@ -4239,23 +4297,23 @@ bool PrepareAnimation(void* replacement) {
                 status = inspect(status.animator);
                 if (usable(status)) {
                     animator = status.animator;
-                    Log("[model-animation] avatar copy fallback applied name=" +
+                    BE_LOG(Warn, "[model-animation] avatar copy fallback applied name=" +
                         ObjectName(animator) + " human=true");
                     break;
                 }
             }
         } else {
-            Log("[model-animation] avatar copy fallback failed: original actor "
+            BE_LOG(Error, "[model-animation] avatar copy fallback failed: original actor "
                 "has no Animator with Avatar");
         }
     }
     if (!animator && generic_animator) {
         animator = generic_animator;
-        Log("[model-animation] no humanoid Avatar available; using initialized "
+        BE_LOG(Info, "[model-animation] no humanoid Avatar available; using initialized "
             "generic Animator name=" + ObjectName(animator));
     }
     if (!animator) {
-        Log("[model-animation] no initialized Animator was found; replacement rejected");
+        BE_LOG(Warn, "[model-animation] no initialized Animator was found; replacement rejected");
         return false;
     }
 
@@ -4281,7 +4339,7 @@ void RollbackReplacement(void* replacement, const char* reason) {
     g_actor.replacement_transform = nullptr;
     g_actor.replacement_anchor = nullptr;
     g_actor.anchor_alignment_logged = false;
-    Log(std::string("[model-replace] rollback reason=") +
+    BE_LOG(Info, std::string("[model-replace] rollback reason=") +
         (reason ? reason : "unknown") +
         " replacementDestroyed=true originalRestored=true");
 }
@@ -4297,7 +4355,7 @@ bool InstantiateReplacement() {
     g_actor.replacement_attempted = true;
     void* replacement = SafeCloneWithParent(g_model_prefab, g_actor.parent);
     if (!replacement) {
-        Log("[model-replace] replacement Instantiate returned null");
+        BE_LOG(Info, "[model-replace] replacement Instantiate returned null");
         return false;
     }
     if (!SetActive(replacement, false)) {
@@ -4323,9 +4381,9 @@ bool InstantiateReplacement() {
         return false;
     }
     if (!AlignReplacementAnchor(true)) {
-        Log("[model-anchor] initial alignment unavailable; copied root pose retained");
+        BE_LOG(Warn, "[model-anchor] initial alignment unavailable; copied root pose retained");
     }
-    Log("[model-replace] complete actor replacement active original=" +
+    BE_LOG(Info, "[model-replace] complete actor replacement active original=" +
         ObjectName(g_actor.original) + " replacement=" + ObjectName(replacement) +
         " originalRootActive=true");
     return true;
@@ -4340,19 +4398,19 @@ void CaptureActor(void* instance, void* parent, const char* source) {
     }
     g_actor.original = instance;
     g_actor.parent = parent;
-    Log(std::string("[model-capture] source=") + source + " name=" +
+    BE_LOG(Debug, std::string("[model-capture] source=") + source + " name=" +
         ObjectName(instance));
 }
 
-void DiscoverExistingLoginActor() {
+void DiscoverExistingLoginActor(uint64_t now = GetTickCount64()) {
     if (g_actor.original || !g_host || !g_host->string_new) {
         return;
     }
-    const uint64_t now = GetTickCount64();
-    if (now < g_next_actor_discovery_tick) {
-        return;
-    }
-    g_next_actor_discovery_tick = now + 250;
+    if (!g_actor_discovery.Ready(now)) return;
+    // Keep the prompt initial search while A1 is held. The clone hook can
+    // still capture an actor immediately during a later polling delay.
+    g_actor_discovery.Defer(now, 250,
+        g_actor.gate_requested && !g_actor.gate_timed_out ? 250 : 4000);
 
     static constexpr std::array<const char*, 4> kActorNames{
         "SK_actor_female(Clone)",
@@ -4527,7 +4585,7 @@ bool TickFinalMixer() {
             g_actor.mixer_blend_count + 1, current_input, next_input,
             current_time, next_time,
             static_cast<double>(configuration.crossfade_duration));
-        Log(message);
+        BE_LOG(Info, message);
     }
     if (normalized + 0.0005 < 1.0) {
         return true;
@@ -4550,7 +4608,7 @@ bool TickFinalMixer() {
             "[model-crossfade] cycle=%u complete active=%d time=%.3f",
             g_actor.mixer_blend_count, g_actor.mixer_active_input,
             completed_time);
-        Log(message);
+        BE_LOG(Info, message);
     }
     return true;
 }
@@ -4577,7 +4635,7 @@ void ProcessSequence(float delta_time) {
         configuration.use_crossfade) {
         if (!TickFinalMixer() && !g_actor.mixer_fault_logged) {
             g_actor.mixer_fault_logged = true;
-            Log("[model-crossfade] mixer update failed; animation held");
+            BE_LOG(Error, "[model-crossfade] mixer update failed; animation held");
         }
         return;
     }
@@ -4602,7 +4660,7 @@ void ProcessSequence(float delta_time) {
             "[model-sequence] native loop phase=%s playableTime=%.3f readable=%s",
             PhaseName(g_actor.phase), playable_time,
             readable ? "true" : "false");
-        Log(message);
+        BE_LOG(Info, message);
         return;
     }
     if (g_actor.phase == SequencePhase::SitSpecial) {
@@ -4615,8 +4673,9 @@ void ProcessSequence(float delta_time) {
 void TryActivate() {
     const ModelConfiguration configuration = ConfigurationSnapshot();
     if (!configuration.model_replacement_enabled) {
-        if (g_actor.replacement) {
+        if (g_cleanup_requested.exchange(false) || g_actor.replacement) {
             CleanupScene("configuration-disabled");
+            ReleaseAssets();
         }
         return;
     }
@@ -4656,7 +4715,7 @@ void __fastcall LoginDecorateTickHook(void* instance, float delta_time,
     if (g_login_scene_releasing.load(std::memory_order_acquire)) {
         if (!g_login_band_release_skip_logged.exchange(true,
                 std::memory_order_acq_rel)) {
-            Log("[login-band] decorate tick skipped scene-releasing");
+            BE_LOG(Warn, "[login-band] decorate tick skipped scene-releasing");
         }
         return;
     }
@@ -4699,15 +4758,20 @@ void __fastcall LoginDecorateReleaseHook(void* instance, void* method) {
     ClearLoginBandState("LoginDecorateUI.OnRelease");
     if (g_logo.instance == instance) {
         g_logo = {};
-        Log("[logo-theme] LoginDecorateUI released; cached Graphic state cleared");
+        BE_LOG(Info, "[logo-theme] LoginDecorateUI released; cached Graphic state cleared");
     }
     if (g_original_login_decorate_release) {
         g_original_login_decorate_release(instance, method);
     }
+    // A Logo-only installation has neither OnBind nor OnValueChanged to
+    // reopen the next scene. Keep reentrant ticks guarded until release exits.
+    if (!g_login_band_hook_installed && !g_model_hooks_installed) {
+        BeginLoginBandScene("LoginDecorateUI.OnRelease complete");
+    }
 }
 
 void QueuePhase(void* controller, SequencePhase phase, const char* source) {
-    if (!controller) {
+    if (!g_model_hooks_installed.load(std::memory_order_acquire) || !controller) {
         return;
     }
     if (!g_actor.controller) {
@@ -4730,18 +4794,24 @@ void QueuePhase(void* controller, SequencePhase phase, const char* source) {
     if (g_actor.replacement) {
         g_actor.pending = phase;
     }
-    Log(std::string("[model-sequence] queued phase=") + PhaseName(phase) +
+    BE_LOG(Debug, std::string("[model-sequence] queued phase=") + PhaseName(phase) +
         " source=" + (source ? source : "unknown") +
         " replacementReady=" + (g_actor.replacement ? "true" : "false"));
 }
 
 void __fastcall LoginBindHook(void* instance, void* method) {
-    BeginLoginBandScene("LoginSceneRoot.OnBindToManager");
-    g_requested_phase.store(SequencePhase::SitLoop);
+    const bool active = g_model_hooks_installed.load(std::memory_order_acquire);
+    if (active) {
+        g_asset_retry = {};
+        g_manager_retry = {};
+        g_actor_discovery = {};
+        BeginLoginBandScene("LoginSceneRoot.OnBindToManager");
+        g_requested_phase.store(SequencePhase::SitLoop);
+    }
     if (g_original_login_bind) {
         g_original_login_bind(instance, method);
     }
-    TryActivate();
+    if (active) TryActivate();
 }
 
 void* __fastcall CloneWithParentHook(void* original, void* parent,
@@ -4749,7 +4819,8 @@ void* __fastcall CloneWithParentHook(void* original, void* parent,
     void* instance = g_original_clone_with_parent
         ? g_original_clone_with_parent(original, parent, world_position_stays, method)
         : nullptr;
-    if (original && instance && !g_actor.original &&
+    if (g_model_hooks_installed.load(std::memory_order_acquire) &&
+        original && instance && !g_actor.original &&
         !g_login_scene_releasing.load(std::memory_order_acquire)) {
         const std::string name = ObjectName(original);
         if (name.starts_with("SK_actor_")) {
@@ -4763,12 +4834,19 @@ void __fastcall InitMainHashHook(void* instance, void* method) {
     if (g_original_init_main_hash) {
         g_original_init_main_hash(instance, method);
     }
+    if (!g_model_hooks_installed.load(std::memory_order_acquire)) return;
+    g_asset_retry = {};
+    g_manager_retry = {};
     g_main_hash_ready.store(true);
-    Log("[model-resource] Main path hash ready");
+    BE_LOG(Info, "[model-resource] Main path hash ready");
     TryActivate();
 }
 
 void __fastcall InitInitialHashHook(void* instance, void* method) {
+    if (!g_model_hooks_installed.load(std::memory_order_acquire)) {
+        if (g_original_init_initial_hash) g_original_init_initial_hash(instance, method);
+        return;
+    }
     g_initial_hash_ready.store(false);
     CleanupScene("Initial path hash rebuild");
     ReleaseAssets();
@@ -4776,20 +4854,19 @@ void __fastcall InitInitialHashHook(void* instance, void* method) {
         g_original_init_initial_hash(instance, method);
     }
     g_initial_hash_ready.store(true);
-    Log("[model-resource] Initial path hash ready");
+    BE_LOG(Info, "[model-resource] Initial path hash ready");
     TryActivate();
 }
 
 void __fastcall AnimationTickHook(void* instance, float delta_time, void* method) {
-    if (!g_actor.controller) {
-        g_actor.controller = instance;
-    }
-    if (g_actor.controller != instance) {
+    if (!g_model_hooks_installed.load(std::memory_order_acquire) ||
+        (g_actor.controller && g_actor.controller != instance)) {
         if (g_original_anim_tick) {
             g_original_anim_tick(instance, delta_time, method);
         }
         return;
     }
+    g_actor.controller = instance;
     TryActivate();
 
     const ModelConfiguration configuration = ConfigurationSnapshot();
@@ -4803,14 +4880,14 @@ void __fastcall AnimationTickHook(void* instance, float delta_time, void* method
         if (elapsed < kAnimationGateTimeoutMs) {
             if (!g_actor.tick_held) {
                 g_actor.tick_held = true;
-                Log("[model-gate] holding A1 Tick until replacement is ready");
+                BE_LOG(Debug, "[model-gate] holding A1 Tick until replacement is ready");
             }
             return;
         }
         g_actor.tick_held = false;
         if (!g_actor.gate_timed_out) {
             g_actor.gate_timed_out = true;
-            Log("[model-gate] timed out after 5 seconds; original Tick resumed");
+            BE_LOG(Warn, "[model-gate] timed out after 5 seconds; original Tick resumed");
         }
     }
 
@@ -4826,11 +4903,11 @@ void __fastcall AnimationTickHook(void* instance, float delta_time, void* method
             g_requested_phase.store(SequencePhase::SitLoop);
             g_actor.last_requested = SequencePhase::SitLoop;
             g_actor.pending = SequencePhase::SitLoop;
-            Log(was_held
+            BE_LOG(Info, was_held
                 ? "[model-gate] replacement ready; released Tick and restarted A1"
                 : "[model-gate] replacement ready before first Tick; restarted A1");
         } else {
-            Log("[model-gate] replacement setup failed; original animation retained");
+            BE_LOG(Error, "[model-gate] replacement setup failed; original animation retained");
         }
     }
 
@@ -4845,9 +4922,11 @@ void __fastcall AnimationReleaseHook(void* instance, void* method) {
     // The decorate controller is released before the EnterGamePanel's static
     // band is destroyed. Keep the band material clone alive until the login
     // scene animation controller releases the whole login scene.
-    ClearLoginBandState("LoginSceneAnimCtrl.OnRelease");
-    CleanupScene("LoginSceneAnimCtrl.OnRelease");
-    g_requested_phase.store(SequencePhase::SitLoop);
+    if (g_model_hooks_installed.load(std::memory_order_acquire)) {
+        ClearLoginBandState("LoginSceneAnimCtrl.OnRelease");
+        CleanupScene("LoginSceneAnimCtrl.OnRelease");
+        g_requested_phase.store(SequencePhase::SitLoop);
+    }
     if (g_original_anim_release) {
         g_original_anim_release(instance, method);
     }
@@ -4886,15 +4965,16 @@ void __fastcall AnimationTransitionHook(void* instance, void* method) {
         "LoginSceneAnimCtrl._PlayA1A2Impl");
 }
 
-bool Hook(RuntimeMethod& method, void* detour, void** original) {
-    const BE_Result status = g_host->create_hook(g_host->context, kModuleId,
+bool Hook(RuntimeMethod& method, void* detour, void** original,
+    const char* owner = kModuleId) {
+    const BE_Result status = g_host->create_hook(g_host->context, owner,
         method.pointer, detour, original);
     if (status != BE_Result_Ok) {
-        Log(std::string("[model-hook] failed key=") + method.key +
+        BE_LOG(Error, std::string("[model-hook] failed key=") + method.key +
             " result=" + ResultName(status));
         return false;
     }
-    Log(std::string("[model-hook] installed key=") + method.key);
+    BE_LOG(Warn, std::string("[model-hook] installed key=") + method.key);
     return true;
 }
 
@@ -4916,63 +4996,74 @@ void ClearOriginals() {
     g_original_clone_with_parent = nullptr;
 }
 
-bool InstallModelHooks() {
-    if (g_model_hooks_installed) {
-        return true;
-    }
-    if (!g_model_contract_ready) {
-        Log("[model-hook] feature=model unavailable; contract is incomplete");
-        return true;
-    }
-    const bool installed =
-        Hook(g_methods.login_bind, reinterpret_cast<void*>(&LoginBindHook),
-            reinterpret_cast<void**>(&g_original_login_bind)) &&
-        Hook(g_methods.init_main_hash, reinterpret_cast<void*>(&InitMainHashHook),
-            reinterpret_cast<void**>(&g_original_init_main_hash)) &&
-        Hook(g_methods.init_initial_hash, reinterpret_cast<void*>(&InitInitialHashHook),
-            reinterpret_cast<void**>(&g_original_init_initial_hash)) &&
-        Hook(g_methods.anim_tick, reinterpret_cast<void*>(&AnimationTickHook),
-            reinterpret_cast<void**>(&g_original_anim_tick)) &&
-        Hook(g_methods.anim_release, reinterpret_cast<void*>(&AnimationReleaseHook),
-            reinterpret_cast<void**>(&g_original_anim_release)) &&
-        Hook(g_methods.anim_change_state,
-            reinterpret_cast<void*>(&AnimationChangeStateHook),
-            reinterpret_cast<void**>(&g_original_anim_change_state)) &&
-        Hook(g_methods.anim_reset_a1, reinterpret_cast<void*>(&AnimationResetA1Hook),
-            reinterpret_cast<void**>(&g_original_anim_reset_a1)) &&
-        Hook(g_methods.anim_play_special,
-            reinterpret_cast<void*>(&AnimationSpecialHook),
-            reinterpret_cast<void**>(&g_original_anim_play_special)) &&
-        Hook(g_methods.anim_play_transition,
-            reinterpret_cast<void*>(&AnimationTransitionHook),
-            reinterpret_cast<void**>(&g_original_anim_play_transition)) &&
-        Hook(g_methods.clone_with_parent,
-            reinterpret_cast<void*>(&CloneWithParentHook),
-            reinterpret_cast<void**>(&g_original_clone_with_parent));
-    if (!installed) {
-        g_host->release_module_hooks(g_host->context, kModuleId);
-        ClearOriginals();
-        g_hooks_installed = false;
-        g_model_hooks_installed = false;
-        g_logo_hooks_installed = false;
-        g_login_band_hook_installed = false;
-        g_login_band_animation_hook_installed = false;
-        g_login_band_canvas_hook_installed = false;
-        g_state.store(ModuleState::Failed);
-        return false;
-    }
-    g_model_hooks_installed = true;
-    g_hooks_installed = true;
-    Log("[model-hook] feature=model active");
+bool HookActor(RuntimeMethod& method, void* detour, void** original) {
+    if (!Hook(method, detour, original, kActorHookOwner)) return false;
+    g_actor_hooks_attached = true;
     return true;
 }
 
+bool ReleaseActorHooks() {
+    g_model_hooks_installed.store(false, std::memory_order_release);
+    if (!g_actor_hooks_attached) return true;
+    if (!g_host || g_host->release_module_hooks(g_host->context, kActorHookOwner) != BE_Result_Ok) {
+        BE_LOG(Info, "[model-hook] actor rollback pending; callbacks remain pass-through");
+        return false;
+    }
+    g_actor_hooks_attached = false;
+    return true;
+}
+
+void InstallModelHooks() {
+    if (g_model_hooks_installed || !ReleaseActorHooks()) return;
+    if (!g_model_contract_ready) ResolveModelContract();
+    if (!g_model_contract_ready) return;
+    const bool installed =
+        HookActor(g_methods.login_bind, reinterpret_cast<void*>(&LoginBindHook),
+            reinterpret_cast<void**>(&g_original_login_bind)) &&
+        HookActor(g_methods.init_main_hash, reinterpret_cast<void*>(&InitMainHashHook),
+            reinterpret_cast<void**>(&g_original_init_main_hash)) &&
+        HookActor(g_methods.init_initial_hash, reinterpret_cast<void*>(&InitInitialHashHook),
+            reinterpret_cast<void**>(&g_original_init_initial_hash)) &&
+        HookActor(g_methods.anim_tick, reinterpret_cast<void*>(&AnimationTickHook),
+            reinterpret_cast<void**>(&g_original_anim_tick)) &&
+        HookActor(g_methods.anim_release, reinterpret_cast<void*>(&AnimationReleaseHook),
+            reinterpret_cast<void**>(&g_original_anim_release)) &&
+        HookActor(g_methods.anim_change_state,
+            reinterpret_cast<void*>(&AnimationChangeStateHook),
+            reinterpret_cast<void**>(&g_original_anim_change_state)) &&
+        HookActor(g_methods.anim_reset_a1, reinterpret_cast<void*>(&AnimationResetA1Hook),
+            reinterpret_cast<void**>(&g_original_anim_reset_a1)) &&
+        HookActor(g_methods.anim_play_special,
+            reinterpret_cast<void*>(&AnimationSpecialHook),
+            reinterpret_cast<void**>(&g_original_anim_play_special)) &&
+        HookActor(g_methods.anim_play_transition,
+            reinterpret_cast<void*>(&AnimationTransitionHook),
+            reinterpret_cast<void**>(&g_original_anim_play_transition)) &&
+        HookActor(g_methods.clone_with_parent,
+            reinterpret_cast<void*>(&CloneWithParentHook),
+            reinterpret_cast<void**>(&g_original_clone_with_parent));
+    if (!installed) {
+        ReleaseActorHooks();
+        return;
+    }
+    g_model_hooks_installed.store(true, std::memory_order_release);
+    BE_LOG(Info, "[model-hook] feature=model active");
+}
+
 void InstallLogoHooks() {
+    // Both themes cache objects past this frame. Install their cleanup before
+    // publishing callbacks that can acquire those references.
+    if (!g_decorate_cleanup_installed && g_methods.login_decorate_release.method_info) {
+        g_decorate_cleanup_installed = Hook(g_methods.login_decorate_release,
+            reinterpret_cast<void*>(&LoginDecorateReleaseHook),
+            reinterpret_cast<void**>(&g_original_login_decorate_release));
+    }
+    if (!g_decorate_cleanup_installed) return;
     if (g_logo_hooks_installed) {
         return;
     }
     if (!g_logo_contract_ready) {
-        Log("[model-hook] feature=logo unavailable; contract is incomplete");
+        BE_LOG(Warn, "[model-hook] feature=logo unavailable; contract is incomplete");
         return;
     }
     if (!Hook(g_methods.login_decorate_tick,
@@ -4981,13 +5072,7 @@ void InstallLogoHooks() {
         return;
     }
     g_logo_hooks_installed = true;
-    g_hooks_installed = true;
-    if (!Hook(g_methods.login_decorate_release,
-            reinterpret_cast<void*>(&LoginDecorateReleaseHook),
-            reinterpret_cast<void**>(&g_original_login_decorate_release))) {
-        Log("[model-hook] logo cleanup hook unavailable; Tick hook remains active");
-    }
-    Log("[model-hook] feature=logo active");
+    BE_LOG(Info, "[model-hook] feature=logo active");
 }
 
 void InstallLoginBandHook() {
@@ -4995,7 +5080,7 @@ void InstallLoginBandHook() {
         return;
     }
     if (!g_login_band_contract_ready) {
-        Log("[model-hook] feature=login-band unavailable; contract is incomplete");
+        BE_LOG(Warn, "[model-hook] feature=login-band unavailable; contract is incomplete");
         return;
     }
     if (!Hook(g_methods.login_enter_value_changed,
@@ -5004,75 +5089,95 @@ void InstallLoginBandHook() {
         return;
     }
     g_login_band_hook_installed = true;
-    g_hooks_installed = true;
+    if (!g_decorate_cleanup_installed) {
+        BE_LOG(Info, "[model-hook] login-band uses panel updates only; no cleanup callback");
+        return;
+    }
     if (g_methods.login_material_animation_late_tick.method_info &&
         Hook(g_methods.login_material_animation_late_tick,
             reinterpret_cast<void*>(&LoginMaterialAnimationLateTickHook),
             reinterpret_cast<void**>(&g_original_login_material_animation_late_tick))) {
-        g_login_band_animation_hook_installed = true;
-        Log("[model-hook] login-band post-animation hook active");
+        BE_LOG(Info, "[model-hook] login-band post-animation hook active");
     } else {
-        Log("[model-hook] login-band post-animation hook unavailable; value hook remains active");
+        BE_LOG(Warn, "[model-hook] login-band post-animation hook unavailable; value hook remains active");
     }
     if (g_methods.canvas_update_perform.method_info &&
         Hook(g_methods.canvas_update_perform,
             reinterpret_cast<void*>(&CanvasUpdatePerformHook),
             reinterpret_cast<void**>(&g_original_canvas_update_perform))) {
-        g_login_band_canvas_hook_installed = true;
-        Log("[model-hook] login-band canvas pre-render hook active");
+        BE_LOG(Info, "[model-hook] login-band canvas pre-render hook active");
     } else {
-        Log("[model-hook] login-band canvas pre-render hook unavailable; tick hooks remain active");
+        BE_LOG(Warn, "[model-hook] login-band canvas pre-render hook unavailable; tick hooks remain active");
     }
-    Log("[model-hook] feature=login-band active mode=material-clone sprite-preserved alpha-preserved");
+    BE_LOG(Debug, "[model-hook] feature=login-band active mode=material-clone sprite-preserved alpha-preserved");
 }
 
-bool InstallHooks(const ModelConfiguration& configuration) {
-    if (configuration.model_replacement_enabled && !InstallModelHooks()) {
-        return false;
-    }
+BE_Result InstallHooks(const ModelConfiguration& configuration, const char* text) {
     if (configuration.logo_theme_enabled) {
+        if (!g_logo_hooks_installed && !g_login_band_hook_installed) ResolveThemeContracts();
         InstallLogoHooks();
         InstallLoginBandHook();
     }
-    if (g_hooks_installed) {
+    if (configuration.model_replacement_enabled) InstallModelHooks();
+
+    const bool actor = configuration.model_replacement_enabled && g_model_hooks_installed;
+    const bool theme = configuration.logo_theme_enabled &&
+        (g_logo_hooks_installed || g_login_band_hook_installed);
+    if (actor || theme) {
+        g_contract_retries = 0;
+        g_retry_configuration.clear();
         g_state.store(ModuleState::Active);
         LogState(ModuleState::Active,
-            "requested opening-screen feature hooks are active");
-    } else {
-        g_state.store(ModuleState::Ready);
-        LogState(ModuleState::Ready,
-            "requested feature contracts were unavailable; module remains isolated");
+            actor && theme ? "actor and theme active" : actor ? "actor active" : "theme active");
+        return BE_Result_Ok;
     }
-    return true;
+    // The resolver reports NotFound for both late assemblies and obsolete
+    // members. Reprobe on a bounded number of host polls per configuration.
+    if (g_retry_configuration != text) {
+        g_retry_configuration = text;
+        g_contract_retries = 0;
+    }
+    if (g_contract_retries++ < kContractRetryLimit) {
+        g_state.store(ModuleState::Resolving);
+        LogState(ModuleState::Resolving, "requested features are not ready");
+        return BE_Result_NotReady;
+    }
+    g_state.store(ModuleState::ContractMismatch);
+    LogState(ModuleState::ContractMismatch, "requested features unavailable");
+    return BE_Result_ContractMismatch;
 }
 
 void StopHooks() {
-    if (g_hooks_installed && g_host && g_host->release_module_hooks) {
+    ReleaseActorHooks();
+    if ((g_decorate_cleanup_installed || g_login_band_hook_installed) && g_host) {
         g_host->release_module_hooks(g_host->context, kModuleId);
     }
-    g_hooks_installed = false;
-    g_model_hooks_installed = false;
+    g_decorate_cleanup_installed = false;
     g_logo_hooks_installed = false;
     g_login_band_hook_installed = false;
-    g_login_band_animation_hook_installed = false;
-    g_login_band_canvas_hook_installed = false;
     ClearOriginals();
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
-        !host->resolve_method || !host->resolve_field || !host->resolve_class ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
+        !host->resolve_method || !host->resolve_class ||
         !host->create_hook || !host->release_module_hooks || !host->runtime_invoke ||
-        !host->object_unbox || !host->object_new || !host->string_new ||
-        !host->copy_managed_string || !host->field_get_value_object ||
-        !host->gchandle_new || !host->gchandle_free || !host->log) {
+        !host->object_unbox || !host->string_new || !host->copy_managed_string ||
+        !host->log) {
         return BE_Result_ContractMismatch;
     }
     g_host = host;
-    if (!ResolveRuntimeContract()) {
-        return BE_Result_ContractMismatch;
-    }
-    Log("[model-config] awaiting configuration; dynamic metadata contract only");
+    g_methods = {};
+    g_classes = {};
+    g_fields = {};
+    g_main_hash_ready.store(false);
+    g_initial_hash_ready.store(false);
+    g_login_scene_releasing.store(false);
+    g_model_contract_ready = g_logo_contract_ready = g_login_band_contract_ready = false;
+    g_contract_retries = 0;
+    g_retry_configuration.clear();
+    g_state.store(ModuleState::Ready);
+    BE_LOG(Info, "[model-config] awaiting configuration; dynamic metadata contract only");
     return BE_Result_Ok;
 }
 
@@ -5083,11 +5188,10 @@ BE_Result BE_CALL ConfigurationChanged(const char* text) {
     ModelConfiguration next;
     std::string error;
     if (!ParseConfiguration(text, next, error)) {
-        Log("[model-config] rejected: " + error);
+        BE_LOG(Warn, "[model-config] rejected: " + error);
         return BE_Result_InvalidArgument;
     }
     const bool enabled = AnyFeatureEnabled(next);
-    const bool diagnostics = next.diagnostics;
     const std::string character = next.character_id;
     const bool model_enabled = next.model_replacement_enabled;
     const bool logo_enabled = next.logo_theme_enabled;
@@ -5095,14 +5199,17 @@ BE_Result BE_CALL ConfigurationChanged(const char* text) {
     {
         std::lock_guard lock(g_configuration_mutex);
         model_changed = !SameModelSettings(g_configuration, next);
+        if (g_configuration.logo_theme_enabled != next.logo_theme_enabled ||
+            RgbDiffer(g_configuration.logo_theme_color, next.logo_theme_color)) {
+            g_theme_revision.fetch_add(1, std::memory_order_release);
+        }
         g_configuration = std::move(next);
     }
-    g_diagnostics.store(diagnostics);
     if (model_changed) {
         g_configuration_revision.fetch_add(1);
         g_cleanup_requested.store(true);
     }
-    Log("[model-config] enabled=" + std::string(enabled ? "true" : "false") +
+    BE_LOG(Info, "[model-config] enabled=" + std::string(enabled ? "true" : "false") +
         " replacement=" + (model_enabled ? "true" : "false") +
         " logo=" + (logo_enabled ? "true" : "false") +
         " character=" + (character.empty() ? "<unknown>" : character) +
@@ -5110,17 +5217,18 @@ BE_Result BE_CALL ConfigurationChanged(const char* text) {
         " data-driven=true");
 
     const ModuleState state = g_state.load();
-    if (state == ModuleState::Failed || state == ModuleState::Stopped) {
+    if (state == ModuleState::Stopped) {
         return BE_Result_ContractMismatch;
     }
     if (!enabled) {
+        g_contract_retries = 0;
+        g_retry_configuration.clear();
         g_state.store(ModuleState::Disabled);
         LogState(ModuleState::Disabled,
             "all opening-screen features are disabled");
         return BE_Result_Ok;
     }
-    return InstallHooks(ConfigurationSnapshot())
-        ? BE_Result_Ok : BE_Result_Failed;
+    return InstallHooks(ConfigurationSnapshot(), text);
 }
 
 void BE_CALL Shutdown() {
@@ -5131,8 +5239,8 @@ void BE_CALL Shutdown() {
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
-    {kModuleId, "Login Model", "3.1.1", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{
+    {kModuleId, "Login Model", "3.1.1", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown};
@@ -5140,7 +5248,7 @@ const BE_ModuleApiV1 kApi{
 } // namespace
 } // namespace BetterEndfieldNext::Model
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &BetterEndfieldNext::Model::kApi;
 }
 
@@ -5158,3 +5266,6 @@ BE_EXPORT const char* BE_CALL BetterEndfieldNext_ModuleStartupV1(const wchar_t* 
     }
 }
 #endif
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

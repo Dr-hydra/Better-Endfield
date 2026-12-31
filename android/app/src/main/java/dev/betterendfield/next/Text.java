@@ -82,6 +82,8 @@ final class Text {
         put("语音包包含非法路径", "Invalid path in the voice pack.");
         put("语音包文件路径必须是相对路径", "Voice pack files must use relative paths.");
         put("语音包没有替换条目", "The voice pack has no entries.");
+        put("语言包不包含完整角色语音", "The language pack is missing lines for this character.");
+        put("语音包不可用：", "Voice pack unavailable: ");
         put("语音包清单头无效", "Invalid voice pack manifest header.");
         put("语音包解压后超过 2 GiB", "The extracted voice pack exceeds 2 GiB.");
         put("语音包路径越出包目录", "A file path points outside the voice pack.");
@@ -734,6 +736,28 @@ final class Text {
         put("已开始下载", "Download started");
         put("无法打开文件选择器", "Could not open the file picker");
         put("重试加载", "Retry");
+        put("日志与诊断", "Logs and diagnostics");
+        put("全局日志级别", "Global log level");
+        put("模块日志级别", "Module log levels");
+        put("跟随全局", "Use global level");
+        put("错误 · Error", "Error");
+        put("警告 · Warn", "Warning");
+        put("信息 · Info", "Info");
+        put("调试 · Debug", "Debug");
+        put("追踪 · Trace", "Trace");
+        put("管理器", "Manager");
+        put("游戏内宿主", "Game runtime");
+        put("相机与 MMD", "Camera and MMD");
+        put("清空日志", "Clear logs");
+        put("清空日志？", "Clear logs?");
+        put("清空本软件保存的运行日志。未运行的游戏会在下次启动时清理，已导出的文件不受影响。", "Clear app logs, including game logs on the next launch if the game is closed. Exported files are kept.");
+        put("日志清理请求已保存", "Log cleanup requested");
+        put("部分日志暂时无法清空", "Some logs could not be cleared");
+        put("管理员外观", "Endministrator appearance");
+        put("界面增强", "Interface");
+        put("开屏", "Title screen");
+        put("高级设置", "Advanced");
+        put("第三方模型", "Custom models");
         put("诊断日志", "Diagnostics");
         put("导出模块与游戏运行日志，用于反馈问题。读取游戏侧日志需要授予 root 权限。",
                 "Export module and game logs for troubleshooting. Reading game logs requires root access.");
@@ -745,9 +769,8 @@ final class Text {
         put("分享诊断日志", "Share diagnostics");
         put("日志已保存到\n", "Log saved to\n");
         put("无法创建日志目录", "Cannot create the log directory");
-        put("范围 0.05–20", "Range 0.05–20");
-        put("模型缩放应为 0.05–20；保留上次有效值",
-                "Model scale must be between 0.05 and 20; keeping the last valid value");
+        put("模型缩放应为 0.05–10，保留上次有效值", "Model scale must be between 0.05 and 10. Keeping the last valid value.");
+        put("所选开屏角色或动作暂不可用", "The selected title character or action is unavailable.");
         put("循环区间或混合时长无效；保留上次有效值",
                 "Invalid loop range or crossfade duration; keeping the last valid values");
         put("主题色应为 #RRGGBB；保留上次有效值",
@@ -793,7 +816,11 @@ final class Text {
         put("视频结束或图片轮播到末尾时自动重新循环",
                 "Restart automatically when the video ends or the slideshow reaches the last image");
         put("轮播间隔（秒）", "Slide interval (seconds)");
-        put("音量（0.0 - 2.0）", "Volume (0.0 - 2.0)");
+        put("独立表情不可用，继续播放身体动作", "Separate facial motion unavailable. Body motion continues.");
+        put(" · 音轨不可用，已静音", " · Audio unavailable, muted");
+        put("音量（0.0 - 1.0）", "Volume (0.0 - 1.0)");
+        put("设置已变更，请重试", "Settings changed. Please try again.");
+        put("文件不完整", "Incomplete file");
         put("投屏与适配", "Screens and fitting");
         put("大屏投屏（墙面轮播屏）", "Wall screen (large slideshow display)");
         put("接管会客室主墙壁大显示屏", "Take over the main wall display in the reception room");

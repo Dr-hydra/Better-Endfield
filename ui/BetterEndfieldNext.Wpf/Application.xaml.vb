@@ -1,3 +1,4 @@
+Imports BetterEndfieldNext.Core.Services
 Imports System.Windows.Threading
 
 Public Class Application
@@ -16,11 +17,9 @@ Public Class Application
 
         ' 日志初始化失败不应阻止启动：此时 Logger.Instance 仍是 UiCore 的默认实现。
         Try
+            DiagnosticLogs.Start(False)
             BetterEndfieldNext.UiCore.Main.Init(
-                New BetterEndfieldGuiLogger With {
-                    .logFolder = Path.Combine(PathExeFolder, "logs"),
-                    .MinLevel = If(ModeDebug, LogLevel.Trace, LogLevel.Info)
-                })
+                New BetterEndfieldGuiLogger With {.MinLevel = BetterEndfieldGuiLogger.ConfiguredLevel()})
         Catch ex As Exception
             System.Diagnostics.Debug.WriteLine($"日志初始化失败：{ex.Message}")
         End Try
@@ -49,28 +48,18 @@ Public Class Application
                 args.SetObserved()
             End Sub
 
-        '区分「干净退出」与「硬崩溃」：进程消失时 crash.log 里若没有下面任何一行，
-        '就说明它是被强杀或原生层崩溃（栈溢出 / 访问违例 / 内存耗尽），而不是谁调了 Close。
+        '多个退出事件只同步写入一条 exit.log，异常明细单独记入 crash.log。
         AddHandler Me.Exit,
-            Sub(unusedSender, unusedArgs) WriteCrash("Application.Exit（正常退出）", Nothing, False)
+            Sub(unusedSender, unusedArgs) PclLogger.WriteDiagnostic("Application.Exit（正常退出）", "", Nothing, normalExit:=True)
         AddHandler Me.SessionEnding,
-            Sub(unusedSender, unusedArgs) WriteCrash("Application.SessionEnding（注销或关机）", Nothing, False)
+            Sub(unusedSender, unusedArgs) PclLogger.WriteDiagnostic("Application.SessionEnding（注销或关机）", "", Nothing, normalExit:=True)
         AddHandler AppDomain.CurrentDomain.ProcessExit,
-            Sub(unusedSender, unusedArgs) WriteCrash("AppDomain.ProcessExit", Nothing, False)
+            Sub(unusedSender, unusedArgs) PclLogger.WriteDiagnostic("AppDomain.ProcessExit", "", Nothing, normalExit:=True)
     End Sub
 
     ''' <summary>把崩溃栈同步写进 logs/crash.log；日志系统本身不可靠时也能落盘。</summary>
     Private Shared Sub WriteCrash(source As String, ex As Exception, terminating As Boolean)
-        Try
-            Dim folder = Path.Combine(PathExeFolder, "logs")
-            Directory.CreateDirectory(folder)
-            Dim text =
-                $"===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} {source} terminating={terminating}{Environment.NewLine}" &
-                If(ex IsNot Nothing, ex.ToString(), "(无异常对象)") & Environment.NewLine
-            File.AppendAllText(Path.Combine(folder, "crash.log"), text)
-        Catch
-            '崩溃处理里再抛就没人接了
-        End Try
+        PclLogger.WriteDiagnostic(source, $"terminating={terminating}", ex)
         Try
             Logger.Error(ex, source, LogBehavior.None)
         Catch

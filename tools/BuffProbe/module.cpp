@@ -71,7 +71,7 @@ constexpr int32_t kBlackboardUseKeyOffset = 0x10;
 constexpr int32_t kBlackboardValueOffset = 0x14;
 constexpr int32_t kBlackboardKeyOffset = 0x18;
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 
 struct RuntimeMethod {
     const char* key = nullptr;
@@ -161,7 +161,7 @@ int g_hotkey_vk = VK_F9;
 bool g_hotkey_ctrl = true;
 
 void Log(const std::string& message) {
-    if (g_host && g_host->log) g_host->log(g_host->context, kModuleId, message.c_str());
+    if (g_host && g_host->log) g_host->log(g_host->context, kModuleId, BE_Log_Info, message.c_str());
 }
 
 const char* ResultName(BE_Result value) {
@@ -901,7 +901,7 @@ void ApplyConfiguration(const char* text) {
     }
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
     g_host = host;
     if (!g_host || !g_host->resolve_method || !g_host->resolve_field ||
         !g_host->create_hook || !g_host->string_new || !g_host->copy_managed_string) {
@@ -948,9 +948,9 @@ void BE_CALL Shutdown() {
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
+const BE_ModuleApiV2 kApi{
     {kModuleId, "Better Endfield Next Buff Table Probe", "1.0.0",
-        BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+        BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown,
@@ -958,6 +958,6 @@ const BE_ModuleApiV1 kApi{
 
 } // namespace
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1(void) {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2(void) {
     return &kApi;
 }

@@ -14,7 +14,13 @@ Friend NotInheritable Class DesktopRpc
 
     Friend ReadOnly Property Connected As Boolean
         Get
-            Return Client IsNot Nothing
+            Return Client IsNot Nothing AndAlso Client.IsConnected
+        End Get
+    End Property
+
+    Friend ReadOnly Property Disconnected As Boolean
+        Get
+            Return Client IsNot Nothing AndAlso Not Client.IsConnected
         End Get
     End Property
 
@@ -28,6 +34,12 @@ Friend NotInheritable Class DesktopRpc
         Await ConnectGate.WaitAsync(Lifetime.Token)
         Try
             If Connected Then Return
+            If Client IsNot Nothing Then
+                RemoveHandler Client.NotificationReceived, AddressOf OnNotification
+                ReleaseConnection(Client)
+                Client = Nothing
+                InvalidateResources()
+            End If
             Dim host = If(Environment.GetEnvironmentVariable("BE_RPC_HOST_PATH"),
                           Path.Combine(AppContext.BaseDirectory, "BetterEndfieldNext.Host.exe"))
             If File.Exists(host) Then
@@ -55,7 +67,20 @@ Friend NotInheritable Class DesktopRpc
         End Try
     End Function
 
+    Private Sub InvalidateResources()
+        Icons.Clear()
+        BetterEndfieldNext.Core.Models.CharacterNameCatalog.Refresh()
+    End Sub
+
     Private Sub OnNotification(notification As RpcNotification)
+        If notification.Method = "event.resourcesChanged" Then
+            Application.Current.Dispatcher.InvokeAsync(AddressOf InvalidateResources)
+            Return
+        End If
+        If notification.Method = "event.launchWarning" Then
+            Application.Current.Dispatcher.InvokeAsync(Sub() Hint(Tr("Launch.NoInjection"), HintType.Blue))
+            Return
+        End If
         If notification.Method <> "event.resourceProgress" OrElse Not notification.Params.HasValue Then Return
         Dim data = notification.Params.Value
         Dim kind = ValueText(data, "packageType")
@@ -64,11 +89,35 @@ Friend NotInheritable Class DesktopRpc
         Application.Current.Dispatcher.InvokeAsync(Sub() RaiseEvent ResourceProgress(kind, received, total))
     End Sub
 
-    Friend Function CallAsync(method As String, Optional arguments As Object = Nothing) As Task(Of JsonElement)
-        If Client Is Nothing Then Throw New InvalidOperationException("RPC 尚未连接。")
+    Friend Async Function CallAsync(method As String, Optional arguments As Object = Nothing) As Task(Of JsonElement)
         Dim payload As JsonElement? = Nothing
         If arguments IsNot Nothing Then payload = JsonSerializer.SerializeToElement(arguments, JsonOptions)
-        Return Client.CallAsync(method, payload, Lifetime.Token)
+        If Not Connected Then Await ConnectAsync()
+        If RpcRequest.IsPreparation(method, payload) Then
+            Dim worker = Await NamedPipeRpcClient.ConnectAsync(PipeName, Lifetime.Token)
+            Try
+                Return Await worker.CallAsync(method, payload, Lifetime.Token)
+            Finally
+                ReleaseConnection(worker)
+            End Try
+        End If
+        Dim connection = Client
+        Try
+            Return Await connection.CallAsync(method, payload, Lifetime.Token)
+        Catch ex As Exception When Not Closing AndAlso Not connection.IsConnected AndAlso
+            (TypeOf ex Is IOException OrElse TypeOf ex Is OperationCanceledException OrElse TypeOf ex Is ObjectDisposedException)
+            ' An interrupted mutation may already have committed. Replay only
+            ' stateless reads, never launch, import, patch, or uninstall.
+            Select Case method
+                Case "system.ping", "system.getCapabilities", "app.bootstrap", "config.get", "config.getDefaults",
+                     "actions.listPresets", "assets.getIcon", "resources.getStatus", "game.getStatus", "mmd.list",
+                     "deployment.getStatus", "combat.list", "combat.get", "combat.analyze", "gacha.webSnapshot"
+                Case Else
+                    Throw
+            End Select
+        End Try
+        Await ConnectAsync()
+        Return Await Client.CallAsync(method, payload, Lifetime.Token)
     End Function
 
     ' 每次预览独占管道，让冷读不会阻塞其他窗口。关闭连接也会取消后端的读取。
@@ -84,15 +133,20 @@ Friend NotInheritable Class DesktopRpc
         End Using
     End Function
 
-    Friend Function GetIconAsync(id As String) As Task(Of ImageSource)
+    Friend Async Function GetIconAsync(id As String) As Task(Of ImageSource)
         If String.IsNullOrWhiteSpace(id) OrElse Not (id.StartsWith("chr_", StringComparison.OrdinalIgnoreCase) OrElse
-            id.StartsWith("wpn_", StringComparison.OrdinalIgnoreCase)) Then Return Task.FromResult(Of ImageSource)(Nothing)
+            id.StartsWith("wpn_", StringComparison.OrdinalIgnoreCase)) Then Return Nothing
         Dim cached As Task(Of ImageSource) = Nothing
         If Not Icons.TryGetValue(id, cached) Then
             cached = LoadIconAsync(id)
             Icons(id) = cached
         End If
-        Return cached
+        Dim result = Await cached
+        If result Is Nothing Then
+            Dim current As Task(Of ImageSource) = Nothing
+            If Icons.TryGetValue(id, current) AndAlso current Is cached Then Icons.Remove(id)
+        End If
+        Return result
     End Function
 
     Private Async Function LoadIconAsync(id As String) As Task(Of ImageSource)
@@ -121,13 +175,8 @@ Friend NotInheritable Class DesktopRpc
     End Function
 
     ' 版本查询可能等待网络超时，单独连接以免阻塞主窗口保存配置。
-    Friend Async Function CheckSoftwareAsync(refresh As Boolean) As Task(Of JsonElement)
-        Dim background = Await NamedPipeRpcClient.ConnectAsync(PipeName, Lifetime.Token)
-        Try
-            Return Await background.CallAsync("updates.check", JsonSerializer.SerializeToElement(New With {.refresh = refresh}), Lifetime.Token)
-        Finally
-            ReleaseConnection(background)
-        End Try
+    Friend Function CheckSoftwareAsync(refresh As Boolean) As Task(Of JsonElement)
+        Return CallAsync("updates.check", New With {.refresh = refresh})
     End Function
 
     ''' <summary>

@@ -56,7 +56,7 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="启动参数" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                            <local:MyTextBox x:Name="LaunchArgumentsBox" Grid.Column="1" Height="32" MaxLength="2048" HintText="例如：-force-d3d11"/>
+                            <local:MyTextBox x:Name="LaunchArgumentsBox" Grid.Column="1" Height="32" HintText="例如：-force-d3d11"/>
                         </Grid>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -96,6 +96,25 @@
                             </Grid>
                         </DockPanel>
                     </StackPanel>
+                </local:MyCard>
+            </StackPanel>
+
+            <StackPanel x:Name="SectionLogging" Visibility="Collapsed">
+                <local:MyCard Title="日志与诊断" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel Margin="{DynamicResource UiCardContentMargin}">
+                        <DockPanel Margin="0,0,0,16">
+                            <TextBlock Text="全局日志级别" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                            <local:MyComboBox x:Name="LogLevelCombo" Height="32" SelectedValuePath="Tag"/>
+                        </DockPanel>
+                        <UniformGrid Columns="3" Margin="-4,0,-4,0">
+                            <Button x:Name="ExportLogsButton" Content="导出日志" Style="{DynamicResource UiPrimaryButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="LogFolderButton" Content="日志目录" Style="{DynamicResource UiActionButton}" Height="34" Margin="4,0"/>
+                            <Button x:Name="ClearLogsButton" Content="清空日志" Style="{DynamicResource UiDangerButton}" Height="34" Margin="4,0"/>
+                        </UniformGrid>
+                    </StackPanel>
+                </local:MyCard>
+                <local:MyCard Title="高级设置 · 模块日志级别" CanSwap="True" IsSwapped="True" Margin="{DynamicResource UiCardMargin}">
+                    <StackPanel x:Name="LogModuleRows" Margin="{DynamicResource UiCardContentMargin}"/>
                 </local:MyCard>
             </StackPanel>
 

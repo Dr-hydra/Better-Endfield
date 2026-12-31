@@ -3,6 +3,7 @@ package dev.betterendfield.nativepreview.lab;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.AtomicFile;
@@ -84,9 +85,15 @@ final class Smoke {
         stop();
         try {
             JSONObject result = last != null ? last : new JSONObject();
-            boolean switched = target >= 0 && sampledClip == target;
+            boolean switched = firstClip >= 0 && target >= 0 && firstClip != target
+                    && sampledClip == target && result.optInt("clip", -1) == target;
+            String switchStatus = switched ? "observed" : target >= 0 ? "failed"
+                    : result.optInt("clips") < 2 ? "skipped-no-alternative" : "skipped-unavailable";
             String text = result.put("event", "result").put("ok", ok).put("reason", reason)
+                    .put("device", Build.MODEL).put("sdk", Build.VERSION.SDK_INT)
+                    .put("sampleBytes", scene == null ? 0 : new File(web.getContext().getFilesDir(), "sample.bem").length())
                     .put("scene", scene).put("mapped", mapped).put("exportMs", exportMs)
+                    .put("switchStatus", switchStatus).put("targetClip", target)
                     .put("firstFrame", firstFrame).put("advanced", sampledClip >= 0 && result.optInt("frame") != firstFrame)
                     .put("firstClip", firstClip).put("switched", switched).put("captured", captured).toString();
             Log.i(TAG, text);

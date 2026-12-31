@@ -14,8 +14,8 @@
  *
  *   node test/host.test.mjs
  *
- * Two real packages are needed for the geometry side. Their locations come from
- * BEM_TEST_PACKAGE_10 / BEM_TEST_PACKAGE_15, with the repository's own build
+ * Optional geometry and ASTC samples come from BEM_TEST_PACKAGE_10,
+ * BEM_TEST_PACKAGE_15 and BEM_TEST_PACKAGE_ASTC, with the repository's own build
  * outputs as the default. A missing file skips that section with a notice rather
  * than failing, so the suite still guards the host surface on a fresh clone.
  */
@@ -31,12 +31,13 @@ import { createHarness } from './cordis.mjs'
 const repo = resolve(plugin, '../../..')
 
 const results = []
+const samples = []
 let failures = 0
 
 async function section(label, body) {
   const started = Date.now()
   try {
-    await body()
+    if (await body() === 'skip') return
     results.push(`  ok   ${label} (${Date.now() - started} ms)`)
   } catch (error) {
     failures += 1
@@ -46,6 +47,7 @@ async function section(label, body) {
 
 function notice(label) {
   results.push(`  skip ${label}`)
+  return 'skip'
 }
 
 const { root, temporary } = stagePlugin()
@@ -260,6 +262,7 @@ try {
   if (!existsSync(package10)) {
     notice(`1.0 package (${package10} missing)`)
   } else {
+    samples.push('1.0')
     let previewId = null
 
     await section('1.0 inspect', async () => {
@@ -356,8 +359,7 @@ try {
         const expected = Math.ceil(texture.width / block) * Math.ceil(texture.height / block) * bytesPerBlock
         assert.equal(blob.body.length, expected, `${texture.name}: base mip block size`)
         assert.ok(texture.mips >= 1, 'the mip count is described for the client')
-        const astc = scene.textures.filter((entry) => entry.family === 'astc')
-        assert.ok(astc.every((entry) => entry.blob === null && entry.skipped), 'ASTC must be reported as skipped, not served wrong')
+        assert.equal(scene.stats.previewableTextures, scene.textures.filter((entry) => entry.blob).length)
       })
 
       await section('1.0 geometry is served Y-up', async () => {
@@ -391,7 +393,7 @@ try {
   }
 
   /* ---------------------------------------------------------------- */
-  /* ASTC package: geometry yes, textures no — and said once           */
+  /* ASTC package: GPU-ready blocks and geometry                       */
   /* ---------------------------------------------------------------- */
 
   const astcPackage = process.env.BEM_TEST_PACKAGE_ASTC
@@ -400,6 +402,7 @@ try {
   if (!existsSync(astcPackage)) {
     notice(`ASTC package (${astcPackage} missing)`)
   } else {
+    samples.push('ASTC')
     await section('ASTC package serves base blocks for browser GPU upload', async () => {
       const previewed = await tool.execute({ action: 'preview', path: astcPackage })
       assert.equal(previewed.ok, true)
@@ -427,6 +430,7 @@ try {
   if (!existsSync(package15)) {
     notice(`1.5 package (${package15} missing)`)
   } else {
+    samples.push('1.5')
     let modernId = null
 
     await section('1.5 preview builds a scene', async () => {
@@ -522,8 +526,7 @@ try {
         try { return spawnSync(candidate, ['-c', 'print(1)'], { stdio: 'ignore' }).status === 0 } catch { return false }
       })
     if (!python) {
-      notice('CLI discovery (no python interpreter to stand in for the CLI)')
-      return
+      return notice('CLI discovery (no python interpreter to stand in for the CLI)')
     }
 
     const sandbox = mkdtempSync(join(tmpdir(), 'bem-cli-'))
@@ -638,8 +641,6 @@ try {
       return null
     }
 
-    const package10 = process.env.BEM_TEST_PACKAGE_10
-      || join(repo, 'artifacts/native-bem-tohsaka-aglina-20261008/dist/TohsakaRin-aglina-by-Dr-hydra.bem')
     const calls = [
       { action: 'doctor' },
       { action: 'convert', args: ['--version'] },
@@ -680,4 +681,5 @@ if (failures > 0) {
   console.error(`\n${failures} section(s) failed`)
   process.exit(1)
 }
-console.log('\nok: tool, routes, scene JSON, blobs, 1.0 and 1.5 surfaces')
+const passed = results.filter((line) => line.startsWith('  ok ')).length
+console.log(`\nok: ${passed} sections, ${results.length - passed} skipped, package samples: ${samples.join(', ') || 'none'}`)

@@ -1,4 +1,7 @@
 // Offline owned-object host fixture; never attaches to or loads a game.
+#if defined(NDEBUG)
+#error EIEM offline tests require enabled assertions
+#endif
 #include <cassert>
 #include <deque>
 #include <iostream>
@@ -31,10 +34,10 @@ std::unordered_map<void*,Object*> payloadOwners;
 std::unordered_map<uint32_t,Object*> handles;
 uint32_t nextHandle = 1;
 int faceUpdates = 0, setPoseCalls = 0, poseWrites = 0, pinFailures = 0;
-int originalBipedCalls = 0;
+int originalBipedCalls = 0, hookCalls = 0;
 void* bipedDetour = nullptr;
 void OriginalBiped(void*,void*) { ++originalBipedCalls; }
-BE_Result HookFn(void*,const char*,void*,void* detour,void** original){bipedDetour=detour;*original=reinterpret_cast<void*>(&OriginalBiped);return BE_Result_Ok;}
+BE_Result HookFn(void*,const char*,void*,void* detour,void** original){++hookCalls;bipedDetour=detour;*original=reinterpret_cast<void*>(&OriginalBiped);return BE_Result_Ok;}
 std::string failMethod;
 float floorBase=0,floorSlope=0;bool floorWalkable=true;int floorQueries=0;
 Class* FindClass(const std::string& name, bool value = false) {
@@ -49,7 +52,7 @@ Object* Text(const std::string& s){auto* o=New(FindClass("String"));o->text=s;re
 template<class T> Object* Box(T value){auto* o=New(FindClass("Box",true));memcpy(o->payload.data(),&value,sizeof(T));return o;}
 template<class T> T Value(Object* o){T out{};memcpy(&out,o->payload.data(),sizeof(T));return out;}
 Object* Obj(void* p){auto it=payloadOwners.find(p);return it!=payloadOwners.end()?it->second:static_cast<Object*>(p);}
-void LogFn(void*,const char*,const char* message){std::cerr<<message<<'\n';}
+void LogFn(void*,const char*, BE_LogLevel,const char* message){std::cerr<<message<<'\n';}
 BE_Result Resolve(void*,const BE_MethodDescriptorV1* d,BE_ResolvedMethodV1* out){
   if(failMethod==d->method_name)return BE_Result_NotFound;
   std::vector<std::string> params;std::string text=d->parameter_types?d->parameter_types:"";
@@ -165,7 +168,7 @@ Object* MakeRig(Object* anim){
   description->fields["skeleton"]=skeleton;avatar->fields["description"]=description;anim->fields["avatar"]=avatar;anchor->position.y=2.5f;
   return root;
 }
-BE_HostApiV1 Host(){BE_HostApiV1 h{};h.abi_version=1;h.log=LogFn;h.create_hook=HookFn;h.resolve_method=Resolve;h.resolve_field=ResolveFieldFn;h.copy_managed_string=CopyString;h.resolve_class=ResolveClassFn;h.object_new=ObjectNew;h.string_new=StringNew;h.runtime_invoke=InvokeFn;h.object_unbox=Unbox;h.gchandle_new=PinFn;h.gchandle_free=FreeFn;h.field_get_value_object=FieldFn;return h;}
+BE_HostApiV2 Host(){BE_HostApiV2 h{};h.abi_version=BETTER_ENDFIELD_NEXT_MODULE_ABI_V2;h.log=LogFn;h.create_hook=HookFn;h.resolve_method=Resolve;h.resolve_field=ResolveFieldFn;h.copy_managed_string=CopyString;h.resolve_class=ResolveClassFn;h.object_new=ObjectNew;h.string_new=StringNew;h.runtime_invoke=InvokeFn;h.object_unbox=Unbox;h.gchandle_new=PinFn;h.gchandle_free=FreeFn;h.field_get_value_object=FieldFn;return h;}
 }
 void* BeEiemOfflineMetadataExport(const char* name){
 #define EXPORT(symbol,func) if(!strcmp(name,symbol))return reinterpret_cast<void*>(&fixture::func)
@@ -175,8 +178,35 @@ void* BeEiemOfflineMetadataExport(const char* name){
 }
 
 #if !defined(BE_EIEM_FIXTURE_LIBRARY)
+void CheckPlaybackTracks(){
+  VmdFile motion,face;
+  motion.loaded=face.loaded=true;
+  motion.boneTimelines[u8"センター"].keys.push_back({u8"センター",30});
+  motion.boneTimelines["ignored"].keys.push_back({"ignored",3000});
+  motion.morphTimelines[u8"あ"].keys.push_back({u8"あ",45,.25f});
+  motion.lightKeys.push_back({9999});motion.totalFrames=9999;
+  for(int n=0;n<550;++n)face.morphTimelines["ignored"+std::to_string(n)].keys.push_back({"ignored",900,1});
+  auto source=eiem_source::Prepare(eiem_source::Config());
+  auto binding=eiem_source::BindClip(source,motion);
+  PlaybackTracks tracks;DirectVmdSampleFrame frame{};
+  tracks.Bind(motion,source,binding,true,&face);
+  assert(!tracks.usingOverride&&tracks.count==1&&tracks.durationFrames==45);
+  face.morphTimelines[u8"あ"].keys={{u8"あ",0,0},{u8"あ",90,1}};
+  face.morphTimelines[u8"ワ"].keys.push_back({u8"ワ",0,0});
+  face.morphTimelines[u8"まばたき"].keys.push_back({u8"まばたき",0,.5f});
+  tracks.Bind(motion,source,binding,true,&face);
+  assert(tracks.usingOverride&&tracks.bodyFrames==30&&tracks.durationFrames==90);
+  tracks.Sample(60,frame);assert(frame.morphCount==3&&!frame.morphDroppedCount);
+  float weight=-1;
+  assert(DirectVmdFindMorphWeight(frame,u8"あ",&weight)&&std::fabs(weight-2.f/3)<1e-5f);
+  assert(DirectVmdFindMorphWeight(frame,u8"ワ",&weight)&&weight==0);
+  assert(DirectVmdFindMorphWeight(frame,u8"まばたき",&weight)&&weight==.5f);
+  tracks.Bind(motion,source,binding,false,&face);
+  tracks.Sample(0,frame);assert(tracks.durationFrames==30&&frame.morphCount==0);
+}
 int main(){
   using namespace fixture;
+  CheckPlaybackTracks();
   auto h=Host();host=&h;mainThread=std::this_thread::get_id();assert(metadata.Load());
   for(auto& m:methods)assert(Resolve(nullptr,&m.descriptor,&m.resolved)==BE_Result_Ok);
   auto* owner=New(FindClass("Entity"));auto* anim=New(FindClass("Animator"));auto* root=MakeRig(anim);auto* core=MakeSmc(owner);
@@ -215,6 +245,9 @@ int main(){
   assert(terrain.rootOffset>.15f&&pelvis.position.y>1.15f&&poses[size_t(Id::LeftFootIk)].position.y>.2f);
   const float held=terrain.rootOffset;frame.playback=DirectVmdPlaybackState::Paused;floorBase=.6f;poses=flatPoses;pelvis={{0,1,0},{0,0,0,1}};ApplyTerrain(frame,pelvis);assert(std::fabs(terrain.rootOffset-held)<1e-6f);
   failMethod="ComputeFloorDist";assert(!FloorSample({0,1,0},1.5f,hit));assert(!TerrainAvailable());assert(std::string(TerrainReason()).find("exception")!=std::string::npos);failMethod.clear();
+  assert(!TerrainAvailable()); // no retry storm within the affected session
+  auto retry=options;retry.terrain=false;eiem_slot_0::SetOptions(retry);retry.terrain=true;eiem_slot_0::SetOptions(retry);
+  assert(TerrainAvailable()&&FloorSample({0,.7f,0},1.5f,hit));
   terrain.result.Reset();movement.Reset();options.terrain=false;
   // Managed exception fails the feature; it does not become an API success.
   face.ready=true;failMethod="SetPose";ApplyFace(frame);assert(!face.ready);failMethod.clear();

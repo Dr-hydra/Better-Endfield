@@ -62,7 +62,7 @@ internal static partial class DistributionService
     {
         string statePath = Path.Combine(GameResourceStore.Root, "state.json");
         if (!File.Exists(statePath)) return new();
-        try { return JsonNode.Parse(File.ReadAllText(statePath))?.AsObject() ?? new(); }
+        try { return JsonNode.Parse(File.ReadAllText(statePath)) as JsonObject ?? new(); }
         catch (JsonException) { return new(); }
     }
 
@@ -70,20 +70,37 @@ internal static partial class DistributionService
     {
         Directory.CreateDirectory(GameResourceStore.Root);
         string temp = Path.Combine(GameResourceStore.Root, Guid.NewGuid() + ".state.tmp");
-        try { File.WriteAllText(temp, state.ToJsonString()); File.Move(temp, Path.Combine(GameResourceStore.Root, "state.json"), true); }
+        try
+        {
+            string path = Path.Combine(GameResourceStore.Root, "state.json");
+            File.WriteAllText(temp, state.ToJsonString());
+            string? backup = null;
+            if (File.Exists(path))
+            {
+                bool malformed;
+                try { malformed = JsonNode.Parse(File.ReadAllText(path)) is not JsonObject; }
+                catch (JsonException) { malformed = true; }
+                if (malformed) backup = path + "." + Guid.NewGuid().ToString("N") + ".bak";
+                File.Replace(temp, path, backup);
+            }
+            else File.Move(temp, path);
+        }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
+    private static string? StateText(JsonObject state, string name) =>
+        state[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
     private static bool MatchesBundle(JsonObject state, (string Version, string? Token) marker) =>
         marker.Token is not null
-            ? state["bundled.token.windows"]?.GetValue<string>() == marker.Token
-            : state["bundled.core.windows"]?.GetValue<string>() == marker.Version;
+            ? StateText(state, "bundled.token.windows") == marker.Token
+            : StateText(state, "bundled.core.windows") == marker.Version;
 
     private static void SyncBundledCoreState()
     {
         (string Version, string? Token)? bundled;
         try { bundled = GameResourceStore.ReadBundledMarker(Path.Combine(GameResourceStore.Root, "core", "windows")); }
-        catch (Exception ex) when (ex is IOException or InvalidDataException) { return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return; }
         if (bundled is not { } marker) return;
         var state = State();
         if (MatchesBundle(state, marker)) return;
@@ -96,7 +113,7 @@ internal static partial class DistributionService
         catch (Exception ex) when (MaintenanceError(ex))
         {
             // Do not let an incomplete software upgrade override the previous selection.
-            if (state["core.windows"]?.GetValue<string>() is not { } previous || previous == marker.Version) throw;
+            if (StateText(state, "core.windows") is not { } previous || previous == marker.Version) throw;
             var fallback = GameResourceStore.Installed("core", selected: previous).FirstOrDefault();
             if (fallback is null) throw;
             ValidatePack(fallback);
@@ -113,7 +130,7 @@ internal static partial class DistributionService
         GameResourceStore.RefreshCore();
     }
 
-    public static async Task SyncBundledCoreAsync(CancellationToken token)
+    public static async Task SyncBundledCoreAsync(CancellationToken token, Action? selectionReady = null)
     {
         await Gate.WaitAsync(token);
         try
@@ -121,6 +138,8 @@ internal static partial class DistributionService
             if (!Directory.Exists(GameResourceStore.Root)) return;
             using var writer = LockResourceStore();
             SyncBundledCoreState();
+            selectionReady?.Invoke();
+            token.ThrowIfCancellationRequested();
             PruneInactive("core");
             CleanInterruptedDownloads();
         }
@@ -142,19 +161,66 @@ internal static partial class DistributionService
                     if (marker.Token is not null) state["bundled.token.windows"] = marker.Token;
                 }
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
         SaveState(state);
     }
 
     internal static bool IsPinned(string type)
     {
-        var state = State();
-        if (state[type + ".windows"] is null || state["auto." + type + ".windows"]?.GetValue<bool>() == true) return false;
-        // Resolve uses the new bundled baseline before the first write to state.json.
-        if (type == "core" && GameResourceStore.ReadBundledMarker(Path.Combine(GameResourceStore.Root, "core", "windows")) is { } marker)
-            return MatchesBundle(state, marker);
+        JsonObject state;
+        try { state = State(); }
+        catch (Exception ex) when (MaintenanceError(ex)) { return false; }
+        if (string.IsNullOrWhiteSpace(StateText(state, type + ".windows")) ||
+            state["auto." + type + ".windows"] is JsonValue value && value.TryGetValue<bool>(out var automatic) && automatic) return false;
+        try
+        {
+            if (type == "core" && GameResourceStore.ReadBundledMarker(Path.Combine(GameResourceStore.Root, "core", "windows")) is { } marker)
+                return MatchesBundle(state, marker);
+        }
+        catch (Exception ex) when (MaintenanceError(ex)) { /* broken marker cannot clear an explicit pin */ }
         return true;
+    }
+
+    internal static (string? Selected, string Status) LocalStatus(GameResourceStore.Snapshot? active)
+    {
+        string? selected = null;
+        try
+        {
+            string folder = Path.Combine(GameResourceStore.Root, "core", "windows");
+            var marker = GameResourceStore.ReadBundledMarker(folder);
+            if (active is not null) return (active.Version, "available");
+
+            var state = State();
+            selected = marker is { } bundled && !MatchesBundle(state, bundled)
+                ? bundled.Version : StateText(state, "core.windows") ?? marker?.Version;
+            if (selected is null)
+            {
+                // A failed read of an existing selection or manifest is distinct
+                // from a fresh profile with no downloadable resources yet.
+                bool existing = File.Exists(Path.Combine(GameResourceStore.Root, "state.json")) ||
+                    Directory.Exists(folder) && Directory.EnumerateDirectories(folder)
+                        .Any(path => Version.TryParse(Path.GetFileName(path), out var version) && version.Revision >= 0);
+                return (null, existing ? "damaged" : "missing");
+            }
+            if (Version.TryParse(selected, out var number) && number.Revision >= 0)
+            {
+                string versionFolder = Path.Combine(folder, selected);
+                string manifest = Path.Combine(versionFolder, "manifest.json");
+                if (File.Exists(manifest) && !IsLink(versionFolder) && !IsLink(manifest))
+                {
+                    using var document = JsonDocument.Parse(File.ReadAllText(manifest));
+                    var root = document.RootElement;
+                    if (root.TryGetProperty("schemaVersion", out var schema) && schema.TryGetInt32(out int revision) && revision > 1)
+                        return (selected, "incompatible");
+                }
+            }
+            return (selected, "damaged");
+        }
+        catch (Exception ex) when (MaintenanceError(ex))
+        {
+            return (active?.Version ?? selected, active is null ? "damaged" : "recovered");
+        }
     }
 
     internal static async Task SetPinnedAsync(string type, string version, bool pinned, CancellationToken token)
@@ -190,7 +256,7 @@ internal static partial class DistributionService
     }
 
     // Caller holds Gate; installed directories are immutable, and state changes last.
-    private static async Task<string> InstallCoreAsync(string archive, bool automatic, JsonElement? expected, CancellationToken token)
+    private static async Task<string> InstallCoreAsync(string archive, bool automatic, JsonElement? expected, CancellationToken token, bool repair = false)
     {
         string root = GameResourceStore.Root;
         string staging = Path.Combine(root, "staging", Guid.NewGuid().ToString("N"));
@@ -230,9 +296,23 @@ internal static partial class DistributionService
             if (files.EnumerateObject().Count() + 1 != names.Count) throw new InvalidDataException("Resource inventory mismatch.");
             VerifyRequiredFiles(snapshot);
             string installed = Path.Combine(root, type, "windows", version);
-            if (Directory.Exists(installed))
+            string? backup = null;
+            if (Directory.Exists(installed) && repair)
             {
-                if (Directory.GetFiles(installed, "*", SearchOption.AllDirectories).Length != names.Count) throw new InvalidDataException("Existing resource version differs.");
+                // Repair is explicit. An intact version remains immutable, and
+                // unowned files or directory links prevent taking over a tree.
+                if (GameResourceStore.Installed(type, selected: version).Any())
+                    throw new InvalidDataException("The installed resource version is complete.");
+                CheckExistingInventory(installed, names, allowMissing: true);
+                backup = Path.Combine(Path.GetDirectoryName(installed)!, $".repair-{version}-{Guid.NewGuid():N}");
+                token.ThrowIfCancellationRequested();
+                Directory.Move(installed, backup);
+                try { Directory.Move(staging, installed); }
+                catch { Directory.Move(backup, installed); throw; }
+            }
+            else if (Directory.Exists(installed))
+            {
+                CheckExistingInventory(installed, names, allowMissing: false);
                 foreach (string name in names)
                 {
                     token.ThrowIfCancellationRequested();
@@ -247,7 +327,16 @@ internal static partial class DistributionService
                 }
             }
             else { token.ThrowIfCancellationRequested(); Directory.CreateDirectory(Path.GetDirectoryName(installed)!); Directory.Move(staging, installed); }
-            Activate(type, version, automatic);
+            try { Activate(type, version, automatic); }
+            catch
+            {
+                if (backup is not null)
+                {
+                    Directory.Move(installed, staging);
+                    Directory.Move(backup, installed);
+                }
+                throw;
+            }
             GameResourceStore.RefreshCore();
             PruneInactive(type);
             return type + " " + version;
@@ -255,28 +344,77 @@ internal static partial class DistributionService
         finally { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
     }
 
-    public static async Task<string> ImportAsync(string archive, CancellationToken token)
+    private static void CheckExistingInventory(string directory, HashSet<string> expected, bool allowMissing)
+    {
+        if (IsLink(directory)) throw new InvalidDataException("Resource links are unsupported.");
+        int count = 0;
+        var pending = new Stack<string>();
+        pending.Push(directory);
+        while (pending.TryPop(out string? current))
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+            {
+                if (IsLink(entry)) throw new InvalidDataException("Resource links are unsupported.");
+                string relative = Path.GetRelativePath(directory, entry).Replace(Path.DirectorySeparatorChar, '/');
+                if (Directory.Exists(entry))
+                {
+                    if (!expected.Any(path => path.StartsWith(relative + "/", StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Unmanaged folder in resource version.");
+                    pending.Push(entry);
+                }
+                else
+                {
+                    if (!expected.Contains(relative)) throw new InvalidDataException("Unmanaged file in resource version.");
+                    count++;
+                }
+            }
+        }
+        if (!allowMissing && count != expected.Count) throw new InvalidDataException("Existing resource version differs.");
+    }
+
+    public static async Task<string> ImportAsync(string archive, CancellationToken token, bool repair = false)
     {
         await Gate.WaitAsync(token);
         try
         {
             using var writer = LockResourceStore();
-            SyncBundledCoreState();
-            return await InstallCoreAsync(archive, false, null, token);
+            if (!repair) SyncBundledCoreState();
+            return await InstallCoreAsync(archive, false, null, token, repair);
         }
         finally { Gate.Release(); }
     }
 
     internal static JsonElement? SelectLatestCandidate(JsonElement index)
     {
-        var candidates = index.GetProperty("resources").EnumerateArray().Where(e =>
-            e.GetProperty("packageType").GetString() == "core" &&
-            e.GetProperty("platform").GetString() == "windows" &&
-            e.GetProperty("resourceApi").GetInt32() == 1 &&
-            Version.TryParse(e.GetProperty("version").GetString(), out _))
-            .OrderByDescending(e => Version.Parse(e.GetProperty("version").GetString()!));
-        foreach (var candidate in candidates) return candidate;
-        return null;
+        if (index.ValueKind != JsonValueKind.Object || !index.TryGetProperty("resources", out var resources) ||
+            resources.ValueKind != JsonValueKind.Array) return null;
+        JsonElement? latest = null;
+        Version? version = null;
+        foreach (var item in resources.EnumerateArray())
+        {
+            try
+            {
+                if (item.GetProperty("packageType").GetString() != "core" ||
+                    item.GetProperty("platform").GetString() != "windows" ||
+                    item.GetProperty("resourceApi").GetInt32() != 1 ||
+                    !Version.TryParse(item.GetProperty("version").GetString(), out var candidate) ||
+                    candidate.Revision < 0 || candidate <= version) continue;
+                // A version number alone cannot be downloaded. Reject malformed
+                // descriptors here so an older valid candidate can still win.
+                var asset = item.GetProperty("asset").GetString();
+                if (string.IsNullOrWhiteSpace(asset) || Path.GetFileName(asset) != asset ||
+                    item.GetProperty("url").GetString() != DownloadRoot + asset ||
+                    item.GetProperty("bytes").GetInt64() <= 0 ||
+                    item.GetProperty("gameVersion").GetString() != candidate.ToString(3)) continue;
+                latest = item;
+                version = candidate;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or FormatException or KeyNotFoundException)
+            {
+                System.Diagnostics.Trace.TraceWarning("Skipping invalid resource candidate: {0}", ex.Message);
+            }
+        }
+        return latest;
     }
 
     internal static bool IsUpToDate(GameResourceStore.Snapshot? current, string latestVersion) =>
@@ -305,6 +443,7 @@ internal static partial class DistributionService
             const string type = "core";
             if (packageType is not (null or type)) throw new ArgumentException("Unknown resource type.");
             var current = GameResourceStore.Resolve(type);
+            if (resumeAutomatic && current is not null) Activate(type, current.Version, true);
             bool pinned = IsPinned(type) && !resumeAutomatic;
             if (pinned && packageType is null) return [new(type, "pinned", current?.Version, null)];
             var index = await IndexAsync(token) ?? throw new IOException("Resource release is not available yet.");
@@ -313,7 +452,6 @@ internal static partial class DistributionService
             string version = candidate.GetProperty("version").GetString()!;
             if (IsUpToDate(current, version))
             {
-                if (resumeAutomatic) Activate(type, current!.Version, true);
                 PruneInactive(type);
                 return [new(type, "current", current!.Version, version)];
             }

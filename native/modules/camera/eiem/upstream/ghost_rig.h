@@ -589,7 +589,8 @@ static bool GhostRig_GetDirectCameraReference(
   }
   *motionScale = s_ghostRig.motionScale;
   *naturalBindHeight = s_ghostRig.targetNaturalBindHeight;
-  return DirectVmdFinite(*motionScale) && *motionScale > 0.0f &&
+  // BE-PATCH: in-place movement keeps the live stage/terrain reference.
+  return DirectVmdFinite(*motionScale) && *motionScale >= 0.0f &&
          DirectVmdFinite(*naturalBindHeight) && *naturalBindHeight >= 0.0f;
 }
 

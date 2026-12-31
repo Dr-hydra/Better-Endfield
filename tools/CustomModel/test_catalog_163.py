@@ -1,4 +1,4 @@
-"""Regression checks for newly shipped 1.6.3 source identities and portable targets."""
+"""Regression checks for archived 1.6.3 source identities and portable targets."""
 import json
 from pathlib import Path
 import tempfile
@@ -28,7 +28,6 @@ class Catalog163Tests(unittest.TestCase):
         self.assertEqual(selected["character_id"], "chr_0036_jsspsi")
         self.assertEqual(len(resolved), 14)
         first = next(iter(entries))
-        entries[first] += "match_index_count = 1\n"
         # Replace, rather than duplicate, the count so INI first-key behavior
         # cannot accidentally hide a contract mismatch.
         entries[first] = entries[first].split("match_index_count", 1)[0] + "match_index_count = 1\n"
@@ -78,7 +77,7 @@ class Catalog163Tests(unittest.TestCase):
                     manifest, _ = bem.read_package(output)
                     self.assertEqual(manifest["target"], project["manifest"]["target"])
 
-    def test_snowshine_current_contract_and_source_identity_replace_old_revision(self):
+    def test_snowshine_163_contract_and_source_identity_replace_old_revision(self):
         catalog = load(ROOT / "catalog/chr_0014_aurora.json")
         self.assertEqual(catalog["revision"], "20261015-1.6.3-snowshine1")
         self.assertEqual(catalog["components"]["1"]["original_index_count"], 87288)

@@ -121,7 +121,11 @@ internal static class Program
         running = true;
         var fetched = await service.FetchLatestAsync();
         Check(handler.Requests == 1 && service.ReadCache()!.Metadata.BuildId == "100", "Metadata query while Steam runs failed.");
-        await service.ApplyAsync(library, game, fetched, [library]);
+        await service.ApplyAsync(library, game, fetched, [library], configureOptions: true);
+        Check(service.ReadReceipt() is { Pending: false, LaunchOptionsPending: true },
+            "ACF commit incorrectly reported completed launch options.");
+        service.CompleteLaunchOptions(library);
+        Check(service.ReadReceipt() is { LaunchOptionsPending: false }, "Launch options completion was not persisted.");
         Check(File.Exists(SteamIntegrationService.GetPaths(library, metadata).Manifest), "Live apply did not create the ACF.");
         await service.RestoreAsync();
         Check(!File.Exists(SteamIntegrationService.GetPaths(library, metadata).Manifest), "Live restore left the ACF.");
@@ -166,6 +170,12 @@ internal static class Program
         File.WriteAllText(Path.Combine(other, "steamapps", "appmanifest_4732690.acf"), "Foreign install");
         await RejectAsync(() => service.ApplyAsync(library, game, metadata, [library, other]), "other_library_install");
         string savedArguments = "-force-d3d11 -logFile \"C:\\Logs with spaces\\player.log\"";
+        string longArguments = "-label " + new string('z', 3000);
+        var longInfo = GameLaunchService.CreateStartInfo("none", injector, launcher, game, longArguments);
+        Check(longInfo.Arguments.EndsWith(longArguments) &&
+            SteamIntegrationService.GenerateLaunchCommand(launcher, game, longArguments).Contains(longArguments),
+            "A valid launch command was clipped at the old 2048-character limit.");
+        Reject(() => SteamIntegrationService.GenerateLaunchCommand(launcher, game, new string('z', 32760)), "invalid_launch_arguments");
         string command = SteamIntegrationService.GenerateLaunchCommand(launcher, game, savedArguments);
         Check(ParseCommandLine(command).SequenceEqual(new[] { launcher, "--hide-console", "--game", game, "--", "-force-d3d11", "-logFile", @"C:\Logs with spaces\player.log", "--steam-command", "%command%" }),
             "Steam launch command did not preserve CN arguments or isolate its upstream command.");

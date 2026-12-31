@@ -146,7 +146,14 @@ Partial Public Class AboutPage
 
     Private Sub FillPackage(kind As String, label As TextBlock, pin As MyCheckBox, action As Button)
         Dim current = DesktopRpc.ValueText(ResourceInfo, kind & "Version")
-        label.Text = If(current.Length = 0, TrSource("未安装"), current)
+        Select Case DesktopRpc.ValueText(ResourceInfo, kind & "Status")
+            Case "damaged"
+                label.Text = Tr("About.ResourceDamaged")
+            Case "incompatible"
+                label.Text = Tr("About.ResourceIncompatible")
+            Case Else
+                label.Text = If(current.Length = 0, TrSource("未安装"), current)
+        End Select
         pin.IsEnabled = current.Length > 0
         pin.SetChecked(DesktopRpc.Field(ResourceInfo, kind & "Pinned").ValueKind = JsonValueKind.True, False)
         action.Content = TrSource(If(current.Length = 0, "下载", "更新"))
@@ -175,7 +182,7 @@ Partial Public Class AboutPage
         ResourceStatus.SetResourceReference(TextBlock.ForegroundProperty, If(failed, "ColorBrushRedDark", "ColorBrush2"))
         ResourceStatus.Text = message
         If CoreRestartPending AndAlso Not ResourceBusy Then
-            ResourceStatus.Text &= Environment.NewLine & TrSource("基础资源已更改，请重启程序和游戏。")
+            ResourceStatus.Text &= Environment.NewLine & Tr("About.ResourceRefresh")
         End If
     End Sub
 
@@ -247,7 +254,8 @@ Partial Public Class AboutPage
     Private Async Function ImportAsync() As Task
         Dim picker As New Microsoft.Win32.OpenFileDialog With {.Title = TrSource("选择资源包"), .Filter = Tr("About.PackFilter")}
         If picker.ShowDialog(Window.GetWindow(Me)).GetValueOrDefault() Then
-            Await RunResourcesAsync("resources.import", New With {.path = picker.FileName})
+            Dim repair = DesktopRpc.ValueText(ResourceInfo, "coreStatus") = "damaged"
+            Await RunResourcesAsync("resources.import", New With {.path = picker.FileName, .repair = repair})
         End If
     End Function
 

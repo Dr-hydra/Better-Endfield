@@ -21,6 +21,7 @@ final class NativeCommandBridge {
 
     static native void releaseKeys();
     static native int protocolVersion();
+    static native void updateLogging(String settings);
     static native String runtimeStatus();
     /** Queues a prepared BEM snapshot; Unity applies it on a later frame. */
     static native boolean updateCustomModelConfig(String configuration);
@@ -39,7 +40,11 @@ final class NativeCommandBridge {
     static native void look(int dx, int dy);
     static native void cameraValues(float speed, float fov);
     static native boolean globalFov(boolean enabled, float fov);
-    static native String mmdStatus();
+    private static native byte[] mmdStatusUtf8();
+    static String mmdStatus() {
+        byte[] json = mmdStatusUtf8();
+        return json == null ? "{}" : new String(json, java.nio.charset.StandardCharsets.UTF_8);
+    }
     private static native boolean mmd(int type, int argument, double value, String text);
     static boolean mmdCommand(String command) {
         try {

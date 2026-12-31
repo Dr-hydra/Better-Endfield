@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdio>
 #include <thread>
+#include <future>
 
 namespace BetterEndfieldNext::UiModule::TouchInput {
 namespace {
@@ -54,6 +55,7 @@ std::atomic_bool g_enabled{false};
 // survives a settings reload.
 std::atomic_bool g_user_enabled{true};
 std::atomic_bool g_contact_down{false};
+POINT g_contact_position{}; // device thread only
 
 void Log(const char* message) {
     if (g_log) {
@@ -139,13 +141,16 @@ LRESULT CALLBACK MouseProc(int code, WPARAM wparam, LPARAM lparam) {
         (info->dwExtraInfo & kTouchSynthesizedMouseMask) ==
         kTouchSynthesizedMouse;
 
-    if (is_own_echo || !ConversionActive()) {
+    if (is_own_echo) return ::CallNextHookEx(nullptr, code, wparam, lparam);
+    if (!ConversionActive()) {
+        ReleaseContact(g_contact_position);
         return ::CallNextHookEx(nullptr, code, wparam, lparam);
     }
 
     switch (wparam) {
         case WM_LBUTTONDOWN:
             if (Inject(info->pt, kFlagsDown)) {
+                g_contact_position = info->pt;
                 g_contact_down.store(true);
                 return 1;
             }
@@ -154,7 +159,7 @@ LRESULT CALLBACK MouseProc(int code, WPARAM wparam, LPARAM lparam) {
             // Movement is only swallowed while a finger is down; otherwise the
             // cursor must keep working for menus and the rest of the desktop.
             if (g_contact_down.load(std::memory_order_relaxed)) {
-                Inject(info->pt, kFlagsUpdate);
+                if (Inject(info->pt, kFlagsUpdate)) g_contact_position = info->pt;
                 return 1;
             }
             break;
@@ -171,7 +176,11 @@ LRESULT CALLBACK MouseProc(int code, WPARAM wparam, LPARAM lparam) {
     return ::CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-void ThreadMain() {
+void ThreadMain(std::promise<bool> ready) {
+    // Stop may follow an enable immediately. Establish the message queue
+    // before publishing the thread ID and acknowledging startup.
+    MSG message{};
+    ::PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE);
     g_thread_id.store(::GetCurrentThreadId());
 
     g_device = g_create(PT_TOUCH, 1, POINTER_FEEDBACK_NONE);
@@ -182,6 +191,7 @@ void ThreadMain() {
                       "GetLastError=%lu",
                       ::GetLastError());
         Log(buffer);
+        ready.set_value(false);
         return;
     }
 
@@ -196,47 +206,58 @@ void ThreadMain() {
         Log(buffer);
         g_destroy(g_device);
         g_device = nullptr;
+        ready.set_value(false);
         return;
     }
 
-    const bool hotkey =
-        ::RegisterHotKey(nullptr, kHotkeyId,
-                         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T') != FALSE;
-    Log(hotkey ? "Touch input: mouse-to-touch ready; Ctrl+Alt+T toggles it."
-               : "Touch input: mouse-to-touch ready, but Ctrl+Alt+T could not "
-                 "be registered (already taken by another process).");
-
-    MSG message;
-    while (::GetMessageW(&message, nullptr, 0, 0) > 0) {
-        if (message.message == WM_HOTKEY &&
+    bool hotkey = false;
+    bool foreground = false;
+    auto update_focus = [&] {
+        const bool focused = GameHasFocus();
+        if (!focused) ReleaseContact(g_contact_position);
+        if (focused == foreground) return;
+        foreground = focused;
+        if (focused) {
+            hotkey = ::RegisterHotKey(nullptr, kHotkeyId,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T') != FALSE;
+            if (!hotkey) Log("Touch input: Ctrl+Alt+T unavailable; conversion remains active.");
+        } else if (hotkey) {
+            ::UnregisterHotKey(nullptr, kHotkeyId);
+            hotkey = false;
+        }
+    };
+    // Alt-tab can leave a held contact with no further mouse messages.
+    const auto timer = ::SetTimer(nullptr,0,80,nullptr);
+    update_focus();
+    ready.set_value(true);
+    Log("Touch input: mouse-to-touch ready");
+    while (g_running.load() && ::GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (message.message == WM_TIMER && message.wParam == timer) {
+            update_focus();
+        } else if (message.message == WM_HOTKEY && GameHasFocus() &&
             message.wParam == static_cast<WPARAM>(kHotkeyId)) {
             const bool now = !g_user_enabled.load();
             g_user_enabled.store(now);
             if (!now) {
-                POINT cursor{};
-                ::GetCursorPos(&cursor);
-                ReleaseContact(cursor);
+                ReleaseContact(g_contact_position);
             }
             Log(now ? "Touch input: mouse-to-touch ENABLED by hotkey."
                     : "Touch input: mouse-to-touch DISABLED by hotkey.");
         } else if (message.message == WM_TOUCHINPUT_RELEASE) {
-            POINT cursor{};
-            ::GetCursorPos(&cursor);
-            ReleaseContact(cursor);
+            ReleaseContact(g_contact_position);
         }
         ::TranslateMessage(&message);
         ::DispatchMessageW(&message);
     }
 
+    if (timer) ::KillTimer(nullptr,timer);
     if (hotkey) {
         ::UnregisterHotKey(nullptr, kHotkeyId);
     }
     ::UnhookWindowsHookEx(g_hook);
     g_hook = nullptr;
 
-    POINT cursor{};
-    ::GetCursorPos(&cursor);
-    ReleaseContact(cursor);
+    ReleaseContact(g_contact_position);
 
     g_destroy(g_device);
     g_device = nullptr;
@@ -257,11 +278,20 @@ bool Start(LogFn log) {
         return false;
     }
 
-    g_thread = std::thread(&ThreadMain);
-    return true;
+    try {
+        std::promise<bool> ready;
+        auto started = ready.get_future();
+        g_thread = std::thread(&ThreadMain, std::move(ready));
+        if (started.get()) return true;
+    } catch (const std::exception&) {
+        Log("Touch input: cannot start the conversion worker.");
+    }
+    Stop();
+    return false;
 }
 
 void Stop() {
+    g_enabled.store(false);
     if (!g_running.exchange(false)) {
         return;
     }

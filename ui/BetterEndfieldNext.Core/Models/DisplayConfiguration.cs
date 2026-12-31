@@ -25,6 +25,9 @@ internal enum RenderBackend
 
 internal sealed class DisplayConfiguration
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, System.Text.Json.JsonElement>? AdditionalSettings { get; set; }
+
     public bool Enabled { get; set; }
 
     public UpscalerBackend Backend { get; set; } = UpscalerBackend.Disabled;

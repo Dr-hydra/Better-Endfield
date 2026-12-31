@@ -434,10 +434,13 @@ await section('a texture the host skipped is reported, not retried', async () =>
   const posted = workers.reduce((sum, worker) => sum + worker.posted.length, 0)
   assert.equal(posted, 1, 'only the BC7 texture reaches the decoder')
   await render()
-  const text = textOf(tree)
-  assert.ok(text.includes('ASTC'), `the overlay must name ASTC as the reason, saw: ${text.slice(0, 200)}`)
-  assert.ok(text.includes('1 张'), 'the overlay counts the skipped textures')
-  assert.ok(!text.includes('解码失败'), 'a skipped texture is not a decode failure')
+  const note = find(tree, (node) => node.text?.includes('ASTC'))
+  assert.ok(note, 'the overlay names the missing GPU capability')
+  const skipped = scene.textures.filter((texture) => texture.family === 'astc' && !texture.blob)
+  assert.deepEqual(note.text.match(/\d+/g), [String(skipped.length)], 'the overlay counts the skipped textures')
+  const status = hooks.state.find((value) => value?.errors instanceof Map)
+  assert.equal(status.errors.size, 0, 'a skipped texture is not a decode failure')
+  assert.equal(status.decoded, scene.textures.length - skipped.length)
 })
 
 await section('the fragment shader does not depend on winding', () => {
@@ -546,8 +549,12 @@ await section('game preview uses the scoped manager viewer and releases the fall
 await section('unmount releases the stage and the pool', async () => {
   for (const cleanup of hooks.cleanups) if (typeof cleanup === 'function') cleanup()
   assert.ok(workers.every((worker) => worker.terminated), 'workers are terminated on unmount')
-  const deletes = glCalls.filter((name) => name === 'deleteTexture').length
-  assert.ok(deletes >= 0)
+  for (const kind of ['Buffer', 'VertexArray']) {
+    const created = glCalls.filter((name) => name === 'create' + kind).length
+    const deleted = glCalls.filter((name) => name === 'delete' + kind).length
+    assert.ok(created > 0)
+    assert.equal(deleted, created, 'the disposed stage releases each ' + kind)
+  }
 })
 
 console.log(results.join('\n'))

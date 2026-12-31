@@ -289,7 +289,7 @@ void MaterialCacheSyncTests() {
     const auto saved_array_new=g_il2cpp_array_new;const auto saved_array_specific=g_array_new_specific;
     std::vector<std::pair<const void*,bool>> saved_methods;
     for(auto& method:g_methods){saved_methods.emplace_back(method.method_info,method.resolved);method.method_info=&method;method.resolved=true;}
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeCacheTest;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeCacheTest;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;host.field_get_value_object=CacheTestRead;host.object_new=NewFake;g_host=&host;
     host.string_new=[](void*,const char* value)->void*{return Make(value);};
     g_il2cpp_array_new=[](void*,uintptr_t count)->void*{auto* array=Make();array->array.resize(count);return array;};

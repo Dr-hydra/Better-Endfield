@@ -225,7 +225,7 @@ void ParserTests(const std::filesystem::path& path) {
     Check(ParseBem(bytes,optimized,error,false,true) && optimized.loading_optimization,"optimized memory reader failed");
     corrupt=bytes; corrupt.pop_back();
     Check(!ParseBem(corrupt,optimized,error,false,true) && optimized.components.empty(),"optimized decoder accepted truncation");
-    BE_HostApiV1 host{};
+    BE_HostApiV2 host{};
     host.runtime_invoke=InvokeFake; host.object_unbox=UnboxFake; host.copy_managed_string=StringFake;
     host.object_new=NewFake; host.gchandle_new=RootFake; host.gchandle_free=FreeFake;
     g_host=&host; g_material_class.class_info=&host; g_texture2d_class.class_info=&host;
@@ -430,7 +430,7 @@ size_t StrongHandlesTo(void* object) {
         return entry.second==object && !weak_handles.contains(entry.first);}));
 }
 void CpuGeometryTests() {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;
     host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;g_host=&host;
     for(auto& method:g_methods) {method.method_info=&method;method.resolved=true;}
     g_weak_new=[](void* object,bool)->uint32_t{return TrackedRoot(nullptr,object,0);};
@@ -471,7 +471,7 @@ void CpuGeometryTests() {
     std::cout<<"PASS bounded CPU geometry bridge: current morph positions, stable draw indices, weak identity, fallback, thread and ownership\n";
 }
 void StaticResourceTests() {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;g_host=&host;
     g_weak_new=TrackedWeak;
     g_weak_target=[](uint32_t handle)->void* {const auto it=tracked_handles.find(handle);return it==tracked_handles.end()?nullptr:it->second;};
@@ -573,7 +573,7 @@ void HotSwitchTests(const std::filesystem::path& path) {
         component.keep_material_overrides={{0,0,1}};
         component.keep_material_names={"material"+std::to_string(component.info.component_id)};
     }
-    BE_HostApiV1 host{}; host.runtime_invoke=InvokeFake; host.object_unbox=UnboxFake; host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{}; host.runtime_invoke=InvokeFake; host.object_unbox=UnboxFake; host.copy_managed_string=StringFake;
     host.object_new=NewFake; host.gchandle_new=TrackedRoot; host.gchandle_free=TrackedFree;
     g_host=&host; g_material_class.class_info=&host; g_texture2d_class.class_info=&host;
     fake_transform_type=Make("TransformType");
@@ -727,7 +727,7 @@ void ProbeTests(const std::filesystem::path& output) {
     g_probe={}; g_probe.run="fixture-"+std::to_string(GetTickCount64()); g_probe.manifest="version";
     g_probe.request=output/(g_probe.run+".request"); g_probe.output=output/(g_probe.run+".jsonl"); g_probe.active=true;
     std::ofstream(g_probe.request)<<"fixture";
-    BE_HostApiV1 host{}; host.runtime_invoke=InvokeFake; host.object_unbox=UnboxFake;
+    BE_HostApiV2 host{}; host.runtime_invoke=InvokeFake; host.object_unbox=UnboxFake;
     host.copy_managed_string=StringFake; host.gchandle_new=RootFake; host.gchandle_free=FreeFake;
     g_host=&host;
     for (auto& method:g_methods) { method.method_info=&method; method.resolved=true; }
@@ -796,8 +796,8 @@ struct ProbeStartupContext { std::string catalog; bool armed=false; };
 void ProbeDllStartup(const std::filesystem::path& dll,const std::filesystem::path& catalog) {
     auto encoded=std::filesystem::absolute(catalog).u8string();
     ProbeStartupContext context{std::string(reinterpret_cast<const char*>(encoded.data()),encoded.size())};
-    BE_HostApiV1 host{}; host.abi_version=BETTER_ENDFIELD_NEXT_MODULE_ABI_V1; host.context=&context;
-    host.log=[](void* c,const char*,const char* message) { auto& state=*static_cast<ProbeStartupContext*>(c);
+    BE_HostApiV2 host{}; host.abi_version=BETTER_ENDFIELD_NEXT_MODULE_ABI_V2; host.context=&context;
+    host.log=[](void* c,const char*, BE_LogLevel,const char* message) { auto& state=*static_cast<ProbeStartupContext*>(c);
         if(std::string_view(message).starts_with("Native probe armed:")) state.armed=true;
         std::cout<<message<<'\n'; };
     host.copy_catalog_root=[](void* c,char* out,size_t size)->int { const auto& path=static_cast<ProbeStartupContext*>(c)->catalog;
@@ -811,7 +811,7 @@ void ProbeDllStartup(const std::filesystem::path& dll,const std::filesystem::pat
     host.gchandle_new=RootFake; host.gchandle_free=FreeFake;
     HMODULE library=LoadLibraryExW(std::filesystem::absolute(dll).c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     Check(library!=nullptr,"probe DLL load failed");
-    auto api=reinterpret_cast<BE_GetModuleApiV1Fn>(GetProcAddress(library,"BetterEndfieldNext_GetModuleApiV1"));
+    auto api=reinterpret_cast<BE_GetModuleApiV2Fn>(GetProcAddress(library,"BetterEndfieldNext_GetModuleApiV2"));
     Check(api!=nullptr,"module API missing");
     Check(api()->initialize(&host)==BE_Result_ContractMismatch,"offline startup should stop at unavailable game contracts");
     Check(context.armed,"actual DLL did not arm the real request");
@@ -832,7 +832,7 @@ void AsyncJobsTests(const std::filesystem::path& path) {
         c.info.flags=kComponentFlagNoGeometry;c.info.original_index_count=6;
         c.keep_material_overrides={{0,0,1}};c.keep_material_names={"material"+std::to_string(c.info.component_id)};
     }
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
     g_host=&host;g_material_class.class_info=&host;g_texture2d_class.class_info=&host;
     g_weak_new=&TrackedWeak;
@@ -1054,9 +1054,9 @@ void AsyncGeometryAndFallbackTests(const std::filesystem::path& path) {
         Check(!DecodeComponentSkin(plan->data.components[0],counts,weights) &&
             DecodeComponentSkin(payload.components[0],counts,weights),"skin validation fixture changed");
     }
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
-    host.log=[](void*,const char*,const char* message){captured_logs.emplace_back(message?message:"");};
+    host.log=[](void*,const char*, BE_LogLevel,const char* message){captured_logs.emplace_back(message?message:"");};
     g_host=&host;g_material_class.class_info=&host;g_texture2d_class.class_info=&host;
     g_weak_new=[](void* object,bool)->uint32_t{return TrackedRoot(nullptr,object,0);};
     g_weak_target=[](uint32_t h)->void*{auto it=tracked_handles.find(h);return it==tracked_handles.end()?nullptr:it->second;};
@@ -1379,7 +1379,7 @@ void AsyncGeometryAndFallbackTests(const std::filesystem::path& path) {
     std::cout<<"PASS async geometry Job commit, pump-not-started/stalled synchronous fallback, chained clone hooks/refusal fallback, early clone replaced by frame-sliced commit, natural clone reuse, Job-failure fallback, per-texture synchronous decode and diagnostics\n";
 }
 void ResourceTypeBoundaryTests(const std::filesystem::path& package_path) {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;g_host=&host;
     ConfigureFakeObjectClasses();
     g_weak_new=TrackedWeak;
@@ -1507,7 +1507,7 @@ void* BE_CALL InvokeDriverLifecycle(void* context,const void* method,void* objec
     return InvokeFake(context,method,object,args,exception);
 }
 void DriverLifecycleTests(const std::filesystem::path& ordinary_package,const std::filesystem::path& driver_package={}) {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeDriverLifecycle;host.object_unbox=UnboxFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeDriverLifecycle;host.object_unbox=UnboxFake;
     host.copy_managed_string=StringFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
     host.string_new=[](void*,const char* name)->void* {return Make(name);};
     g_host=&host;g_weak_new=TrackedWeak;
@@ -1614,7 +1614,7 @@ void DriverLifecycleTests(const std::filesystem::path& ordinary_package,const st
 }
 
 void SkinBindingAuditTests() {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;
     host.copy_managed_string=StringFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
     g_host=&host;g_weak_new=TrackedWeak;
     g_weak_target=[](uint32_t h)->void* {auto it=tracked_handles.find(h);return it==tracked_handles.end()?nullptr:it->second;};
@@ -1679,8 +1679,8 @@ void SkinBindingAuditTests() {
 }
 void WindowsShadowTests() {
     static std::string shadow_test_log;shadow_test_log.clear();
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
-    host.log=[](void*,const char*,const char* message) {shadow_test_log+=std::string(message)+'\n';};
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    host.log=[](void*,const char*, BE_LogLevel,const char* message) {shadow_test_log+=std::string(message)+'\n';};
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;g_host=&host;
     fake_transform_type=Make("TransformType");
     host.resolve_class=[](void*,const char*,const char*,const char* name,BE_ResolvedClassV1* type)->BE_Result {
@@ -1985,7 +1985,7 @@ int main(int argc,char** argv) {
     if(argc==2 && std::string_view(argv[1])=="--skin-binding-audit") {SkinBindingAuditTests();return 0;}
     if(argc==4 && std::string_view(argv[1])=="--driver-lifecycle") {DriverLifecycleTests(argv[2],argv[3]);return 0;}
     if(argc==2 && std::string_view(argv[1])=="--aurora-legacy") {AuroraRuntimeTests();return 0;}
-    if(argc==2 && std::string_view(argv[1])=="--clone-support") {CloneSupportTests();return 0;}
+    if(argc==2 && std::string_view(argv[1])=="--clone-support") return CloneSupportTests() ? 0 : 1;
     if(argc==2 && std::string_view(argv[1])=="--npc-roots") {NpcRootTests();return 0;}
     if(argc==2 && std::string_view(argv[1])=="--instance-lineage") {InstanceLineageTests();return 0;}
     if(argc==4 && std::string_view(argv[1])=="--android-discovery") {AndroidDiscoveryTests(argv[2],argv[3]);AndroidLegacyDiscoveryTests(argv[2]);return 0;}
@@ -2013,35 +2013,7 @@ int main(int argc,char** argv) {
         small.indices.pop_back();Check(!UploadComponentIndices(nullptr,small),"malformed upload accepted");
         std::cout<<"PASS: uint32 parser bounds and production index upload; uint16 path preserved\n";return 0;
     }
-    if(argc==3 && std::string_view(argv[1])=="--validate-package") {
-        BemPocData package; std::string error;
-        Check(LoadBem(argv[2],package,error),error.c_str());
-        Check(package.header.version==1,"expected BEMv1 package");
-        for(const auto& c:package.components)
-            std::cout<<"C"<<c.info.component_id<<" vertices="<<c.info.vertex_count
-                <<" indices="<<c.info.index_count<<" palette="<<c.bones.size()<<" draws="<<c.draws.size()<<'\n';
-        std::cout<<"PASS: production parser accepted BEMv1 package; textures="<<package.textures.size()<<'\n';
-        return 0;
-    }
-    if(argc==3 && std::string_view(argv[1])=="--compare-optimization") {
-        // Same package parsed with and without loading_optimization must yield
-        // byte-identical components and textures (default appearance).
-        BemPocData plain,optimized; std::string e1,e2;
-        const bool ok1=LoadBem(argv[2],plain,e1,{},nullptr,false,false);
-        const bool ok2=LoadBem(argv[2],optimized,e2,{},nullptr,false,true);
-        if(!ok1 || !ok2) { std::cout<<"LOADFAIL plain="<<ok1<<" opt="<<ok2<<" "<<e1<<" | "<<e2<<std::endl; return 2; }
-        bool same=plain.components.size()==optimized.components.size() && plain.textures.size()==optimized.textures.size();
-        for(size_t i=0;same && i<plain.components.size();++i) {
-            const auto& a=plain.components[i]; const auto& b=optimized.components[i];
-            same=std::memcmp(&a.info,&b.info,sizeof a.info)==0 && a.streams==b.streams && a.indices==b.indices &&
-                a.layout_crc==b.layout_crc && a.bones.size()==b.bones.size() && a.draws.size()==b.draws.size();
-            for(size_t d=0;same && d<a.draws.size();++d) same=std::memcmp(&a.draws[d],&b.draws[d],sizeof a.draws[d])==0;
-            for(size_t d=0;same && d<a.bones.size();++d) same=std::memcmp(&a.bones[d],&b.bones[d],sizeof a.bones[d])==0;
-        }
-        for(size_t i=0;same && i<plain.textures.size();++i)
-            same=plain.textures[i].name==optimized.textures[i].name && plain.textures[i].data==optimized.textures[i].data;
-        std::cout<<(same?"SAME":"DIFF")<<std::endl; return same?0:1;
-    }
+    // Package-only diagnostics: BemValidate <package> --default-only [--compare-loading].
     if(argc==4 && std::string_view(argv[1])=="--probe-dll") { ProbeDllStartup(argv[2],argv[3]); return 0; }
     if (argc==3 && std::string_view(argv[1])=="--probe") { ProbeTests(argv[2]); return 0; }
     Check(argc>=2,"pass synthetic BEMv1 package path");

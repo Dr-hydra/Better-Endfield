@@ -3,7 +3,7 @@
 
 #define BETTER_ENDFIELD_NEXT_HOOK_CHAIN_ABI_V1 1u
 
-// Optional Host facility; BE_HostApiV1 is unchanged. Built-in create_hook
+// Optional Host facility; BE_HostApiV2 is unchanged. Built-in create_hook
 // registrations and this API share one chain per target, so neither conflicts
 // with the other. Nodes run in first-registration order. Detours and next must
 // use the target's platform ABI.

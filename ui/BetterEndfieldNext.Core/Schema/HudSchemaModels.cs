@@ -75,8 +75,8 @@ public sealed class AppBootstrapDto
     public string Version { get; init; } = BetterEndfieldNext.Core.Services.UpdateService.CurrentVersion;
     public string GameExecutablePath { get; init; } = "";
     public bool GamePathValid { get; init; }
-    public string LoaderMode { get; init; } = "injector";
-    public string Language { get; init; } = "zh-CN";
+    public string LoaderMode { get; init; } = Models.AppSettings.DefaultLoaderMode;
+    public string Language { get; init; } = "System";
     /// <summary>启动时是否自动检查更新（关于页开关的初值）。</summary>
     public bool AutoCheckUpdates { get; init; } = true;
     public bool AutoUpdateResources { get; init; } = true;

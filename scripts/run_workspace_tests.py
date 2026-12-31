@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 
 sys.dont_write_bytecode = True
 from workspace_config import load_workspace, producer_key, write_if_changed
@@ -23,8 +24,8 @@ KINDS = {"static", "offline", "simulation", "game", "device"}
 CATALOG_STATUSES = {"active", "version_limited", "replaced", "retired"}
 RESULT_STATUSES = ("passed", "failed", "skipped", "blocked", "not_run")
 ENTRY_TYPES = {"python_unittest", "python_script", "native", "ctest", "catalog_only"}
-SOURCE_SCOPES = ("native", "android/app/src", "tools/CustomModel", "scripts", "config", "ui")
-SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".cs", ".py", ".ps1", ".sh", ".js", ".cmake", ".csproj", ".props"}
+SOURCE_SCOPES = ("native", "android/app/src", "tools/CustomModel", "scripts", "config", "ui", "Directory.Build.props", "Directory.Build.targets", "global.json")
+SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".h", ".hpp", ".inc", ".inl", ".kt", ".kts", ".java", ".cs", ".py", ".ps1", ".sh", ".js", ".cmake", ".csproj", ".props", ".targets", ".xaml", ".rc", ".def"}
 
 
 def utc_now():
@@ -107,6 +108,15 @@ def validate_registry(data, root: Path):
         if entry["type"] == "python_unittest":
             if not entry.get("modules") or not all(isinstance(m, str) and re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*", m) for m in entry["modules"]):
                 raise ValueError(f"{sid}: unittest entry needs module names")
+            if entry.get("validator_only") and "BEM_VALIDATOR" not in entry.get("native_environment", {}):
+                raise ValueError(f"{sid}: validator-only checks need BEM_VALIDATOR")
+        if suite.get("target") not in (None, "android", "desktop", "both"):
+            raise ValueError(f"{sid}: invalid game/device target")
+        if entry.get("fixture") not in (None, "directory", "bem_v1"):
+            raise ValueError(f"{sid}: unknown test fixture")
+        for field in ("cmake_source", "project"):
+            if entry.get(field):
+                source_path(root, entry[field])
         if entry["type"] == "python_script":
             source_path(root, entry["script"])
         if entry["type"] == "catalog_only" and not entry.get("blocked_reason"):
@@ -117,6 +127,9 @@ def validate_registry(data, root: Path):
             for field in ("receipt", "build_dir"):
                 if entry.get(field) and (Path(entry[field]).is_absolute() or ".." in Path(entry[field]).parts):
                     raise ValueError(f"{sid}: {field} must be relative to paths.build")
+            if entry.get("ctest_args") and (entry["type"] != "ctest" or len(entry["artifacts"]) != 1
+                                             or any(Path(a).is_absolute() or ".." in Path(a).parts for a in entry["ctest_args"])):
+                raise ValueError(f"{sid}: CTest fixture paths must be relative to the suite build directory")
             for artifact in entry["artifacts"]:
                 if Path(artifact).is_absolute() or ".." in Path(artifact).parts:
                     raise ValueError(f"{sid}: artifact must be relative to paths.build")
@@ -147,21 +160,15 @@ def git_bytes(root, *arguments):
 
 def source_record(root: Path):
     """Hash only changed small code/config files; never hash input assets/binaries."""
-    record = {"commit": None, "code_revision": None, "revision_scheme": "workspace-tests-source-v1", "scopes": list(SOURCE_SCOPES), "changes": []}
+    record = {"commit": None, "code_revision": None, "revision_scheme": "workspace-tests-source-v2", "scopes": list(SOURCE_SCOPES), "changes": []}
     try:
         record["commit"] = git_bytes(root, "rev-parse", "HEAD").decode().strip()
         changed = git_bytes(root, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD", "--", *SOURCE_SCOPES)
         untracked = git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z", "--", *SOURCE_SCOPES)
         names = sorted(set(os.fsdecode(name) for name in (changed + untracked).split(b"\0") if name))
-        # scripts/* was historically ignored. Include current workspace helpers
-        # explicitly until the parent adds tracking exceptions, without scanning
-        # input or toolchain trees. These small files remain part of the revision.
-        helpers = [*root.joinpath("scripts").glob("*.py"), *root.joinpath("scripts/tests").glob("*.py"),
-                   root / "scripts/Workspace.ps1", root / "scripts/Test-Workspace.ps1"]
-        names = sorted(set(names) | {path.relative_to(root).as_posix() for path in helpers if path.is_file()})
         for name in names:
             relative = Path(name)
-            if relative.suffix.lower() not in SOURCE_SUFFIXES and relative.name != "CMakeLists.txt" and not (relative.parts[0] == "config" and relative.suffix == ".json"):
+            if relative.suffix.lower() not in SOURCE_SUFFIXES and relative.name != "CMakeLists.txt" and not (relative.suffix == ".json" and (relative.parts[0] in {"config", "ui"} or name == "global.json")):
                 continue
             path = source_path(root, name)
             if path.is_file() and path.stat().st_size > 2 * 1024 * 1024:
@@ -172,6 +179,23 @@ def source_record(root: Path):
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         record["error"] = str(exc)
     return record
+
+
+def build_revision(suite, source):
+    """Only compilation inputs invalidate a build. Always retain the commit boundary."""
+    entry = suite["entry"]
+    if not source.get("code_revision") or not (entry.get("cmake_source") or entry.get("project")):
+        return source.get("code_revision")
+    def relevant(name):
+        if name in {"Directory.Build.props", "Directory.Build.targets", "global.json"}:
+            return True
+        if entry.get("project"):
+            return name.startswith(("ui/", "native/tests/bem_ui_state/"))
+        if entry.get("ctest_args") and name in entry.get("sources", []):
+            return True
+        return name.startswith(("native/", "android/app/src/main/cpp/")) and not name.startswith("native/tests/bem_ui_state/")
+    changes = [item for item in source.get("changes", []) if relevant(item["path"])]
+    return producer_key({"commit": source["commit"], "changes": changes}, source["revision_scheme"], {})
 
 
 def config_record(ws):
@@ -195,7 +219,7 @@ def receipt_check(ws, suite, source):
         return None, f"Missing build receipt: {receipt_path}"
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"))
-        expected = {"schema_version": 1, "suite_id": suite["id"], "source_commit": source["commit"], "code_revision": source["code_revision"], "build_succeeded": True}
+        expected = {"schema_version": 1, "suite_id": suite["id"], "source_commit": source["commit"], "code_revision": build_revision(suite, source), "build_succeeded": True}
         if any(receipt.get(key) != value for key, value in expected.items()):
             return None, "Build receipt does not match this suite/current commit/code revision/success"
         if not receipt.get("tool_revision") or not receipt.get("build_command") or not receipt.get("built_at"):
@@ -238,7 +262,12 @@ def input_record(ws, suite):
     return value
 
 
-def plan_suite(ws, suite, source, *, allow_game=False, host=None, result_dir=None):
+def catalog_only(suite):
+    return suite["entry"]["type"] == "catalog_only" and suite["status"] in {"active", "version_limited"}
+
+
+def plan_suite(ws, suite, source, *, allow_game=False, host=None, result_dir=None, local_build=False,
+               system_temp=False, explicit=True):
     host = host or platform.system()
     entry = suite["entry"]
     item = {"id": suite["id"], "module": suite["module"], "kind": suite["kind"], "catalog_status": suite["status"],
@@ -252,23 +281,30 @@ def plan_suite(ws, suite, source, *, allow_game=False, host=None, result_dir=Non
         return stop("skipped", f"Catalog status {suite['status']}; replaced_by={suite['replaced_by']}")
     if host not in suite.get("host_platform", ["Windows", "Linux", "Darwin"]) and "any" not in suite.get("host_platform", []):
         return stop("skipped", f"Suite cannot execute on host {host}")
+    if catalog_only(suite):
+        item["reference_entry"] = entry.get("reference")
+    if suite["status"] == "version_limited" and ws.get("game.version") not in suite["game_version"]:
+        return stop("blocked" if explicit else "skipped", "Configured game.version does not match this version-limited suite")
+    if catalog_only(suite) and not explicit:
+        return stop("not_run", entry["blocked_reason"])
     if suite["kind"] in {"game", "device"}:
         if not allow_game:
-            return stop("blocked", "Real game/device execution requires explicit --allow-game")
-        if not ws.get("test.be_install_dir"):
-            return stop("blocked", "Configure test.be_install_dir; source root is never a game target")
-        install = ws.path("test.be_install_dir")
-        if overlaps(install, ws.root) or (ws.path("legacy.root", required=False) and overlaps(install, ws.path("legacy.root"))):
-            return stop("blocked", "test.be_install_dir overlaps source/legacy")
-        if not install.is_dir():
-            return stop("blocked", "Configured test.be_install_dir does not exist")
-        item["game_target"] = str(install)
-        if suite["kind"] == "device" or "Android" in suite["platform"]:
-            if not ws.get("test.android_serial"):
+            return stop("blocked" if explicit else "not_run", "Real game/device execution requires explicit --allow-game")
+        target = suite.get("target", "android" if suite["kind"] == "device" else "desktop")
+        if target in {"desktop", "both"}:
+            if not ws.get("test.be_install_dir"):
+                return stop("blocked", "Configure test.be_install_dir; source root is never a game target")
+            install = ws.path("test.be_install_dir")
+            if overlaps(install, ws.root) or (ws.path("legacy.root", required=False) and overlaps(install, ws.path("legacy.root"))):
+                return stop("blocked", "test.be_install_dir overlaps source/legacy")
+            if not install.is_dir():
+                return stop("blocked", "Configured test.be_install_dir does not exist")
+            item["game_target"] = str(install)
+        if target in {"android", "both"}:
+            if not str(ws.get("test.android_serial") or "").strip():
                 return stop("blocked", "Configure explicit test.android_serial; no implicit adb device")
             item["android_serial"] = ws.get("test.android_serial")
-    if entry["type"] == "catalog_only":
-        item["reference_entry"] = entry.get("reference")
+    if catalog_only(suite):
         return stop("blocked", entry["blocked_reason"])
     for dep in suite["prerequisite"]:
         kind = dep["type"]
@@ -289,38 +325,52 @@ def plan_suite(ws, suite, source, *, allow_game=False, host=None, result_dir=Non
             return stop("blocked", f"Missing test entry source {name}")
     if not Path(item["cwd"]).is_dir():
         return stop("blocked", f"Missing working directory: {item['cwd']}")
-    if suite["status"] == "version_limited" and ws.get("game.version") not in suite["game_version"]:
-        return stop("blocked", "Configured game.version does not match this version-limited suite")
     if entry["type"] in {"native", "ctest"} or entry.get("native_environment"):
-        item["receipt"], error = receipt_check(ws, suite, source)
-        if error:
-            return stop("blocked", error)
+        if local_build and suite["kind"] not in {"game", "device"}:
+            item["local_build"] = True
+            for name in entry["artifacts"]:
+                artifact = safe_output(ws, ws.path("paths.build", name))
+                if not artifact.is_file():
+                    return stop("blocked", f"Missing local artifact: {artifact}")
+            item["reason"] = "Local artifacts only. Source freshness has not been verified."
+        else:
+            item["receipt"], error = receipt_check(ws, suite, source)
+            if error:
+                return stop("blocked", error)
     result_dir = result_dir or safe_output(ws, ws.path("paths.build", "tests", "preview"))
     if entry["type"] == "python_unittest":
+        item["system_temp"] = bool(system_temp and suite["kind"] in {"offline", "simulation", "static"})
         result = safe_output(ws, result_dir / (suite["id"] + ".cases.json"))
         item["case_result"] = str(result)
         item["command"] = [ws.command("tools.python"), "-B", str(ws.root / "scripts/tests/run_python_suite.py"), "--result", str(result)]
+        if entry.get("validator_only"):
+            item["command"].append("--validator-only")
         for module in entry["modules"]:
             item["command"] += ["--module", module]
     elif entry["type"] == "python_script":
         item["command"] = [ws.command("tools.python"), "-B", str(source_path(ws.root, entry["script"])), *entry.get("args", [])]
     elif entry["type"] == "native":
         item["command"] = [str(safe_output(ws, ws.path("paths.build", entry["executable"]))), *entry.get("args", [])]
+        if entry.get("fixture"):
+            item["command"].append("{fixture}")
     elif entry["type"] == "ctest":
         item["command"] = [tool_path(ws, "tools.ctest"), "--test-dir", str(safe_output(ws, ws.path("paths.build", entry["build_dir"]))), "-C", entry["configuration"], "--output-on-failure", "--no-tests=error", "-R", entry["test_regex"]]
     item["ready"] = True
     return item
 
 
-def validate_ctest_discovery(document, artifact_paths):
+def validate_ctest_discovery(document, artifact_paths, expected_args=()):
     tests = document.get("tests")
     if not isinstance(tests, list) or not tests:
         raise ValueError("CTest discovered no registered tests")
     discovered = []
     for test in tests:
         command = test.get("command")
-        if not isinstance(command, list) or len(command) != 1:
-            raise ValueError("CTest command differs from the registered no-argument native tests")
+        if not isinstance(command, list) or not command or len(command) != 1 + len(expected_args):
+            raise ValueError("CTest command differs from the registered arguments")
+        if any(not Path(value).is_absolute() or Path(value).resolve() != expected.resolve()
+               for value, expected in zip(command[1:], expected_args)):
+            raise ValueError("CTest fixture paths differ from the registered paths")
         discovered.append(str(Path(command[0]).resolve()))
     expected = [str(path.resolve()) for path in artifact_paths]
     if Counter(discovered) != Counter(expected):
@@ -334,13 +384,16 @@ def execute_suite(ws, suite, item, run_dir, source):
     if item["receipt"]:
         current = source_record(ws.root)
         checked, error = receipt_check(ws, suite, current)
-        if error or checked["sha256"] != item["receipt"]["sha256"] or current["code_revision"] != source["code_revision"]:
+        if error or checked["sha256"] != item["receipt"]["sha256"] or build_revision(suite, current) != build_revision(suite, source):
             item.update(status="blocked", ready=False, reason=error or "Source/receipt changed since plan")
             return item
     temp = safe_output(ws, ws.path("paths.temp", "workspace-tests", run_dir.name, suite["id"]), "paths.temp")
     temp.mkdir(parents=True, exist_ok=True)
+    # A reused --output path must not reuse fixtures from a previous launch.
+    if suite["entry"].get("fixture"):
+        temp = Path(tempfile.mkdtemp(dir=temp, prefix="isolated-"))
     env = ws.env()
-    env.update(TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp), PYTHONDONTWRITEBYTECODE="1",
+    env.update(TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
                BE_TEST_OUTPUT_ROOT=str(run_dir), BE_TEST_INSTALL_DIR=str(ws.path("test.be_install_dir", required=False) or ""),
                BE_TEST_ANDROID_SERIAL=str(ws.get("test.android_serial") or ""))
     # Optional native hooks may not inherit an unreceipted executable from a shell.
@@ -349,16 +402,39 @@ def execute_suite(ws, suite, item, run_dir, source):
         env[name] = str(safe_output(ws, ws.path("paths.build", artifact)))
     logfile = safe_output(ws, run_dir / (suite["id"] + ".log"))
     started = time.monotonic()
+    scratch = None
     try:
+        if item.get("system_temp"):
+            # Keep the regular workspace output and receipt boundaries. Only the
+            # Python worker's disposable files move, never the results or inputs.
+            scratch = tempfile.TemporaryDirectory(prefix="be-" + suite["id"] + "-")
+            item["temporary_directory"] = scratch.name
+            env.update(TEMP=scratch.name, TMP=scratch.name, TMPDIR=scratch.name)
+        fixture = suite["entry"].get("fixture")
+        if fixture == "directory":
+            item["command"][-1] = str(temp)
+        elif fixture == "bem_v1":
+            package = temp / "synthetic-v1.bem"
+            item["command"][-1] = str(package)
+            with logfile.open("wb") as stream:
+                prepared = subprocess.run([ws.command("tools.python"), "-B", "-c",
+                                           "from pathlib import Path; import sys; from test_bem_v1 import fixture; fixture().write(Path(sys.argv[1]))",
+                                           str(package)], cwd=source_path(ws.root, "tools/CustomModel"), env=env,
+                                          stdout=stream, stderr=subprocess.STDOUT, timeout=60, check=False)
+            if prepared.returncode or not package.is_file():
+                item.update(status="failed", reason="BEM fixture preparation failed", log=str(logfile))
+                return item
         if suite["entry"]["type"] == "ctest":
             discovery = subprocess.run([*item["command"], "--show-only=json-v1"], cwd=item["cwd"], env=env,
                                        capture_output=True, timeout=30, check=False)
             if discovery.returncode:
                 item.update(status="blocked", reason="CTest discovery could not verify receipted tests")
                 return item
-            artifacts = [safe_output(ws, ws.path("paths.build", name)) for name in suite["entry"]["artifacts"]]
+            artifacts = [safe_output(ws, ws.path("paths.build", name)) for name in suite["entry"]["artifacts"] if Path(name).suffix.lower() != ".dll"]
             try:
-                validate_ctest_discovery(json.loads(discovery.stdout), artifacts)
+                expected_args = [safe_output(ws, ws.path("paths.build", suite["entry"]["build_dir"], name))
+                                 for name in suite["entry"].get("ctest_args", [])]
+                validate_ctest_discovery(json.loads(discovery.stdout), artifacts, expected_args)
             except (ValueError, TypeError, KeyError) as exc:
                 item.update(status="blocked", reason=f"CTest discovery blocked: {exc}")
                 return item
@@ -379,6 +455,12 @@ def execute_suite(ws, suite, item, run_dir, source):
         item.update(status="failed" if item.get("exit_code") is not None else "blocked", reason=f"Suite launch/result I/O failed: {exc}")
     except (ValueError, KeyError) as exc:
         item.update(status="failed", reason=f"Invalid/missing worker result: {exc}")
+    finally:
+        if scratch:
+            try:
+                scratch.cleanup()
+            except OSError as exc:
+                item.update(status="failed", reason=f"{item['reason']}. Temporary directory cleanup failed: {exc}")
     item.update(log=str(logfile), duration_seconds=round(time.monotonic() - started, 3))
     return item
 
@@ -393,6 +475,8 @@ def parser():
     for name in ("module", "platform", "kind", "suite", "game-version"):
         value.add_argument("--" + name, action="append", help="Repeatable exact filter; different filters are combined")
     value.add_argument("--allow-game", action="store_true")
+    value.add_argument("--local-build", action="store_true", help="Run existing offline artifacts without a receipt. Does not verify freshness.")
+    value.add_argument("--system-temp", action="store_true", help="Isolate offline unittest scratch files under the OS temp directory")
     value.add_argument("--output", type=Path, help="Result JSON path below configured paths.build")
     return value
 
@@ -438,24 +522,29 @@ def main(argv=None):
                 items.append({**suite, "catalog_status": suite["status"], "status": "not_run", "reason": "Catalog listing; no prerequisite or suite execution"})
             else:
                 try:
-                    item = plan_suite(ws, suite, source, allow_game=args.allow_game, result_dir=run_dir)
+                    explicit = bool(args.suite or args.kind and suite["kind"] in {"game", "device"})
+                    item = plan_suite(ws, suite, source, allow_game=args.allow_game, result_dir=run_dir,
+                                      local_build=args.local_build, system_temp=args.system_temp, explicit=explicit)
                 except (OSError, ValueError, TypeError, KeyError) as exc:
                     item = {"id": suite["id"], "module": suite["module"], "kind": suite["kind"], "catalog_status": suite["status"],
                             "status": "blocked", "ready": False, "reason": f"Invalid suite dependency/configuration: {exc}",
                             "command": [], "input": input_record(ws, suite)}
-                if mode == "run":
+                if mode == "run" and item["ready"]:
                     run_dir.mkdir(parents=True, exist_ok=True)
                     item = execute_suite(ws, suite, item, run_dir, source)
                 items.append(item)
         counts = Counter(item["status"] for item in items)
         report = {"schema_version": 1, "mode": mode, "recorded_at": utc_now(), "repo_root": str(ws.root),
                   "source": source, "config": configuration, "registry": {"path": str(catalog), "sha256": hashlib.sha256(catalog_bytes).hexdigest()},
-                  "host": platform.system(), "allow_game": args.allow_game,
+                  "host": platform.system(), "allow_game": args.allow_game, "local_build": args.local_build,
+                  "system_temp": args.system_temp,
+                  "catalog_only_count": sum(catalog_only(suite) for suite in selected),
                   "filters": {name: getattr(args, name) for name in ("module", "platform", "kind", "suite", "game_version")},
                   "summary": {state: counts[state] for state in RESULT_STATUSES}, "suites": items}
         report["selection_empty"] = not selected
+        report["unknown_suites"] = sorted(set(args.suite or []) - {suite["id"] for suite in suites})
         # List/plan are successful inspections even when dependencies are blocked.
-        code = 2 if not selected else (1 if counts["failed"] else 2 if counts["blocked"] else 0) if mode == "run" else 0
+        code = 2 if not selected or report["unknown_suites"] else (1 if counts["failed"] else 2 if counts["blocked"] else 0) if mode == "run" else 0
         report["exit_code"] = code
         payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         write_if_changed(output, payload)

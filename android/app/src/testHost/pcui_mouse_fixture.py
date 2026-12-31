@@ -150,7 +150,7 @@ STUBS = {
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[4] / "build/tests/android/pcui-mouse")
     args = parser.parse_args()
     output = args.output.resolve()
     sources = output / "sources"

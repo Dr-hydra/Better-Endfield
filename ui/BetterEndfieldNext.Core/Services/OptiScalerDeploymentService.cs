@@ -45,6 +45,11 @@ internal static class OptiScalerDeploymentService
     /// 同名文件会在 UnityPlayer 加载时随即进入进程，早于图形设备创建。
     /// </summary>
     public const string PrimaryProxyName = "dxgi.dll";
+    internal static readonly string[] ProxyNames = [PrimaryProxyName, "d3d12.dll", "winmm.dll", "version.dll",
+        "dbghelp.dll", "wininet.dll", "winhttp.dll", "OptiScaler.dll"];
+
+    private static bool IsProxy(string name) => ProxyNames.Any(proxy =>
+        name.Equals(proxy, StringComparison.OrdinalIgnoreCase) || name.Equals(proxy + ".bak", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>由生成器写出、不参与锁定哈希校验的受管配置文件。</summary>
     public const string ConfigFileName = "OptiScaler.ini";
@@ -68,7 +73,8 @@ internal static class OptiScalerDeploymentService
         DeployedFile[] Files,
         string[] PreexistingFiles,
         string InstallRoot,
-        DateTimeOffset InstalledUtc);
+        DateTimeOffset InstalledUtc,
+        string? GameDirectory = null);
 
     private sealed record DeploymentPaths(
         string PayloadDirectory,
@@ -84,7 +90,7 @@ internal static class OptiScalerDeploymentService
         DeploymentPaths paths;
         try
         {
-            paths = await ResolvePathsAsync(gameExecutablePath, injectorPath);
+            paths = await ResolvePathsAsync(gameExecutablePath, injectorPath, requirePayload: false);
         }
         catch (Exception exception) when (
             exception is InvalidOperationException or FileNotFoundException or
@@ -99,14 +105,18 @@ internal static class OptiScalerDeploymentService
 
         try
         {
-            DeploymentManifest? manifest = await ReadManifestAsync(paths.ManifestPath);
+            DeploymentManifest? manifest = await ReadManifestAsync(paths);
+            if (File.Exists(paths.ManifestPath) && manifest is null)
+                return new(OptiScalerDeploymentState.Conflict, "显示增强安装清单无法验证，已保留原文件。", false, false);
+            if (!Directory.Exists(paths.PayloadDirectory))
+                return new(OptiScalerDeploymentState.Unavailable, "组件包未随当前软件提供。", false, manifest is not null);
             var missing = new List<string>();
             var foreign = new List<string>();
             var stale = new List<string>();
 
-            foreach (LockedFile file in paths.Lock.Files)
+            foreach (var file in DeploymentFiles(paths, manifest))
             {
-                string target = Path.Combine(paths.GameDirectory, file.Target);
+                string target = Target(paths.GameDirectory, file.Target);
                 if (!File.Exists(target))
                 {
                     missing.Add(file.Target);
@@ -142,7 +152,7 @@ internal static class OptiScalerDeploymentService
                         ? "客户端目录已有非本软件安装的同名文件（" + string.Join("、", foreign) + "）。为避免破坏其他加载器或客户端自带文件，不会覆盖或删除它们。"
                         : "Conflicting foreign files detected in game directory (" + string.Join(", ", foreign) + "). Will not overwrite or remove them.",
                     false,
-                    false,
+                    manifest is not null,
                     manifest?.OptiScalerVersion);
             }
 
@@ -163,7 +173,7 @@ internal static class OptiScalerDeploymentService
                         ? "客户端目录中的显示增强组件不完整或版本较旧，可更新或卸载。"
                         : "Display enhancement components in game directory are incomplete or outdated; can be updated or uninstalled.",
                     true,
-                    true,
+                    anyOwned,
                     manifest?.OptiScalerVersion);
             }
 
@@ -171,11 +181,11 @@ internal static class OptiScalerDeploymentService
                 OptiScalerDeploymentState.Installed,
                 isZh ? $"显示增强组件已部署，版本 {paths.Lock.Version}。" : $"Display enhancement components deployed, version {paths.Lock.Version}.",
                 false,
-                true,
+                anyOwned,
                 paths.Lock.Version);
         }
         catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
+            exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             bool isZh = LocalizationService.Instance.IsChinese;
             return new OptiScalerDeploymentStatus(
@@ -199,200 +209,178 @@ internal static class OptiScalerDeploymentService
             throw new IOException(status.Message);
         }
 
-        // 部署前采集快照：记录目标名中已经存在的文件，卸载时永不删除这些条目。
-        string[] preexisting = paths.Lock.Files
-            .Select(file => file.Target)
-            .Where(target => File.Exists(Path.Combine(paths.GameDirectory, target)))
-            .ToArray();
-
-        var staged = new List<(string Temporary, string Target, string Name, string Sha256)>();
-        var committed = new List<(string Target, string Backup)>();
+        var previous = await ReadManifestAsync(paths);
+        var preexisting = new HashSet<string>(previous?.PreexistingFiles ?? [], StringComparer.OrdinalIgnoreCase);
+        var staged = new List<(string Temporary, string Target, string? Original)>();
+        var committed = new Stack<(string Target, string? Backup)>();
+        var managed = new List<DeployedFile>();
+        var tempFiles = new List<string>();
         try
         {
-            foreach (LockedFile file in paths.Lock.Files)
+            foreach (var file in DeploymentFiles(paths, previous))
             {
-                string source = Path.Combine(paths.PayloadDirectory, file.Source);
-                if (!File.Exists(source))
+                string target = Target(paths.GameDirectory, file.Target);
+                string? original = File.Exists(target) ? await ComputeSha256Async(target) : null;
+                if (original is not null)
                 {
-                    throw new FileNotFoundException(
-                        $"组件包缺少 {file.Source}。", source);
-                }
-                string sourceHash = await ComputeSha256Async(source);
-                if (!sourceHash.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException(
-                        $"{file.Source} 的校验值与锁定清单不符，已中止部署。");
+                    bool userFile = preexisting.Contains(file.Target) || !IsOwnedFile(previous, file.Target, original);
+                    if (userFile)
+                    {
+                        // Existing templates and user edits are never overwritten.
+                        if (!file.Target.Equals(ConfigFileName, StringComparison.OrdinalIgnoreCase) &&
+                            !file.Sha256.Equals(original, StringComparison.OrdinalIgnoreCase))
+                            throw new IOException($"显示组件目标文件已改变：{file.Target}");
+                        preexisting.Add(file.Target);
+                        continue;
+                    }
+                    if (file.Target.Equals(ConfigFileName, StringComparison.OrdinalIgnoreCase) ||
+                        file.Sha256.Equals(original, StringComparison.OrdinalIgnoreCase))
+                    {
+                        managed.Add(new(file.Target, original));
+                        continue;
+                    }
                 }
 
-                string target = Path.Combine(paths.GameDirectory, file.Target);
+                string source = Target(paths.PayloadDirectory, file.Source);
+                if (!File.Exists(source)) throw new FileNotFoundException($"组件包缺少 {file.Source}。", source);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                string temporary = target + ".betterendfieldnext.tmp";
-                File.Copy(source, temporary, overwrite: true);
-                string temporaryHash = await ComputeSha256Async(temporary);
-                if (!temporaryHash.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException(
-                        $"{file.Target} 复制后的校验值不一致。");
-                }
-                staged.Add((temporary, target, file.Target, sourceHash));
+                string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.Copy(source, temporary);
+                tempFiles.Add(temporary);
+                string hash = await ComputeSha256Async(temporary);
+                if (!hash.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"{file.Source} 的校验值与锁定清单不符，已中止部署。");
+                staged.Add((temporary, target, original));
+                managed.Add(new(file.Target, hash));
+                preexisting.Remove(file.Target);
             }
 
-            foreach ((string temporary, string target, _, _) in staged)
+            foreach (var (temporary, target, original) in staged)
             {
                 string? backup = null;
-                if (File.Exists(target))
+                if (original is null) File.Move(temporary, target);
+                else
                 {
-                    backup = target + ".betterendfieldnext.bak";
-                    File.Move(target, backup, overwrite: true);
+                    if (!string.Equals(await ComputeSha256Async(target), original, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("目标文件在安装期间发生变化，已取消部署。");
+                    backup = temporary + ".bak";
+                    File.Replace(temporary, target, backup);
                 }
-                File.Move(temporary, target, overwrite: true);
-                committed.Add((target, backup ?? string.Empty));
+                committed.Push((target, backup));
             }
+            await WriteManifestAsync(paths, managed.ToArray(), preexisting.ToArray());
         }
         catch
         {
-            // 任一步失败都回滚到部署前状态，不留下半套组件。
-            foreach ((string target, string backup) in Enumerable.Reverse(committed))
+            foreach (var (target, backup) in committed)
             {
-                TryDelete(target);
-                if (!string.IsNullOrEmpty(backup) && File.Exists(backup))
-                {
-                    File.Move(backup, target, overwrite: true);
-                }
-            }
-            foreach ((string temporary, _, _, _) in staged)
-            {
-                TryDelete(temporary);
+                if (backup is null) File.Delete(target);
+                else File.Move(backup, target, overwrite: true);
             }
             throw;
         }
-
-        foreach ((_, string backup) in committed)
+        finally
         {
-            if (!string.IsNullOrEmpty(backup))
-            {
-                TryDelete(backup);
-            }
+            foreach (string temporary in tempFiles) TryDelete(temporary);
         }
-
-        await WriteManifestAsync(
-            paths,
-            staged.Select(entry => new DeployedFile(entry.Name, entry.Sha256)).ToArray(),
-            preexisting);
-
-        return new OptiScalerDeploymentStatus(
-            OptiScalerDeploymentState.Installed,
-            $"显示增强组件已部署到客户端目录，版本 {paths.Lock.Version}。",
-            false,
-            true,
-            paths.Lock.Version);
+        foreach (var (_, backup) in committed) if (backup is not null) TryDelete(backup);
+        return new(OptiScalerDeploymentState.Installed, $"显示增强组件已部署，版本 {paths.Lock.Version}。",
+            false, managed.Count > 0, paths.Lock.Version);
     }
 
-    public static async Task UninstallAsync(
-        string gameExecutablePath,
-        string injectorPath)
+    private static IEnumerable<LockedFile> DeploymentFiles(DeploymentPaths paths, DeploymentManifest? manifest)
     {
-        DeploymentPaths paths = await ResolvePathsAsync(gameExecutablePath, injectorPath);
-        DeploymentManifest? manifest = await ReadManifestAsync(paths.ManifestPath);
+        string? proxy = manifest?.Files.FirstOrDefault(file => IsProxy(file.Name))?.Name;
+        foreach (var file in paths.Lock.Files)
+            yield return proxy is not null && file.Target == PrimaryProxyName ? file with { Target = proxy } : file;
+    }
+
+    public static async Task UninstallAsync(string gameExecutablePath, string injectorPath)
+    {
+        var paths = await ResolvePathsAsync(gameExecutablePath, injectorPath, requirePayload: false);
+        if (!File.Exists(paths.ManifestPath)) return;
+        var manifest = await ReadManifestAsync(paths) ??
+            throw new IOException("显示增强安装清单无法验证，已保留原文件。");
         var retained = new List<string>();
-
-        IEnumerable<string> candidates = (manifest?.Files.Select(file => file.Name) ??
-            paths.Lock.Files.Select(file => file.Target))
-            .Concat([ConfigFileName])
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-
-        foreach (string name in candidates)
+        foreach (var file in manifest.Files)
         {
-            if (manifest is not null &&
-                manifest.PreexistingFiles.Contains(name, StringComparer.OrdinalIgnoreCase))
+            if (manifest.PreexistingFiles.Contains(file.Name, StringComparer.OrdinalIgnoreCase)) continue;
+            string target = Target(paths.GameDirectory, file.Name);
+            if (!File.Exists(target)) continue;
+            if (!string.Equals(await ComputeSha256Async(target), file.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                retained.Add(name);
-                continue;
-            }
-            string target = Path.Combine(paths.GameDirectory, name);
-            if (!File.Exists(target))
-            {
-                continue;
-            }
-            string targetHash = await ComputeSha256Async(target);
-            if (!IsOwnedFile(manifest, name, targetHash))
-            {
-                // 客户端更新替换过同名文件，或用户手工改过配置：留在原地。
-                retained.Add(name);
+                retained.Add(file.Name);
                 continue;
             }
             File.Delete(target);
-            TryRemoveEmptyDirectory(paths.GameDirectory, name);
+            TryRemoveEmptyDirectory(paths.GameDirectory, file.Name);
         }
-
-        TryDelete(paths.ManifestPath);
-        foreach (LockedFile file in paths.Lock.Files)
-        {
-            TryDelete(Path.Combine(paths.GameDirectory, file.Target + ".betterendfieldnext.tmp"));
-            TryDelete(Path.Combine(paths.GameDirectory, file.Target + ".betterendfieldnext.bak"));
-        }
-
         if (retained.Count > 0)
+            throw new IOException("已保留被改动的文件和安装清单：" + string.Join("、", retained));
+        File.Delete(paths.ManifestPath);
+    }
+
+    internal static async Task RenameAsync(string executable, string injector, string from, string to)
+    {
+        if (!IsProxy(from) || !IsProxy(to)) throw new ArgumentException("不支持的组件文件名。");
+        var paths = await ResolvePathsAsync(executable, injector, requirePayload: false);
+        var manifest = await ReadManifestAsync(paths);
+        string source = Target(paths.GameDirectory, from);
+        string destination = Target(paths.GameDirectory, to);
+        bool managed = manifest is not null && !manifest.PreexistingFiles.Contains(from, StringComparer.OrdinalIgnoreCase)
+            && IsOwnedFile(manifest, from, await ComputeSha256Async(source));
+        File.Move(source, destination);
+        if (managed && manifest is not null)
         {
-            throw new IOException(
-                "以下文件不是由当前 Better Endfield Next 安装或已被改动，已保留未删除：" +
-                string.Join("、", retained));
+            try
+            {
+                var files = manifest.Files.Select(item => item.Name.Equals(from, StringComparison.OrdinalIgnoreCase)
+                    ? item with { Name = to } : item).ToArray();
+                await WriteManifestRawAsync(paths.ManifestPath, manifest with { Files = files });
+            }
+            catch { File.Move(destination, source); throw; }
         }
     }
 
-    public static async Task TryUninstallSavedAsync()
+    // Only update an ownership receipt if the previous bytes still belonged
+    // to us. Applying some keys to a user's INI never transfers ownership.
+    internal static async Task SaveConfigurationAsync(string executable, string injector, DisplayIni ini)
     {
+        var paths = await ResolvePathsAsync(executable, injector, requirePayload: false);
+        var manifest = await ReadManifestAsync(paths);
+        string path = Target(paths.GameDirectory, ConfigFileName);
+        if (manifest is null || !File.Exists(path) ||
+            manifest.PreexistingFiles.Contains(ConfigFileName, StringComparer.OrdinalIgnoreCase) ||
+            !IsOwnedFile(manifest, ConfigFileName, await ComputeSha256Async(path)))
+        {
+            ini.Save();
+            return;
+        }
+
+        string backup = path + "." + Guid.NewGuid().ToString("N") + ".bak";
+        ini.Save(backup);
         try
         {
-            Models.AppSettings settings = await ConfigurationService.LoadAppSettingsAsync();
-            if (RuntimePathDiscoveryService.IsGameExecutable(settings.GameExecutablePath))
-            {
-                await UninstallAsync(
-                    settings.GameExecutablePath,
-                    RuntimePathDiscoveryService.BundledInjectorPath);
-            }
+            string hash = await ComputeSha256Async(path);
+            var files = manifest.Files.Select(item => item.Name.Equals(ConfigFileName, StringComparison.OrdinalIgnoreCase)
+                ? item with { Sha256 = hash } : item).ToArray();
+            await WriteManifestRawAsync(paths.ManifestPath, manifest with { Files = files });
         }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or
-                InvalidOperationException or InvalidDataException or
-                FileNotFoundException or JsonException)
-        {
-        }
-    }
-
-    /// <summary>登记生成的 OptiScaler.ini，使其纳入所有权校验与卸载范围。</summary>
-    public static async Task RegisterGeneratedConfigurationAsync(
-        string gameExecutablePath,
-        string injectorPath)
-    {
-        DeploymentPaths paths = await ResolvePathsAsync(gameExecutablePath, injectorPath);
-        DeploymentManifest? manifest = await ReadManifestAsync(paths.ManifestPath);
-        if (manifest is null)
-        {
-            return;
-        }
-        string config = Path.Combine(paths.GameDirectory, ConfigFileName);
-        if (!File.Exists(config))
-        {
-            return;
-        }
-        DeployedFile entry = new(ConfigFileName, await ComputeSha256Async(config));
-        DeployedFile[] files = manifest.Files
-            .Where(file => !file.Name.Equals(ConfigFileName, StringComparison.OrdinalIgnoreCase))
-            .Append(entry)
-            .ToArray();
-        await WriteManifestRawAsync(paths.ManifestPath, manifest with { Files = files });
+        catch { File.Move(backup, path, overwrite: true); throw; }
+        TryDelete(backup);
     }
 
     private static async Task<DeploymentPaths> ResolvePathsAsync(
         string gameExecutablePath,
-        string injectorPath)
+        string injectorPath, bool requirePayload = true)
     {
         if (!RuntimePathDiscoveryService.IsGameExecutable(gameExecutablePath))
         {
             throw new FileNotFoundException("未找到有效的 Endfield.exe。", gameExecutablePath);
         }
-        string installRoot = ConfigurationService.ResolveInstallRoot(injectorPath);
+        string installRoot = "";
+        try { installRoot = ConfigurationService.ResolveInstallRoot(injectorPath); }
+        catch (InvalidOperationException) when (!requirePayload) { }
 
         // 锁定清单是完整性来源，随程序集内嵌而非以散文件随安装目录分发，
         // 避免被替换后绕过哈希校验。
@@ -428,8 +416,8 @@ internal static class OptiScalerDeploymentService
             }
         }
 
-        string payloadDirectory = Path.Combine(installRoot, "payloads", PayloadDirectoryName);
-        if (!Directory.Exists(payloadDirectory))
+        string payloadDirectory = installRoot.Length == 0 ? "" : Path.Combine(installRoot, "payloads", PayloadDirectoryName);
+        if (requirePayload && !Directory.Exists(payloadDirectory))
         {
             bool isZh = LocalizationService.Instance.IsChinese;
             throw new FileNotFoundException(
@@ -443,7 +431,7 @@ internal static class OptiScalerDeploymentService
         return new DeploymentPaths(
             payloadDirectory,
             gameDirectory,
-            Path.Combine(gameDirectory, ManifestFileName),
+            Target(gameDirectory, ManifestFileName),
             installRoot,
             lockFile);
     }
@@ -459,7 +447,8 @@ internal static class OptiScalerDeploymentService
             files,
             preexisting,
             paths.InstallRoot,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            paths.GameDirectory);
         await WriteManifestRawAsync(paths.ManifestPath, manifest);
     }
 
@@ -467,7 +456,7 @@ internal static class OptiScalerDeploymentService
         string manifestPath,
         DeploymentManifest manifest)
     {
-        string temporary = manifestPath + ".tmp";
+        string temporary = manifestPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             await File.WriteAllTextAsync(
@@ -481,8 +470,9 @@ internal static class OptiScalerDeploymentService
         }
     }
 
-    private static async Task<DeploymentManifest?> ReadManifestAsync(string path)
+    private static async Task<DeploymentManifest?> ReadManifestAsync(DeploymentPaths paths)
     {
+        string path = paths.ManifestPath;
         if (!File.Exists(path))
         {
             return null;
@@ -492,9 +482,17 @@ internal static class OptiScalerDeploymentService
             await using FileStream stream = File.OpenRead(path);
             DeploymentManifest? manifest =
                 await JsonSerializer.DeserializeAsync<DeploymentManifest>(stream, JsonOptions);
-            return manifest?.Product.Equals(ProductId, StringComparison.Ordinal) == true
-                ? manifest
-                : null;
+            if (manifest?.Product != ProductId || manifest.Files is null || manifest.PreexistingFiles is null ||
+                string.IsNullOrWhiteSpace(manifest.InstallRoot) || !Path.IsPathFullyQualified(manifest.InstallRoot) ||
+                (manifest.GameDirectory is not null && !string.Equals(manifest.GameDirectory, paths.GameDirectory, StringComparison.OrdinalIgnoreCase)))
+                return null;
+            var allowed = paths.Lock.Files.Select(file => file.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in manifest.Files)
+                if (file is null || !IsSafeRelativePath(file.Name) || !seen.Add(file.Name) ||
+                    (!allowed.Contains(file.Name) && !IsProxy(file.Name)) ||
+                    file.Sha256 is not { Length: 64 } || !file.Sha256.All(Uri.IsHexDigit)) return null;
+            return manifest.Files.Count(file => IsProxy(file.Name)) > 1 ? null : manifest;
         }
         catch (JsonException)
         {
@@ -506,10 +504,20 @@ internal static class OptiScalerDeploymentService
     /// 相对路径合法性：非空、非绝对、不含盘符或根、且规范化后仍位于起点之下。
     /// 直接比较规范化结果而不是过滤 ".." 字符串，避免被编码或分隔符变体绕过。
     /// </summary>
+    private static string Target(string directory, string name)
+    {
+        if (!IsSafeRelativePath(name)) throw new InvalidDataException("非法显示组件路径。");
+        string path = Path.GetFullPath(Path.Combine(directory, name));
+        for (string? item = path; item is not null && item.Length >= directory.Length; item = Path.GetDirectoryName(item))
+            if ((File.Exists(item) || Directory.Exists(item)) && (File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("不支持通过目录链接部署显示组件。");
+        return path;
+    }
+
     private static bool IsSafeRelativePath(string path)
     {
         if (string.IsNullOrWhiteSpace(path) ||
-            Path.IsPathRooted(path) ||
+            Path.IsPathRooted(path) || path.Split(['/', '\\']).Any(part => part is "" or "." or "..") ||
             path.Contains(':', StringComparison.Ordinal))
         {
             return false;

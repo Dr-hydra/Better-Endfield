@@ -62,22 +62,41 @@ final class MmdInstaller {
     static synchronized boolean republish(Context context, String generation) {
         Context app = context.getApplicationContext();
         return run(() -> {
-            JSONObject entry = requireEntry(app, generation);
+            JSONArray next = index(app);
+            JSONObject entry = requireEntry(next, generation);
             JSONArray files = entry.getJSONArray("files");
             File folder = ownedFolder(app, entry.getString("folder"));
-            for (int i = 0; i < files.length(); i++) {
-                JSONObject file = files.getJSONObject(i);
-                String name = file.getString("name");
-                requirePlainName(name);
-                File source = new File(folder, name);
-                if (!source.isFile() || source.length() != file.getLong("bytes"))
-                    throw new IOException(Text.of("本地作品文件缺失或已变化：") + name);
-                status = Text.of("正在发布 ") + (i + 1) + "/" + files.length() + Text.of("：") + name;
-                if (!FrameworkSettings.publishMmd(source, file.getString("remote")))
-                    throw new IOException(Text.of("框架服务未连接或发布失败，请启用模块后重试"));
+            String revision = UUID.randomUUID().toString();
+            JSONArray replacement = new JSONArray();
+            FrameworkServiceWait.Checkpoint checkpoint = () -> {
+                if (Thread.currentThread().isInterrupted()) throw new IOException(Text.of("已取消"));
+            };
+            long connection = FrameworkSettings.awaitConnection(checkpoint);
+            boolean committed = false;
+            try {
+                for (int i = 0; i < files.length(); i++) {
+                    JSONObject file = files.getJSONObject(i);
+                    String name = file.getString("name");
+                    requirePlainName(name);
+                    File source = new File(folder, name);
+                    if (!source.isFile() || source.length() != file.getLong("bytes"))
+                        throw new IOException(Text.of("本地作品文件缺失或已变化：") + name);
+                    String remote = "mmd-" + generation + "-" + revision + "-" + name;
+                    replacement.put(new JSONObject(file.toString()).put("remote", remote));
+                    status = Text.of("正在发布 ") + (i + 1) + "/" + files.length() + Text.of("：") + name;
+                    FrameworkSettings.publishFile(source, remote, connection, checkpoint);
+                }
+                entry.put("files", replacement).put("revision", revision);
+                FrameworkSettings.commitPublished(FrameworkSettings.open(app), Map.of(INDEX, next.toString()), connection);
+                committed = true;
+            } finally {
+                // Withdraw only files belonging to this work, after the index switch.
+                JSONArray retired = committed ? files : replacement;
+                for (int i = 0; i < retired.length(); i++) {
+                    String remote = retired.optJSONObject(i) == null ? "" : retired.optJSONObject(i).optString("remote");
+                    if (remote.startsWith("mmd-" + generation + "-")) FrameworkSettings.removeMmd(remote);
+                }
             }
-            // Re-publish the configuration snapshot after the files are available.
-            ModuleSettings.republishCameraConfiguration(app);
             status = Text.of("作品已重新发布");
         });
     }
@@ -85,26 +104,21 @@ final class MmdInstaller {
     static synchronized boolean remove(Context context, String generation) {
         Context app = context.getApplicationContext();
         return run(() -> {
-            JSONObject removed = requireEntry(app, generation);
             JSONArray previous = index(app), next = new JSONArray();
+            JSONObject removed = requireEntry(previous, generation);
             for (int i = 0; i < previous.length(); i++) {
                 JSONObject entry = previous.getJSONObject(i);
                 if (!generation.equals(entry.getString("generation"))) next.put(entry);
             }
-            // Withdraw the index before deleting any advertised bytes.
-            if (!FrameworkSettings.open(app).edit().putString(INDEX, next.toString()).commit())
+            // Withdraw the selection and the index in the same framework snapshot.
+            if (!ModuleSettings.removeMmdWork(app, removed.getString("folder"), next.toString()))
                 throw new IOException(Text.of("作品索引保存失败"));
-            if (removed.getString("folder").equals(ModuleSettings.getMmdWork(app))) {
-                ModuleSettings.setMmdSettings(app, "", ModuleSettings.isMmdLoop(app),
-                        ModuleSettings.isMmdMusicEnabled(app),
-                        ModuleSettings.parse(ModuleSettings.getMmdSeekSeconds(app), 5),
-                        ModuleSettings.parse(ModuleSettings.getMmdMusicGain(app), 1),
-                        ModuleSettings.parse(ModuleSettings.getMmdAudioOffset(app), 0));
-            }
             boolean complete = true;
             JSONArray files = removed.getJSONArray("files");
-            for (int i = 0; i < files.length(); i++)
-                complete &= FrameworkSettings.removeMmd(files.getJSONObject(i).getString("remote"));
+            for (int i = 0; i < files.length(); i++) {
+                String remote = files.getJSONObject(i).getString("remote");
+                complete &= remote.startsWith("mmd-" + generation + "-") && FrameworkSettings.removeMmd(remote);
+            }
             complete &= deleteOwned(ownedFolder(app, removed.getString("folder")));
             status = Text.of("作品已移除")
                     + (complete ? "" : Text.of("部分文件暂未清理，但该作品已停止发布。"));
@@ -127,7 +141,7 @@ final class MmdInstaller {
                             ? Text.of("目录读取授权失效，请重新选择。")
                             : (error.getMessage() == null ? error.getClass().getSimpleName()
                                     : error.getMessage()));
-                    android.util.Log.e("BetterEndfieldNext.Mmd", status, error);
+                    AppLog.e("BetterEndfieldNext.Mmd", status, error);
                 } finally { busy = false; }
             });
             return true;
@@ -151,6 +165,8 @@ final class MmdInstaller {
             }
         }
         byte[] setBytes = plan.generate(name, slots, settings, filenames);
+        FrameworkServiceWait.Checkpoint checkpoint = () -> session.check(session.status);
+        long connection = FrameworkSettings.awaitConnection(checkpoint);
         String generation = UUID.randomUUID().toString();
         File root = new File(app.getFilesDir(), "mmd");
         if (!root.isDirectory() && !root.mkdirs()) throw new IOException(Text.of("无法创建作品库目录"));
@@ -188,16 +204,15 @@ final class MmdInstaller {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject file = files.getJSONObject(i);
                 session.check(Text.of("发布：") + (i + 1) + "/" + files.length()); status = session.status;
-                if (!FrameworkSettings.publishMmd(new File(installed, file.getString("name")), file.getString("remote")))
-                    throw new IOException(Text.of("框架服务未连接或发布失败"));
+                FrameworkSettings.publishFile(new File(installed, file.getString("name")), file.getString("remote"),
+                        connection, checkpoint);
             }
             JSONObject entry = new JSONObject().put("generation", generation).put("folder", generation)
                     .put("name", name.trim()).put("files", files);
             JSONArray next = index(app); next.put(entry);
             synchronized (session) {
                 session.check(Text.of("正在完成…"));
-                if (!FrameworkSettings.open(app).edit().putString(INDEX, next.toString()).commit())
-                    throw new IOException(Text.of("作品索引保存失败"));
+                FrameworkSettings.commitPublished(FrameworkSettings.open(app), Map.of(INDEX, next.toString()), connection);
                 advertised = true;
                 session.installed = true;
             }
@@ -241,18 +256,20 @@ final class MmdInstaller {
         return bytes;
     }
 
-    private static JSONObject requireEntry(Context app, String generation) throws Exception {
-        JSONArray entries = index(app);
+    private static JSONObject requireEntry(JSONArray entries, String generation) throws Exception {
         for (int i = 0; i < entries.length(); i++) {
             JSONObject entry = entries.getJSONObject(i);
-            if (generation.equals(entry.getString("generation"))) return entry;
+            if (generation.equals(entry.getString("generation")) && generation.equals(entry.getString("folder"))) return entry;
         }
         throw new IOException(Text.of("作品已被移除，请刷新后重试"));
     }
 
     private static File ownedFolder(Context app, String folder) throws IOException {
         if (!folder.matches("[a-f0-9-]{36}")) throw new IOException(Text.of("无效的作品目录编号"));
-        File root = new File(app.getFilesDir(), "mmd").getCanonicalFile();
+        File raw = new File(app.getFilesDir(), "mmd");
+        if (java.nio.file.Files.isSymbolicLink(raw.toPath()) || java.nio.file.Files.isSymbolicLink(new File(raw, folder).toPath()))
+            throw new IOException(Text.of("不支持符号链接"));
+        File root = raw.getCanonicalFile();
         File result = new File(root, folder).getCanonicalFile();
         if (!root.equals(result.getParentFile())) throw new IOException(Text.of("作品目录超出应用存储范围"));
         return result;

@@ -42,4 +42,4 @@ adb.exe shell run-as $lab cat cache/result.json
 adb.exe exec-out run-as $lab cat cache/preview.png > .\build\native-preview-lab\preview.png
 ```
 
-回执记录 JNI 耗时、映射文件数量、组件与顶点、已上传贴图、骨骼与蒙皮、动作轨道、播放帧、切换结果、WebGL 错误及非透明像素采样。`reason=static` 表示静态画面检查通过。核对动作时应同时检查 `advanced`、`clips`、`skins`、`unbound`、`partial`，多段动作还应检查 `switched`。截图仅覆盖该应用的 WebView 可见区域。
+回执记录设备型号、系统 API 级别、页面主题、样本字节数、JNI 耗时、映射文件数量、组件与顶点、已上传贴图、骨骼与蒙皮、动作轨道、播放帧、切换结果、WebGL 错误及非透明像素采样。`reason=static` 表示静态画面检查通过。核对动作时应同时检查 `advanced`、`clips`、`skins`、`unbound`、`partial`，只有 `switchStatus=observed` 且 `switched=true` 才表示观察到了目标动作。其余状态会区分没有其他动作、无法发起切换和切换失败。截图仅覆盖该应用的 WebView 可见区域。

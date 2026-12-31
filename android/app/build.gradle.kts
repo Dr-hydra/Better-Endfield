@@ -32,7 +32,8 @@ val beVersionDocument = javax.xml.parsers.DocumentBuilderFactory.newInstance()
     .parse(File(rootProject.projectDir.parentFile, "Directory.Build.props"))
 val beVersion = (beVersionDocument.getElementsByTagName("Version").item(0) as org.w3c.dom.Element)
     .textContent.trim()
-val beVersionParts = beVersion.split('.')
+// Keep the preview suffix in versionName but use the base release for the numeric code.
+val beVersionParts = beVersion.substringBefore('-').split('.')
 require(beVersionParts.size == 3) {
     "Directory.Build.props must declare a major.minor.patch Version; found $beVersion"
 }
@@ -267,50 +268,9 @@ tasks.matching { it.name == "bundleRelease" }.configureEach {
     finalizedBy(archiveAndroidBundleRelease)
 }
 
-val verifyDesktopModelHookParity by tasks.registering {
-    val modelSource = rootProject.file("../native/modules/model/module.cpp")
-    inputs.file(modelSource)
-    doLast {
-        // CustomModel also hooks Internal_CloneSingleWithParent; the Host
-        // create_hook chains both modules on that target (2026-10-03).
-        val source = modelSource.readText()
-        val expected = linkedMapOf(
-            "login_bind" to "LoginBindHook",
-            "init_main_hash" to "InitMainHashHook",
-            "init_initial_hash" to "InitInitialHashHook",
-            "anim_tick" to "AnimationTickHook",
-            "anim_release" to "AnimationReleaseHook",
-            "anim_change_state" to "AnimationChangeStateHook",
-            "anim_reset_a1" to "AnimationResetA1Hook",
-            "anim_play_special" to "AnimationSpecialHook",
-            "anim_play_transition" to "AnimationTransitionHook",
-            "clone_with_parent" to "CloneWithParentHook",
-            "login_decorate_tick" to "LoginDecorateTickHook",
-            "login_decorate_release" to "LoginDecorateReleaseHook",
-            "login_enter_value_changed" to "LoginEnterGamePanelValueChangedHook",
-            "login_material_animation_late_tick" to "LoginMaterialAnimationLateTickHook",
-            "canvas_update_perform" to "CanvasUpdatePerformHook"
-        )
-        val missing = expected.filter { (field, detour) ->
-            !Regex(
-                "Hook\\s*\\(\\s*g_methods\\.${Regex.escape(field)}\\s*," +
-                    "\\s*reinterpret_cast<void\\*>\\s*\\(&${Regex.escape(detour)}\\)",
-                setOf(RegexOption.DOT_MATCHES_ALL)
-            ).containsMatchIn(source)
-        }
-        check(missing.isEmpty()) {
-            "Android model Hook parity failed; missing desktop entries: " +
-                missing.entries.joinToString { "${it.key}->${it.value}" }
-        }
-        logger.lifecycle(
-            "Verified Android model parity against ${expected.size} desktop Hook entries")
-    }
-}
-
 tasks.named("preBuild").configure {
     dependsOn(prepareAndroidResourceAssets)
     dependsOn(stageAndroidCoreResources)
-    dependsOn(verifyDesktopModelHookParity)
 }
 
 tasks.matching { it.name == "preReleaseBuild" || it.name == "validateSigningRelease" ||

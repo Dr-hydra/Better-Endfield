@@ -1,4 +1,7 @@
 #include <BetterEndfieldNext/ModuleApi.h>
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(host, kId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(host, kId, BE_Log_##level)
 #include <BetterEndfieldNext/MediaScreen.h>
 #include <BetterEndfieldNext/LocalMusic.h>
 #include <BetterEndfieldNext/MusicControl.h>
@@ -36,7 +39,7 @@ constexpr char kVideo[] = "UnityEngine.VideoModule.dll";
 // SpaceShipReceptionRoomImagePoster._EnqueueImagePoster passes this property to
 // Helper.Enqueue. targetPosterSlot belongs to EnqueueCharPoster instead.
 constexpr char kPosterTextureProperty[] = "_MainTex";
-const BE_HostApiV1* host = nullptr;
+const BE_HostApiV2* host = nullptr;
 struct Method { BE_ResolvedMethodV1 resolved{}; };
 enum MethodId {
     Find, GetHelper, Alive, Destroy, GetName, AddComponent,
@@ -73,7 +76,9 @@ BE_ResolvedFieldV1 poster_helper_field{};
 #endif
 std::mutex config_mutex, status_mutex, command_mutex;
 std::recursive_mutex frame_mutex;
-Configuration desired, running;
+// The frame thread takes one copy per revision. A slideshow can contain
+// hundreds of long paths, including when installed but not currently playing.
+Configuration desired, frame_config, running;
 std::string status_text = "idle";
 std::atomic_bool initialized{false}, stopping{false}, shutdown_ack{false};
 std::condition_variable shutdown_cv;
@@ -120,6 +125,12 @@ void* scaled_texture = nullptr;
 void* player_go = nullptr;
 void* player = nullptr;
 bool video_started = false;
+bool wall_ready = false;
+std::string wall_error;
+bool silent_video = false;
+bool bgm_unavailable = false;
+double video_position_seconds = 0;
+int canvas_width = 0, canvas_height = 0;
 uint64_t canvas_revision=1;
 int64_t fitted_video_frame=-1;
 DisplayContent canvas_content{};
@@ -131,16 +142,20 @@ std::vector<unsigned char> window_pixels;
 #elif defined(__ANDROID__)
 AndroidVideoDecoder android_decoder;
 uint64_t play_started_ms = 0;
+double clock_offset = 0;
+bool first_frame = false;
 uint64_t pause_started_ms = 0;
 #endif
 
 uint64_t Now() { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
     std::chrono::steady_clock::now().time_since_epoch()).count()); }
-void Log(const std::string& text) { if (host) host->log(host->context, kId, text.c_str()); }
 void Status(const std::string& value) {
     bool changed;
     { std::lock_guard lock(status_mutex); changed = status_text != value; status_text = value; }
-    if (changed) Log(value);
+    if (changed) BE_LOG(Info, value);
+}
+void VideoStatus() {
+    Status(std::string(paused ? "paused:video" : "playing:video") + (silent_video ? ":muted" : ""));
 }
 void* Invoke(MethodId id, void* self, void** args = nullptr) {
     if (!host || !methods[id].resolved.method_info) throw std::runtime_error("Required media interface unavailable");
@@ -182,18 +197,19 @@ bool Resolve(MethodId id, const char* assembly, const char* ns, const char* klas
              const char* name, const char* parameters, const char* result, uint32_t count, bool required = true) {
     BE_MethodDescriptorV1 desc{assembly, ns, klass, name, parameters, result, count};
     const bool ok = host->resolve_method(host->context, &desc, &methods[id].resolved) == BE_Result_Ok;
-    if (!ok && required) Log(std::string("Missing media contract: ") + klass + "." + name);
+    if (!ok && required) BE_LOG(Warn, std::string("Missing media contract: ") + klass + "." + name);
     return ok || !required;
 }
 bool Class(const char* assembly, const char* ns, const char* name, BE_ResolvedClassV1& out, bool required = true) {
     bool ok = host->resolve_class(host->context, assembly, ns, name, &out) == BE_Result_Ok;
-    if (!ok && required) Log(std::string("Missing media class: ") + name);
+    if (!ok && required) BE_LOG(Warn, std::string("Missing media class: ") + name);
     return ok || !required;
 }
 bool ResolveField(const char* klass, const char* name, const char* type, BE_ResolvedFieldV1& out) {
     BE_FieldDescriptorV1 desc{kGame, "HG.Rendering.Runtime", klass, name, type};
     return host->resolve_field(host->context, &desc, &out) == BE_Result_Ok;
 }
+#ifdef _WIN32
 int32_t VideoEnum(const char* klass, const char* member) {
     BE_ResolvedClassV1 type{};
     if (!Class(kVideo, "UnityEngine.Video", klass, type)) throw std::runtime_error("Video enum unavailable");
@@ -202,6 +218,7 @@ int32_t VideoEnum(const char* klass, const char* member) {
     if (!data) throw std::runtime_error("Video enum could not be read");
     int32_t result; std::memcpy(&result, data, sizeof(result)); return result;
 }
+#endif
 void SetObject(MethodId id, void* self, void* value) { void* args[]{value}; Invoke(id, self, args); }
 template<class T> void SetValue(MethodId id, void* self, T value) { void* args[]{&value}; Invoke(id, self, args); }
 
@@ -217,6 +234,8 @@ void Stop(bool restore = true) {
 #ifdef __ANDROID__
     android_decoder.Close();
     play_started_ms = 0;
+    first_frame = false;
+    clock_offset = 0;
     pause_started_ms = 0;
 #endif
     CancelDeskReceivers();
@@ -240,7 +259,7 @@ void Stop(bool restore = true) {
                 if (Invoke(RendererMaterial, receiver.renderer) == receiver.material) {
                     void* restore_args[]{receiver.saved_material}; Invoke(RendererSetMaterial, receiver.renderer, restore_args);
                 }
-            } catch (...) { Log("Could not restore a media receiver"); }
+            } catch (...) { BE_LOG(Warn, "Could not restore a media receiver"); }
         }
     }
     bound = false; helper = root = nullptr; receivers.clear();
@@ -252,17 +271,20 @@ void Stop(bool restore = true) {
     }
     assets.clear(); image_texture = canvas_texture = scaled_texture = player_go = player = nullptr;
     texture_property_name = nullptr; paint_confirmed = poster_suppression_logged = false;
+    silent_video = bgm_unavailable = false;
+    video_position_seconds = 0;
+    wall_error.clear();
     video_started = paused = background_paused = false; slides.clear(); slide_index = 0;
     canvas_revision=1; fitted_video_frame=-1; canvas_content={};
 }
-void Bind(const Configuration& config) {
-    auto property=host->string_new(host->context,kPosterTextureProperty);
+bool HasMethods(std::initializer_list<MethodId> ids) {
+    for (const auto id : ids) if (!methods[id].resolved.method_info) return false;
+    return true;
+}
+
+void BindWall(const Configuration& config) {
+    if (!wall_ready) throw std::runtime_error("Wall screen interfaces unavailable");
     std::string name=kPosterTextureProperty;
-    texture_property_name=Keep(property,false);
-    void* id_args[]{property}; texture_property=Value<int32_t>(PropertyId,nullptr,id_args);
-    if (!config.wall_screen_enabled) {
-        bound=true; Log("Manual bind: desk screens only; wall cycle remains active"); return;
-    }
     std::string matched_target = config.target;
     void* target_string = host->string_new(host->context, config.target.c_str());
     void* find_args[]{target_string};
@@ -299,12 +321,59 @@ void Bind(const Configuration& config) {
             auto shader = Invoke(MaterialShader, material);
             if (IsAlive(shader)) shader_name = String(Invoke(GetName, shader));
         }
-        Log("Receiver: " + String(Invoke(GetName, renderer)) + " material=" + String(Invoke(GetName, material)) + " shader=" + shader_name + " previous_texture=" + original_texture_name);
+        BE_LOG(Debug, "Receiver: " + String(Invoke(GetName, renderer)) + " material=" + String(Invoke(GetName, material)) + " shader=" + shader_name + " previous_texture=" + original_texture_name);
     }
     if (receivers.empty()) throw std::runtime_error("Screen renderers are not ready");
-    Log("Manual bind: " + matched_target + " texture=" + name + " receivers=" + std::to_string(receivers.size()));
+    BE_LOG(Debug, "Manual bind: " + matched_target + " texture=" + name + " receivers=" + std::to_string(receivers.size()));
+}
+
+void Bind(const Configuration& config) {
+    texture_property_name = Keep(host->string_new(host->context,kPosterTextureProperty),false);
+    void* args[]{texture_property_name};
+    texture_property = Value<int32_t>(PropertyId,nullptr,args);
+    if (config.wall_screen_enabled) {
+        const auto before = assets.size();
+        try { BindWall(config); }
+        catch (const std::exception& error) {
+            if (!config.desk_screen_enabled) throw;
+            wall_error = error.what();
+            BE_LOG(Warn, "Wall screen skipped: " + wall_error);
+            root = helper = nullptr;
+            receivers.clear();
+            while (assets.size() > before) {
+                const auto asset = assets.back();
+                assets.pop_back();
+                if (asset.owned && IsAlive(asset.object)) {
+                    try { void* destroy[]{asset.object}; Invoke(Destroy,nullptr,destroy); } catch (...) {}
+                }
+                host->gchandle_free(host->context,asset.handle);
+            }
+        }
+    }
     bound = true;
 }
+
+bool HasReceiver() {
+    return desk_array || std::any_of(receivers.begin(), receivers.end(), [](const auto& item) {
+        return !item.failed && IsAlive(item.renderer);
+    });
+}
+
+void ReleaseWall() {
+    root = helper = nullptr;
+    for (auto& receiver : receivers) {
+        if (receiver.desk || receiver.failed) continue;
+        receiver.failed = true;
+        try {
+            if (IsAlive(receiver.renderer) && IsAlive(receiver.saved_material) &&
+                Invoke(RendererMaterial,receiver.renderer)==receiver.material)
+                SetObject(RendererSetMaterial,receiver.renderer,receiver.saved_material);
+        } catch (...) { BE_LOG(Warn, "Could not restore released wall screen"); }
+    }
+    if (!HasReceiver()) { Stop(); Status("idle:screen_released"); }
+    else BE_LOG(Info, "Wall screen released; remaining desk screens kept");
+}
+
 void Paint() {
     if (!canvas_texture || !IsAlive(canvas_texture)) return;
     if (player && video_started && !desk_displays.empty()) {
@@ -327,7 +396,6 @@ void Paint() {
         if (receiver.failed) continue;
         try {
         if (!IsAlive(receiver.renderer)) {
-            if (receiver.desk) continue;
             throw std::runtime_error("Screen renderer released");
         }
         if (!IsAlive(receiver.material)) throw std::runtime_error("Screen material released");
@@ -345,17 +413,19 @@ void Paint() {
                 throw std::runtime_error("Screen renderer did not retain the media material/texture");
         }
         } catch (const std::exception& error) {
-            if (!receiver.desk) throw;
             receiver.failed=true;
             try {
                 if (IsAlive(receiver.renderer) && IsAlive(receiver.saved_material) && Invoke(RendererMaterial,receiver.renderer)==receiver.material)
                     SetObject(RendererSetMaterial,receiver.renderer,receiver.saved_material);
             } catch (...) {}
-            Log(std::string("Desk screen update stopped; wall projection continues: ")+error.what());
+            if (!HasReceiver()) throw;
+            BE_LOG(Warn, std::string(receiver.desk ? "Desk screen skipped: " : "Wall receiver skipped: ") + error.what());
         }
     }
+    if (helper && std::none_of(receivers.begin(), receivers.end(),
+        [](const auto& item){return !item.desk && !item.failed;})) helper = root = nullptr;
     PaintDeskLayers();
-    if (!paint_confirmed) { paint_confirmed = true; Log("Renderer material/texture verified: property=" + String(texture_property_name) + " receivers=" + std::to_string(receivers.size())); }
+    if (!paint_confirmed) { paint_confirmed = true; BE_LOG(Debug, "Renderer material/texture verified: property=" + String(texture_property_name) + " receivers=" + std::to_string(receivers.size())); }
 }
 void* RenderTexture(int width, int height) {
     auto texture = New(rt_class); int32_t w = width, h = height, depth = 0;
@@ -365,10 +435,10 @@ void* RenderTexture(int width, int height) {
 }
 void* ReceiverCanvas(Receiver& receiver) {
     if (!receiver.desk) return canvas_texture;
-    const auto plan=LayoutDisplay(running.width,running.height,receiver.aspect,running.desk_fit_mode,canvas_content);
+    const auto plan=LayoutDisplay(canvas_width,canvas_height,receiver.aspect,running.desk_fit_mode,canvas_content);
     if (!receiver.fitted) {
         receiver.fitted=RenderTexture(plan.width,plan.height);
-        Log("Desk display canvas: "+std::to_string(plan.width)+"x"+std::to_string(plan.height)+" image="+
+        BE_LOG(Info, "Desk display canvas: "+std::to_string(plan.width)+"x"+std::to_string(plan.height)+" image="+
             std::to_string(plan.image_width)+"x"+std::to_string(plan.image_height)+" mode="+running.desk_fit_mode);
     }
     if (receiver.fit_width!=plan.image_width || receiver.fit_height!=plan.image_height) {
@@ -454,6 +524,60 @@ void LoadImageResult(FileReader::Result& result) {
     if (!loaded) throw std::runtime_error("Cannot decode image (PNG/JPEG required)");
     FitImage(); ++canvas_revision; Paint(); slide_at = Now(); Status("playing:image");
 }
+void ContinueMuted(const std::string& reason) {
+    const auto token = audio_token.exchange(0);
+    if (token && music) music->close(token); // a stale token cannot close another owner
+    music = nullptr;
+    silent_video = true;
+    BE_LOG(Info, "Video continuing muted: " + reason);
+#ifdef __ANDROID__
+    clock_offset = video_position_seconds;
+    play_started_ms = Now();
+    if (paused || background_paused) pause_started_ms = play_started_ms;
+    if (first_frame) VideoStatus();
+#else
+    if (player && video_started) {
+        if (HasMethods({VideoReference, VideoExternal})) {
+            try {
+                // Preserve the displayed playhead when leaving external sync.
+                const auto position = Value<double>(VideoTime, player);
+                SetValue<int32_t>(VideoReference, player, VideoEnum("VideoTimeReference", "Freerun"));
+                if (std::isfinite(position) && position >= 0) SetValue<double>(VideoSetTime, player, position);
+            } catch (...) { BE_LOG(Warn, "Video player could not reset its clock"); }
+        }
+        VideoStatus();
+    }
+#endif
+}
+
+bool ReadAudio(BE_LocalMusicStatusV1& status) {
+    status.size = sizeof(status);
+    if (!music->status(audio_token, &status) || status.state == BE_LocalMusic_Idle)
+        ContinueMuted("audio stream closed or handed to another owner");
+    else if (status.state == BE_LocalMusic_Error)
+        ContinueMuted(status.error[0] ? std::string(status.error, strnlen(status.error,sizeof(status.error))) :
+            "no usable audio track");
+    else if (!std::isfinite(status.position_seconds) || status.position_seconds < 0)
+        ContinueMuted("invalid audio clock");
+    else return true;
+    return false;
+}
+
+bool PrepareAudio() {
+    BE_LocalMusicStatusV1 status{};
+    if (!audio_token || !ReadAudio(status)) return true;
+    if (status.state == BE_LocalMusic_Loading) {
+        if (Now() - prepare_started < 5000) return false;
+        ContinueMuted("audio preparation timed out");
+    } else if (!music->play(audio_token, 0)) ContinueMuted("audio playback unavailable");
+    return true;
+}
+
+void SetAudioPaused(bool value) {
+    if (audio_token && !(value ? music->pause(audio_token) : music->play(audio_token, -1)))
+        ContinueMuted("audio pause/resume failed");
+}
+
 void StartAudio() {
     if (!running.audio) return;
 #ifdef __ANDROID__
@@ -463,10 +587,12 @@ void StartAudio() {
     auto get = library ? reinterpret_cast<BE_GetLocalMusicApiV1Fn>(GetProcAddress(library, "BetterEndfieldNext_GetLocalMusicApiV1")) : nullptr;
     music = get ? get() : nullptr;
 #endif
-    if (!music || music->version != 1 || music->size < sizeof(BE_LocalMusicApiV1)) throw std::runtime_error("Local audio interface unavailable");
+    if (!music || music->version != 1 || music->size < sizeof(BE_LocalMusicApiV1) ||
+        !music->open || !music->close || !music->play || !music->pause || !music->seek ||
+        !music->status || !music->set_gain) return ContinueMuted("local audio interface unavailable");
     audio_token = music->open(running.path.c_str(), kId);
-    if (!audio_token) throw std::runtime_error("Cannot open video audio");
-    music->set_gain(audio_token, static_cast<float>(running.gain));
+    if (!audio_token) return ContinueMuted("cannot open video audio");
+    if (!music->set_gain(audio_token, static_cast<float>(running.gain))) ContinueMuted("audio gain unavailable");
 }
 #ifdef _WIN32
 void PauseWindowBgm() {
@@ -477,23 +603,45 @@ void PauseWindowBgm() {
         music_control = get ? get() : nullptr;
     }
     if (!music_control || music_control->version != 1 || music_control->size < sizeof(BE_MusicControlApiV1) ||
-        !music_control->acquire_bgm_pause || !music_control->release_bgm_pause)
-        throw std::runtime_error("Background music control unavailable");
-    bgm_pause_token = music_control->acquire_bgm_pause(kId);
-    if (!bgm_pause_token) throw std::runtime_error("Cannot pause background music");
-    Log("Window projection requested BGM pause");
+        !music_control->acquire_bgm_pause || !music_control->release_bgm_pause ||
+        !(bgm_pause_token = music_control->acquire_bgm_pause(kId))) {
+        bgm_unavailable = true;
+        BE_LOG(Info, "Window projection continuing without pausing BGM");
+        return;
+    }
+    BE_LOG(Info, "Window projection requested BGM pause");
 }
 #endif
 void Start(const Configuration& config) {
     running = config;
+    canvas_width = running.width; canvas_height = running.height;
     if (!running.enabled) throw std::runtime_error("Media screen disabled");
     if (!running.wall_screen_enabled && !running.desk_screen_enabled) { Status("idle:no_screens_selected"); return; }
 #ifdef __ANDROID__
     if (running.source == "window") throw std::runtime_error("Application capture is not available in this build");
 #endif
     if (running.source != "window" && running.source != "slideshow" && running.path.empty()) throw std::runtime_error("No media source selected");
+    const bool image = running.source == "image" || running.source == "slideshow";
+    if (image && (!texture_class.class_info || !byte_class.type_object || !rt_class.class_info ||
+        !HasMethods({TextureCtor, ImageLoad, ArrayCreate, TextureWidth, TextureHeight,
+                     RtCtor, RtCreate, RtGetActive, RtSetActive, ClearRt, Blit, CopyTexture})))
+        throw std::runtime_error("Image decoding or rendering unavailable");
+#ifdef _WIN32
+    if (running.source == "video" && (!video_class.type_object || !rt_class.class_info ||
+        !HasMethods({RtCtor, RtCreate, AddComponent, EnumParse, VideoUrl, VideoSource, VideoRenderMode,
+            VideoTarget, VideoAspect, VideoAudio, VideoLoop, VideoAwake, VideoPrepare, VideoPrepared,
+            VideoPlay, VideoPause, VideoStop, VideoTime, VideoSetTime, VideoLength})))
+        throw std::runtime_error("Video player unavailable");
+    if (running.source == "window" &&
+#else
+    if (running.source == "video" &&
+#endif
+        (!texture_class.class_info || !HasMethods({TextureCtor, LoadRaw, Apply})))
+        throw std::runtime_error("Media texture upload unavailable");
     Bind(running);
-    if (running.source == "image" || running.source == "slideshow") {
+    BeginDeskReceivers();
+    if (!HasReceiver()) throw std::runtime_error(wall_error.empty() ? "Desk screens unavailable" : wall_error);
+    if (image) {
         slides = ImagePaths(running);
         if (slides.empty()) throw std::runtime_error("No images selected");
         canvas_texture = RenderTexture(running.width, running.height); image_texture = Texture(2, 2);
@@ -502,15 +650,10 @@ void Start(const Configuration& config) {
 #ifdef __ANDROID__
         if (running.path.empty()) throw std::runtime_error("No video file selected");
         if (!android_decoder.Open(running.path)) throw std::runtime_error("Failed to open video via Android MediaCodec");
-        int video_w = android_decoder.CropWidth();
-        int video_h = android_decoder.CropHeight();
-        if (video_w <= 0 || video_h <= 0) {
-            video_w = running.width;
-            video_h = running.height;
-        }
-        running.width = video_w;
-        running.height = video_h;
-        canvas_texture = Texture(video_w, video_h);
+        // Allocate from the first real output format. Track metadata may
+        // include coded padding or change after a seek.
+        first_frame = false;
+        clock_offset = 0;
         video_started = false;
         prepare_started = Now();
         play_started_ms = Now();
@@ -550,111 +693,128 @@ void Start(const Configuration& config) {
         PauseWindowBgm();
         canvas_texture = Texture(running.width, running.height);
         capture.Start(running.window, running.window_pid, running.width, running.height, running.fps);
-        Log("Window capture backend: external helper; source_pid=" + std::to_string(running.window_pid));
-        Status("loading:window");
+        BE_LOG(Debug, "Window capture backend: external helper; source_pid=" + std::to_string(running.window_pid));
+        Status(bgm_unavailable ? "loading:window:bgm_active" : "loading:window");
     }
 #endif
-    BeginDeskReceivers();
 #ifdef _WIN32
-    BeginReceiverInspection();
+    if (running.inspect_receivers) BeginReceiverInspection();
 #endif
 }
-void VideoFrame() {
 #ifdef __ANDROID__
-    if (!video_started) {
-        if (Now() - prepare_started > 10000) throw std::runtime_error("Video preparation timed out");
-        if (audio_token) {
-            BE_LocalMusicStatusV1 audio{}; audio.size = sizeof(audio);
-            if (!music->status(audio_token, &audio) || audio.state == BE_LocalMusic_Error || audio.state == BE_LocalMusic_Idle) {
-                throw std::runtime_error("Video audio failed to prepare or changed owner");
-            }
-            if (audio.state == BE_LocalMusic_Loading) return;
-            if (!music->play(audio_token, 0)) throw std::runtime_error("Cannot start video audio");
+void DisposeTexture(void*& texture) {
+    if (!texture) return;
+    const auto found = std::find_if(assets.begin(), assets.end(),
+        [texture](const auto& item) { return item.object == texture; });
+    if (found != assets.end()) {
+        if (found->owned && IsAlive(texture)) {
+            void* args[]{texture};
+            Invoke(Destroy,nullptr,args);
         }
-        video_started = true;
-        play_started_ms = Now();
-        Status("playing:video");
+        host->gchandle_free(host->context,found->handle);
+        assets.erase(found);
     }
+    texture = nullptr;
+}
 
-    double target_seconds = 0.0;
-    if (audio_token) {
-        if (!paused) {
-            BE_LocalMusicStatusV1 audio{}; audio.size = sizeof(audio);
-            if (!music->status(audio_token, &audio) || audio.state == BE_LocalMusic_Error || audio.state == BE_LocalMusic_Idle) {
-                throw std::runtime_error("Video audio stopped or changed owner");
-            }
-            if (audio.state == BE_LocalMusic_Ended) {
-                if (running.loop) {
-                    android_decoder.Seek(0);
-                    if (!music->play(audio_token, 0)) throw std::runtime_error("Cannot restart video audio");
-                    target_seconds = 0.0;
-                } else {
-                    paused = true;
-                    Status("ended:video");
-                    return;
-                }
-            } else {
-                target_seconds = audio.position_seconds;
-            }
+void UploadVideoFrame(const uint8_t* rgba) {
+    const auto width = android_decoder.CropWidth(), height = android_decoder.CropHeight();
+    if (!canvas_texture || canvas_width != width || canvas_height != height) {
+        auto next = Texture(width, height);
+        DisposeTexture(canvas_texture);
+        canvas_texture = next;
+        canvas_width = width;
+        canvas_height = height;
+        for (auto& receiver : receivers) {
+            DisposeTexture(receiver.fitted);
+            DisposeTexture(receiver.resized);
+            receiver.fit_width = receiver.fit_height = 0;
+            receiver.fit_revision = 0;
         }
-    } else if (!paused) {
-        double elapsed = static_cast<double>(Now() - play_started_ms) / 1000.0;
-        double duration = android_decoder.Duration();
-        if (duration > 0.0 && elapsed >= duration) {
-            if (running.loop) {
-                play_started_ms = Now();
-                android_decoder.Seek(0);
-                target_seconds = 0.0;
-            } else {
-                paused = true;
-                Status("ended:video");
-                return;
-            }
-        } else {
-            target_seconds = elapsed;
-        }
+        paint_confirmed = false;
     }
+    void* pointer = const_cast<uint8_t*>(rgba);
+    int32_t size = width * height * 4;
+    void* upload[]{&pointer, &size};
+    Invoke(LoadRaw, canvas_texture, upload);
+    uint8_t mip = 0, unreadable = 0;
+    void* apply[]{&mip, &unreadable};
+    Invoke(Apply, canvas_texture, apply);
+    ++canvas_revision;
+}
+#endif
 
-    if (!paused) {
-        const uint8_t* rgba = nullptr;
-        bool fresh = false;
-        if (android_decoder.AdvanceTo(target_seconds, rgba, fresh) && fresh && rgba) {
-            void* pointer = const_cast<uint8_t*>(rgba);
-            int32_t size = static_cast<int32_t>(android_decoder.CropWidth() * android_decoder.CropHeight() * 4);
-            void* upload[]{&pointer, &size};
-            Invoke(LoadRaw, canvas_texture, upload);
-            uint8_t mip = 0, unreadable = 0;
-            void* apply[]{&mip, &unreadable};
-            Invoke(Apply, canvas_texture, apply);
-            ++canvas_revision;
-        }
-    }
-    Paint();
-#else
+void VideoFrame() {
     if (!video_started) {
+#ifdef _WIN32
         if (Now() - prepare_started > 30000) throw std::runtime_error("Video preparation timed out");
         if (!Value<uint8_t>(VideoPrepared, player)) return;
-        BE_LocalMusicStatusV1 audio{}; audio.size = sizeof(audio);
-        if (audio_token) {
-            if (!music->status(audio_token, &audio) || audio.state == BE_LocalMusic_Error || audio.state == BE_LocalMusic_Idle) throw std::runtime_error("Video audio failed to prepare or changed owner");
-            if (audio.state == BE_LocalMusic_Loading) return;
-            if (!music->play(audio_token, 0)) throw std::runtime_error("Cannot start video audio");
-            if (methods[VideoReference].resolved.method_info && methods[VideoExternal].resolved.method_info)
-                SetValue<int32_t>(VideoReference, player, VideoEnum("VideoTimeReference", "ExternalTime"));
+#endif
+        if (!PrepareAudio()) return;
+#ifdef __ANDROID__
+        play_started_ms = Now();
+#else
+        if (audio_token && HasMethods({VideoReference,VideoExternal})) {
+            try { SetValue<int32_t>(VideoReference, player, VideoEnum("VideoTimeReference", "ExternalTime")); }
+            catch (...) { ContinueMuted("external clock unavailable"); }
         }
-        Invoke(VideoPlay, player); video_started = true; Status("playing:video");
+        Invoke(VideoPlay, player);
+        VideoStatus();
+#endif
+        video_started = true;
     }
     if (audio_token && !paused) {
-        BE_LocalMusicStatusV1 audio{}; audio.size = sizeof(audio);
-        if (!music->status(audio_token, &audio) || audio.state == BE_LocalMusic_Error || audio.state == BE_LocalMusic_Idle) throw std::runtime_error("Video audio stopped or changed owner");
-        if (audio.state == BE_LocalMusic_Ended) {
-            if (running.loop) {
+        BE_LocalMusicStatusV1 audio{};
+        if (ReadAudio(audio)) {
+            if (audio.state == BE_LocalMusic_Ended) {
+                if (!running.loop) {
+#ifdef _WIN32
+                    Invoke(VideoPause, player);
+#endif
+                    paused = true; Status("ended:video"); return;
+                }
+                video_position_seconds = 0;
+#ifdef __ANDROID__
+                android_decoder.Seek(0);
+#else
                 SetValue<double>(VideoSetTime, player, 0);
-                if (!music->play(audio_token, 0)) throw std::runtime_error("Cannot restart video audio");
                 Invoke(VideoPlay, player);
-            } else { Invoke(VideoPause, player); paused = true; Status("ended:video"); }
-        } else if (methods[VideoExternal].resolved.method_info) SetValue<double>(VideoExternal, player, audio.position_seconds);
+#endif
+                if (!music->play(audio_token, 0)) ContinueMuted("audio loop failed");
+            } else {
+                video_position_seconds = audio.position_seconds;
+#ifdef _WIN32
+                if (HasMethods({VideoExternal,VideoReference})) {
+                    try { SetValue<double>(VideoExternal, player, video_position_seconds); }
+                    catch (...) { ContinueMuted("external clock failed"); }
+                }
+#endif
+            }
+        }
     }
+#ifdef __ANDROID__
+    if (!first_frame && Now() - prepare_started > 10000) throw std::runtime_error("Video first frame timed out");
+    if (!audio_token && !paused) {
+        video_position_seconds = clock_offset + static_cast<double>(Now() - play_started_ms) / 1000.0;
+        const double duration = android_decoder.Duration();
+        if (first_frame && ((duration > 0 && video_position_seconds >= duration) ||
+            (duration <= 0 && android_decoder.Ended()))) {
+            if (!running.loop) { paused = true; Status("ended:video"); return; }
+            play_started_ms = Now();
+            android_decoder.Seek(0);
+            video_position_seconds = clock_offset = 0;
+        }
+    }
+    const uint8_t* rgba = nullptr;
+    bool fresh = false;
+    if (!paused && android_decoder.AdvanceTo(video_position_seconds, rgba, fresh) && fresh && rgba) {
+        UploadVideoFrame(rgba);
+        if (!first_frame) { first_frame = true; VideoStatus(); }
+    } else if (!first_frame && android_decoder.Ended()) {
+        throw std::runtime_error("Video ended without a decodable frame");
+    }
+    if (first_frame) Paint();
+#else
     if (!audio_token && !running.loop && methods[VideoPlaying].resolved.method_info &&
         !Value<uint8_t>(VideoPlaying, player)) {
         const double duration = Value<double>(VideoLength, player), position = Value<double>(VideoTime, player);
@@ -669,10 +829,8 @@ void PauseToggle() {
     paused = !paused;
 #ifdef __ANDROID__
     if (running.source == "video") {
-        if (audio_token) {
-            if (paused) music->pause(audio_token);
-            else music->play(audio_token, -1);
-        } else {
+        if (audio_token) SetAudioPaused(paused);
+        else {
             if (paused) pause_started_ms = Now();
             else play_started_ms += (Now() - pause_started_ms);
         }
@@ -680,11 +838,12 @@ void PauseToggle() {
 #else
     if (player) {
         Invoke(paused ? VideoPause : VideoPlay, player);
-        if (audio_token) { if (paused) music->pause(audio_token); else music->play(audio_token, -1); }
+        SetAudioPaused(paused);
     }
 #endif
     if (!paused) slide_at = Now();
-    Status(paused ? "paused:" + running.source : "playing:" + running.source);
+    if (running.source == "video") VideoStatus();
+    else Status(paused ? "paused:" + running.source : "playing:" + running.source);
 }
 void Seek(double position) {
     if (!bound || !video_started || !std::isfinite(position) || position < 0) return;
@@ -693,11 +852,9 @@ void Seek(double position) {
         double duration = android_decoder.Duration();
         if (duration > 0.0) position = std::min(position, duration);
         android_decoder.Seek(position);
-        if (audio_token) {
-            if (!music->seek(audio_token, position)) throw std::runtime_error("Audio seek failed");
-        } else {
-            play_started_ms = Now() - static_cast<uint64_t>(position * 1000.0);
-        }
+        video_position_seconds = clock_offset = position;
+        play_started_ms = pause_started_ms = Now();
+        if (audio_token && !music->seek(audio_token, position)) ContinueMuted("audio seek failed");
         return;
     }
 #else
@@ -705,7 +862,7 @@ void Seek(double position) {
     double duration = Value<double>(VideoLength, player);
     if (duration > 0) position = std::min(position, duration);
     SetValue<double>(VideoSetTime, player, position);
-    if (audio_token && !music->seek(audio_token, position)) throw std::runtime_error("Audio seek failed");
+    if (audio_token && !music->seek(audio_token, position)) ContinueMuted("audio seek failed");
 #endif
 }
 #ifdef _WIN32
@@ -720,7 +877,7 @@ void WindowFrame(bool receive=true) {
             size_t colored=0;
             for (size_t pixel=0;pixel+3<data.rgba.size();pixel+=4)
                 if (data.rgba[pixel]||data.rgba[pixel+1]||data.rgba[pixel+2]) ++colored;
-            Log("First window frame uploaded: bytes="+std::to_string(data.rgba.size())+" non_black_pixels="+std::to_string(colored));
+            BE_LOG(Debug, "First window frame uploaded: bytes="+std::to_string(data.rgba.size())+" non_black_pixels="+std::to_string(colored));
         }
         window_pixels.swap(data.rgba);
         control_geometry=data.geometry; last_frame_serial=data.serial;
@@ -736,7 +893,7 @@ void WindowFrame(bool receive=true) {
         uint8_t mip=0,unreadable=0; void* apply[]{&mip,&unreadable}; Invoke(Apply,canvas_texture,apply);
         ++canvas_revision;
     }
-    Paint(); if (fresh) Status("playing:window");
+    Paint(); if (fresh) Status(bgm_unavailable ? "playing:window:bgm_active" : "playing:window");
 }
 #endif
 void Frame(bool suspended = false) {
@@ -752,24 +909,37 @@ void Frame(bool suspended = false) {
         if (stopping.load()) {
             Stop(); shutdown_ack.store(true); shutdown_cv.notify_all(); return;
         }
-        Configuration config;
-        uint64_t revision;
-        { std::lock_guard lock(config_mutex); config = desired; revision = config_revision.load(); }
-        if (revision != applied_revision) {
+        if (config_revision.load(std::memory_order_acquire) != applied_revision) {
+            {
+                std::lock_guard lock(config_mutex);
+                frame_config = desired;
+                applied_revision = config_revision.load(std::memory_order_relaxed);
+            }
             // Editing source/configuration never implicitly starts a session.
-            if (bound && config != running) { Stop(); Status("idle:settings_changed"); }
-            applied_revision = revision;
+            if (bound && frame_config != running) { Stop(); Status("idle:settings_changed"); }
             keys_armed = false;
         }
+        const auto& config = frame_config;
         bool down = false, pause_down = false, control_down = false;
 #ifdef _WIN32
-        DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-        down = pid == GetCurrentProcessId() && ExactKeyDown(config.hotkey);
-        pause_down = pid == GetCurrentProcessId() && config.source=="video" && ExactKeyDown(config.pause_hotkey);
-        control_down = pid == GetCurrentProcessId() && config.source=="window" && ExactKeyDown(config.control_hotkey);
-#elif defined(__ANDROID__)
-        down = Input::IsDown(config.hotkey);
-        pause_down = Input::IsDown(config.pause_hotkey);
+        DWORD pid = 0;
+        const auto thread = config.enabled ? GetWindowThreadProcessId(GetForegroundWindow(), &pid) : 0;
+        const bool focused = pid == GetCurrentProcessId();
+        const int pause_key = config.source=="video" ? config.pause_hotkey : 0;
+        const int control_key = config.source=="window" ? config.control_hotkey : 0;
+        const bool needs_enter = Input::BaseKey(config.hotkey)==VK_RETURN ||
+            Input::BaseKey(pause_key)==VK_RETURN || Input::BaseKey(control_key)==VK_RETURN;
+        Input::enter_monitor.Attach(focused && needs_enter ? thread : 0);
+        down = focused && ExactKeyDown(config.hotkey);
+        pause_down = focused && ExactKeyDown(pause_key);
+        control_down = focused && ExactKeyDown(control_key);
+        if (!focused) keys_armed = false;
+        else if (!keys_armed && !suspended && !RealKeyDown(Input::BaseKey(config.hotkey)) &&
+                 !RealKeyDown(Input::BaseKey(pause_key)) && !RealKeyDown(Input::BaseKey(control_key)))
+            keys_armed = true;
+#else
+        // Android's virtual pulses belong to HUD and camera. Its media panel
+        // uses MediaScreenCommandV1 directly and never consumes those pulses.
 #endif
         std::deque<Command> pending;
         { std::lock_guard lock(command_mutex); pending.swap(commands); }
@@ -783,7 +953,6 @@ void Frame(bool suspended = false) {
         pressed(down,key_was_down,config.hotkey,0);
         pressed(pause_down,pause_key_was_down,config.pause_hotkey,2);
         pressed(control_down,control_key_was_down,config.control_hotkey,4);
-        if (!suspended && !down && !pause_down && !control_down) keys_armed = true;
         key_was_down = down;
         pause_key_was_down = pause_down;
         control_key_was_down = control_down;
@@ -798,40 +967,39 @@ void Frame(bool suspended = false) {
 #endif
         }
         if (!bound) return;
-        if (running.wall_screen_enabled && (!IsAlive(root) || !IsAlive(helper))) { Stop(); Status("idle:screen_released"); return; }
+        if (helper && (!IsAlive(root) || !IsAlive(helper))) {
+            ReleaseWall();
+            if (!bound) return;
+        }
 #ifdef _WIN32
         if (suspended || pid!=GetCurrentProcessId()) EndControl();
         else ControlFrame();
-        if (!suspended && pid==GetCurrentProcessId()) ReceiverInspectionFrame();
+        if (running.inspect_receivers && !suspended && pid==GetCurrentProcessId()) ReceiverInspectionFrame();
 #endif
         if (suspended) {
 #ifdef __ANDROID__
             if (running.source == "video" && video_started && !paused && !background_paused) {
-                if (audio_token) music->pause(audio_token);
+                SetAudioPaused(true);
                 pause_started_ms = Now();
                 background_paused = true;
             }
 #else
             if (player && video_started && !paused && !background_paused) {
-                Invoke(VideoPause, player); if (audio_token) music->pause(audio_token); background_paused = true;
+                Invoke(VideoPause, player); SetAudioPaused(true); background_paused = true;
             }
 #endif
             return;
         }
         DeskReceiversFrame();
-        if (!running.wall_screen_enabled && !desk_array) {
-            bool available=false;
-            for (const auto& receiver:receivers) if (!receiver.failed && IsAlive(receiver.renderer)) { available=true; break; }
-            if (!available) { Stop(); Status("idle:desk_screens_unavailable"); return; }
-        }
+        if (!HasReceiver()) { Stop(); Status("idle:desk_screens_unavailable"); return; }
         if (background_paused) {
 #ifdef __ANDROID__
             if (running.source == "video" && !paused) {
-                if (audio_token) music->play(audio_token, -1);
+                if (audio_token) SetAudioPaused(false);
                 else play_started_ms += (Now() - pause_started_ms);
             }
 #else
-            if (!paused) { Invoke(VideoPlay, player); if (audio_token) music->play(audio_token, -1); }
+            if (!paused) { Invoke(VideoPlay, player); if (audio_token) SetAudioPaused(false); }
 #endif
             background_paused = false;
         }
@@ -847,8 +1015,23 @@ void Frame(bool suspended = false) {
         if (player) { VideoFrame(); return; }
         if (image_texture) {
             auto result = reader.Take();
-            if (result && result->generation == image_generation) { LoadImageResult(*result); image_generation = 0; }
-            if (!image_generation && slides.size() > 1 && Now() - slide_at >= uint64_t(running.interval * 1000)) {
+            if (result && result->generation == image_generation) {
+                image_generation = 0;
+                try {
+                    LoadImageResult(*result);
+                } catch (const std::exception& error) {
+                    if (running.source != "slideshow" || !HasReceiver()) throw;
+                    BE_LOG(Warn, "Skipping slideshow image " + std::to_string(slide_index + 1) + ": " + error.what());
+                    slides.erase(slides.begin() + slide_index);
+                    if (slides.empty()) throw std::runtime_error("No valid slideshow images");
+                    if (slide_index == slides.size()) {
+                        if (!running.loop) { paused = true; Status("ended:slideshow"); return; }
+                        slide_index = 0;
+                    }
+                    image_generation = reader.Read(slides[slide_index]);
+                }
+            }
+            if (!image_generation && running.source == "slideshow" && (slides.size() > 1 || !running.loop) && Now() - slide_at >= uint64_t(running.interval * 1000)) {
                 if (slide_index + 1 >= slides.size() && !running.loop) { paused = true; Status("ended:slideshow"); }
                 else { slide_index = (slide_index + 1) % slides.size(); image_generation = reader.Read(slides[slide_index]); }
             }
@@ -887,7 +1070,7 @@ bool OwnsHelper(void* self) {
 bool OwnsPoster(void* self) {
     std::lock_guard frame_lock(frame_mutex);
     if (!bound || !helper || !poster_helper_field.field_info || Field(poster_helper_field, self) != helper) return false;
-    if (!poster_suppression_logged) { poster_suppression_logged = true; Log("Original poster cycle suppressed for the bound screen"); }
+    if (!poster_suppression_logged) { poster_suppression_logged = true; BE_LOG(Info, "Original poster cycle suppressed for the bound screen"); }
     return true;
 }
 void PosterEnqueueCall(void* self, void* name, uint8_t peek, void* method) { if (!OwnsPoster(self)) original_poster_enqueue(self, name, peek, method); }
@@ -900,7 +1083,7 @@ void Enqueue(void* self, void* texture, void* property, void* method) {
 void Dequeue(void* self, void* method) { if (!OwnsHelper(self)) original_dequeue(self, method); }
 void Release(void* self, void* method) {
     std::lock_guard frame_lock(frame_mutex);
-    if (frame_thread == GetCurrentThreadId() && bound && self == helper) { Stop(); Status("idle:screen_released"); }
+    if (frame_thread == GetCurrentThreadId() && bound && self == helper) ReleaseWall();
     original_release(self, method);
 }
 bool Hook(MethodId id, void* detour, void** original) {
@@ -910,7 +1093,10 @@ bool Hook(MethodId id, void* detour, void** original) {
 bool Contracts() {
     bool ok = true;
     auto core = [&](MethodId id, const char* cls, const char* name, const char* args, const char* result, int count) {
-        ok = Resolve(id, kCore, "UnityEngine", cls, name, args, result, count) && ok;
+        const bool required = id == Alive || id == Destroy || id == GetName || id == MaterialCtor ||
+            id == MaterialHasProperty || id == MaterialGetTexture || id == MaterialSetTexture ||
+            id == RendererMaterial || id == RendererSetMaterial || id == PropertyId;
+        ok = Resolve(id, kCore, "UnityEngine", cls, name, args, result, count, required) && ok;
     };
     core(Find, "GameObject", "Find", "System.String", "UnityEngine.GameObject", 1);
     core(GetHelper, "GameObject", "GetComponentInChildren", "System.Type|System.Boolean", "UnityEngine.Component", 2);
@@ -938,16 +1124,16 @@ bool Contracts() {
     core(ClearRt, "GL", "Clear", "System.Boolean|System.Boolean|UnityEngine.Color|System.Single", "System.Void", 4);
     core(Blit, "Graphics", "Blit", "UnityEngine.Texture|UnityEngine.RenderTexture", "System.Void", 2);
     core(CopyTexture, "Graphics", "CopyTexture", "UnityEngine.Texture|System.Int32|System.Int32|System.Int32|System.Int32|System.Int32|System.Int32|UnityEngine.Texture|System.Int32|System.Int32|System.Int32|System.Int32", "System.Void", 12);
-    ok = Resolve(ImageLoad, "UnityEngine.ImageConversionModule.dll", "UnityEngine", "ImageConversion", "LoadImage", "UnityEngine.Texture2D|System.Byte[]|System.Boolean", "System.Boolean", 3) && ok;
-    ok = Resolve(ArrayCreate, "mscorlib.dll", "System", "Array", "CreateInstance", "System.Type|System.Int32", "System.Array", 2) && ok;
-    ok = Resolve(EnumParse, "mscorlib.dll", "System", "Enum", "Parse", "System.Type|System.String", "System.Object", 2) && ok;
-    ok = Class(kGame, "HG.Rendering.Runtime", "ReceptionRoomCharPosterHelper", helper_class) && ok;
+    Resolve(ImageLoad, "UnityEngine.ImageConversionModule.dll", "UnityEngine", "ImageConversion", "LoadImage", "UnityEngine.Texture2D|System.Byte[]|System.Boolean", "System.Boolean", 3, false);
+    Resolve(ArrayCreate, "mscorlib.dll", "System", "Array", "CreateInstance", "System.Type|System.Int32", "System.Array", 2, false);
+    Resolve(EnumParse, "mscorlib.dll", "System", "Enum", "Parse", "System.Type|System.String", "System.Object", 2, false);
+    Class(kGame, "HG.Rendering.Runtime", "ReceptionRoomCharPosterHelper", helper_class, false);
     ok = Class(kCore, "UnityEngine", "Material", material_class) && ok;
-    ok = Class(kCore, "UnityEngine", "Texture2D", texture_class) && ok;
-    ok = Class(kCore, "UnityEngine", "RenderTexture", rt_class) && ok;
-    ok = Class("mscorlib.dll", "System", "Byte", byte_class) && ok;
-    ok = ResolveField("ReceptionRoomCharPosterHelper", "m_topTargetRenderer", "UnityEngine.Renderer", top_field) && ok;
-    ok = ResolveField("ReceptionRoomCharPosterHelper", "m_botTargetRenderer", "UnityEngine.Renderer", bottom_field) && ok;
+    Class(kCore, "UnityEngine", "Texture2D", texture_class, false);
+    Class(kCore, "UnityEngine", "RenderTexture", rt_class, false);
+    Class("mscorlib.dll", "System", "Byte", byte_class, false);
+    ResolveField("ReceptionRoomCharPosterHelper", "m_topTargetRenderer", "UnityEngine.Renderer", top_field);
+    ResolveField("ReceptionRoomCharPosterHelper", "m_botTargetRenderer", "UnityEngine.Renderer", bottom_field);
     Resolve(HelperEnqueue, kGame, "HG.Rendering.Runtime", "ReceptionRoomCharPosterHelper", "Enqueue", "UnityEngine.Texture2D|System.String", "System.Void", 2, false);
     Resolve(HelperDequeue, kGame, "HG.Rendering.Runtime", "ReceptionRoomCharPosterHelper", "Dequeue", nullptr, "System.Void", 0, false);
     Resolve(HelperRelease, kGame, "HG.Rendering.Runtime", "ReceptionRoomCharPosterHelper", "OnRelease", nullptr, "System.Void", 0, false);
@@ -990,12 +1176,18 @@ bool Contracts() {
 #endif
     return ok;
 }
-BE_Result BE_CALL Initialize(const BE_HostApiV1* api) {
-    if (!api || api->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1) return BE_Result_InvalidArgument;
+BE_Result BE_CALL Initialize(const BE_HostApiV2* api) {
+    if (!api || api->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 || !api->log ||
+        !api->resolve_method || !api->resolve_field || !api->resolve_class || !api->runtime_invoke ||
+        !api->create_hook || !api->release_module_hooks || !api->object_new || !api->object_unbox ||
+        !api->string_new || !api->gchandle_new || !api->gchandle_free || !api->copy_managed_string)
+        return BE_Result_InvalidArgument;
+    helper_class={}; texture_class={}; byte_class={}; rt_class={}; video_class={};
+    top_field={}; bottom_field={}; desk_renderer_class={};
     host = api; stopping.store(false); shutdown_ack.store(false); frame_thread = 0;
     keys_armed = key_was_down = pause_key_was_down = control_key_was_down = false; consumed_hotkey_base=0;
 #ifdef _WIN32
-    inspection_done=false;
+    inspection_done=false; poster_helper_field={};
 #endif
     std::memset(methods, 0, sizeof(methods));
     if (!Contracts()) return BE_Result_ContractMismatch;
@@ -1005,25 +1197,30 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* api) {
     betterendfieldnext::SetAndroidFrameClient(betterendfieldnext::FrameClient::MediaScreen, &Frame);
 #endif
     // Enqueue/dequeue suppression is scoped to the explicitly bound helper only.
-    if (!Hook(HelperEnqueue, reinterpret_cast<void*>(&Enqueue), reinterpret_cast<void**>(&original_enqueue)) ||
-        !Hook(HelperDequeue, reinterpret_cast<void*>(&Dequeue), reinterpret_cast<void**>(&original_dequeue))) return BE_Result_ContractMismatch;
-    if (methods[HelperRelease].resolved.method_pointer)
+    wall_ready = helper_class.type_object && host->field_get_value_object &&
+        top_field.field_info && bottom_field.field_info && HasMethods({Find,GetHelper}) &&
+        Hook(HelperEnqueue, reinterpret_cast<void*>(&Enqueue), reinterpret_cast<void**>(&original_enqueue)) &&
+        Hook(HelperDequeue, reinterpret_cast<void*>(&Dequeue), reinterpret_cast<void**>(&original_dequeue));
+    if (wall_ready && methods[HelperRelease].resolved.method_pointer)
         Hook(HelperRelease, reinterpret_cast<void*>(&Release), reinterpret_cast<void**>(&original_release));
 #ifdef _WIN32
     InstallControlHooks();
-    if (methods[PosterEnqueue].resolved.method_pointer &&
-        !Hook(PosterEnqueue, reinterpret_cast<void*>(&PosterEnqueueCall), reinterpret_cast<void**>(&original_poster_enqueue))) return BE_Result_Failed;
-    if (methods[PosterDequeue].resolved.method_pointer &&
-        !Hook(PosterDequeue, reinterpret_cast<void*>(&PosterDequeueCall), reinterpret_cast<void**>(&original_poster_dequeue))) return BE_Result_Failed;
-    if (methods[PosterUpdate].resolved.method_pointer &&
-        !Hook(PosterUpdate, reinterpret_cast<void*>(&PosterUpdateCall), reinterpret_cast<void**>(&original_poster_update))) return BE_Result_Failed;
+    if (wall_ready && methods[PosterEnqueue].resolved.method_pointer &&
+        !Hook(PosterEnqueue, reinterpret_cast<void*>(&PosterEnqueueCall), reinterpret_cast<void**>(&original_poster_enqueue))) wall_ready = false;
+    if (wall_ready && methods[PosterDequeue].resolved.method_pointer &&
+        !Hook(PosterDequeue, reinterpret_cast<void*>(&PosterDequeueCall), reinterpret_cast<void**>(&original_poster_dequeue))) wall_ready = false;
+    if (wall_ready && methods[PosterUpdate].resolved.method_pointer &&
+        !Hook(PosterUpdate, reinterpret_cast<void*>(&PosterUpdateCall), reinterpret_cast<void**>(&original_poster_update))) wall_ready = false;
 #endif
+    if (!wall_ready) BE_LOG(Warn, "Wall takeover unavailable; desk display remains independent");
     reader.Start(); initialized.store(true); Status("idle"); return BE_Result_Ok;
 }
 BE_Result BE_CALL Configure(const char* text) {
     Configuration next; std::string error;
-    if (!ParseConfiguration(text ? text : "", next, error)) { Log(error); return BE_Result_InvalidArgument; }
-    { std::lock_guard lock(config_mutex); desired = std::move(next); config_revision.fetch_add(1); }
+    if (!ParseConfiguration(text ? text : "", next, error)) { BE_LOG(Error, error); return BE_Result_InvalidArgument; }
+    { std::lock_guard lock(config_mutex);
+      if (desired != next) { desired = std::move(next); config_revision.fetch_add(1); }
+    }
     return BE_Result_Ok;
 }
 void BE_CALL Shutdown() {
@@ -1038,6 +1235,7 @@ void BE_CALL Shutdown() {
     betterendfieldnext::SetAndroidFrameClient(betterendfieldnext::FrameClient::MediaScreen, nullptr);
 #endif
 #ifdef _WIN32
+    Input::enter_monitor.Attach(0);
     EndControl(false);
     control_draining=false;RestoreControlWindow();
     capture.Stop();
@@ -1054,11 +1252,11 @@ void BE_CALL Shutdown() {
     { std::lock_guard lock(command_mutex); commands.clear(); }
     host = nullptr;
 }
-const BE_ModuleApiV1 api{{kId, "Guest Room Media Screen", "0.1.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1}, Initialize, Configure, Shutdown};
+const BE_ModuleApiV2 api{{kId, "Guest Room Media Screen", "0.1.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2}, Initialize, Configure, Shutdown};
 }
 }
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() { return &BetterEndfieldNext::MediaScreen::api; }
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() { return &BetterEndfieldNext::MediaScreen::api; }
 BE_EXPORT int BE_CALL BetterEndfieldNext_MediaScreenCommandV1(unsigned action, double value) {
     using namespace BetterEndfieldNext::MediaScreen;
     if (!initialized.load() || stopping.load() || action > 3 || !std::isfinite(value)) return 0;
@@ -1086,3 +1284,6 @@ BE_EXPORT void BE_CALL BetterEndfieldNext_MediaScreenForegroundV1(int visible) {
     (void)visible;
 #endif
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

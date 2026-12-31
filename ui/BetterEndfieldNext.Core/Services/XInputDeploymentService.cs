@@ -18,7 +18,8 @@ internal sealed record XInputDeploymentStatus(
     bool CanInstall,
     bool CanUninstall)
 {
-    public bool LocksLoaderMode => State is XInputDeploymentState.Installed or XInputDeploymentState.UpdateAvailable;
+    public bool LocksLoaderMode => State is XInputDeploymentState.Installed or XInputDeploymentState.UpdateAvailable ||
+        State == XInputDeploymentState.Unavailable && CanUninstall;
 }
 
 internal static class XInputDeploymentService
@@ -46,6 +47,7 @@ internal static class XInputDeploymentService
         public string ProxyFile { get; init; } = string.Empty;
         public string Sha256 { get; init; } = string.Empty;
         public string InstallRoot { get; init; } = string.Empty;
+        public string? GameDirectory { get; init; }
         public DateTimeOffset InstalledUtc { get; init; }
     }
 
@@ -63,7 +65,7 @@ internal static class XInputDeploymentService
         DeploymentPaths paths;
         try
         {
-            paths = ResolvePaths(gameExecutablePath, injectorPath);
+            paths = ResolvePaths(gameExecutablePath, injectorPath, requireSource: false);
         }
         catch (Exception exception) when (
             exception is InvalidOperationException or FileNotFoundException)
@@ -78,13 +80,25 @@ internal static class XInputDeploymentService
         try
         {
             bool isZh = LocalizationService.Instance.IsChinese;
+            if (File.Exists(paths.Target) && (File.GetAttributes(paths.Target) & FileAttributes.ReparsePoint) != 0)
+                return new XInputDeploymentStatus(XInputDeploymentState.Conflict,
+                    isZh ? "游戏目录中的 XInput 文件是链接，已保留。" : "The XInput path is a link and was left untouched.",
+                    false, false);
+            bool sourceAvailable = File.Exists(paths.Source);
+            if (!sourceAvailable)
+            {
+                bool owned = File.Exists(paths.Target) && await CanRemoveAsync(paths);
+                return new XInputDeploymentStatus(XInputDeploymentState.Unavailable,
+                    isZh ? "XInput 代理源文件缺失，无法验证当前版本。" : "XInput payload missing. Cannot verify the current version.",
+                    false, owned);
+            }
             if (!File.Exists(paths.Target))
             {
                 return new XInputDeploymentStatus(
                     XInputDeploymentState.NotInstalled,
                     isZh ? "尚未向游戏目录安装 XInput 自启动代理。" : "XInput auto-load proxy is not installed in game directory.",
                     true,
-                    File.Exists(paths.Manifest));
+                    IsOurManifest(await ReadManifestAsync(paths.Manifest), paths.GameDirectory));
             }
 
             string sourceHash = await ComputeSha256Async(paths.Source);
@@ -99,7 +113,7 @@ internal static class XInputDeploymentService
             }
 
             DeploymentManifest? manifest = await ReadManifestAsync(paths.Manifest);
-            if (IsReleasedProxy(targetHash) || IsOwnedManifest(manifest, targetHash))
+            if (IsReleasedProxy(targetHash) || IsOwnedManifest(manifest, targetHash, paths.GameDirectory))
             {
                 return new XInputDeploymentStatus(
                     XInputDeploymentState.UpdateAvailable,
@@ -134,11 +148,7 @@ internal static class XInputDeploymentService
     {
         DeploymentPaths paths = ResolvePaths(gameExecutablePath, injectorPath);
         XInputDeploymentStatus status = await InspectAsync(gameExecutablePath, injectorPath);
-        if (status.State == XInputDeploymentState.Conflict)
-        {
-            throw new IOException(status.Message);
-        }
-        if (status.State == XInputDeploymentState.Unavailable)
+        if (status.State is XInputDeploymentState.Conflict or XInputDeploymentState.Unavailable)
         {
             throw new IOException(status.Message);
         }
@@ -148,7 +158,8 @@ internal static class XInputDeploymentService
             return status;
         }
 
-        string temporary = paths.Target + ".betterendfieldnext.tmp";
+        string temporary = paths.Target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string backup = temporary + ".bak";
         try
         {
             File.Copy(paths.Source, temporary, overwrite: true);
@@ -158,8 +169,24 @@ internal static class XInputDeploymentService
             {
                 throw new InvalidDataException("XInput 代理复制后的校验值不一致。");
             }
-            File.Move(temporary, paths.Target, overwrite: true);
-            await WriteManifestAsync(paths, sourceHash);
+            bool replace = status.State == XInputDeploymentState.UpdateAvailable;
+            if (replace)
+            {
+                if (!await CanRemoveAsync(paths)) throw new IOException("XInput 目标已更改，已取消更新。");
+                File.Replace(temporary, paths.Target, backup);
+            }
+            else File.Move(temporary, paths.Target);
+            try { await WriteManifestAsync(paths, sourceHash); }
+            catch
+            {
+                if (await ComputeSha256Async(paths.Target) == sourceHash)
+                {
+                    if (replace) File.Replace(backup, paths.Target, null);
+                    else File.Delete(paths.Target);
+                }
+                throw;
+            }
+            if (replace) TryDelete(backup);
         }
         finally
         {
@@ -177,62 +204,42 @@ internal static class XInputDeploymentService
         string gameExecutablePath,
         string injectorPath)
     {
-        DeploymentPaths paths = ResolvePaths(gameExecutablePath, injectorPath);
+        DeploymentPaths paths = ResolvePaths(gameExecutablePath, injectorPath, requireSource: false);
         if (File.Exists(paths.Target))
         {
-            string targetHash = await ComputeSha256Async(paths.Target);
-            string sourceHash = await ComputeSha256Async(paths.Source);
-            DeploymentManifest? manifest = await ReadManifestAsync(paths.Manifest);
-            bool owned = sourceHash.Equals(targetHash, StringComparison.OrdinalIgnoreCase) ||
-                IsReleasedProxy(targetHash) || IsOwnedManifest(manifest, targetHash);
-            if (!owned)
-            {
-                throw new IOException(
-                    "xinput1_4.dll 不是由当前 Better Endfield Next 安装，已拒绝删除。");
-            }
+            if (!await CanRemoveAsync(paths))
+                throw new IOException("xinput1_4.dll 不是由当前 Better Endfield Next 安装，已拒绝删除。");
             File.Delete(paths.Target);
         }
+        else if (!IsOurManifest(await ReadManifestAsync(paths.Manifest), paths.GameDirectory)) return;
 
-        TryDelete(paths.Manifest);
-        TryDelete(paths.Target + ".betterendfieldnext.tmp");
-        foreach (string file in RuntimeFiles)
-        {
-            TryDelete(Path.Combine(paths.GameDirectory, file));
-        }
+        if (IsOurManifest(await ReadManifestAsync(paths.Manifest), paths.GameDirectory))
+            File.Delete(paths.Manifest);
+        foreach (string file in RuntimeFiles) TryDelete(Path.Combine(paths.GameDirectory, file));
     }
 
-    public static async Task TryUninstallSavedAsync()
+    private static async Task<bool> CanRemoveAsync(DeploymentPaths paths)
     {
-        try
-        {
-            Models.AppSettings settings = await ConfigurationService.LoadAppSettingsAsync();
-            if (RuntimePathDiscoveryService.IsGameExecutable(settings.GameExecutablePath))
-            {
-                await UninstallAsync(
-                    settings.GameExecutablePath,
-                    RuntimePathDiscoveryService.BundledInjectorPath);
-            }
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or
-                InvalidOperationException or JsonException)
-        {
-        }
+        if ((File.GetAttributes(paths.Target) & FileAttributes.ReparsePoint) != 0) return false;
+        string targetHash = await ComputeSha256Async(paths.Target);
+        if (IsReleasedProxy(targetHash) ||
+            IsOwnedManifest(await ReadManifestAsync(paths.Manifest), targetHash, paths.GameDirectory)) return true;
+        return File.Exists(paths.Source) && await ComputeSha256Async(paths.Source) == targetHash;
     }
 
     private static DeploymentPaths ResolvePaths(
         string gameExecutablePath,
-        string injectorPath)
+        string injectorPath, bool requireSource = true)
     {
         if (!RuntimePathDiscoveryService.IsGameExecutable(gameExecutablePath))
         {
             throw new FileNotFoundException("未找到有效的 Endfield.exe。", gameExecutablePath);
         }
-        string installRoot = ConfigurationService.ResolveInstallRoot(
-            injectorPath,
-            "xinput");
-        string source = Path.Combine(installRoot, "payloads", ProxyFileName);
-        if (!File.Exists(source))
+        string installRoot = "";
+        try { installRoot = ConfigurationService.ResolveInstallRoot(injectorPath); }
+        catch (InvalidOperationException) when (!requireSource) { }
+        string source = installRoot.Length == 0 ? "" : Path.Combine(installRoot, "payloads", ProxyFileName);
+        if (requireSource && !File.Exists(source))
         {
             throw new FileNotFoundException("XInput 代理未随当前软件包提供。", source);
         }
@@ -248,15 +255,18 @@ internal static class XInputDeploymentService
 
     private static async Task WriteManifestAsync(DeploymentPaths paths, string sha256)
     {
+        if (File.Exists(paths.Manifest) && !IsOurManifest(await ReadManifestAsync(paths.Manifest), paths.GameDirectory))
+            throw new IOException("XInput 安装清单归属无法确认，已保留原文件。");
         var manifest = new DeploymentManifest
         {
             Product = ProductId,
             ProxyFile = ProxyFileName,
             Sha256 = sha256,
             InstallRoot = paths.InstallRoot,
+            GameDirectory = paths.GameDirectory,
             InstalledUtc = DateTimeOffset.UtcNow
         };
-        string temporary = paths.Manifest + ".tmp";
+        string temporary = paths.Manifest + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             await File.WriteAllTextAsync(
@@ -275,10 +285,7 @@ internal static class XInputDeploymentService
 
     private static async Task<DeploymentManifest?> ReadManifestAsync(string path)
     {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
+        if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
         try
         {
             await using FileStream stream = File.OpenRead(path);
@@ -290,11 +297,16 @@ internal static class XInputDeploymentService
         }
     }
 
-    private static bool IsOwnedManifest(DeploymentManifest? manifest, string targetHash) =>
+    private static bool IsOurManifest(DeploymentManifest? manifest, string gameDirectory) =>
         manifest is not null &&
         string.Equals(manifest.Product, ProductId, StringComparison.Ordinal) &&
         string.Equals(manifest.ProxyFile, ProxyFileName, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(manifest.Sha256, targetHash, StringComparison.OrdinalIgnoreCase);
+        !string.IsNullOrWhiteSpace(manifest.InstallRoot) && Path.IsPathFullyQualified(manifest.InstallRoot) &&
+        (manifest.GameDirectory is null || string.Equals(manifest.GameDirectory, gameDirectory, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsOwnedManifest(DeploymentManifest? manifest, string targetHash, string gameDirectory) =>
+        IsOurManifest(manifest, gameDirectory) &&
+        string.Equals(manifest!.Sha256, targetHash, StringComparison.OrdinalIgnoreCase);
 
     private static async Task<string> ComputeSha256Async(string path)
     {

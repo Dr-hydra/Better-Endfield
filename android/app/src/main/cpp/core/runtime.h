@@ -39,6 +39,7 @@ public:
     Il2CppRuntime& operator=(const Il2CppRuntime&) = delete;
 
     bool Connect();
+    bool MissingRequiredExports() const { return missing_required_exports_; }
     bool HasAssembly(const char* name) const;
     void* CurrentThread() const;
     void* AttachCurrentThread() const;
@@ -96,6 +97,7 @@ public:
 
 private:
     const Il2CppImage* FindLoadedImage(const char* name) const;
+    bool missing_required_exports_ = false;
     void* library_ = nullptr;
     const Il2CppAssembly** (*domain_get_assemblies_)(Il2CppDomain*, size_t*) = nullptr;
     const char* (*image_get_name_)(const Il2CppImage*) = nullptr;

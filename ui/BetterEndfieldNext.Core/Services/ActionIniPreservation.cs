@@ -3,8 +3,7 @@ namespace BetterEndfieldNext.Core.Services;
 internal static class ActionIniPreservation
 {
     // No UI control owns these native settings. Preserve explicit opt-in/opt-out.
-    // verbose is the hand-added second log level; a launcher save must not drop it.
-    private static readonly string[] NativeKeys = ["external_loop", "jsspsi_quality", "verbose"];
+    private static readonly string[] NativeKeys = ["external_loop", "stack_sampling"];
 
     internal static string PreserveNativeSettings(string existing, string replacement)
     {

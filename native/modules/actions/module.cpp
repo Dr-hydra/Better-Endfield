@@ -2,6 +2,9 @@
 #include "../../shared/game_resources.h"
 #endif
 #include "BetterEndfieldNext/ModuleApi.h"
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kId, BE_Log_##level)
 #include "BetterEndfieldNext/PoseLease.h"
 #include "dash_policy.h"
 #include "pose_policy.h"
@@ -117,25 +120,15 @@ constexpr size_t kCharacterCount = std::size(kCharacters);
 
 struct Configuration {
     bool enabled = false;
-    bool diagnostics = true;
-    // Second, opt-in level for per-tick and per-effect traces. Everything it
-    // guards was needed while the loop timing was being reverse engineered; a
-    // release install only needs one line per dash and the failure paths, so
-    // this stays off unless someone is chasing a regression.
-    bool verbose = false;
+    bool stack_sampling = false;
     bool external_loop = false; // v12: external bone-pose data, not AnimationClip bundles.
     bool liino_clean = false; // Optional dash features default off.
     bool jsspsi_quality = false;
-    // One bit per kCharacters entry. A configuration without the key predates the
-    // per-character switches and keeps every supported character armed.
-    uint32_t characters = (1u << kCharacterCount) - 1;
+    // The original single switch covered Aglina and Liino only. A later
+    // character must not become enabled merely by opening an older profile.
+    uint32_t characters = (1u << 0) | (1u << 1);
     bool operator==(const Configuration&) const = default;
 };
-// Per-tick and per-effect traces. Both switches have to be on: diagnostics is
-// what a support log carries, verbose is the one a timing investigation adds.
-inline bool Verbose(const std::shared_ptr<const Configuration>& config) {
-    return config && config->diagnostics && config->verbose;
-}
 #if defined(_WIN32)
 using ConfigurationSlot = std::atomic<std::shared_ptr<const Configuration>>;
 #else
@@ -164,7 +157,7 @@ private:
 };
 #endif
 ConfigurationSlot g_config{std::make_shared<Configuration>()};
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::atomic_bool g_stopping{false};
 std::atomic<DWORD> g_game_thread{0};
 
@@ -181,9 +174,6 @@ enum MethodId {
     ComponentsInChildren, ArrayLength, ArrayItem, ParticleMain,
     ParticleLoop, ParticleSetLoop, ParticleDuration, ParticleSetDuration,
     ParticlePlay, ParticleStop, UnityAlive,
-    BundleLoad, BundleAsset, BundleUnload, ClipLength, ClipHuman, ClipName,
-    ControllerGet, ControllerSet, ControllerClips, OverrideCtor, OverrideClip,
-    CurrentClipInfos, InfoClip, DestroyOwned,
     PoseTail, PoseComponentTransform, PoseFind, PoseGetLocal, PoseSetLocal, PoseFrameCount, PoseIsChild,
     MeshGroupShow, EffectActionPlay, EffectManualFollow, VisualPerformId, VisualPerformEntity,
     JsspsiTmpAnimator, JsspsiPlayRenderVfx, JsspsiPlayVfx, JsspsiVfxTick, JsspsiVfxDelta,
@@ -251,20 +241,6 @@ Method g_methods[] = {
     {{kParticles,"UnityEngine","ParticleSystem","Play","System.Boolean","System.Void",1}},
     {{kParticles,"UnityEngine","ParticleSystem","Stop","System.Boolean|UnityEngine.ParticleSystemStopBehavior","System.Void",2}},
     {{kUnityCore,"UnityEngine","Object","op_Implicit","UnityEngine.Object","System.Boolean",1}},
-    {{"UnityEngine.AssetBundleModule.dll","UnityEngine","AssetBundle","LoadFromFile","System.String","UnityEngine.AssetBundle",1}},
-    {{"UnityEngine.AssetBundleModule.dll","UnityEngine","AssetBundle","LoadAsset","System.Int64|System.Type","UnityEngine.Object",2}},
-    {{"UnityEngine.AssetBundleModule.dll","UnityEngine","AssetBundle","Unload","System.Boolean","System.Void",1}},
-    {{kUnity,"UnityEngine","AnimationClip","get_length",nullptr,"System.Single",0}},
-    {{kUnity,"UnityEngine","AnimationClip","get_humanMotion",nullptr,"System.Boolean",0}},
-    {{kUnityCore,"UnityEngine","Object","get_name",nullptr,"System.String",0}},
-    {{kUnity,"UnityEngine","Animator","get_runtimeAnimatorController",nullptr,"UnityEngine.RuntimeAnimatorController",0}},
-    {{kUnity,"UnityEngine","Animator","set_runtimeAnimatorController","UnityEngine.RuntimeAnimatorController","System.Void",1}},
-    {{kUnity,"UnityEngine","RuntimeAnimatorController","get_animationClips",nullptr,"UnityEngine.AnimationClip[]",0}},
-    {{kUnity,"UnityEngine","AnimatorOverrideController",".ctor","UnityEngine.RuntimeAnimatorController","System.Void",1}},
-    {{kUnity,"UnityEngine","AnimatorOverrideController","SetClip","UnityEngine.AnimationClip|UnityEngine.AnimationClip|System.Boolean","System.Void",3}},
-    {{kUnity,"UnityEngine","Animator","GetCurrentAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]",1}},
-    {{kUnity,"UnityEngine","AnimatorClipInfo","get_clip",nullptr,"UnityEngine.AnimationClip",0}},
-    {{kUnityCore,"UnityEngine","Object","Destroy","UnityEngine.Object","System.Void",1}},
     {{kGame,kView,kCharacterComp,"TailLateTick","System.Single","System.Void",1}},
     {{kUnityCore,"UnityEngine","Component","get_transform",nullptr,"UnityEngine.Transform",0}},
     {{kUnityCore,"UnityEngine","Transform","Find","System.String","UnityEngine.Transform",1}},
@@ -370,9 +346,6 @@ struct Session {
     const CharacterProfile* profile = nullptr;
     DashPolicy policy;
     LoopSchedule loop;
-    ImportedLoopSchedule imported_loop;
-    bool external_expected = false, external_confirmed = false;
-    float external_wait = 0;
     void* entity = nullptr;
     bool deferred_flying_stop = false;
     uint32_t hidden_deferrals = 0;
@@ -413,11 +386,8 @@ int g_sp_dash_end = -1, g_force_exit = -1;
 int g_blend_style = -1, g_blend_interrupt = -1, g_audio_none = -1;
 uint32_t g_flying_stop_hashes[kCharacterCount]{};
 
-void Log(const char* message) {
-    if (g_host && g_host->log) g_host->log(g_host->context, kId, message);
-}
 void* Invoke(MethodId id, void* instance, void** args, bool& ok) {
-    if (!ok) return nullptr;
+    if (!ok || !g_methods[id].resolved.method_info) {ok=false;return nullptr;}
     void* exception = nullptr;
     void* result = g_host->runtime_invoke(g_host->context,
         g_methods[id].resolved.method_info, instance, args, &exception);
@@ -545,7 +515,7 @@ void MaintainEffects() {
             void* args[]{&slot};
             bool contains = Unbox<bool>(InvokeNamed(dictionary, "ContainsKey", 1, args, ok), ok);
             if (!ok) {
-                if (!g_session.effect_error_logged) Log("Sustained dash v9: effect dictionary lookup unavailable.");
+                if (!g_session.effect_error_logged) BE_LOG(Warn, "Sustained dash v9: effect dictionary lookup unavailable.");
                 g_session.effect_error_logged = true;
                 continue;
             }
@@ -553,7 +523,7 @@ void MaintainEffects() {
             void* boxed_ptr = InvokeNamed(dictionary, "get_Item", 1, args, ok);
             void* object = InvokeNamed(boxed_ptr, "Lock", 0, nullptr, ok, true);
             if (!ok || !object || !TargetEffectName(object, slot, ok)) {
-                if (!g_session.effect_error_logged) Log("Sustained dash v9: effect pointer/identity not ready; no VFX mutation.");
+                if (!g_session.effect_error_logged) BE_LOG(Warn, "Sustained dash v9: effect pointer/identity not ready; no VFX mutation.");
                 g_session.effect_error_logged = true;
                 continue;
             }
@@ -569,7 +539,7 @@ void MaintainEffects() {
         int count = Value<int>(ArrayLength, array, ok);
         if (!ok || count < 0 || count > kMaxHeldParticles) {
             RestoreEffect(effect, true);
-            if (!g_session.effect_error_logged) Log("Sustained dash v9: particle enumeration failed; VFX hold skipped.");
+            if (!g_session.effect_error_logged) BE_LOG(Error, "Sustained dash v9: particle enumeration failed; VFX hold skipped.");
             g_session.effect_error_logged = true;
             continue;
         }
@@ -603,13 +573,13 @@ void MaintainEffects() {
         }
         if (!ok) {
             RestoreEffect(effect, true);
-            Log("Sustained dash v9: particle setup failed; original instance settings restored.");
+            BE_LOG(Error, "Sustained dash v9: particle setup failed; original instance settings restored.");
         } else {
             effect.prepared = true;
-            if (Verbose(g_session.config)) {
+            if (BE_LOG_ENABLED(Trace)) {
                 char message[144];
                 std::snprintf(message, sizeof(message), "Sustained dash v9: effect %d continuous particles prepared: count=%d", slot, effect.count);
-                Log(message);
+                BE_LOG(Trace, message);
             }
         }
     }
@@ -761,8 +731,8 @@ void FreezeVfx() {
         }
     }
     g_session_vfx_frozen = true;
-    if (g_session.config && g_session.config->diagnostics) {
-        Log("Sustained dash Jsspsi: render VFX frozen for temporary ink-beasts.");
+    if (g_session.config && BE_LOG_ENABLED(Debug)) {
+        BE_LOG(Debug, "Sustained dash Jsspsi: render VFX frozen for temporary ink-beasts.");
     }
 }
 
@@ -827,7 +797,6 @@ bool ReadFrame(void* component, Frame& frame, int& current_hash) {
 const char* ClipLoopText(int loop) { return loop < 0 ? "unknown" : loop ? "1" : "0"; }
 void RefreshLiinoEffectsAfterPose(void* component);
 void ApplyLoopQuality(void* component, float delta);
-#include "external_loop.inl"
 #include "pose_overlay.inl"
 #include "loop_quality.inl"
 void Cancel(const char* reason, bool stop_perform, bool restore_parameter = true) {
@@ -836,13 +805,12 @@ void Cancel(const char* reason, bool stop_perform, bool restore_parameter = true
     g_session = {};
     if (g_pose_owner.component == old.component) g_pose_owner.clock.End();
     if (g_quality.component == old.component) EndLoopQuality();
-    if (g_external_owner.component == old.component) g_external_owner.pending_restore = true;
     const bool restore_effects = !g_stopping && GetCurrentThreadId() == g_game_thread.load(std::memory_order_relaxed);
     for (auto& effect : old.effects) RestoreEffect(effect, restore_effects);
-    if (old.config && old.config->diagnostics) {
+    if (old.config && BE_LOG_ENABLED(Debug)) {
         char text[192];
         std::snprintf(text, sizeof(text), "Sustained dash ended: %s, state_changes=%u, natural_end_deferrals=%u, replays=%u, hide_deferrals=%u", reason, old.side_changes, old.natural_end_deferrals, old.animation_replays, old.hidden_deferrals);
-        Log(text);
+        BE_LOG(Debug, text);
     }
     // Restore the latest value requested by the game's own blackboard update.
     // Never call into released components or Unity during worker-thread shutdown.
@@ -908,8 +876,8 @@ void RefreshLiinoEffectsAfterPose(void* component) {
             _strnicmp(base, prefix, sizeof(prefix) - 1) == 0 && RefreshEffectFollow(effect)) ++refreshed;
         g_host->gchandle_free(g_host->context, pin);
     }
-    if (g_session.handle == handle && refreshed && ++g_session.effect_follow_frames == 1 && g_session.config->diagnostics)
-        Log("Sustained dash Liino: effect mounts refreshed after final bone pose; native offsets retained.");
+    if (g_session.handle == handle && refreshed && ++g_session.effect_follow_frames == 1 && BE_LOG_ENABLED(Debug))
+        BE_LOG(Debug, "Sustained dash Liino: effect mounts refreshed after final bone pose; native offsets retained.");
 }
 // Identify the native perform directly, including actions executed inside
 // StartSpDash before our animation session is armed, and its exit actions.
@@ -973,10 +941,10 @@ void __fastcall EffectActionPlayDetour(void* action, const void* method) {
         float delay = Unbox<float>(FieldObject(ActionDelay, data), ok);
         if (ok && IsLiinoFlightTeardown(logic, actor, delay)) {
             ++g_session.visual_teardowns_skipped;
-            if (g_session.config->diagnostics) {
+            if (BE_LOG_ENABLED(Debug)) {
                 char text[160];
                 std::snprintf(text, sizeof(text), "Sustained dash Liino: skipped flight teardown effect actor=%d logic=%u delay=%.3f.", actor, logic, delay);
-                Log(text);
+                BE_LOG(Debug, text);
             }
             return;
         }
@@ -1002,8 +970,8 @@ void __fastcall EffectDurationDetour(void* instance, float delta, const void* me
     if (GetCurrentThreadId() == g_game_thread.load(std::memory_order_relaxed)) {
         for (auto& effect : g_session.effects) {
             if (effect.object == instance && effect.prepared && ShouldHold(g_session.component)) {
-                if (++effect.ticks == 1 && Verbose(g_session.config))
-                    Log("Sustained dash v9: held target effect lifetime/auto-fade clock; particles keep simulating.");
+                if (++effect.ticks == 1 && BE_LOG_ENABLED(Trace))
+                    BE_LOG(Trace, "Sustained dash v9: held target effect lifetime/auto-fade clock; particles keep simulating.");
                 delta = 0; // Only the effect lifetime clock, not ParticleSystem/FollowTick.
                 break;
             }
@@ -1049,7 +1017,7 @@ bool __fastcall TryInterruptCommandDetour(void* handle, void** command_out, cons
         bool movement_ok = ReadMovementState(g_session.component, mode, gait, moving, airborne);
         bool owned = OwnedPerform(g_session.component, g_session.profile) == g_session.handle;
         bool hold = ok && movement_ok && HoldContext(g_session.component);
-        if (g_session.config->diagnostics &&
+        if (BE_LOG_ENABLED(Debug) &&
             (g_session.try_exit_calls == 1 || (command && (type != g_session.last_interrupt_type || reason != g_session.last_interrupt_reason)))) {
             g_session.last_interrupt_type = type;
             g_session.last_interrupt_reason = reason;
@@ -1057,7 +1025,7 @@ bool __fastcall TryInterruptCommandDetour(void* handle, void** command_out, cons
             std::snprintf(text, sizeof(text), "Sustained dash Perform command: command=%p, reason=%d, type=%d, suppress=%d, hold=%d, mode=%d, gait=%d, moving=%d, airborne=%d, owned=%d",
                 command, reason, type, hold && reason == g_sp_dash_end && type == g_force_exit,
                 hold, mode, gait, moving, airborne, owned);
-            Log(text);
+            BE_LOG(Debug, text);
         }
         // The game's special-dash end command is the expected transition from
         // dash to sprint. Let every other explicit exit retain its semantics.
@@ -1074,8 +1042,8 @@ void __fastcall DashingDetour(void* blackboard, bool value, const void* method) 
     if (blackboard == g_session.blackboard && g_session.component) {
         g_session.last_requested_dashing = value;
         if (!value && ShouldHold(g_session.component)) {
-            if (!g_session.overridden_dashing && g_session.config->diagnostics)
-                Log("Sustained dash: preserving native isDashing across Dash -> grounded Sprint.");
+            if (!g_session.overridden_dashing && BE_LOG_ENABLED(Debug))
+                BE_LOG(Debug, "Sustained dash: preserving native isDashing across Dash -> grounded Sprint.");
             g_session.overridden_dashing = true;
             value = true;
         }
@@ -1106,14 +1074,14 @@ void __fastcall DoExitDetour(void* handle, const void* method) {
     bool defer = ok && CanDeferNaturalEnd(true, g_main_flow_handle == handle,
         g_session.policy.active, ShouldHold(g_session.component), command, alive, phase == g_perform_end);
     if (defer) {
-        if (++g_session.natural_end_deferrals == 1 && g_session.config->diagnostics)
-            Log("Sustained dash v8: deferred owned Perform End track cleanup.");
+        if (++g_session.natural_end_deferrals == 1 && BE_LOG_ENABLED(Debug))
+            BE_LOG(Debug, "Sustained dash v8: deferred owned Perform End track cleanup.");
         return;
     }
     g_do_exit(handle, method);
 }
 // Optional: absent on builds where the mesh-group action is unavailable.
-bool g_mesh_group_contract = true;
+bool g_mesh_group_contract = true, g_prop_hide_contract = true;
 using MeshGroupFn = void(__fastcall*)(void*, void*, int, bool, const void*);
 MeshGroupFn g_mesh_group_show = nullptr;
 void __fastcall MeshGroupShowDetour(void* handle, void* entity, int group, bool show, const void* method) {
@@ -1121,10 +1089,10 @@ void __fastcall MeshGroupShowDetour(void* handle, void* entity, int group, bool 
         CleanLiinoPerform(handle, entity)) {
         // Skip both edges. SetCharMeshGroupShow caches !show on the first call;
         // substituting false would incorrectly restore true during Clear.
-        if (g_config.load()->diagnostics) {
+        if (BE_LOG_ENABLED(Debug)) {
             char text[112];
             std::snprintf(text, sizeof(text), "Liino clean dash: omitted mesh group %d show=%d; native restore cache untouched.", group, show ? 1 : 0);
-            Log(text);
+            BE_LOG(Debug, text);
         }
         return;
     }
@@ -1135,11 +1103,11 @@ void __fastcall MeshGroupShowDetour(void* handle, void* entity, int group, bool 
         g_session.policy.active && ShouldHold(g_session.component);
     // Model parts are what the player sees appear and disappear, so record every
     // toggle this perform makes rather than only the first deferral.
-    if (owned && Verbose(g_session.config) && g_session.mesh_group_calls < 12) {
+    if (owned && BE_LOG_ENABLED(Trace) && g_session.mesh_group_calls < 12) {
         char text[160];
         std::snprintf(text, sizeof(text), "Sustained dash: mesh group %d show=%d deferred=%d, call=%u",
             group, show ? 1 : 0, defer ? 1 : 0, ++g_session.mesh_group_calls);
-        Log(text);
+        BE_LOG(Trace, text);
     }
     if (defer) { ++g_session.hidden_deferrals; return; }
     g_mesh_group_show(handle, entity, group, show, method);
@@ -1152,26 +1120,28 @@ void __fastcall ShowObjectDetour(void* handle, void* action, const void* method)
         bool show = Unbox<bool>(FieldObject(ActionShow, action), ok);
         float delay = Unbox<float>(FieldObject(ActionDelay, action), ok);
         if (ok && g_session.profile && IsTargetHide(g_session.profile->prop_hide, logic, index, show, delay)) {
-            if (++g_session.prop_hide_deferrals == 1 && g_session.config->diagnostics)
-                Log("Sustained dash v8: deferred prop hide; native Clear still owns cleanup.");
+            if (++g_session.prop_hide_deferrals == 1 && BE_LOG_ENABLED(Debug))
+                BE_LOG(Debug, "Sustained dash v8: deferred prop hide; native Clear still owns cleanup.");
             return;
         }
     }
     g_show(handle, action, method);
 }
 uint32_t SessionFlyingStopHash() {
-    return g_session.profile ? g_flying_stop_hashes[g_session.profile - kCharacters] : 0;
+    // Deferring the original event is safe only while we can re-post it on exit.
+    return g_audio_entity && g_audio_none >= 0 && g_session.profile ?
+        g_flying_stop_hashes[g_session.profile - kCharacters] : 0;
 }
 bool DeferFlyingStop(uint32_t hash) {
     if (!hash || hash != SessionFlyingStopHash() || !g_session.policy.active || !ShouldHold(g_session.component)) return false;
-    if (!g_session.deferred_flying_stop && g_session.config->diagnostics)
-        Log("Sustained dash v8: deferred Flying_Stop until session exit.");
+    if (!g_session.deferred_flying_stop && BE_LOG_ENABLED(Debug))
+        BE_LOG(Debug, "Sustained dash v8: deferred Flying_Stop until session exit.");
     g_session.deferred_flying_stop = true;
     return true;
 }
 void __fastcall AudioMonoDetour(void* mono, uint32_t hash, float clip_in, const void* method) {
     if (GetCurrentThreadId() == g_game_thread.load(std::memory_order_relaxed) &&
-        hash == SessionFlyingStopHash() && g_session.component) {
+        hash && hash == SessionFlyingStopHash() && g_session.component) {
         bool ok = true;
         void* component = Object(AudioMonoComponent, mono, ok);
         if (ok && component == g_session.component && DeferFlyingStop(hash)) return;
@@ -1188,7 +1158,7 @@ uint32_t __fastcall AudioEntityDetour(void* entity, uint32_t hash, int callback_
 }
 void __fastcall PerformClearDetour(void* handle, bool releasing, const void* method) {
     if (handle == g_session.handle && g_session.component) {
-        if (Verbose(g_session.config)) {
+        if (g_session.config && g_session.config->stack_sampling && BE_LOG_ENABLED(Trace)) {
             void* stack[12]{};
             USHORT count = CaptureStackBackTrace(0, 12, stack, nullptr);
             auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"GameAssembly.dll"));
@@ -1199,17 +1169,17 @@ void __fastcall PerformClearDetour(void* handle, bool releasing, const void* met
                 if (address >= base && address - base < 0x20000000)
                     used += std::snprintf(text + used, sizeof(text) - used, " %llx", static_cast<unsigned long long>(address - base));
             }
-            Log(text);
+            BE_LOG(Trace, text);
         }
         Cancel(releasing ? "perform released" : "perform cleared", false, !releasing);
     }
     g_perform_clear(handle, releasing, method);
 }
 void __fastcall CommandDetour(void* handle, int reason, int type, bool weak, const void* method) {
-    if (handle == g_session.handle && g_session.component && Verbose(g_session.config)) {
+    if (handle == g_session.handle && g_session.component && BE_LOG_ENABLED(Trace)) {
         char text[144];
         std::snprintf(text, sizeof(text), "Sustained dash Perform interrupt command: reason=%d, type=%d, weak=%d", reason, type, weak);
-        Log(text);
+        BE_LOG(Trace, text);
     }
     if (handle == g_session.handle && reason == g_sp_dash_end && type == g_force_exit &&
         ShouldHold(g_session.component)) return;
@@ -1253,22 +1223,16 @@ void __fastcall StartDetour(void* component, int index, const void* method) {
     g_session.handle_root = g_host->gchandle_new(g_host->context, handle, 1);
     if (!g_session.root || !g_session.handle_root) Cancel("root failed", false);
     else {
-        if (config->external_loop && profile->pose_file) {
-            BeginPoseOverlay(component, profile);
-        }
+        BeginPoseOverlay(component, profile);
         BeginLoopQuality(component, profile);
-        if (!g_session.external_expected && g_external_owner.component == component) {
-            Cancel("external controller rollback pending", true); return;
-        }
-        if (config->diagnostics) {
+        if (BE_LOG_ENABLED(Debug)) {
             char text[160];
             std::snprintf(text, sizeof(text), "Sustained dash armed for %s: left_hash=%d, right_hash=%d", profile->codename, g_hashes[0], g_hashes[1]);
-            Log(text);
+            BE_LOG(Debug, text);
         }
     }
 }
 void __fastcall PreLateDetour(void* component, float delta, const void* method) {
-    ExternalRestoreWhenIdle(component);
     if (g_session.component) {
         if (g_stopping || g_config.load() != g_session.config)
             Cancel("configuration changed", true);
@@ -1281,48 +1245,30 @@ void __fastcall PreLateDetour(void* component, float delta, const void* method) 
             frame.allowed = CurrentRequestHandle(component) == g_session.handle;
             int hash = 0;
             if (!ReadFrame(component, frame, hash)) frame.allowed = false;
-            if (g_session.external_expected) {
-                if (!ExternalControllerOwned(component)) frame.allowed = false;
-                else if (!g_session.external_confirmed && frame.current_special && !frame.transitioning) {
-                    if (ExternalClipPlaying(component, hash)) {
-                        g_session.external_confirmed = true;
-                        Log("Sustained dash v11: external return clip confirmed active; using baked closed-loop window.");
-                    } else if ((g_session.external_wait += delta) > .35f) {
-                        RestoreExternal(true);
-                        g_session.external_expected = false;
-                        if (g_external_owner.component == component) frame.allowed = false;
-                        else Log("Sustained dash v11: imported clip not observed; original controller restored, using v9 loop.");
-                    }
-                }
-            }
             if (g_session.last_special_hash && frame.current_special && hash != g_session.last_special_hash)
                 frame.allowed = false; // The native selected side is fixed for this session.
-            auto loop_action = g_session.external_confirmed ?
-                g_session.imported_loop.Update(g_session.policy.active, frame) :
-                g_session.loop.Update(g_session.policy.active, frame);
+            const auto loop_action = g_session.loop.Update(g_session.policy.active, frame);
             if (loop_action == LoopAction::Abort) {
-                if (g_session.config->diagnostics) {
+                if (BE_LOG_ENABLED(Debug)) {
                     char detail[192];
-                    std::snprintf(detail, sizeof(detail), "Sustained dash %s loop rejected: current=%.3f next=%.3f transition=%d expected_target=%.3f wait=%.3f",
-                        g_session.external_confirmed ? "v11 imported" : "v9",
+                    std::snprintf(detail, sizeof(detail), "Sustained dash v9 loop rejected: current=%.3f next=%.3f transition=%d expected_target=%.3f wait=%.3f",
                         frame.time, frame.next_time, frame.transitioning,
-                        g_session.external_confirmed ? ImportedLoopSchedule::TargetAt(g_session.imported_loop.submitted_time) : g_session.loop.TargetAt(g_session.loop.submitted_time),
-                        g_session.external_confirmed ? g_session.imported_loop.waiting : g_session.loop.waiting);
-                    Log(detail);
+                        g_session.loop.TargetAt(g_session.loop.submitted_time),
+                        g_session.loop.waiting);
+                    BE_LOG(Debug, detail);
                 }
                 Cancel("loop interrupted, late, or not acknowledged", true);
             } else if (loop_action == LoopAction::Blend) {
                 bool ok = true;
                 int layer = 0;
-                float duration = g_session.external_confirmed ? 0.0f : LoopQualityBlend(g_session.loop.c.blend);
-                float offset = g_session.external_confirmed ? ImportedLoopSchedule::TargetAt(frame.time) : g_session.loop.TargetAt(frame.time);
+                float duration = LoopQualityBlend(g_session.loop.c.blend);
+                float offset = g_session.loop.TargetAt(frame.time);
                 float transition_time = 0;
                 bool blend_root_motion = false;
                 void* animator = Object(GetAnimator, component, ok);
                 void* args[]{&hash, &duration, &layer, &offset, &transition_time, &g_blend_style, &g_blend_interrupt, &blend_root_motion};
                 void* expected_handle = g_session.handle;
-                if (g_session.external_confirmed) g_session.imported_loop.Submitted(frame.time);
-                else g_session.loop.Submitted(frame.time);
+                g_session.loop.Submitted(frame.time);
                 Invoke(CrossFade, animator, args, ok);
                 if (g_session.component != component || g_session.handle != expected_handle) {
                     // Managed playback may synchronously deliver a native exit.
@@ -1330,11 +1276,11 @@ void __fastcall PreLateDetour(void* component, float delta, const void* method) 
                     ++g_session.animation_replays;
                     if (g_session.profile->freeze_render_vfx) FreezeVfx();
                     if (g_session.profile->rewind_mount) SyncTmpObjects(duration, offset);
-                    if (Verbose(g_session.config) && (g_session.animation_replays <= 4 || g_session.animation_replays % 16 == 0)) {
+                    if (BE_LOG_ENABLED(Trace) && (g_session.animation_replays <= 4 || g_session.animation_replays % 16 == 0)) {
                         char text[240];
-                        std::snprintf(text, sizeof(text), "Sustained dash %s: hash=%d, source=%.3f, target=%.3f, duration=%.3f, count=%u",
-                            g_session.external_confirmed ? "v11 imported loop wrap" : "v9 normalized bob blend", hash, frame.time, offset, duration, g_session.animation_replays);
-                        Log(text);
+                        std::snprintf(text, sizeof(text), "Sustained dash v9 normalized bob blend: hash=%d, source=%.3f, target=%.3f, duration=%.3f, count=%u",
+                            hash, frame.time, offset, duration, g_session.animation_replays);
+                        BE_LOG(Trace, text);
                     }
                     StopQualitySound(); // Last: the stop is a managed call.
                     // Observe the actual transition/rewind on following ticks;
@@ -1351,34 +1297,34 @@ void __fastcall PreLateDetour(void* component, float delta, const void* method) 
             }
             if (decision == Decision::Keep) MaintainEffects();
             if (decision == Decision::Cancel) {
-                if (g_session.config->diagnostics) {
+                if (BE_LOG_ENABLED(Debug)) {
                     char text[280];
                     std::snprintf(text, sizeof(text),
                         "Sustained dash exit: hash=%d, next=%d, time=%.3f, length=%.3f, clip_loop=%s, perform=%d, special=%d, entering=%d, outgoing=%d, pending=%.3f",
                         hash, frame.next_hash, frame.time, frame.length, ClipLoopText(frame.clip_loop), frame.allowed, frame.current_special, frame.entering_special,
                         frame.outgoing, g_session.policy.pending_time);
-                    Log(text);
+                    BE_LOG(Debug, text);
                 }
                 Cancel("native state or perform ended", true);
             } else if (g_session.component && frame.current_special && hash != g_session.last_special_hash) {
                 if (g_session.last_special_hash) ++g_session.side_changes;
                 g_session.last_special_hash = hash;
-                if (g_session.config->diagnostics && (g_session.side_changes < 5 || g_session.side_changes % 16 == 0)) {
+                if (BE_LOG_ENABLED(Debug) && (g_session.side_changes < 5 || g_session.side_changes % 16 == 0)) {
                     char text[160];
                     std::snprintf(text, sizeof(text), "Sustained dash selected state=%s, time=%.3f, length=%.3f, clip_loop=%s",
                         hash == g_hashes[0] ? "left" : "right", frame.time, frame.length, ClipLoopText(frame.clip_loop));
-                    Log(text);
+                    BE_LOG(Debug, text);
                 }
             }
             if (g_session.component && frame.current_special && std::isfinite(frame.time)) {
                 int bucket = static_cast<int>(std::min(100.0f, std::max(0.0f, frame.time)) * 10.0f);
                 if (bucket != g_session.last_progress_bucket) {
                     g_session.last_progress_bucket = bucket;
-                    if (Verbose(g_session.config)) {
+                    if (BE_LOG_ENABLED(Trace)) {
                         char text[224];
                         std::snprintf(text, sizeof(text), "Sustained dash animation progress: time=%.3f, next=%.3f, transition=%d, length=%.3f, clip_loop=%s, deferred=%u",
                             frame.time, frame.next_time, frame.transitioning, frame.length, ClipLoopText(frame.clip_loop), g_session.natural_end_deferrals);
-                        Log(text);
+                        BE_LOG(Trace, text);
                     }
                 }
             }
@@ -1398,8 +1344,8 @@ bool __fastcall CheckDetour(void* component, const void* method) {
 void __fastcall InterruptDetour(void* component, const void* method) {
     if (component == g_session.component && HoldContext(component)) {
         ++g_session.spdash_interrupts_suppressed;
-        if (g_session.config->diagnostics && g_session.spdash_interrupts_suppressed == 1)
-            Log("Sustained dash: suppressed InterruptSpDashPerform while the selected special state is active (v7).");
+        if (BE_LOG_ENABLED(Debug) && g_session.spdash_interrupts_suppressed == 1)
+            BE_LOG(Debug, "Sustained dash: suppressed InterruptSpDashPerform while the selected special state is active (v7).");
         return;
     }
     if (component == g_session.component) Cancel("native dash interruption", false);
@@ -1415,7 +1361,6 @@ void __fastcall ForceCurrentDetour(void* component, bool stop_animation, const v
 }
 void __fastcall ReleaseDetour(void* component, bool full, const void* method) {
     if (component == g_session.component) Cancel("component release", false, false);
-    if (component == g_external_owner.component) RestoreExternal(true);
     if (component == g_pose_owner.component) ReleasePoseOverlay(true);
     if (component == g_quality.component) ReleaseLoopQuality(true);
     g_release(component, full, method);
@@ -1427,16 +1372,21 @@ std::string_view Trim(std::string_view s) {
     if (first == s.npos) return {};
     return s.substr(first, s.find_last_not_of(whitespace) - first + 1);
 }
+std::string LowerAscii(std::string_view s) {
+    std::string result(s);
+    for (char& ch : result) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    return result;
+}
 bool ParseBool(std::string_view s, bool& out) {
-    if (s == "true" || s == "1") { out = true; return true; }
-    if (s == "false" || s == "0") { out = false; return true; }
+    if (s == "true" || s == "1" || s == "yes" || s == "on") { out = true; return true; }
+    if (s == "false" || s == "0" || s == "no" || s == "off") { out = false; return true; }
     return false;
 }
 // Comma separated codenames, matching CharacterProfile::codename. An empty list
 // is legitimate: it is what the UI writes when every character switch is off.
 // Names this build does not know are ignored so a newer UI stays compatible.
-bool ParseCharacters(std::string_view s, uint32_t& out) {
-    out = 0;
+uint32_t ParseCharacters(std::string_view s) {
+    uint32_t out = 0;
     while (!s.empty()) {
         auto comma = s.find(',');
         auto name = Trim(s.substr(0, comma));
@@ -1445,13 +1395,19 @@ bool ParseCharacters(std::string_view s, uint32_t& out) {
         for (size_t i = 0; i < kCharacterCount; ++i)
             if (name == kCharacters[i].codename) { out |= 1u << i; break; }
     }
-    return true;
+    return out;
 }
 BE_Result BE_CALL Configure(const char* raw) {
     auto config = std::make_shared<Configuration>();
     std::string_view remaining = raw ? raw : "";
     bool valid = true;
-    bool schema_present = false;
+    bool per_character = false, list_present = false;
+    uint32_t characters = 0;
+    const auto optional = [](const std::string& key, const std::string& value, bool& flag) {
+        if (ParseBool(value, flag)) return;
+        flag = false;
+        BE_LOG(Warn, ("Invalid action option " + key + "; only this option is off.").c_str());
+    };
     while (!remaining.empty()) {
         auto end = remaining.find('\n');
         auto line = Trim(remaining.substr(0, end));
@@ -1459,31 +1415,37 @@ BE_Result BE_CALL Configure(const char* raw) {
         if (line.empty() || line.front() == '[' || line.front() == ';' || line.front() == '#') continue;
         auto equals = line.find('=');
         if (equals == line.npos) { valid = false; break; }
-        auto key = Trim(line.substr(0, equals));
-        auto value = Trim(line.substr(equals + 1));
-        if (key == "schema_version") { schema_present = true; valid &= value == "1" || value == "2" || value == "3"; }
+        const auto key = LowerAscii(Trim(line.substr(0, equals)));
+        const auto value = LowerAscii(Trim(line.substr(equals + 1)));
+        if (key == "schema_version") {
+            per_character = value == "3";
+            valid &= value == "1" || value == "2" || per_character;
+        }
         else if (key == "enabled") valid &= ParseBool(value, config->enabled);
-        else if (key == "diagnostics") valid &= ParseBool(value, config->diagnostics);
-        else if (key == "verbose") valid &= ParseBool(value, config->verbose);
-        else if (key == "external_loop") valid &= ParseBool(value, config->external_loop);
-        else if (key == "liino_clean") valid &= ParseBool(value, config->liino_clean);
-        else if (key == "jsspsi_quality") valid &= ParseBool(value, config->jsspsi_quality);
-        else if (key == "characters") valid &= ParseCharacters(value, config->characters);
+        else if (key == "stack_sampling") optional(key, value, config->stack_sampling);
+        else if (key == "external_loop") optional(key, value, config->external_loop);
+        else if (key == "liino_clean") optional(key, value, config->liino_clean);
+        else if (key == "jsspsi_quality") optional(key, value, config->jsspsi_quality);
+        else if (key == "characters") {
+            list_present = true;
+            characters = ParseCharacters(value);
+        }
     }
-    if (!valid || (config->enabled && !schema_present)) {
+    if (per_character && list_present) config->characters = characters;
+    if (!valid) {
         // A bad live edit must never leave the old hold enabled indefinitely.
         config->enabled = false;
-        Log("Invalid action configuration; special dash disabled.");
+        BE_LOG(Warn, "Invalid action configuration; special dash disabled.");
     }
     if (*g_config.load() == *config) return BE_Result_Ok;
     g_config.store(config);
-    if (config->enabled && config->diagnostics) {
+    if (config->enabled && BE_LOG_ENABLED(Debug)) {
         char text[160];
         std::snprintf(text, sizeof(text), "Sustained dash constants: SpDashEnd=%d, ForceExit=%d, DashMode=%d, GroundedMode=%d, SprintGait=%d",
             g_sp_dash_end, g_force_exit, g_dash_mode, g_grounded_mode, g_sprint);
-        Log(text);
+        BE_LOG(Debug, text);
     }
-    Log(!config->enabled ? "Actions disabled." : config->external_loop ?
+    BE_LOG(Debug, !config->enabled ? "Actions disabled." : config->external_loop ?
         "Actions enabled: v12 bone-pose overlay; native movement/Animator retained, no external clip load." :
         "Actions enabled: v9 loop; external pose overlay disabled.");
     if (config->enabled) {
@@ -1493,19 +1455,111 @@ BE_Result BE_CALL Configure(const char* raw) {
             if (config->characters & (1u << i))
                 written += std::snprintf(text + written, sizeof(text) - written, " %s", kCharacters[i].codename);
         if (!config->characters) std::snprintf(text + written, sizeof(text) - written, " none");
-        Log(text);
+        BE_LOG(Debug, text);
         if (config->jsspsi_quality) {
             std::snprintf(text, sizeof(text), "Sustained dash Jsspsi quality: on (pose=%d lease=%d sound=%d); seam split with hard-cut rewinds, accessory lap, dash sound stop.",
                 g_pose_contract, g_pose_lease_ready.load(std::memory_order_relaxed),
-                g_methods[JsspsiAudioObjectId].resolved.method_info && g_methods[JsspsiStopSound].resolved.method_info);
-            Log(text);
+                g_audio_mono && g_methods[JsspsiAudioObjectId].resolved.method_info && g_methods[JsspsiStopSound].resolved.method_info);
+            BE_LOG(Debug, text);
         }
     }
     return BE_Result_Ok;
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-#if defined(_WIN32) || defined(BE_TEST_PC_POSE)
+bool ResolveActionContracts(const BE_HostApiV2* host) {
+    g_mesh_group_contract = g_prop_hide_contract = g_liino_teardown_contract = true;
+    g_liino_clean_contract = g_effect_follow_contract = g_pose_contract = true;
+    for (size_t index = 0; index < std::size(g_methods); ++index) {
+        auto& method = g_methods[index];
+        method.resolved = {};
+        if (host->resolve_method(host->context, &method.desc, &method.resolved) == BE_Result_Ok &&
+                method.resolved.method_info) continue;
+        method.resolved = {};
+        BE_LOG(Warn, (std::string("Missing action method: ") + method.desc.class_name + "." + method.desc.method_name).c_str());
+        switch (static_cast<MethodId>(index)) {
+        case StateLoop: // frame diagnostics only
+        case AudioMonoPost: case AudioMonoComponent: case AudioEntityPost: case AudioHash:
+        case JsspsiTmpAnimator: case JsspsiPlayRenderVfx: case JsspsiPlayVfx:
+        case JsspsiVfxTick: case JsspsiVfxDelta: case JsspsiAudioObjectId: case JsspsiStopSound:
+            break;
+        case ShowObject: g_prop_hide_contract = false; break;
+        case MeshGroupShow: g_mesh_group_contract = false; break;
+        case EffectActionPlay: g_liino_teardown_contract = false; break;
+        case EffectManualFollow: g_effect_follow_contract = false; break;
+        case VisualPerformId: case VisualPerformEntity: g_liino_clean_contract = false; break;
+        case PoseTail: case PoseComponentTransform: case PoseFind: case PoseGetLocal:
+        case PoseSetLocal: case PoseFrameCount: case PoseIsChild:
+            g_pose_contract = false;
+            break;
+        default: return false;
+        }
+    }
+    for (size_t index = 0; index < std::size(g_fields); ++index) {
+        auto& field = g_fields[index];
+        field.resolved = {};
+        if (host->resolve_field(host->context, &field.desc, &field.resolved) == BE_Result_Ok &&
+                field.resolved.field_info) continue;
+        field.resolved = {};
+        BE_LOG(Warn, (std::string("Missing action field: ") + field.desc.field_name).c_str());
+        switch (static_cast<FieldId>(index)) {
+        case JsspsiTmpObjects: case JsspsiRenderHelper: case JsspsiHelperVfx: case JsspsiVfxOwner:
+            break;
+        case VisualActionHandle: case VisualActionData: g_liino_teardown_contract = false; break;
+        case ActionShow: g_prop_hide_contract = false; break;
+        case ActionLogic: case ActionIndex: case ActionDelay:
+            g_prop_hide_contract = g_liino_teardown_contract = false;
+            break;
+        default: return false;
+        }
+    }
+    return true;
+}
+
+using FlagsFn = uint32_t(*)(const void*, uint32_t*);
+bool MethodAbi(MethodId id, FlagsFn flags, bool expect_static) {
+    const auto& method = g_methods[id].resolved;
+    uint32_t impl = 0;
+    return method.method_info &&
+        ((flags(method.method_info, &impl) & 0x10u) != 0) == expect_static;
+}
+
+void InstallActionAudio(FlagsFn flags) {
+    // Flying_Stop belongs to Aglina. A missing event, callback constant or
+    // restore path leaves that event under game control, with no deferral.
+    g_audio_entity = nullptr;
+    g_audio_mono = nullptr;
+    const bool can_resolve = g_host->string_new && g_audio_none >= 0 &&
+        MethodAbi(AudioHash, flags, true) && MethodAbi(AudioEntityPost, flags, true);
+    bool has_event = false;
+    for (size_t i = 0; i < kCharacterCount; ++i) {
+        const char* event = kCharacters[i].flying_stop_event;
+        g_flying_stop_hashes[i] = 0;
+        if (!event || !can_resolve) continue;
+        void* stop_name = g_host->string_new(g_host->context, event);
+        bool ok = stop_name != nullptr;
+        void* args[]{stop_name};
+        auto hash = Unbox<uint32_t>(Invoke(AudioHash, nullptr, args, ok), ok);
+        if (ok && hash) {
+            g_flying_stop_hashes[i] = hash;
+            has_event = true;
+        }
+    }
+    const auto install = [](MethodId id, void* detour, void** original) {
+        *original = nullptr;
+        if (!g_methods[id].resolved.method_pointer ||
+            g_host->create_hook(g_host->context, kId, g_methods[id].resolved.method_pointer,
+                detour, original) != BE_Result_Ok) *original = nullptr;
+    };
+    if (has_event)
+        install(AudioEntityPost, reinterpret_cast<void*>(&AudioEntityDetour), reinterpret_cast<void**>(&g_audio_entity));
+    if (!has_event || !g_audio_entity)
+        BE_LOG(Warn, "Sustained dash: flying stop unavailable; native audio timing retained.");
+    // AnimatorMono also supplies the separate Jsspsi quality start event.
+    if (MethodAbi(AudioMonoPost, flags, false) && MethodAbi(AudioMonoComponent, flags, false))
+        install(AudioMonoPost, reinterpret_cast<void*>(&AudioMonoDetour), reinterpret_cast<void**>(&g_audio_mono));
+}
+
+void ResolvePoseLeases() {
 #if defined(__ANDROID__)
     g_pose_leases = BetterEndfieldNext_GetPoseLeaseApiV1();
 #else
@@ -1516,48 +1570,25 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     if (g_pose_leases && (g_pose_leases->version != 1 || !g_pose_leases->acquire ||
         !g_pose_leases->owns || !g_pose_leases->release)) g_pose_leases = nullptr;
     g_pose_lease_ready.store(g_pose_leases != nullptr, std::memory_order_release);
-#endif
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+}
+
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->resolve_method || !host->resolve_field || !host->resolve_class || !host->runtime_invoke ||
         !host->object_unbox || !host->field_get_value_object ||
         !host->copy_managed_string || !host->gchandle_new || !host->gchandle_free ||
         !host->create_hook || !host->release_module_hooks) return BE_Result_InvalidArgument;
     g_host = host;
-    for (auto& method : g_methods) {
-        if (host->resolve_method(host->context, &method.desc, &method.resolved) != BE_Result_Ok) {
-            if (&method == &g_methods[StateLoop]) {
-                method.resolved = {};
-                Log("Optional action diagnostic unavailable: AnimatorStateInfo.get_loop; clip_loop=unknown.");
-                continue;
-            }
-            Log((std::string("Missing action method: ") + method.desc.class_name + "." + method.desc.method_name).c_str());
-            if (&method >= &g_methods[JsspsiTmpAnimator]) { method.resolved = {}; continue; }
-            if (&method == &g_methods[MeshGroupShow]) { g_mesh_group_contract = false; continue; }
-            if (&method == &g_methods[EffectActionPlay]) { g_liino_teardown_contract = false; continue; }
-            if (&method == &g_methods[EffectManualFollow]) { g_effect_follow_contract = false; continue; }
-            if (&method >= &g_methods[VisualPerformId]) { g_liino_clean_contract = false; continue; }
-            if (&method >= &g_methods[PoseTail]) { g_pose_contract = false; continue; }
-            if (&method >= &g_methods[BundleLoad]) { g_external_contract = false; continue; }
-            return BE_Result_ContractMismatch;
-        }
-    }
-    for (auto& field : g_fields) {
-        if (host->resolve_field(host->context, &field.desc, &field.resolved) != BE_Result_Ok) {
-            Log((std::string("Missing action field: ") + field.desc.field_name).c_str());
-            if (&field >= &g_fields[JsspsiTmpObjects]) { field.resolved = {}; continue; }
-            if (&field >= &g_fields[VisualActionHandle]) { g_liino_teardown_contract = false; continue; }
-            return BE_Result_ContractMismatch;
-        }
-    }
+    ResolvePoseLeases();
+    if (!ResolveActionContracts(host)) return BE_Result_ContractMismatch;
     // Protect against the easy-to-miss static ShouldInterruptSpDash ABI.
-    using FlagsFn = uint32_t(*)(const void*, uint32_t*);
     auto flags = reinterpret_cast<FlagsFn>(GetProcAddress(GetModuleHandleW(L"GameAssembly.dll"), "il2cpp_method_get_flags"));
     if (!flags) return BE_Result_ContractMismatch;
-    for (int i = Start; i <= Release; ++i) {
-        uint32_t impl = 0;
-        bool is_static = (flags(g_methods[i].resolved.method_info, &impl) & 0x10u) != 0;
-        if (is_static != (i == ShouldInterrupt)) {
-            Log("Action hook static/instance contract mismatch.");
+    for (MethodId id : {Start, PreLate, ShouldInterrupt, Interrupt, ForceStop, ForceCurrent,
+            Release, SetDashing, FlowTick, PerformClear, AddCommand, CrossFade, TryInterruptCommand,
+            DoExit, EffectDuration, EffectFinish, EffectStop, UnityAlive}) {
+        if (!MethodAbi(id, flags, id == ShouldInterrupt || id == UnityAlive)) {
+            BE_LOG(Warn, "Action hook static/instance contract mismatch.");
             return BE_Result_ContractMismatch;
         }
     }
@@ -1592,42 +1623,26 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
         if (field) g_liino_mesh_groups[i] = Unbox<int>(host->field_get_value_object(host->context, field, nullptr), group_ok);
         if (!group_ok || g_liino_mesh_groups[i] <= 0) g_mesh_group_contract = false;
     }
-    auto other_constant = [&](const char* assembly, const char* ns, const char* cls, const char* name) {
+    auto other_constant = [&](const char* assembly, const char* ns, const char* cls, const char* name, bool& available) {
         BE_ResolvedClassV1 resolved{};
-        if (host->resolve_class(host->context, assembly, ns, cls, &resolved) != BE_Result_Ok) { ok = false; return -1; }
+        if (host->resolve_class(host->context, assembly, ns, cls, &resolved) != BE_Result_Ok) { available = false; return -1; }
         auto field = find_field(resolved.class_info, name);
-        if (!field) { ok = false; return -1; }
-        return Unbox<int>(host->field_get_value_object(host->context, field, nullptr), ok);
+        if (!field) { available = false; return -1; }
+        return Unbox<int>(host->field_get_value_object(host->context, field, nullptr), available);
     };
-    g_blend_style = other_constant(kUnity, "UnityEngine", "AnimationBlendStyle", "HermiteCubic");
-    g_blend_interrupt = other_constant(kUnity, "UnityEngine", "AnimatorTransitionInterruptionSource", "CurrentThenNext");
-    g_audio_none = other_constant("Audio.Beyond.dll", "Beyond.Audio", "AudioCallbackType", "None");
-    g_particle_stop_clear = other_constant(kParticles, "UnityEngine", "ParticleSystemStopBehavior", "StopEmittingAndClear");
-    using NewStringFn = void*(*)(const char*);
-    auto new_string = reinterpret_cast<NewStringFn>(GetProcAddress(GetModuleHandleW(L"GameAssembly.dll"), "il2cpp_string_new"));
-    if (!new_string) return BE_Result_ContractMismatch;
-    g_quality_string_new = new_string;
-    for (size_t i = 0; i < kCharacterCount; ++i) {
-        const char* event = kCharacters[i].flying_stop_event;
-        if (!event) continue; // This character has no continuous audio to defer.
-        void* stop_name = new_string(event);
-        if (!stop_name) return BE_Result_Failed;
-        void* hash_args[]{stop_name};
-        g_flying_stop_hashes[i] = Unbox<uint32_t>(Invoke(AudioHash, nullptr, hash_args, ok), ok);
-        if (!ok || !g_flying_stop_hashes[i]) return BE_Result_ContractMismatch;
-    }
+    bool audio_constant = true;
+    g_blend_style = other_constant(kUnity, "UnityEngine", "AnimationBlendStyle", "HermiteCubic", ok);
+    g_blend_interrupt = other_constant(kUnity, "UnityEngine", "AnimatorTransitionInterruptionSource", "CurrentThenNext", ok);
+    g_audio_none = other_constant("Audio.Beyond.dll", "Beyond.Audio", "AudioCallbackType", "None", audio_constant);
+    if (!audio_constant) g_audio_none = -1;
+    g_particle_stop_clear = other_constant(kParticles, "UnityEngine", "ParticleSystemStopBehavior", "StopEmittingAndClear", ok);
     g_hash_fields[0] = static_field(kView, kCharacterComp, "HASH_SP_DASH_L");
     g_hash_fields[1] = static_field(kView, kCharacterComp, "HASH_SP_DASH_R");
     g_locomotion_fields[0] = static_field(kView, "CharacterAnimationBlackboard", "HASH_STATE_RUN");
     g_locomotion_fields[1] = static_field(kView, "CharacterAnimationBlackboard", "HASH_STATE_SPRINT");
     uint32_t impl = 0;
-    if (!ok || !g_hash_fields[0] || !g_hash_fields[1] || !g_locomotion_fields[0] || !g_locomotion_fields[1] ||
-        (flags(g_methods[SetDashing].resolved.method_info, &impl) & 0x10u)) return BE_Result_ContractMismatch;
-    for (MethodId id : {FlowTick, PerformClear, AddCommand, CrossFade, TryInterruptCommand,
-        DoExit, ShowObject, AudioMonoPost, AudioMonoComponent, EffectDuration, EffectFinish, EffectStop})
-        if (flags(g_methods[id].resolved.method_info, &impl) & 0x10u) return BE_Result_ContractMismatch;
-    for (MethodId id : {AudioEntityPost, AudioHash, UnityAlive})
-        if (!(flags(g_methods[id].resolved.method_info, &impl) & 0x10u)) return BE_Result_ContractMismatch;
+    if (!ok || !g_hash_fields[0] || !g_hash_fields[1] || !g_locomotion_fields[0] || !g_locomotion_fields[1])
+        return BE_Result_ContractMismatch;
     auto game_module = GetModuleHandleW(L"GameAssembly.dll");
     g_object_class = reinterpret_cast<ObjectClassFn>(GetProcAddress(game_module, "il2cpp_object_get_class"));
     g_class_method = reinterpret_cast<ClassMethodFn>(GetProcAddress(game_module, "il2cpp_class_get_method_from_name"));
@@ -1649,9 +1664,6 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
         {TryInterruptCommand, reinterpret_cast<void*>(&TryInterruptCommandDetour), reinterpret_cast<void**>(&g_try_interrupt_command)},
         {FlowTick, reinterpret_cast<void*>(&FlowDetour), reinterpret_cast<void**>(&g_flow_tick)},
         {DoExit, reinterpret_cast<void*>(&DoExitDetour), reinterpret_cast<void**>(&g_do_exit)},
-        {ShowObject, reinterpret_cast<void*>(&ShowObjectDetour), reinterpret_cast<void**>(&g_show)},
-        {AudioMonoPost, reinterpret_cast<void*>(&AudioMonoDetour), reinterpret_cast<void**>(&g_audio_mono)},
-        {AudioEntityPost, reinterpret_cast<void*>(&AudioEntityDetour), reinterpret_cast<void**>(&g_audio_entity)},
         {EffectDuration, reinterpret_cast<void*>(&EffectDurationDetour), reinterpret_cast<void**>(&g_effect_duration)},
         {EffectFinish, reinterpret_cast<void*>(&EffectFinishDetour), reinterpret_cast<void**>(&g_effect_finish)},
         {EffectStop, reinterpret_cast<void*>(&EffectStopDetour), reinterpret_cast<void**>(&g_effect_stop)},
@@ -1673,40 +1685,45 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
             host->gchandle_free(host->context, g_particle_type_root);
             g_particle_type_root = 0;
             g_particle_type = nullptr;
-            Log("Action hooks rolled back after installation failure.");
+            BE_LOG(Error, "Action hooks rolled back after installation failure.");
             return BE_Result_Failed;
         }
     }
+    InstallActionAudio(flags);
+    if (!g_prop_hide_contract || !MethodAbi(ShowObject, flags, false) ||
+        host->create_hook(host->context, kId, g_methods[ShowObject].resolved.method_pointer,
+            reinterpret_cast<void*>(&ShowObjectDetour), reinterpret_cast<void**>(&g_show)) != BE_Result_Ok)
+        BE_LOG(Warn, "Sustained dash Aglina: prop hide unavailable; native timing retained.");
     if (g_liino_teardown_contract &&
         ((flags(g_methods[EffectActionPlay].resolved.method_info, &impl) & 0x10u) ||
          host->create_hook(host->context, kId, g_methods[EffectActionPlay].resolved.method_pointer,
              reinterpret_cast<void*>(&EffectActionPlayDetour), reinterpret_cast<void**>(&g_effect_action_play)) != BE_Result_Ok))
         g_liino_teardown_contract = false;
-    if (!g_liino_teardown_contract) Log("Sustained dash Liino: teardown hook unavailable; material dissolve follows native timing.");
+    if (!g_liino_teardown_contract) BE_LOG(Warn, "Sustained dash Liino: teardown hook unavailable; material dissolve follows native timing.");
     g_ending_skip_contract = g_liino_teardown_contract;
     for (int id : {VisualPerformId, VisualPerformEntity})
         if (!g_methods[id].resolved.method_info || (flags(g_methods[id].resolved.method_info, &impl) & 0x10u))
             g_ending_skip_contract = false;
-    if (!g_ending_skip_contract) Log("Sustained dash: clip-ending effect skip unavailable; those effects follow native timing.");
+    if (!g_ending_skip_contract) BE_LOG(Warn, "Sustained dash: clip-ending effect skip unavailable; those effects follow native timing.");
     if (g_effect_follow_contract && (flags(g_methods[EffectManualFollow].resolved.method_info, &impl) & 0x10u))
         g_effect_follow_contract = false;
-    if (!g_effect_follow_contract) Log("Sustained dash Liino: final-pose effect follow refresh unavailable.");
-    if (g_mesh_group_contract && host->create_hook(host->context, kId, g_methods[MeshGroupShow].resolved.method_pointer,
-            reinterpret_cast<void*>(&MeshGroupShowDetour), reinterpret_cast<void**>(&g_mesh_group_show)) != BE_Result_Ok) {
+    if (!g_effect_follow_contract) BE_LOG(Warn, "Sustained dash Liino: final-pose effect follow refresh unavailable.");
+    if (g_mesh_group_contract && (!MethodAbi(MeshGroupShow, flags, false) || host->create_hook(host->context, kId, g_methods[MeshGroupShow].resolved.method_pointer,
+            reinterpret_cast<void*>(&MeshGroupShowDetour), reinterpret_cast<void**>(&g_mesh_group_show)) != BE_Result_Ok)) {
         g_mesh_group_contract = false;
-        Log("Sustained dash: mesh group hook unavailable; model parts follow their native timing.");
+        BE_LOG(Warn, "Sustained dash: mesh group hook unavailable; model parts follow their native timing.");
     }
     if (g_liino_clean_contract) {
         for (int id : {VisualPerformId, VisualPerformEntity})
             if (flags(g_methods[id].resolved.method_info, &impl) & 0x10u) g_liino_clean_contract = false;
     }
     g_liino_clean_contract = g_liino_clean_contract && g_mesh_group_contract && g_liino_teardown_contract;
-    Log(g_liino_clean_contract ? "Liino clean dash available: native perform entry/exit VFX and MeshGroup1/2 omitted when liino_clean=true." :
+    BE_LOG(Debug, g_liino_clean_contract ? "Liino clean dash available: native perform entry/exit VFX and MeshGroup1/2 omitted when liino_clean=true." :
         "Liino clean dash unavailable: required visual hooks missing; retained appearance fallback.");
-    if (g_pose_contract && host->create_hook(host->context, kId, g_methods[PoseTail].resolved.method_pointer,
-            reinterpret_cast<void*>(&PoseTailDetour), reinterpret_cast<void**>(&g_pose_tail)) != BE_Result_Ok) {
+    if (g_pose_contract && (!MethodAbi(PoseTail, flags, false) || host->create_hook(host->context, kId, g_methods[PoseTail].resolved.method_pointer,
+            reinterpret_cast<void*>(&PoseTailDetour), reinterpret_cast<void**>(&g_pose_tail)) != BE_Result_Ok)) {
         g_pose_contract = false;
-        Log("Sustained dash v12: TailLate hook unavailable; pose overlay disabled, native v9 hold remains.");
+        BE_LOG(Warn, "Sustained dash v12: TailLate hook unavailable; pose overlay disabled, native v9 hold remains.");
     }
     // jsspsi_quality reuses the pose overlay's TailLate slot and lease. Its only
     // contracts of its own are optional static audio methods.
@@ -1730,7 +1747,7 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
         host->create_hook(host->context, kId, g_methods[JsspsiVfxDelta].resolved.method_pointer,
             reinterpret_cast<void*>(&VfxDeltaDetour), reinterpret_cast<void**>(&g_vfx_delta));
     }
-    Log("Actions module ready; scoped to character special dashes, disabled by default.");
+    BE_LOG(Debug, "Actions module ready; scoped to character special dashes, disabled by default.");
     return BE_Result_Ok;
 }
 void BE_CALL Shutdown() {
@@ -1739,20 +1756,18 @@ void BE_CALL Shutdown() {
     g_host->release_module_hooks(g_host->context, kId);
     // Host unload is during shutdown. Do not invoke Unity on this worker thread.
     Cancel("module shutdown", false, false);
-    RestoreExternal(false);
-    FreeExternalAssets(false);
     ReleasePoseOverlay(false);
     ReleaseLoopQuality(false);
     if (g_particle_type_root) g_host->gchandle_free(g_host->context, g_particle_type_root);
     g_particle_type_root = 0;
     g_particle_type = nullptr;
 }
-const BE_ModuleApiV1 kApi{{kId, "Sustained Dash", "1.14.3", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{{kId, "Sustained Dash", "1.14.3", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize, &Configure, &Shutdown};
 } // namespace
 } // namespace BetterEndfieldNext::Actions
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &BetterEndfieldNext::Actions::kApi;
 }
 
@@ -1760,3 +1775,6 @@ BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
 BE_EXPORT uint32_t BE_CALL BetterEndfieldNext_ActionsPoseLeaseVersionV1() {
     return BetterEndfieldNext::Actions::g_pose_lease_ready.load(std::memory_order_acquire) ? 1u : 0u;
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

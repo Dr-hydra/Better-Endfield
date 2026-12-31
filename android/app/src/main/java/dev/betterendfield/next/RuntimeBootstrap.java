@@ -35,66 +35,75 @@ final class RuntimeBootstrap {
     }
 
     static void prepare(Application application, Context context, ClassLoader loader,
-            ModuleConfigurations configs, FrameTrigger trigger, Consumer<String> log) {
+            ModuleConfigurations configs, FrameTrigger trigger, Consumer<String> log, Runnable afterLoad) {
         if (configs.none() && !debugResourceProbe() && customModelConfig().isEmpty()) {
             log.accept("no modules selected; native runtime skipped");
             return;
         }
         if (!PREPARED.compareAndSet(false, true)) return;
         Thread worker = new Thread(() -> {
-            String poseRoot = "";
-            if (!configs.voice().isEmpty()) {
+            java.util.List<String> catalogs = new java.util.ArrayList<>();
+            if (!configs.voiceRevision().isEmpty()) {
                 try {
-                    VoiceReplacementPackageService.materialize(context);
+                    if (VoiceReplacementPackageService.materialize(context, configs.voiceRevision()))
+                        catalogs.add(VoiceReplacementPackageService.CATALOG_FILE);
                 } catch (Exception error) {
-                    log.accept("custom voice catalog preparation failed: " + error);
+                    AppLog.e("voice", "custom voice catalog preparation failed: " + error);
                 }
             }
-            if (!configs.voice().isEmpty() || configs.needsActionPoses()) {
+            if (!configs.voice().isEmpty() && !configs.voice().equals("__custom_voice_replacements__")) {
                 try {
-                    Context module = context.createPackageContext(MODULE_PACKAGE,
-                            Context.CONTEXT_IGNORE_SECURITY | Context.CONTEXT_INCLUDE_CODE);
-                    if (!configs.voice().isEmpty()) {
-                        VoiceCatalogMaterializer.Result result =
-                                VoiceCatalogMaterializer.prepare(context, module, configs.voice());
-                        log.accept("catalog prepared: " + result.summary());
-                        for (String failure : result.failures()) log.accept(failure);
-                    }
-                    if (configs.needsActionPoses()) {
-                        poseRoot = ActionPoseAssets.materialize(context, module, log);
-                    }
-                } catch (Throwable error) {
-                    log.accept("asset preparation failed: " + error);
+                    VoiceCatalogMaterializer.Result result = VoiceCatalogMaterializer.prepare(context,
+                            moduleContext(context), configs.voice());
+                    catalogs.addAll(result.ready());
+                    AppLog.i("voice", "catalog prepared: " + result.summary());
+                    for (String issue : result.failures()) AppLog.w("voice", issue);
+                } catch (Exception error) {
+                    AppLog.e("voice", "voice catalog preparation failed: " + error);
                 }
             }
-            String actionPoseRoot = poseRoot;
+            String poses = "";
+            if (configs.needsActionPoses()) {
+                try { poses = ActionPoseAssets.materialize(context, moduleContext(context), log); }
+                catch (Exception error) { AppLog.e("actions", "action pose preparation failed: " + error); }
+            }
+            String actionPoseRoot = poses;
+            String preparedCatalogs = String.join(";", catalogs);
             try {
-                trigger.install(loader,
-                        () -> load(application, context, configs, actionPoseRoot, log));
+                AtomicBoolean started = new AtomicBoolean();
+                trigger.install(loader, () -> {
+                    boolean complete = load(application, context, configs, actionPoseRoot, preparedCatalogs, log);
+                    if (loaded && started.compareAndSet(false, true)) afterLoad.run();
+                    return complete;
+                });
                 log.accept("waiting for first successful Unity frame");
             } catch (Throwable error) {
                 failure = Text.of("Unity 首帧入口不可用");
-                log.accept("Unity frame trigger unavailable: " + error);
+                AppLog.e("host", "Unity frame trigger unavailable: " + error);
             }
         }, "BetterEndfieldNext-Catalog");
         worker.setDaemon(true);
         worker.start();
     }
 
+    private static Context moduleContext(Context context) throws android.content.pm.PackageManager.NameNotFoundException {
+        return context.createPackageContext(MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY | Context.CONTEXT_INCLUDE_CODE);
+    }
+
     private static boolean load(Application application, Context context,
-            ModuleConfigurations configs, String actionPoseRoot, Consumer<String> log) {
+            ModuleConfigurations configs, String actionPoseRoot, String catalogs, Consumer<String> log) {
         if (loaded || ATTEMPTS.get() >= 3) return true;
         if (!LOADING.compareAndSet(false, true)) return false;
         try {
             // Recheck after acquiring the guard: another frame may have completed.
             if (loaded || ATTEMPTS.get() >= 3) return true;
             ATTEMPTS.incrementAndGet();
-            Context module = context.createPackageContext(MODULE_PACKAGE,
-                    Context.CONTEXT_IGNORE_SECURITY | Context.CONTEXT_INCLUDE_CODE);
+            Context module = moduleContext(context);
             File library = new File(module.getApplicationInfo().nativeLibraryDir,
                     "libbetterendfieldnext_android.so");
             if (!library.isFile()) throw new IllegalStateException("missing library: " + library);
-            Os.setenv("BETTER_ENDFIELD_NEXT_VOICE_RULES", configs.voice(), true);
+            Os.setenv("BETTER_ENDFIELD_NEXT_VOICE_RULES", catalogs.isEmpty() ? "" : configs.voice(), true);
+            Os.setenv("BETTER_ENDFIELD_NEXT_VOICE_CATALOGS", catalogs, true);
             Os.setenv("BETTER_ENDFIELD_NEXT_MODEL_CONFIG", configs.model(), true);
             Os.setenv("BETTER_ENDFIELD_NEXT_UI_CONFIG", configs.ui(), true);
             Os.setenv("BETTER_ENDFIELD_NEXT_CAMERA_CONFIG", configs.camera(), true);
@@ -108,6 +117,7 @@ final class RuntimeBootstrap {
             Os.setenv("BETTER_ENDFIELD_NEXT_CUSTOM_MODEL_CONFIG", customModelConfig(), true);
             Os.setenv("BETTER_ENDFIELD_NEXT_VOICE_CATALOG_ROOT",
                     new File(context.getFilesDir(), "betterendfieldnext/catalog").getAbsolutePath(), true);
+            Os.setenv("BETTER_ENDFIELD_NEXT_LOGGING", AppLog.settings().encode(), true);
             Os.setenv("BETTER_ENDFIELD_NEXT_DIAGNOSTICS_PATH",
                     new File(context.getCacheDir(), "betterendfieldnext-diagnostics.log").getAbsolutePath(), true);
             Os.setenv("BETTER_ENDFIELD_NEXT_RUNTIME_LOCK",
@@ -124,6 +134,7 @@ final class RuntimeBootstrap {
             }
             if (NativeCommandBridge.protocolVersion() != 1) throw new LinkageError("bridge protocol mismatch");
             loaded = true;
+            NativeCommandBridge.updateLogging(AppLog.settings().encode());
             failure = "";
             log.accept("native runtime loaded; " + configs.summary());
         } catch (Throwable error) {
@@ -170,7 +181,7 @@ final class RuntimeBootstrap {
             Method get = Class.forName("android.os.SystemProperties")
                     .getDeclaredMethod("get", String.class, String.class);
             String value = (String) get.invoke(null, "debug.betterendfieldnext.custom_model_config", "");
-            android.util.Log.i("BetterEndfieldNext.Debug", "custom model config present=" + (value != null && !value.isEmpty()));
+            AppLog.i("BetterEndfieldNext.Debug", "custom model config present=" + (value != null && !value.isEmpty()));
             return value == null ? "" : value;
         } catch (ReflectiveOperationException unavailable) { return ""; }
     }

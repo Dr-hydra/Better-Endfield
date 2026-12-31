@@ -75,10 +75,7 @@ public static class FileUtils {
     public static void Write(string filePath, byte[] content) {
         DirectoryUtils.Create(PathUtils.RemoveLastPart(filePath));
         Logger.Trace($"写入文件：{filePath}（{content.Length} 字节）");
-        ResilientUtils.RetryOn<IOException>(() => {
-            FileUtils.Delete(filePath);
-            File.WriteAllBytes(PathUtils.ForApi(filePath), content);
-        });
+        ResilientUtils.RetryOn<IOException>(() => WriteAtomically(filePath, target => target.Write(content, 0, content.Length)));
     }
 
     /// <summary>
@@ -87,13 +84,27 @@ public static class FileUtils {
     /// 若文件已存在，则会覆盖原文件。
     /// </summary>
     public static void Write(string filePath, Stream stream) {
-        ResilientUtils.RetryOn<IOException>(() => {
-            FileUtils.Delete(filePath);
-            using FileStream fileStream = FileUtils.CreateAsStream(filePath);
+        DirectoryUtils.Create(PathUtils.RemoveLastPart(filePath));
+        void WriteOnce() {
             if (stream.CanSeek && stream.Position != 0) stream.Seek(0, SeekOrigin.Begin);
-            Logger.Trace($"写入文件：{filePath}（{stream.GetType().Name}{(stream.CanSeek ? $" {stream.Length} 字节" : "")}）");
-            stream.CopyTo(fileStream);
-        });
+            WriteAtomically(filePath, stream.CopyTo);
+        }
+        // A forward-only stream cannot be replayed after a partial copy.
+        if (stream.CanSeek) ResilientUtils.RetryOn<IOException>(WriteOnce);
+        else WriteOnce();
+    }
+
+    private static void WriteAtomically(string filePath, Action<Stream> write) {
+        string destination = PathUtils.ForApi(filePath);
+        string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                write(output);
+            if (File.Exists(destination)) File.Replace(temporary, destination, null);
+            else File.Move(temporary, destination);
+        } finally {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }
     /// <summary>
     /// 创建文件，并打开 <see cref="FileStream"/>。
@@ -102,10 +113,8 @@ public static class FileUtils {
     public static FileStream CreateAsStream(string filePath) {
         DirectoryUtils.Create(PathUtils.RemoveLastPart(filePath));
         Logger.Trace($"创建文件流：{filePath}");
-        return ResilientUtils.RetryOn<IOException, FileStream>(() => {
-            FileUtils.Delete(filePath);
-            return new FileStream(PathUtils.ForApi(filePath), FileMode.Create);
-        });
+        return ResilientUtils.RetryOn<IOException, FileStream>(() =>
+            new FileStream(PathUtils.ForApi(filePath), FileMode.Create));
     }
 
     /// <summary>
@@ -176,7 +185,7 @@ public static class FileUtils {
 
     /// <summary>
     /// 删除文件。
-    /// <para/>若指定了 <paramref name="toRecycleBin"/>，则会尝试删除到回收站，但如果失败则会回退到永久删除。
+    /// <para/>若指定了 <paramref name="toRecycleBin"/>，则只尝试移入回收站，失败时保留原文件并抛出异常。
     /// </summary>
     /// <returns>
     /// 如果文件不存在，返回 <see langword="null"/>。
@@ -188,12 +197,8 @@ public static class FileUtils {
         Logger.Trace($"{(toRecycleBin ? "将文件删除到回收站" : "删除文件")}：{filePath}");
         // 删除到回收站
         if (toRecycleBin) {
-            try {
-                DeleteToRecycleBin(filePath);
-                return true;
-            } catch (Exception ex) {
-                Logger.Warn(ex, $"无法将文件删除到回收站，回退到永久删除：{filePath}");
-            }
+            DeleteToRecycleBin(filePath);
+            return true;
         }
         // 永久删除
         ResilientUtils.RetryOn<IOException>(()

@@ -39,6 +39,11 @@ function(better_endfield_target_defaults target)
     endif()
 endfunction()
 
+add_executable(BetterEndfieldNext.HostSettingsTests EXCLUDE_FROM_ALL
+    tests/host_settings_tests.cpp shared/host/settings_store.cpp shared/host/logging.cpp)
+better_endfield_target_defaults(BetterEndfieldNext.HostSettingsTests)
+target_link_libraries(BetterEndfieldNext.HostSettingsTests PRIVATE advapi32)
+
 add_library(BetterEndfieldNext.Host SHARED
     shared/host/bootstrap.cpp
     shared/host/pose_lease.cpp
@@ -57,6 +62,12 @@ set_target_properties(BetterEndfieldNext.Host PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/runtime"
     LIBRARY_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/runtime"
 )
+
+add_executable(BetterEndfieldNext.LoginModelTests EXCLUDE_FROM_ALL
+    modules/model/tests/configuration_tests.cpp
+    modules/model/title_screen_preference.cpp)
+target_link_libraries(BetterEndfieldNext.LoginModelTests PRIVATE advapi32)
+better_endfield_target_defaults(BetterEndfieldNext.LoginModelTests)
 
 add_library(BetterEndfieldNext.Model SHARED
     modules/model/module.cpp
@@ -82,6 +93,7 @@ set_target_properties(BetterEndfieldNext.MediaScreen PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/modules")
 
 add_executable(BetterEndfieldNext.MediaCapture WIN32
+    shared/host/logging.cpp
     modules/media_screen/capture_broker.cpp
     modules/media_screen/window_capture.cpp)
 add_library(BetterEndfieldNext.GameInputBridge SHARED modules/media_screen/game_input_bridge.cpp)
@@ -126,6 +138,11 @@ set_target_properties(BetterEndfieldNext.Voice PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${BETTER_ENDFIELD_NEXT_STAGE_DIR}/modules"
 )
 
+add_executable(BetterEndfieldNext.MusicPolicyTests EXCLUDE_FROM_ALL
+    tests/music_policy_tests.cpp shared/third_party/stb_vorbis/stb_vorbis.c)
+better_endfield_target_defaults(BetterEndfieldNext.MusicPolicyTests)
+target_link_libraries(BetterEndfieldNext.MusicPolicyTests PRIVATE mfplat mfreadwrite mfuuid ole32)
+
 add_library(BetterEndfieldNext.Music SHARED
     modules/music/module.cpp
     modules/music/music_bank.h
@@ -155,7 +172,7 @@ add_library(BetterEndfieldNext.UiModule SHARED
 )
 better_endfield_target_defaults(BetterEndfieldNext.UiModule)
 add_executable(BetterEndfieldNext.TouchPointerPolicyTests EXCLUDE_FROM_ALL
-    tests/ui/touch_pointer_policy_tests.cpp)
+    tests/ui/touch_pointer_policy_tests.cpp tests/ui/visibility_tests.cpp)
 better_endfield_target_defaults(BetterEndfieldNext.TouchPointerPolicyTests)
 set_target_properties(BetterEndfieldNext.UiModule PROPERTIES
     OUTPUT_NAME "BetterEndfieldNext.UiModule"
@@ -205,6 +222,7 @@ set_target_properties(BetterEndfieldNext.Camera PROPERTIES
 )
 
 add_executable(BetterEndfieldNext.MmdOverlay WIN32
+    shared/host/logging.cpp
     modules/camera/overlay/main.cpp
     modules/camera/overlay/mmd_overlay.rc
     modules/camera/mmd_library.h
@@ -221,6 +239,7 @@ set_target_properties(BetterEndfieldNext.MmdOverlay PROPERTIES
 )
 
 add_executable(BetterEndfieldNext.ModelOverlay WIN32
+    shared/host/logging.cpp
     modules/custom_model/overlay/main.cpp
     modules/custom_model/overlay/model_overlay.rc
     modules/custom_model/overlay/model_library.h
@@ -294,9 +313,6 @@ better_endfield_target_defaults(BetterEndfieldNext.ActionsTests)
 add_executable(BetterEndfieldNext.ActionsEffectsTests EXCLUDE_FROM_ALL modules/actions/effects_lifecycle_tests.cpp)
 better_endfield_target_defaults(BetterEndfieldNext.ActionsEffectsTests)
 
-add_executable(BetterEndfieldNext.ActionsExternalTests EXCLUDE_FROM_ALL modules/actions/external_loop_tests.cpp)
-better_endfield_target_defaults(BetterEndfieldNext.ActionsExternalTests)
-
 add_executable(BetterEndfieldNext.ActionsPoseTests EXCLUDE_FROM_ALL modules/actions/pose_overlay_tests.cpp)
 better_endfield_target_defaults(BetterEndfieldNext.ActionsPoseTests)
 
@@ -321,7 +337,6 @@ add_library(BetterEndfieldNext.CombatStats SHARED
     modules/combat_stats/module.cpp
     modules/combat_stats/combat_semantics.cpp
     modules/combat_stats/combat_semantics.h
-    modules/combat_stats/rdps_math.h
     modules/combat_stats/combat_overlay_protocol.h
 )
 better_endfield_target_defaults(BetterEndfieldNext.CombatStats)
@@ -333,6 +348,7 @@ set_target_properties(BetterEndfieldNext.CombatStats PROPERTIES
 )
 
 add_executable(BetterEndfieldNext.CombatOverlay WIN32
+    shared/host/logging.cpp
     modules/combat_stats/overlay/main.cpp
     modules/combat_stats/overlay/combat_overlay.rc
     modules/combat_stats/overlay/character_assets.generated.h
@@ -353,9 +369,9 @@ add_executable(BetterEndfieldNext.CombatSemanticsTests EXCLUDE_FROM_ALL
     tests/combat_semantics_tests.cpp
     modules/combat_stats/combat_semantics.cpp
     modules/combat_stats/combat_semantics.h
-    modules/combat_stats/rdps_math.h
 )
 better_endfield_target_defaults(BetterEndfieldNext.CombatSemanticsTests)
+target_link_libraries(BetterEndfieldNext.CombatSemanticsTests PRIVATE shell32)
 
 option(BETTER_ENDFIELD_NEXT_BUILD_LEGACY_CUSTOM_MODEL_RESEARCH
     "Expose archived CustomModel PoC lifecycle tests" OFF)
@@ -473,7 +489,7 @@ add_library(BetterEndfieldNext.OfficialLauncher STATIC
     modules/model/title_screen_preference.cpp
 )
 better_endfield_target_defaults(BetterEndfieldNext.OfficialLauncher)
-target_link_libraries(BetterEndfieldNext.OfficialLauncher PUBLIC wintrust crypt32 shell32 advapi32 user32)
+target_link_libraries(BetterEndfieldNext.OfficialLauncher PUBLIC shell32 advapi32 user32)
 
 add_executable(BetterEndfieldNext.Launcher
     loaders/launcher/main.cpp

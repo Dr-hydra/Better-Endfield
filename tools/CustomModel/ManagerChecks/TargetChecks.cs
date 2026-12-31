@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json.Nodes;
 using BetterEndfieldNext.Core.Services;
 
@@ -24,17 +23,8 @@ internal static class TargetChecks
         ["option_groups"] = new JsonArray(), ["parameters"] = new JsonArray()
     };
 
-    private static void Write(string file, JsonObject manifest, ushort minor = 4)
-    {
-        // This fixture exercises metadata only; native payload checks have separate fixtures.
-        byte[] json = Encoding.UTF8.GetBytes(manifest.ToJsonString());
-        using var stream = File.Create(file);
-        using var writer = new BinaryWriter(stream);
-        writer.Write(new byte[] { 66, 69, 77, 0, 80, 75, 71, 0 });
-        writer.Write((ushort)1); writer.Write(minor); writer.Write(40u);
-        writer.Write((ulong)(40 + json.Length)); writer.Write((ulong)json.Length);
-        writer.Write(0u); writer.Write(0u); writer.Write(json);
-    }
+    private static void Write(string file, JsonObject manifest, ushort minor = 4) =>
+        BemTestFixture.Write(file, manifest, minor);
 
     public static async Task Run()
     {

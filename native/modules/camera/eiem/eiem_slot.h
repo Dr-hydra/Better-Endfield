@@ -36,7 +36,7 @@ struct Originals {
 
 struct Api {
     // Resolves IL2CPP metadata and starts the slot's worker. `targets` may be null.
-    bool (*initialize)(const BE_HostApiV1* host, const std::wstring& log_path, HookTargets* targets);
+    bool (*initialize)(const BE_HostApiV2* host, HookTargets* targets);
     // Resolves SkeletalMorphCore by name; true when every field EIEM reads exists.
     bool (*prepare_face)(FaceTargets* targets);
     void (*set_originals)(const Originals& originals);
@@ -76,6 +76,7 @@ struct Api {
     void (*cloth_weight_readback)(void* cloth, uintptr_t caller, float requested, float forwarded);
     bool (*terrain_available)();
     const char* (*terrain_unavailable_reason)();
+    bool (*face_fallback)(); // external face requested but unavailable for this clip
 };
 
 const Api* Slot0();

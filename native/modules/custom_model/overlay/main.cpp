@@ -1,3 +1,4 @@
+#include "../../../shared/host/companion_logging.h"
 #include "../../../shared/game_resources.h"
 #include "win32_overlay_window.h"
 #include "model_library.h"
@@ -469,17 +470,13 @@ bool Mouse(UINT msg,float x,float y,WPARAM wp) {
 #ifdef BE_MODEL_WEBVIEW
 #include "panel_binding.inl"
 void LogPanelFailure(const WebPanel::Failure& error) {
-    const auto logs=library.root.parent_path().parent_path()/L"logs";
-    std::error_code ec;
-    std::filesystem::create_directories(logs,ec);
-    std::ofstream out(logs/L"model-overlay.log",std::ios::app);
-    if(!out)return;
-    SYSTEMTIME now{};GetLocalTime(&now);
-    out<<std::setfill('0')<<now.wYear<<'-'<<std::setw(2)<<now.wMonth<<'-'<<std::setw(2)<<now.wDay
-       <<' '<<std::setw(2)<<now.wHour<<':'<<std::setw(2)<<now.wMinute<<':'<<std::setw(2)<<now.wSecond
-       <<" WebView2 "<<error.step<<" failed, HRESULT=0x"<<std::hex<<std::setw(8)<<static_cast<unsigned long>(error.result);
+    static BetterEndfieldNext::Host::CompanionLog logger("custom_model.overlay", L"model-overlay.log");
+    if (!logger.Enabled(BE_Log_Warn)) return;
+    std::ostringstream out;
+    out<<"WebView2 "<<error.step<<" failed, HRESULT=0x"<<std::hex<<std::setw(8)<<static_cast<unsigned long>(error.result);
     if(error.detail>=0)out<<std::dec<<", detail="<<error.detail;
-    out<<". Using native model overlay.\n";
+    out<<". Using native model overlay.";
+    logger.Write(BE_Log_Warn, out.str());
 }
 
 void UpdatePanel() {

@@ -33,7 +33,26 @@ public final class FeatureSearchTest {
         } finally {
             Locale.setDefault(before);
         }
-        System.out.println("PASS home feature search and navigation");
+        String[] routes = {"home", "enhancement", "model", "custom_model", "voice", "about"};
+        for (int page = 0; page < routes.length; ++page) {
+            if (MainPageRoute.resolve(routes[page], null) != page || MainPageRoute.resolve("about", page) != page)
+                throw new AssertionError("Launch and restore routes disagreed for " + routes[page]);
+        }
+        if (MainPageRoute.resolve(null, null) != 0 || MainPageRoute.resolve("third_party_modules", null) != 0 ||
+                MainPageRoute.resolve("third_party_modules", 2) != 2 || MainPageRoute.resolve("voice", -1) != 0 ||
+                MainPageRoute.resolve("model", routes.length) != 0) throw new AssertionError("Invalid route retained");
+        String home = WorkshopLinks.HOST;
+        if (!WorkshopLinks.workshop("https", home, null, 443, "/endfield/") ||
+                WorkshopLinks.workshop("http", home, null, -1, "/endfield/") ||
+                WorkshopLinks.workshop("https", home, "user", 443, "/endfield/") ||
+                WorkshopLinks.workshop("https", home, null, 81, "/endfield/") ||
+                WorkshopLinks.workshop("https", home + ".example", null, -1, "/endfield/") ||
+                WorkshopLinks.workshop("https", home, null, -1, "/unrelated/") ||
+                !WorkshopLinks.signIn("https", "github.com", null, -1, "/login", home) ||
+                WorkshopLinks.signIn("https", "github.com", null, -1, "/unrelated", home) ||
+                !WorkshopLinks.browser("https", "example.com", null) || WorkshopLinks.browser("file", "example.com", null) ||
+                WorkshopLinks.browser("https", "example.com", "user")) throw new AssertionError("Workshop link escaped its scope");
+        System.out.println("PASS home feature search, page routing and workshop link policy");
     }
 
     private static void check(List<FeatureSearch> entries, String query, FeatureSearch... expected) {

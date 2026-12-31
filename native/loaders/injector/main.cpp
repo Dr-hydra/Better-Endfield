@@ -577,7 +577,14 @@ DWORD RunInjector(int argc, wchar_t* argv[]) {
     const bool manual_map = options.manual_map;
     const bool late_manual_map = options.late_manual_map;
 
-    if (better_endfield::HasLocalXInputProxy(game_path)) {
+    std::error_code proxy_error;
+    const auto proxy = better_endfield::LocalXInputProxy(game_path, proxy_error);
+    if (proxy == better_endfield::ProxyStatus::Unreadable) {
+        report_error(launch::WindowsError(L"Cannot check xinput1_4.dll in the game directory",
+            static_cast<DWORD>(proxy_error.value())));
+        return 6;
+    }
+    if (proxy == better_endfield::ProxyStatus::Present) {
         report_error(L"xinput1_4.dll already exists in the game directory. "
                       L"Use the XInput auto-loader, or uninstall the BE proxy before "
                       L"using this injector. Other loaders must be resolved separately.");

@@ -10,7 +10,7 @@
 
 1.13.6 修复 Windows 1.6.3 中 `AnimatorStateInfo.get_loop` 缺失导致整个动作模块被拒绝加载的问题。该值只用于诊断日志，不参与冲刺保持或回绕判断；现在接口缺失或调用失败时记为 `clip_loop=unknown`，核心状态、时间和长度读取失败仍会终止保持。Android 的 CMake 直接编译同一份 `module.cpp`，同步采用此修复，无须维护另一套逻辑。
 
-Windows Release 构建及动作策略、特效生命周期、外部动画、双角色姿态四组本地测试通过；新增回归覆盖可选接口缺失、调用异常、空返回值及核心接口失败。当前游戏元数据审计仅发现这一项缺失，见 [契约审计](../../../research/host/1.6.3/Windows/actions-contract-fix/CONTRACT_AUDIT.md)。尚未进行修复后的游戏内行为验证；按用户要求暂不进行 Android 构建、测试或安装，已有 APK 不包含此修复。
+1.13.6 当时的 Windows Release 构建及动作策略、特效生命周期、外部动画、双角色姿态四组本地测试通过。新增回归覆盖可选接口缺失、调用异常、空返回值及核心接口失败。当时的游戏元数据审计仅发现这一项缺失，见 [契约审计](../../../research/host/1.6.3/Windows/actions-contract-fix/CONTRACT_AUDIT.md)。该记录未包含游戏内行为验证或 Android 构建。
 
 1.13.4 补齐梨诺漂浮物两侧光效的持续保持：除脚部与拖尾（actor 0–2）外，保持漂浮武器光效（10/11）和律动（20/21）。停止冲刺或原生效果销毁时恢复粒子参数。原来的 4 槽保持表遗漏了这些高编号效果；挂点刷新本身不会延长它们的寿命。资源依据与验证见 [显隐与光效修复](../../../docs/actions/research/1.5.3/liino-dash/LIINO_DASH_VISUAL_FIX.md)。
 
@@ -47,23 +47,20 @@ Windows Release 构建及动作策略、特效生命周期、外部动画、双�
 
 ```ini
 [betterendfieldnext.actions]
-schema_version=2
+schema_version=3
 enabled=true
+characters=aglina,liino,jsspsi
 external_loop=true
-diagnostics=true
+jsspsi_quality=false
 ```
 
-`jsspsi_quality`（默认 false）在 Windows 启动器的「冲刺持续」页里是祀下面的「高质量过渡」开关，保存时和 `characters` 一起写进 `[betterendfieldnext.actions]`；手改 INI 的写法同样有效，启动器保存时原样保留（`ActionIniPreservation`）。Android 设置页没有这个开关，生成的配置不写它，按默认关运行。
+缺少版本号、版本 1 和 2、版本 3 未列出 `characters` 时，总开关只覆盖洁尔佩塔和梨诺。版本 3 的空列表表示没有启用角色。未知版本或无效总开关会停止接管。可选设置值错误只关闭对应设置。
 
-日志分两级。`diagnostics`（默认 true，启动器固定写入）只留每次冲刺的一行摘要和所有失败路径；逐帧、逐特效的追踪挪到 `verbose`（默认 false，启动器不写，排查时手加一行）：
+`external_loop` 默认关闭。开启后使用 v12 本地姿态文件。读取失败时，本次冲刺继续使用原生循环，下次冲刺重新尝试。Windows 与 Android 的相机和动作模块共享按骨架根分配的姿态租约。根已被占用时保留移动和轻量回绕。洁尔佩塔的飞行停止事件无法解析或无法在退出时补发时，音效遵循游戏原有时间。
 
-```ini
-[betterendfieldnext.actions]
-diagnostics=true
-verbose=true
-```
+`jsspsi_quality` 默认关闭。Windows 启动器和 Android 设置都支持祀的高质量过渡，保存时随角色列表写入动作配置。
 
-`verbose=true` 才输出 `animation progress`（每 0.1 秒一条）、`normalized bob blend`、`effect <槽> continuous particles prepared`、`held target effect lifetime`、`mesh group … call=`（一次冲刺最多 12 行）、`Perform interrupt command` 和 `Clear stack (GameAssembly-relative)` 调用栈。正常游玩不要开：一次 11 秒的持续冲刺会从约 10 行涨到约 200 行。
+请在「日志与诊断 → 高级设置」调整持续冲刺的模块级别。Debug 包含单次冲刺及动作过渡摘要。Trace 增加逐帧和逐特效的追踪。需要采集调用栈时，另在动作配置节设置 `stack_sampling=true`。
 
 ## 日志
 
@@ -75,28 +72,33 @@ verbose=true
 
 ## 祀的高质量过渡测试
 
-动作模块共六个本地测试目标，都在 `config/test-suites.json` 里登记。原有四个是 `BetterEndfieldNext.ActionsTests`、`ActionsEffectsTests`、`ActionsExternalTests`、`ActionsPoseTests`（`actions.policy`、`actions.effects`、`actions.external`、`actions.pose`）；`jsspsi_quality` 新增两个：
+动作模块共五个本地测试目标。基础策略、效果生命周期和姿态覆盖由 `BetterEndfieldNext.ActionsTests`、`ActionsEffectsTests`、`ActionsPoseTests` 验证。无参数的姿态测试采用合成数据，验证默认关闭、显式启用、同根互斥、基线还原和失败后重试。传入姿态文件路径还会逐份检查数据。v11 控制器试验已经退役。祀的高质量过渡另有以下两组测试。
 
 - `BetterEndfieldNext.ActionsQualityDataTests`（`actions.quality_data`，`quality_data_tests.cpp`）：内置数据的回绕区间与 `kJsspsiLoop` 一致，节点树、接缝行、阈值和量化范围；每一行接缝差都满足「圈尾补 +½ 等于圈首补 −½」；接缝份额和圈内相位；附属件表的四元数、样本取值和绕圈连续。不含 `module.cpp`。
 - `BetterEndfieldNext.ActionsQualityTests`（`actions.quality`，`loop_quality_tests.cpp`）：把生产的 `module.cpp` 编进测试，用假的 Unity 对象从 `StartSpDash` 起跑完整的冲刺（PreLate 回绕、TailLate 写骨、松手淡出）。覆盖选项关着时不建立质量状态、不碰骨、不申请租约、两次 CrossFade 都用轻量版的 0.06；左右两侧接缝生效、祀和身下墨兽都硬切、硬切那一帧渲染出来的骨的旋转步长不超过普通帧；附属件第一圈不写、第一次回绕起逐骨等于表的取样；0.4 秒淡出和释放后租约、pin 全部归还；租约被别的写骨者占着、身下墨兽不在、身下墨兽进入状态比祀晚太多时不启用接缝（晚一帧仍启用）、写骨失败时关掉接缝和硬切、骨缺太多、不被动画重写的通道不累积、音效由 `AnimatorMono.PostAudioEvent` 直接投递、第一次回绕准确传入事件/Stop/64 位对象 id/300 ms/Linear/playingId=0、重复投递只捕获一次、返回失败或异常的日志、缺少任一音频契约/无效对象/无关事件/其他组件/非游戏线程时不停音，祀或墨兽的根/Animator 被替换但旧对象和租约仍存活时当帧退回 0.06 且新根不写骨（另测 TailLate 单独识别墨兽 Animator 替换），换墨兽时归还骑手常量通道、中途关掉选项时还原常量通道、淡出中又冲刺、组件释放、关停线程。不带参数跑全部场景，也可以传 `config`、`off`、`effects`、`effects_left`、`effects_off`、`effects_disable`、`effects_invalid`、`effects_identity`、`right`、`left`、`lease`、`mount`、`step`、`writefail`、`missing`、`constant`、`sound`、`rider_root`、`rider_animator`、`mount_root`、`mount_animator`、`mount_animator_tail`、`lifecycle` 之一只跑那一个。
 
 特效场景使用独立于生产档案的日志名称，经过真实的按槽查找、名称核对、粒子准备、寿命 tick 和 Cancel 路径。覆盖首圈不改粒子、不停寿命钟，首次回绕同帧只保持 0–5、13 号（两侧冲刺），13 号 8 个粒子只准备一次；关闭选项时所有槽保持原生；结束、关选项或 Perform 句柄失效时恢复原 loop/duration 并释放 pin；错名跳过、同名错槽跳过、异步创建后重试。
 
-六个都是 `EXCLUDE_FROM_ALL` 目标。在 Windows 上装好 Python 3、CMake 3.25 及以上、Visual Studio 2022 的 C++ 工具和 Windows SDK，从仓库根目录配置 `native`（构建目录取工作区 `paths.build`；已有配置可直接把 `$nativeBuild` 设成含 `CMakeCache.txt` 的目录），再构建、运行：
+五个都是 `EXCLUDE_FROM_ALL` 目标。在 Windows 上装好 Python 3、CMake 3.25 及以上、Visual Studio 2022 的 C++ 工具和 Windows SDK，从仓库根目录配置 `native`（构建目录取工作区 `paths.build`；已有配置可直接把 `$nativeBuild` 设成含 `CMakeCache.txt` 的目录），再构建、运行：
 
 ```powershell
 . ./scripts/Workspace.ps1
 $ws = Get-BEWorkspace
 $nativeBuild = Join-Path $ws.paths.build "windows/win-x64/Release/native"
 cmake -S native -B "$nativeBuild" -G "Visual Studio 17 2022" -A x64
-cmake --build "$nativeBuild" --config Release --target BetterEndfieldNext.ActionsQualityDataTests BetterEndfieldNext.ActionsQualityTests
+cmake --build "$nativeBuild" --config Release --target BetterEndfieldNext.ActionsTests BetterEndfieldNext.ActionsEffectsTests BetterEndfieldNext.ActionsPoseTests BetterEndfieldNext.ActionsQualityDataTests BetterEndfieldNext.ActionsQualityTests
+& "$nativeBuild/Release/BetterEndfieldNext.ActionsTests.exe"
+& "$nativeBuild/Release/BetterEndfieldNext.ActionsEffectsTests.exe"
+& "$nativeBuild/Release/BetterEndfieldNext.ActionsPoseTests.exe" native/modules/actions/assets/pose_aglina.bin native/modules/actions/assets/pose_liino.bin
 & "$nativeBuild/Release/BetterEndfieldNext.ActionsQualityDataTests.exe"
 & "$nativeBuild/Release/BetterEndfieldNext.ActionsQualityTests.exe"
 ```
 
 交给 `scripts/run_workspace_tests.py` 执行时，EXE 要在 registry 的 `paths.build/windows/win-x64/Release/native/Release` 下，并按 [构建凭据](../../../docs/workspace/TESTING.md#构建凭据) 为各套件写出凭据。
 
-这两个目标和原有四个，以及相机 `actions_lease`，在 Linux x86_64 上用 g++ 16.2.1 和 clang++ 23.1.3 加 `-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g -pthread -DBE_TEST_PC_POSE` 编译运行通过；直接使用仓库源码，未做编译器兼容修改。`actions.quality` 包含 23 个入口场景。撤掉本次特效保持修复后，`effects`、`effects_left`、`effects_disable`、`effects_invalid`、`effects_identity` 均在寿命钟断言处失败；`effects_off` 仍通过。单独移除 13 号保持时失败在 13 号寿命钟；提前准备特效或忽略选项时，分别由首圈或关闭选项的断言捕获。提交 `3aa60bb` 的回退记录还验证过：移除 PreLate 的当前根检查后，四个换根场景均在期望 0.06 的断言处失败；单独移除 TailLate 的当前墨兽 Animator 比较后，`mount_animator_tail` 失败。Windows MSVC、当前版 Windows DLL、Android NDK 和游戏内效果未验证。
+### 历史离线验证
+
+旧版的动作目标和相机 `actions_lease` 曾在 Linux x86_64 上用 g++ 16.2.1 和 clang++ 23.1.3 配合地址和未定义行为检查。以下记录对应当时版本。`actions.quality` 包含 23 个入口场景。撤掉本次特效保持修复后，`effects`、`effects_left`、`effects_disable`、`effects_invalid`、`effects_identity` 均在寿命钟断言处失败；`effects_off` 仍通过。单独移除 13 号保持时失败在 13 号寿命钟；提前准备特效或忽略选项时，分别由首圈或关闭选项的断言捕获。提交 `3aa60bb` 的回退记录还验证过：移除 PreLate 的当前根检查后，四个换根场景均在期望 0.06 的断言处失败；单独移除 TailLate 的当前墨兽 Animator 比较后，`mount_animator_tail` 失败。Windows MSVC、当前版 Windows DLL、Android NDK 和游戏内效果未验证。
 
 选项关着时另用同一套脚本化输入分别驱动上游 `3434af8` 和 1.14.2 的完整初始化、配置、祀左右/洁尔佩塔/梨诺冲刺和关闭流程。未写键时 80,050 行、显式 `jsspsi_quality=false` 时 80,051 行，托管调用、参数、字段读取、pin/free、原函数调用和日志逐字节一致。宿主契约解析轨迹单独保留：1.14.2 多查两个可选音频方法，钩子列表不变。模拟停止方法缺失时，初始化多出一条 `Missing action method` 日志，配置至关闭的轨迹仍一致。另以 `jsspsi_quality=true` 只运行洁尔佩塔和梨诺，从冲刺开始到关闭的 33,273 行轨迹与同一 main 基线逐字节一致。这个比对程序是离线验证工具，没有放进仓库；结果只覆盖这些输入，不能替代游戏内验证。
 

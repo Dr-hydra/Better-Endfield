@@ -573,7 +573,7 @@ static void ResolveMouthShapes(char *smcBase) {
           }
         }
         if (OFF_morphMappingNames < 0)
-          Log("[WARN] morphMappingNames field not found, using fallback 0x38");
+          Log("[WARN] morphMappingNames field not found; no name table available");
       }
     }
 

@@ -7,14 +7,15 @@
 #include <cstdlib>
 #include <cstring>
 
-extern "C" const BE_ModuleApiV1* BetterEndfieldNext_GetModuleApiV1();
+extern "C" const BE_ModuleApiV2* BetterEndfieldNext_GetModuleApiV2();
 
 namespace betterendfieldnext {
 
 LoginModelModule::LoginModelModule() {
-    host_.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V1;
+    host_.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V2;
     host_.context = this;
-    host_.log = &LogCallback;
+    host_.log_enabled = &RuntimeLogEnabled;
+    host_.log = &RuntimeLog;
     host_.resolve_method = &ResolveMethodCallback;
     host_.resolve_field = &ResolveFieldCallback;
     host_.create_hook = &CreateHookCallback;
@@ -62,37 +63,35 @@ ModuleResult LoginModelModule::Start(Il2CppRuntime& runtime) {
     if (!hook_broker_.Initialize(hook_error)) {
         return {false, std::move(hook_error)};
     }
-    api_ = BetterEndfieldNext_GetModuleApiV1();
-    if (api_ == nullptr || api_->descriptor.abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+    api_ = BetterEndfieldNext_GetModuleApiV2();
+    if (api_ == nullptr || api_->descriptor.abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         api_->initialize == nullptr || api_->configuration_changed == nullptr) {
         return {false, "desktop model module ABI is unavailable"};
     }
     const BE_Result initialize = api_->initialize(&host_);
     if (initialize != BE_Result_Ok) {
+        if (api_->shutdown) api_->shutdown();
+        ReleaseHooksCallback(this, Id());
         return {false, "desktop model contract initialization failed: " +
             std::to_string(static_cast<int>(initialize))};
     }
     initialized_ = true;
     const BE_Result configured_result = api_->configuration_changed(configuration_.c_str());
     if (configured_result != BE_Result_Ok) {
+        if (api_->shutdown) api_->shutdown();
+        ReleaseHooksCallback(this, Id());
+        initialized_ = false;
         return {false, "desktop model configuration failed: " +
             std::to_string(static_cast<int>(configured_result))};
     }
-    return {true,
-        "same-source desktop model module active; 14 Hook entry points available "
-        "(model/animation=10 logo=2 login-band=2)"};
+    return {true, "desktop model configuration accepted; active adapter hooks=" +
+            std::to_string(hooks_.size())};
 }
 
 LoginModelModule* LoginModelModule::Self(void* context) {
     return static_cast<LoginModelModule*>(context);
 }
 
-void LoginModelModule::LogCallback(
-    void* context, const char* module_id, const char* message) {
-    (void)context;
-    LogInfo(module_id == nullptr ? "betterendfieldnext.model" : module_id,
-        message == nullptr ? "" : message);
-}
 
 BE_Result LoginModelModule::ResolveMethodCallback(
     void* context,
@@ -157,7 +156,7 @@ BE_Result LoginModelModule::CreateHookCallback(
     std::string error;
     if (!self->hook_broker_.Install(module_id == nullptr ? self->Id() : module_id,
             target, detour, original, stub, error)) {
-        LogError(self->Id(), error.c_str());
+        BE_ANDROID_LOG(Error, self->Id(), error.c_str());
         return BE_Result_Failed;
     }
     self->hooks_.push_back({module_id == nullptr ? self->Id() : module_id, stub});
@@ -170,16 +169,17 @@ BE_Result LoginModelModule::ReleaseHooksCallback(void* context, const char* modu
         return BE_Result_InvalidArgument;
     }
     const std::string requested = module_id == nullptr ? std::string{} : module_id;
+    bool released = true;
     for (HookRecord& hook : self->hooks_) {
         if (requested.empty() || hook.module_id == requested) {
-            self->hook_broker_.Remove(hook.stub);
+            released &= self->hook_broker_.Remove(hook.stub);
         }
     }
     self->hooks_.erase(
         std::remove_if(self->hooks_.begin(), self->hooks_.end(),
             [](const HookRecord& hook) { return hook.stub == nullptr; }),
         self->hooks_.end());
-    return BE_Result_Ok;
+    return released ? BE_Result_Ok : BE_Result_Failed;
 }
 
 int LoginModelModule::CopyConfigurationCallback(

@@ -1,9 +1,9 @@
 // Real production delivery/commit/restore on ordinary and wrapped receivers.
 // One BEM selection is shared; every instance keeps its own original state.
 void NpcRootTests() {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;g_host=&host;
-    host.log=[](void*,const char*,const char* message){captured_logs.emplace_back(message?message:"");};
+    host.log=[](void*,const char*, BE_LogLevel,const char* message){captured_logs.emplace_back(message?message:"");};
     ConfigureFakeObjectClasses();g_weak_new=TrackedWeak;
     fake_transform_type=Make("TransformType");
     host.resolve_class=[](void*,const char*,const char*,const char*,BE_ResolvedClassV1* result)->BE_Result {

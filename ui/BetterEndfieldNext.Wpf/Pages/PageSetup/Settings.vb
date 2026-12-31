@@ -4,14 +4,12 @@ Public Class Settings
         New Setting("Identify", "", Source:=Sources.Registry),
         New Setting("WindowHeight", 720),
         New Setting("WindowWidth", 1040),
-        New Setting("SystemDebugMode", False, Source:=Sources.Registry, OnChanged:=Sub() Logger.Instance.MinLevel = If(ModeDebug, LogLevel.Trace, LogLevel.Warn)),
+        New Setting("SystemDebugMode", False, Source:=Sources.Registry),
         New Setting("SystemDebugAnim", 9, Source:=Sources.Registry),
         New Setting("SystemDebugDelay", False, Source:=Sources.Registry),
-        New Setting("SystemDebugSkipCopy", False, Source:=Sources.Registry),
         New Setting("SystemSystemCache", "", Source:=Sources.Registry),
         New Setting("ToolDownloadThread", 63, Source:=Sources.Registry),
         New Setting("ToolDownloadSpeed", 42, Source:=Sources.Registry, OnChanged:=AddressOf ModNet.UpdateNetTaskSpeedLimitHigh),
-        New Setting("SystemSystemTelemetry", False, Source:=Sources.Registry),
         New Setting("HintCustomCommand", False),
         New Setting("UiLauncherTransparent", 100, OnChanged:=Sub(Value As Integer) If FrmMain IsNot Nothing Then FrmMain.UpdateWindowOpacity()),
         New Setting("UiPageTheme", ""),
@@ -56,21 +54,17 @@ Public Class Settings
             Me.OnChanged = OnChanged
         End Sub
 
-        Public Sub Save()
-            Dim Value As String = If(ValueCache, "").ToString()
-            Logger.Trace($"保存设置：{Key} = {Value}")
+        Public Sub Save(pending As Object)
+            Dim Value As String = If(pending, "").ToString()
+            Logger.Trace($"保存设置：{Key}")
             If Encrypted Then
-                Try
-                    Value = CryptographyUtils.DesEncrypt(Value, "OmniMix" & Identify)
-                Catch ex As Exception
-                    Logger.Warn(ex, $"加密设置失败：{Key}")
-                End Try
+                Value = CryptographyUtils.DesEncrypt(Value, "OmniMix" & Identify)
             End If
             Select Case Source
                 Case Sources.Normal
                     WriteIni("Setup", Key, Value)
                 Case Sources.Registry
-                    WriteReg(Key, Value)
+                    WriteReg(Key, Value, ThrowException:=True)
             End Select
         End Sub
     End Class
@@ -81,13 +75,13 @@ Public Class Settings
         Try
             Value = CTypeDynamic(Value, Entry.Type)
             If Not Entry.HasCache Then [Get](Key)
-            If Entry.ValueCache = Value Then Return
+            If Entry.HasCache AndAlso Entry.ValueCache = Value Then Return
+            Entry.Save(Value)
             Entry.ValueCache = Value
             Entry.HasCache = True
-            Entry.Save()
             If Entry.OnChanged IsNot Nothing Then Entry.OnChanged.Invoke(Value)
         Catch ex As Exception
-            Logger.Error(ex, $"设置设置项时出错（{Key}, {Value}）")
+            Logger.Error(ex, $"无法保存设置（{Key}）", LogBehavior.Toast)
         End Try
     End Sub
 
@@ -107,9 +101,9 @@ Public Class Settings
             Dim DefaultValue As String = If(Entry.Encrypted, CryptographyUtils.DesEncrypt(Entry.DefaultValue, "OmniMix" & Identify), Entry.DefaultValue)
             Select Case Entry.Source
                 Case Sources.Normal
-                    GotValue = ReadIni("Setup", Key, DefaultValue)
+                    GotValue = ReadIni("Setup", Key, DefaultValue, Strict:=True)
                 Case Sources.Registry
-                    GotValue = ReadReg(Key, DefaultValue)
+                    GotValue = ReadReg(Key, DefaultValue, ThrowException:=True)
                 Case Else
                     GotValue = DefaultValue
             End Select
@@ -118,7 +112,7 @@ Public Class Settings
                     GotValue = CryptographyUtils.DesDecrypt(GotValue, "OmniMix" & Identify)
                 Catch ex As Exception
                     Logger.Warn(ex, $"解密设置失败：{Key}")
-                    GotValue = Entry.DefaultValue
+                    Return Entry.DefaultValue
                 End Try
             ElseIf Entry.Encrypted Then
                 GotValue = Entry.DefaultValue
@@ -127,8 +121,7 @@ Public Class Settings
             Entry.HasCache = True
         Catch ex As Exception
             Logger.Error(ex, $"读取设置失败：{Key}", LogBehavior.Toast)
-            Entry.ValueCache = CTypeDynamic(Entry.DefaultValue, Entry.Type)
-            Entry.HasCache = True
+            Return CTypeDynamic(Entry.DefaultValue, Entry.Type)
         End Try
         Return Entry.ValueCache
     End Function
@@ -148,14 +141,14 @@ Public Class Settings
         Dim Entry As Setting = Nothing
         If Not Entries.TryGetValue(Key, Entry) Then Throw New KeyNotFoundException("未找到设置项：" & Key)
         Try
-            Entry.ValueCache = Entry.DefaultValue
-            Entry.HasCache = True
             Select Case Entry.Source
                 Case Sources.Normal
                     DeleteIniKey("Setup", Key)
                 Case Sources.Registry
-                    DeleteReg(Key)
+                    DeleteReg(Key, ThrowException:=True)
             End Select
+            Entry.ValueCache = Entry.DefaultValue
+            Entry.HasCache = True
             If Entry.OnChanged IsNot Nothing Then Entry.OnChanged.Invoke(Entry.DefaultValue)
         Catch ex As Exception
             Logger.Error(ex, $"重置设置项时出错（{Key}）")

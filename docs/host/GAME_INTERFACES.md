@@ -4,10 +4,29 @@
 
 ## Host 与模块
 
-模块导出 `BetterEndfieldNext_GetModuleApiV1`。清单 `modules/*.module.ini` 包含模块 ID、DLL、ABI、契约组及 `requires` 程序集列表。
+模块导出 `BetterEndfieldNext_GetModuleApiV2`。清单 `modules/*.module.ini` 包含模块 ID、DLL、ABI、契约组及 `requires` 程序集列表。
 
 - 启动阶段仅处理清单中显式声明 `startup=true` 并启用的模块。Host 校验清单和模块 ABI 后，同步调用可选导出 `BetterEndfieldNext_ModuleStartupV1(const wchar_t* settings_file)`，记录返回的静态字符串并释放这次加载的 DLL。该入口只能做同步的本地配置工作，不调用 IL2CPP，不安装钩子，不保留后台任务。它与常规功能的开关独立，以便在用户关闭功能后的下次启动恢复偏好。
-- 常规阶段等待所需 IL2CPP 程序集注册后，按清单文件名顺序加载模块，先调用 `initialize`，再推送对应配置。依赖未就绪会在 90 秒窗口内重试，ABI 或契约拒绝则不重复加载。配置节中的 `enabled=false` 跳过常规初始化。已加载的模块仍会收到后续配置变更并可停用自身行为，从关闭改为开启需要下次加载。
+- 常规阶段在 90 秒窗口内等待程序集，按清单顺序检查必需依赖以及 `requires_any` 中的候选，再调用 `initialize` 和对应配置回调。ABI 或契约拒绝不会反复加载。启动时 `enabled=false` 的模块保持休眠，只有明确声明 `late_start=true` 的寻访模块允许本次进程内补启动。其他休眠模块启用后在下次游戏启动生效。
+- Host 在初次加载模块前取得配置快照。正常运行时仅向配置有变化的模块投递。临时读失败、线程附着失败或 `BE_Result_NotReady` 会以 0.5 至 5 秒退避重试。打开失败不会把旧配置当成空节。单节超出 1 Mi 个 UTF-16 码元或格式错误时保留上次有效值，其他有效节独立交付。已初始化但首份配置无效的开屏模型、语音和媒体屏可以等待修正。
+- 日志或目录缓存不可写只影响对应能力。Hook 的重型诊断默认关闭，必要时在 `[Host]` 设置 `hook_diagnostics=true`。
+
+### 日志级别和诊断
+
+Windows 在「设置 → 日志与诊断」中设置，Android 在「关于 → 日志与诊断」中设置。两端均可在高级设置中为单个模块指定级别，选择「跟随全局」即可取消覆盖。设为 Debug 时会同时记录 Info、Warn 和 Error。默认全局级别为 Info。
+
+```ini
+[Logging]
+level=info
+module.voice=debug
+module.camera=trace
+```
+
+有效值为 `off`、`error`、`warn`、`info`、`debug` 和 `trace`。Windows 读取配置文件中的独立节，Android 在一份偏好快照中发布同样的键值。只改日志设置不会重启其他模块。原有音乐和语音详细日志会迁移为相应模块的 Debug，持续冲刺的 `verbose` 会迁移为 Trace。
+
+`BE_HostApiV2` 提供 `log_enabled` 和带级别的 `log`。模块先检查级别，再构造正文。应用程序和游戏进程各有独立文件，格式包含时间、级别、来源和线程号。常规记录批量写入，首次错误立即刷新。单个文件达到 4 MiB 时轮转，保留三份备份，启动时清理超过七天的历史文件。重复或过量的记录会合并或省略。导出时再次遮盖令牌、账号和用户名等信息，分享前仍需检查内容。
+
+日志级别只控制输出。读取额外数据的专项诊断仍需单独启用，例如宿主 `hook_diagnostics`、战斗模块 `diagnostics`、动作模块 `stack_sampling` 和模型专项标记 `runtime-diagnostics.enabled`。要查看持续冲刺调用栈，还需将动作日志级别设为 Trace。
 
 Host 是唯一的 HookBroker 所有者，负责 MinHook 初始化、目标冲突检查、启用、禁用和移除。运行中只停用模块行为，不卸载 DLL；模块卸载在游戏进程结束后完成。
 
@@ -110,7 +129,7 @@ Catalog 时长表；`narrating/` 路径受剧情语音开关约束。两个 `Try
 voiceId，按角色 token 选规则；Timeline 对白不经过 `_PlayLipSyncTrack`，依赖这一项）。目标 Track
 不可用时重试游戏原语言。口型通过线程局部语言覆盖生效，不修改 Wwise 全局语言；带语言参数的
 `GetLipSyncTrackPath(AudioLang, …)` 重载在当前客户端没有调用方（被内联），不再挂接。
-Wwise Media 只使用本机生成的 `BEVCAT01` Catalog。模块启动或配音规则热更新时会先读取全部已配置角色的 Catalog，按 Media ID 合并并常驻内存；为避免 Host 初始化时 Wwise 尚未就绪，`SetMedia` 会延迟到第一条命中已配置角色的语音请求时一次性注册所有合并路由。未配置角色发声不会卸载现有路由。通配规则先合并，角色专属规则覆盖同一角色的通配路由；两个专属规则若对同一源 Media 给出不同目标则拒绝激活。Catalog 中的 WEM 在 `SetMedia` 成功前保持驻留，清理状态确认后才释放。
+Wwise Media 使用本机生成的 `BEVCAT01` Catalog。模块在首次命中时注册已合并的路由。缺失或损坏的单个 Catalog 不阻止其他角色使用可用路由。角色专属条目和时长优先于通配项，不能消解的同源冲突仍会被拒绝。注册中断时只回滚本次新增的路由，未确认释放的资源仍驻留，重试时只补缺失的 ID。额外的语音请求日志由配音模块的 Debug 和 Trace 级别控制。
 
 ## 外部 Catalog
 
@@ -133,9 +152,7 @@ Catalog 不包含 `GameAssembly.dll` 身份条件。B 服只要提供可解析�
 `RecordDamage(ref AbilitySystem.Modifier)` 是普通地图和关卡战斗均经过的结算后路径。模块从未装箱的
 `Modifier` 中读取 `value`、`realDelta`、攻击者、技能、伤害类型、装饰掩码和暴击标志。IL2CPP
 元数据中的值类型字段偏移包含 16 字节装箱头，读取 `ref Modifier` 时必须扣除该头；类对象字段不扣除。
-事件先进入有界队列，再由模块线程汇总；
-队列满时只丢弃统计事件，不影响游戏线程。F11（可配置）切换开始和结束会话，结果写入
-`%LocalAppData%\\BetterEndfieldNext\\combat-sessions\\combat-*.json`。
+事件按会话 ID 进入有界队列。F11（可配置）手动切换录制。自动录制区分副本变化、确认退出和暂时无法读取，手动停止后不会在同一副本内立刻自动重启。结束时将该局及未处理的尾部事件一起移交保存线程。写完并关闭同目录临时文件后才发布到 `%LocalAppData%\BetterEndfieldNext\combat-sessions\combat-*.json`。写入失败会有限重试并记日志。
 
 `BetterEndfieldNext.CombatOverlay.exe` 是随 CombatStats 模块分发的独立 Win32/GDI+ 伴随进程。
 模块不在 Unity/IL2CPP 渲染线程中创建窗口，而是把最多 16 个角色的累计值和六种技能分类写入
@@ -146,13 +163,11 @@ F12（可配置）只切换共享状态，不注入输入处理；悬浮窗相�
 头像来自 CEP 终末地规划器角色图鉴的构建时快照，来源记录在
 `native/modules/combat_stats/assets/SOURCE.md`；正式运行时不访问该站点。
 
-会话格式 schema 11 写入 `battle`、`dictionary`、完整队伍快照、`actions`、`effects` 和实时摘要，并分离原始实体与经验证的角色/装备来源。角色和状态的 64 位实例 ID 以十进制字符串保存。
-`actions` 记录普攻、战技、终结技、连携技、闪避等具体操作的开始与结束；`effects` 记录伤害、Buff、
-Debuff 和失衡状态的施加、刷新与移除。逐角色/技能聚合、0.25 秒时间桶、状态区间和 rDPS 归因均在读取时
-从这些原子记录派生，磁盘中不再重复保存派生时间轴，也没有可关闭逐击结果的配置项。
-技能分类由原生 `originSkillId` 判定：`_attack*`、`_normal_skill`、`_ultimate_skill`、`_combo*`、
-`_passive_skill` 分别归入普攻、战技、终结技、连携技和被动，其余归入“其他”。
-WinUI 历史页读取 schema 11 后构建相同的排行和时间轴视图；更早的开发格式不再兼容。
+原始会话使用 schema 15，包含 `battle`、`dictionary`、`squad`、`actions`、`effects`、`summary` 和诊断。角色与状态的 64 位实例 ID 以十进制字符串保存。手动记录的 `dungeonId` 可为空，仍可在本地分析。没有确认身份的实体在战报中保留原始实体标识，角色归属标为未知。
+
+`completeness` 按局记录入队数 `queued`、队列丢失 `dropped`、伤害明细截断 `omittedDamage`、动作和状态省略 `omittedActions`、`omittedStatuses` 以及归因截断 `truncatedAttribution`。队列丢失会影响统计总量，伤害明细截断时汇总仍包含多出的命中。历史与网页保留汇总值，时间轴只展示存在的明细。原始记录和 BEC 快照各有独立版本。
+
+伤害事件的 `category` 优先于当前字典。旧 schema 15 缺少该字段时，按 `damage_category.h` 的变身攻击等特例、`decorateMask` 位和技能 ID 约定还原。剩余不明项再查字典，最终归入其他。旧开发格式不会改写为新版本参与分析。
 
 隐藏伤害数字只在开关开启时跳过最终 UI 控制器的 `_OnHpChanged`，同时兼容旧版与 V2
 `DamageTextCtrl`；不触碰 `DamagePackData`、`Modifier.Apply`、BattleRecorder、生命值或韧性处理。
@@ -171,7 +186,7 @@ WinUI 历史页读取 schema 11 后构建相同的排行和时间轴视图；更
 - `AkAudioInputManager.InternalAudioFormatDelegate`、`InternalAudioSamplesDelegate`
 - `AkSoundEngine.LoadBankMemoryCopy`、`RegisterGameObj`、`ExecuteActionOnPlayingID`
 
-`UnitySynchronizationContext.Exec` 只作为 Unity 主线程命令泵。共享内存连接、心跳、读取、声道转换和重采样全部在模块自己的工作线程执行；Wwise 实时回调只读取预分配的本地 SPSC 缓冲，不分配、不加锁、不记录日志，也不调用 OmniPcmShared。
+`UnitySynchronizationContext.Exec` 负责 Unity 主线程命令。共享内存连接、心跳、声道转换和重采样由工作线程执行。Wwise 实时回调只读预分配的本地 SPSC 缓冲。缺少音频输入接口时，仍可独立提供游戏 BGM 暂停与恢复。更换连接目标时重建会话，延迟、播放范围和其他模块的设置变更不会重连。预缓冲按输出采样率和环形缓冲的实际可用容量计算，采样率未就绪时等待重试。
 
 OmniPcmShared 在加载后先通过 `OmniPcm_GetAbiVersion` 和
 `OmniPcm_GetAbiInfo` 验证 ABI 主版本 `2`、共享协议 `2` 与交错
@@ -210,7 +225,7 @@ generation 或 Seek generation 变化都会先清空旧流再绑定新流。策�
 
 ## 界面增强与移动端 UI 模块
 
-`BetterEndfieldNext.UiModule.dll` 提供 PC 客户端下切换移动端/触控 UI 与隐藏 UID 水印的实验性支持。两个功能默认关闭、相互独立；管理器中的开关会立即保存并由 Host 热重载。移动端相关接口与逆向成果详见专题文档：[docs/ui/MOBILE_UI_REVERSING.md](../ui/MOBILE_UI_REVERSING.md)。
+`BetterEndfieldNext.UiModule.dll` 分别检查输入布局、UID 隐藏和 HUD 遮罩的能力。触控转换只在需要时启动，失焦释放当前接触。仅恢复由模块隐藏且没有收到游戏后续关闭请求的对象。配置立即保存，已经加载的模块按节热更新。启动时整个模块被禁用时，首次启用需重新进入游戏。移动端接口详见 [移动界面专题](../ui/MOBILE_UI_REVERSING.md)。
 
 模块通过 Hook 拦截以下三层运行时契约：
 

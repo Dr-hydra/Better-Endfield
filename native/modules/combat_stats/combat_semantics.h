@@ -55,15 +55,11 @@ struct SemanticEffect {
     std::string skill_id;
     std::string confidence;
     uint32_t flags = 0;
-    std::string name;
-    bool is_dynamic = false;
 };
 
 struct BuffSemantic {
     SemanticStatus status = SemanticStatus::Unknown;
     std::string exclusion_category;
-    std::string name;
-    bool is_dynamic = false;
     std::vector<SemanticEffect> effects;
 };
 
@@ -84,7 +80,6 @@ struct SemanticCatalogSummary {
     size_t excluded_count = 0;
     size_t buff_alias_count = 0;
     size_t skill_alias_count = 0;
-    size_t dynamic_count = 0;
 };
 
 class CombatSemanticCatalog final {
@@ -93,10 +88,6 @@ public:
 
     bool Load(const std::filesystem::path& path, std::string& error);
     bool LoadSourceMap(const std::filesystem::path& path, std::string& error);
-    bool LoadJson(const std::filesystem::path& path, std::string& error);
-    bool AppendDynamicEntry(const std::filesystem::path& path,
-        const std::string& buff_id, const SemanticEffect& effect);
-
     [[nodiscard]] const BuffSemantic* FindBuff(std::string_view id) const;
     [[nodiscard]] const std::vector<BuffSourceCandidate>* FindBuffSources(
         std::string_view id) const;
@@ -106,7 +97,6 @@ public:
     [[nodiscard]] std::string ResolveSkillId(std::string_view id) const;
     [[nodiscard]] const SemanticCatalogSummary& Summary() const noexcept;
     [[nodiscard]] const std::filesystem::path& Path() const noexcept;
-    [[nodiscard]] const std::unordered_map<std::string, BuffSemantic>& Buffs() const noexcept;
     [[nodiscard]] size_t SourceMappedBuffCount() const noexcept;
     [[nodiscard]] size_t SourceCandidateCount() const noexcept;
     [[nodiscard]] const std::string& SourceMapSha256() const noexcept;
@@ -137,7 +127,6 @@ private:
     std::unordered_map<std::string, std::unordered_set<std::string>> skill_buff_edges_;
     std::string source_map_sha256_;
     size_t source_candidate_count_ = 0;
-    size_t skill_buff_edge_count_ = 0;
 };
 
 } // namespace BetterEndfieldNext::CombatStats

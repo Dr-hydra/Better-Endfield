@@ -15,9 +15,9 @@ public final class OverlayReconnectPolicyTest {
         check(!policy.begin("read_models", "transport_IllegalArgumentException", false, 100), "background poll woke owner");
         check(policy.begin("read_models", "transport_IllegalArgumentException", true, 100), "foreground first read did not recover");
         check(!policy.begin("read_models", "caller_rejected", true, 100), "same poll started duplicate bootstrap");
-        check(!policy.begin("read_fov", "caller_rejected", true, 29_999 + 100), "another tab bypassed cooldown");
+        check(!policy.begin("read_fov", "caller_rejected", true, OverlayReconnectPolicy.MIN_WAKE_INTERVAL_MS + 99), "another tab bypassed cooldown");
         check(!policy.begin("read_models", "caller_rejected", true, 50), "backward clock bypassed cooldown");
-        check(policy.begin("read_fov", "caller_rejected", true, 30_000 + 100), "new read could not recover after cooldown");
+        check(policy.begin("read_fov", "caller_rejected", true, OverlayReconnectPolicy.MIN_WAKE_INTERVAL_MS + 100), "new read could not recover after cooldown");
         for (String reason : new String[] {"provider_IllegalStateException", "provider_IOException", "provider_failed", "", "ok"}) {
             OverlayReconnectPolicy damaged = new OverlayReconnectPolicy();
             check(!damaged.begin("read_models", reason, true, 100), "provider/data failure launched owner: " + reason);

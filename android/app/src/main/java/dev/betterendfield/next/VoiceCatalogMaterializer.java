@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -46,7 +47,7 @@ final class VoiceCatalogMaterializer {
     private static final int XOR_CONSTANT = 0x9C5A0B29;
     private static final int MULTIPLY_CONSTANT = 81861667;
 
-    record Result(int requested, int generated, int reused, List<String> failures) {
+    record Result(int requested, int generated, int reused, List<String> failures, List<String> ready) {
         String summary() {
             return "requested=" + requested + " generated=" + generated +
                     " reused=" + reused + " failed=" + failures.size() +
@@ -61,8 +62,8 @@ final class VoiceCatalogMaterializer {
             Context moduleContext,
             String serializedRules) throws Exception {
         LinkedHashMap<String, Integer> configured = parseRules(serializedRules);
-        if (configured.isEmpty()) {
-            return new Result(0, 0, 0, List.of());
+        if (configured.values().stream().noneMatch(language -> language >= 0)) {
+            return new Result(0, 0, 0, List.of(), List.of());
         }
 
         byte[] indexBytes = readAsset(moduleContext, INDEX_ASSET);
@@ -74,12 +75,13 @@ final class VoiceCatalogMaterializer {
             throw new IOException(Text.of("内置语气词对照表版本不受支持"));
         }
 
-        Map<Integer, String> packageFolders = readPackageFolders(root.getJSONArray("packages"));
-        Map<String, RouteSet> availableRoutes = readSelectedRouteSets(
-                root.getJSONArray("catalogs"), configured, schemaVersion);
-        List<RouteSet> selected = new ArrayList<>();
+        Map<Integer, List<PackageHint>> packages = readPackages(root.getJSONArray("packages"));
         List<String> failures = new ArrayList<>();
+        Map<String, RouteSet> availableRoutes = readSelectedRouteSets(
+                root.getJSONArray("catalogs"), configured, schemaVersion, failures);
+        List<RouteSet> selected = new ArrayList<>();
         for (Map.Entry<String, Integer> rule : configured.entrySet()) {
+            if (rule.getValue() < 0) continue;
             String key = routeKey(rule.getKey(), rule.getValue());
             RouteSet routeSet = availableRoutes.get(key);
             if (routeSet == null) {
@@ -94,7 +96,7 @@ final class VoiceCatalogMaterializer {
         if (externalRoot == null) {
             throw new IOException(Text.of("游戏外部数据目录不可用"));
         }
-        File catalogRoot = new File(targetContext.getFilesDir(), "betterendfieldnext/catalog");
+        File catalogRoot = GameResourceStore.inside(targetContext.getFilesDir(), "betterendfieldnext/catalog");
         if (!catalogRoot.isDirectory() && !catalogRoot.mkdirs()) {
             throw new IOException(Text.of("无法创建 catalog 目录：") + catalogRoot);
         }
@@ -105,12 +107,13 @@ final class VoiceCatalogMaterializer {
                     .add(routeSet);
         }
 
+        List<String> ready = new ArrayList<>();
         int generated = 0;
         int reused = 0;
         for (Map.Entry<Integer, List<RouteSet>> group : byLanguage.entrySet()) {
             int language = group.getKey();
-            String folder = packageFolders.get(language);
-            if (folder == null || folder.isEmpty()) {
+            List<PackageHint> candidates = packages.get(language);
+            if (candidates == null || candidates.isEmpty()) {
                 for (RouteSet routeSet : group.getValue()) {
                     failures.add(routeSet.characterId + "/" + languageName(language) +
                             Text.of(": 旧表缺少语言包分区"));
@@ -118,15 +121,9 @@ final class VoiceCatalogMaterializer {
                 continue;
             }
 
-            Set<Long> requiredTargets = new HashSet<>();
-            for (RouteSet routeSet : group.getValue()) {
-                requiredTargets.addAll(routeSet.targets());
-            }
-
-            PckIndex packageIndex;
+            Map<String, PckIndex> available;
             try {
-                packageIndex = locatePackage(
-                        new File(new File(externalRoot, "VFS"), folder), requiredTargets);
+                available = locatePackages(new File(externalRoot, "VFS"), candidates, group.getValue());
             } catch (Exception error) {
                 for (RouteSet routeSet : group.getValue()) {
                     failures.add(routeSet.characterId + "/" + languageName(language) +
@@ -137,7 +134,9 @@ final class VoiceCatalogMaterializer {
 
             for (RouteSet routeSet : group.getValue()) {
                 try {
-                    File output = new File(catalogRoot,
+                    PckIndex packageIndex = available.get(routeSet.characterId);
+                    if (packageIndex == null) throw new IOException(Text.of("语言包不包含完整角色语音"));
+                    File output = GameResourceStore.inside(catalogRoot,
                             catalogFileName(routeSet.language, routeSet.characterId));
                     if (isCurrentCatalog(
                             output, indexIdentity, packageIndex, routeSet)) {
@@ -146,13 +145,24 @@ final class VoiceCatalogMaterializer {
                         buildCatalog(output, indexIdentity, packageIndex, routeSet);
                         generated++;
                     }
+                    ready.add(output.getName());
                 } catch (Exception error) {
                     failures.add(routeSet.characterId + "/" +
                             languageName(routeSet.language) + ": " + error.getMessage());
                 }
             }
         }
-        return new Result(configured.size(), generated, reused, List.copyOf(failures));
+        return new Result((int) configured.values().stream().filter(language -> language >= 0).count(),
+                generated, reused, List.copyOf(failures), List.copyOf(ready));
+    }
+
+    static String normalizedRules(String rules) {
+        var configured = parseRules(rules);
+        if (configured.values().stream().noneMatch(language -> language >= 0)) return "";
+        StringJoiner result = new StringJoiner(";");
+        configured.forEach((speaker, language) -> result.add(speaker + ":" +
+                (language < 0 ? "FollowGlobal" : languageName(language))));
+        return result.toString();
     }
 
     private static LinkedHashMap<String, Integer> parseRules(String value) {
@@ -166,21 +176,31 @@ final class VoiceCatalogMaterializer {
                 continue;
             }
             String speaker = item.substring(0, separator).toLowerCase(Locale.ROOT);
-            int language = languageIndex(item.substring(separator + 1));
+            String choice = item.substring(separator + 1);
+            int language = languageIndex(choice);
             if (("*".equals(speaker) || speaker.matches("chr_[a-z0-9_]+")) &&
-                    language >= 0) {
+                    (language >= 0 || (!"*".equals(speaker) && "FollowGlobal".equalsIgnoreCase(choice)))) {
                 result.put(speaker, language);
             }
         }
         return result;
     }
 
-    private static Map<Integer, String> readPackageFolders(JSONArray packages) throws Exception {
-        Map<Integer, String> result = new HashMap<>();
+    record PackageHint(String folder, String file, long size, String header) {
+        boolean matches(PckIndex index) {
+            return file.equalsIgnoreCase(index.path.getName()) && size == index.size &&
+                    !header.isEmpty() && header.equalsIgnoreCase(index.headerSha256);
+        }
+    }
+
+    private static Map<Integer, List<PackageHint>> readPackages(JSONArray packages) throws Exception {
+        Map<Integer, List<PackageHint>> result = new HashMap<>();
         for (int index = 0; index < packages.length(); ++index) {
-            JSONObject descriptor = packages.getJSONObject(index);
-            int language = descriptor.getInt("language");
-            String source = descriptor.getString("source").replace('\\', '/');
+            JSONObject descriptor = packages.optJSONObject(index);
+            if (descriptor == null) continue;
+            int language = descriptor.optInt("language", -1);
+            if (language < 0 || language >= LANGUAGE_NAMES.length) continue;
+            String source = descriptor.optString("source").replace('\\', '/');
             String marker = "/VFS/";
             int start = source.toUpperCase(Locale.ROOT).indexOf(marker);
             if (start < 0) {
@@ -189,72 +209,129 @@ final class VoiceCatalogMaterializer {
             start += marker.length();
             int end = source.indexOf('/', start);
             if (end > start) {
-                result.put(language, source.substring(start, end));
+                String folder = source.substring(start, end);
+                if (folder.equals(".") || folder.equals("..")) continue;
+                result.computeIfAbsent(language, ignored -> new ArrayList<>()).add(new PackageHint(folder,
+                        source.substring(source.lastIndexOf('/') + 1), descriptor.optLong("size", -1),
+                        descriptor.optString("headerSha256", "")));
             }
         }
         return result;
     }
 
-    private static Map<String, RouteSet> readSelectedRouteSets(
-            JSONArray catalogs,
-            Map<String, Integer> configured, int schemaVersion) throws Exception {
+    static Map<String, RouteSet> readSelectedRouteSets(JSONArray catalogs, Map<String, Integer> configured,
+            int schemaVersion, List<String> failures) {
         Set<String> wanted = new HashSet<>();
+        int defaultLanguage = configured.getOrDefault("*", -1);
+        Set<String> exceptions = new TreeSet<>();
         for (Map.Entry<String, Integer> rule : configured.entrySet()) {
-            wanted.add(routeKey(rule.getKey(), rule.getValue()));
+            if (rule.getValue() >= 0) wanted.add(routeKey(rule.getKey(), rule.getValue()));
+            if (defaultLanguage >= 0 && !rule.getKey().equals("*")) {
+                wanted.add(routeKey(rule.getKey(), defaultLanguage));
+                exceptions.add(rule.getKey());
+            }
         }
-
         Map<String, RouteSet> result = new HashMap<>();
+        Set<String> damaged = new HashSet<>();
         for (int index = 0; index < catalogs.length(); ++index) {
-            JSONObject item = catalogs.getJSONObject(index);
-            String characterId = item.getString("characterId").toLowerCase(Locale.ROOT);
-            int language = item.getInt("language");
+            JSONObject item = catalogs.optJSONObject(index);
+            if (item == null) continue;
+            String characterId = item.optString("characterId").toLowerCase(Locale.ROOT);
+            int language = item.optInt("language", -1);
             String key = routeKey(characterId, language);
-            if (!wanted.contains(key)) {
-                continue;
-            }
-            JSONArray encoded = item.getJSONArray("routes");
-            long[] values = new long[encoded.length()];
-            for (int route = 0; route < values.length; ++route) {
-                values[route] = encoded.getLong(route);
-            }
-            TreeMap<Long, Long> routes;
+            if (!wanted.contains(key) || damaged.contains(key)) continue;
             try {
-                routes = VoiceCatalogRouteDecoder.decode(schemaVersion, values);
-            } catch (IOException error) {
-                throw new IOException(Text.of("内置语气词对照表损坏：") + key +
-                        " (" + error.getMessage() + ")", error);
+                if (result.containsKey(key)) throw new IOException("duplicate catalog");
+                JSONArray encoded = item.getJSONArray("routes");
+                long[] values = new long[encoded.length()];
+                for (int route = 0; route < values.length; ++route) values[route] = encoded.getLong(route);
+                TreeMap<Long, Long> routes = VoiceCatalogRouteDecoder.decode(schemaVersion, values);
+                String exclusions = characterId.equals("*") ? String.join(";", exceptions) : "";
+                result.put(key, new RouteSet(characterId, language, routes, exclusions));
+            } catch (IOException | org.json.JSONException error) {
+                damaged.add(key);
+                result.remove(key);
+                failures.add(Text.of("内置语气词对照表损坏：") + characterId + "/" +
+                        languageName(language) + " (" + error.getMessage() + ")");
             }
-            result.put(key, new RouteSet(characterId, language, routes));
+        }
+        String defaultKey = routeKey("*", defaultLanguage);
+        RouteSet wildcard = result.get(defaultKey);
+        if (wildcard != null) for (String character : exceptions) {
+            String key = routeKey(character, defaultLanguage);
+            if (damaged.contains(key)) {
+                // The wildcard cannot safely exclude this actor. Other explicit
+                // catalogs still have complete identities and remain usable.
+                result.remove(defaultKey);
+                break;
+            }
+            RouteSet explicit = result.get(key);
+            if (explicit != null) wildcard.routes.keySet().removeAll(explicit.routes.keySet());
         }
         return result;
     }
 
-    private static PckIndex locatePackage(File languageRoot, Set<Long> targets)
-            throws Exception {
-        File[] candidates = languageRoot.listFiles(file ->
-                file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".chk"));
-        if (candidates == null || candidates.length == 0) {
-            throw new IOException(Text.of("未下载对应语言包（") + languageRoot + Text.of("）"));
+    private static Map<String, PckIndex> locatePackages(File vfs, List<PackageHint> hints,
+            List<RouteSet> actors) throws Exception {
+        Set<File> files = new TreeSet<>();
+        for (PackageHint hint : hints) {
+            File folder = GameResourceStore.inside(vfs, hint.folder);
+            File[] candidates = folder.listFiles(file -> file.isFile() && !Files.isSymbolicLink(file.toPath())
+                    && file.getName().toLowerCase(Locale.ROOT).endsWith(".chk"));
+            if (candidates != null) files.addAll(Arrays.asList(candidates));
         }
-        Arrays.sort(candidates, Comparator.comparingLong(File::length).reversed());
+        if (files.isEmpty()) throw new IOException(Text.of("未下载对应语言包（") + vfs + Text.of("）"));
         List<String> rejected = new ArrayList<>();
-        for (File candidate : candidates) {
+        Coverage coverage = new Coverage(hints, actors);
+        // Retain just the selected sources instead of building every candidate's
+        // media map at once. Prefer known package names before inspecting old copies.
+        List<File> ordered = new ArrayList<>(files);
+        ordered.sort(Comparator.comparing((File candidate) -> hints.stream()
+                .noneMatch(hint -> hint.file.equalsIgnoreCase(candidate.getName())))
+                .thenComparing(Comparator.comparingLong(File::length).reversed()));
+        for (File candidate : ordered) {
             try {
-                PckIndex index = readPck(candidate);
-                if (index.media.keySet().containsAll(targets)) {
-                    return index;
-                }
-                int missing = 0;
-                for (Long target : targets) {
-                    if (!index.media.containsKey(target)) missing++;
-                }
-                rejected.add(candidate.getName() + Text.of(" 缺少 ") + missing + Text.of(" 个 Media"));
-            } catch (IOException error) {
+                coverage.accept(readPck(candidate));
+                if (coverage.complete()) break;
+            } catch (IOException | ArithmeticException error) {
                 rejected.add(candidate.getName() + Text.of("：") + error.getMessage());
             }
         }
-        throw new IOException(Text.of("当前设备语言包与旧表不匹配；") +
-                String.join(Text.of("；"), rejected));
+        if (rejected.size() == files.size())
+            throw new IOException(Text.of("当前设备语言包与旧表不匹配；") + String.join(Text.of("；"), rejected));
+        return coverage.selected();
+    }
+
+    // Combine actors from different files only if the current index identifies
+    // every source. For an unrecognized revision, use one compatible source.
+    static final class Coverage {
+        private final List<PackageHint> hints;
+        private final List<RouteSet> actors;
+        private final Map<String, PckIndex> confirmed = new HashMap<>();
+        private Map<String, PckIndex> fallback = new HashMap<>();
+        private boolean identified;
+
+        Coverage(List<PackageHint> hints, List<RouteSet> actors) {
+            this.hints = hints;
+            this.actors = actors;
+        }
+
+        void accept(PckIndex candidate) {
+            boolean verified = hints.stream().anyMatch(hint -> hint.matches(candidate));
+            identified |= verified;
+            if (!verified && identified) return;
+            Map<String, PckIndex> covered = new HashMap<>();
+            for (RouteSet actor : actors) {
+                if (actor.routes.isEmpty() || !candidate.media.keySet().containsAll(actor.routes.values())) continue;
+                if (verified) confirmed.putIfAbsent(actor.characterId, candidate);
+                else covered.put(actor.characterId, candidate);
+            }
+            if (identified) fallback.clear();
+            else if (covered.size() > fallback.size()) fallback = covered;
+        }
+
+        boolean complete() { return confirmed.size() == actors.size(); }
+        Map<String, PckIndex> selected() { return identified ? confirmed : fallback; }
     }
 
     private static PckIndex readPck(File path) throws Exception {
@@ -351,20 +428,20 @@ final class VoiceCatalogMaterializer {
         }
     }
 
-    private static boolean isCurrentCatalog(
+    static boolean isCurrentCatalog(
             File output,
             String indexIdentity,
             PckIndex packageIndex,
             RouteSet routeSet) {
         File reportFile = new File(output.getPath() + ".json");
-        if (!output.isFile() || !reportFile.isFile()) return false;
+        if (!output.isFile() || !reportFile.isFile() || Files.isSymbolicLink(reportFile.toPath())) return false;
         try {
             try (RandomAccessFile catalog = new RandomAccessFile(output, "r")) {
                 byte[] magic = new byte[8];
                 catalog.readFully(magic);
                 if (!Arrays.equals(magic, "BEVCAT01".getBytes(StandardCharsets.US_ASCII)) ||
                         readU16(catalog) != CATALOG_VERSION ||
-                        readU16(catalog) != routeSet.language) {
+                        readU16(catalog) != routeSet.language || !matchesRoutes(catalog, routeSet, packageIndex)) {
                     return false;
                 }
             }
@@ -377,6 +454,7 @@ final class VoiceCatalogMaterializer {
                     routeSet.characterId.equalsIgnoreCase(report.optString("characterId")) &&
                     routeSet.language == report.optInt("language", -1) &&
                     routeSet.routes.size() == report.optInt("entryCount", -1) &&
+                    routeSet.exclusions.equals(report.optString("excludedCharacters", "")) &&
                     indexIdentity.equalsIgnoreCase(report.optString("catalogIndexSha256")) &&
                     packageIndex.path.getAbsolutePath().equals(report.optString("sourcePackage")) &&
                     packageIndex.size == report.optLong("sourcePackageSize", -1) &&
@@ -387,6 +465,38 @@ final class VoiceCatalogMaterializer {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    // Recheck the compact route table before trusting a sidecar. A same-size
+    // broken table must be rebuilt instead of failing native validation forever.
+    private static boolean matchesRoutes(RandomAccessFile catalog, RouteSet set, PckIndex source) throws IOException {
+        int count = Integer.reverseBytes(catalog.readInt());
+        long payloadEnd = Integer.toUnsignedLong(Integer.reverseBytes(catalog.readInt()));
+        long table = Long.reverseBytes(catalog.readLong());
+        long data = Long.reverseBytes(catalog.readLong());
+        if (count != set.routes.size() || table != CATALOG_HEADER_SIZE ||
+                data != table + (long) count * CATALOG_ENTRY_SIZE || data >= payloadEnd ||
+                payloadEnd + 4 != catalog.length()) return false;
+        Map<Long, Long> offsets = new HashMap<>();
+        long cursor = data;
+        for (long target : new TreeSet<>(set.routes.values())) {
+            PckMedia media = source.media.get(target);
+            if (media == null || media.size <= 0 || media.size > payloadEnd - cursor) return false;
+            offsets.put(target, cursor);
+            cursor += media.size;
+        }
+        if (cursor != payloadEnd) return false;
+        byte[] bytes = new byte[Math.multiplyExact(count, CATALOG_ENTRY_SIZE)];
+        catalog.readFully(bytes);
+        var entries = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (var route : set.routes.entrySet()) {
+            if (Integer.toUnsignedLong(entries.getInt()) != route.getKey() ||
+                    Integer.toUnsignedLong(entries.getInt()) != route.getValue()) return false;
+            long offset = entries.getLong(), size = Integer.toUnsignedLong(entries.getInt());
+            PckMedia media = source.media.get(route.getValue());
+            if (size != media.size || offset != offsets.get(route.getValue()) || entries.getInt() != -1) return false;
+        }
+        return true;
     }
 
     private static int readU16(RandomAccessFile input) throws IOException {
@@ -458,6 +568,9 @@ final class VoiceCatalogMaterializer {
                 stream.flush();
                 rawOutput.getFD().sync();
             }
+            // Never let a failed sidecar write describe the new bytes with the
+            // previous revision's identity.
+            Files.deleteIfExists(new File(output.getPath() + ".json").toPath());
             moveReplace(temporary, output);
 
             JSONObject report = new JSONObject();
@@ -469,6 +582,7 @@ final class VoiceCatalogMaterializer {
             report.put("language", routeSet.language);
             report.put("targetLanguage", languageName(routeSet.language));
             report.put("entryCount", routeSet.routes.size());
+            report.put("excludedCharacters", routeSet.exclusions);
             report.put("uniqueTargetMediaCount", targets.size());
             report.put("catalogIndexSha256", indexIdentity);
             report.put("sourcePackage", packageIndex.path.getAbsolutePath());
@@ -673,19 +787,14 @@ final class VoiceCatalogMaterializer {
         Cursor(int position) { this.position = position; }
     }
 
-    private record PckMedia(long offset, long size) {}
+    record PckMedia(long offset, long size) {}
 
-    private record PckIndex(
+    record PckIndex(
             File path,
             long size,
             long lastModified,
             String headerSha256,
             Map<Long, PckMedia> media) {}
 
-    private record RouteSet(
-            String characterId,
-            int language,
-            TreeMap<Long, Long> routes) {
-        Set<Long> targets() { return new HashSet<>(routes.values()); }
-    }
+    record RouteSet(String characterId, int language, TreeMap<Long, Long> routes, String exclusions) {}
 }

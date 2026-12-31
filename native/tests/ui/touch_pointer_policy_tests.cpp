@@ -75,9 +75,9 @@ void BE_CALL Unpin(void*, uint32_t handle) {
     Check(roots.erase(handle) == 1, "invalid or duplicate root release");
 }
 
-BE_HostApiV1 Host() {
-    BE_HostApiV1 host{};
-    host.abi_version = 1;
+BE_HostApiV2 Host() {
+    BE_HostApiV2 host{};
+    host.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V2;
     host.resolve_field = &ResolveField;
     host.resolve_method = &ResolveMethod;
     host.create_hook = &Hook;
@@ -88,6 +88,8 @@ BE_HostApiV1 Host() {
     return host;
 }
 }
+
+void TestVisibility();
 
 int main() {
     try {
@@ -155,6 +157,7 @@ int main() {
         Stop();
         Check(second.mode == 0 && roots.empty(), "final restore failed");
         std::puts("PASS missing metadata fails closed; enum values resolve dynamically");
+        TestVisibility();
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL %s\n", error.what());

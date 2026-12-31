@@ -74,7 +74,7 @@ Partial Public Class OverviewPage
 
     Private Async Sub ChangeLoader(sender As Object, e As SelectionChangedEventArgs) Handles LoaderMode.SelectionChanged
         Dim selection = TryCast(LoaderMode.SelectedValue, String)
-        If LoadingMode OrElse SavingMode OrElse selection Is Nothing OrElse Not Backend.Connected Then Return
+        If LoadingMode OrElse SavingMode OrElse selection Is Nothing OrElse LastMode Is Nothing OrElse Backend.Closing Then Return
         SavingMode = True
         UpdateActions()
         Try

@@ -12,7 +12,7 @@ final class AppLanguage {
     private static volatile String preference = "system";
 
     static void read(SharedPreferences settings) {
-        preference = UiLanguagePolicy.normalize(settings.getString(KEY, "system"));
+        preference = UiLanguagePolicy.read(preference, () -> settings.getString(KEY, "system"));
     }
 
     static String tag() {
@@ -23,7 +23,7 @@ final class AppLanguage {
     static boolean isEnglish() { return "en".equals(tag()); }
 
     static Context wrap(Context base) {
-        read(FrameworkSettings.open(base));
+        preference = UiLanguagePolicy.read(preference, () -> FrameworkSettings.open(base).getString(KEY, "system"));
         Configuration config = new Configuration(base.getResources().getConfiguration());
         Locale locale = Locale.forLanguageTag(tag());
         config.setLocales(new LocaleList(locale));

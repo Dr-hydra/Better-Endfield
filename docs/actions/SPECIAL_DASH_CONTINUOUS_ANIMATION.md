@@ -146,7 +146,6 @@ modules/actions/pose_liino.bin
 schema_version=2
 enabled=true
 external_loop=true
-diagnostics=true
 ```
 
 启动器里的开关只重写 `enabled`，会保留 `external_loop` 和 `jsspsi_quality`。祀的可选高质量过渡不需要额外部署文件，数据编在 `BetterEndfieldNext.Actions.dll` 里；要打开它，在这一节加一行 `jsspsi_quality=true`。
@@ -155,13 +154,13 @@ diagnostics=true
 
 开启诊断后应看到 `Sustained dash armed for <角色>`、`Sustained dash v12: bone-pose file loaded for <角色>`、`Sustained dash v12: bone overlay bound: matched=<骨骼数>`。`matched` 应为 226（洁尔佩塔）或 339（梨诺）。出现 `bone binding rejected` 说明必需骨骼路径与实机层级不符。
 
-祀开着 `jsspsi_quality` 时，日志行以 `Sustained dash Jsspsi quality:` 开头。配置载入时有 `on (pose=1 lease=1 sound=1)`，三项依次是姿态契约（TailLate 钩子）、宿主写骨租约、两个可选音频方法是否都可用；某项为 0 只关掉对应部分。一次正常的冲刺（`diagnostics=true`）依次出现（`mean_apply_us` 是每帧写骨的平均耗时，`max_apply_us` 是其中最慢的一帧，用来判断有没有尖峰）：
+祀开着 `jsspsi_quality` 时，日志行以 `Sustained dash Jsspsi quality:` 开头。配置载入时有 `on (pose=1 lease=1 sound=1)`，三项依次是姿态契约（TailLate 钩子）、宿主写骨租约、两个可选音频方法是否都可用；某项为 0 只关掉对应部分。一次正常的冲刺（`module.actions=debug`）依次出现（`mean_apply_us` 是每帧写骨的平均耗时，`max_apply_us` 是其中最慢的一帧，用来判断有没有尖峰）：
 
 | 时机 | 日志 |
 | --- | --- |
 | 进入冲刺状态 | `rider bound side=right seam=380 accessory=30 missing=0.`（左侧 `seam=368`） |
 | 第一圈 | `mount bound seam=32 missing=0.`，随后 `seam armed for rider and mount; rewinds are hard cuts.` |
-| 第一次回绕 | `dash sound stop requested event=1063030539 object=… result=1 ok=1.` 或 `dash sound object not captured; native sound kept.`；`ok=0` 表示调用异常或 AKRESULT 不是成功，`ok=1` 也不等于已实测声音停止；`accessory lap started u=0.316 phi=0.005 bones=30.`。硬切本身没有日志：`Sustained dash v9 normalized bob blend: … duration=0.000` 和 `animation progress` 现在只在 `verbose=true` 时写 |
+| 第一次回绕 | `dash sound stop requested event=1063030539 object=… result=1 ok=1.` 或 `dash sound object not captured; native sound kept.`；`ok=0` 表示调用异常或 AKRESULT 不是成功，`ok=1` 也不等于已实测声音停止；`accessory lap started u=0.316 phi=0.005 bones=30.`。硬切本身没有日志：`Sustained dash v9 normalized bob blend: … duration=0.000` 和 `animation progress` 现在只在 `module.actions=trace` 时写 |
 | 松手后约 0.4 秒 | `released seam_frames=… accessory_frames=… mean_apply_us=… max_apply_us=… restored=1.` |
 
 出问题时：`pose ownership unavailable or another visual writer is active`（租约被占）、`rider binding rejected: matched=… missing=… window=…`（骨不到八成或回绕区间不符）、`seam unavailable (<原因>); lightweight crossfade kept.`（只关接缝和硬切，附属件照常；原因如 `mount not bound before the first half lap`、`rider and mount out of step: rider=… mount=…`、`bone write failed`）、`rider root or pose ownership changed`、`accessory bone left its root`（整次冲刺退回轻量版）。前两条和后两条不受 `diagnostics` 控制。

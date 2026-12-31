@@ -31,7 +31,7 @@ struct Options {
     bool terrain = false;      // EIEM grounder terrain follow
     bool knee_mix = true;      // EIEM knee bend direction blend
     float knee_weight = -1.0f; // < 0 keeps EIEM's default
-    float motion_scale = 1.0f; // EIEM displacement multiplier (0.05..5)
+    float motion_scale = 1.0f; // EIEM displacement multiplier (0..5; zero means in place)
     ClothMode cloth = ClothMode::Stable;
 };
 
@@ -39,8 +39,8 @@ enum class LoadState : int { Idle = 0, Loading = 1, Ready = 2, Failed = 3 };
 
 // Resolves IL2CPP metadata and installs the shared hooks through the Host.
 // Safe to call repeatedly; returns false (and logs why) when a required
-// contract is missing. log_path names actor 0's log; actor N uses ".N+1".
-bool Initialize(const BE_HostApiV1* host, const std::wstring& log_path);
+// contract is missing.
+bool Initialize(const BE_HostApiV2* host);
 bool Available();
 // Per-actor named terrain contract; reason is empty only when it is available.
 // Query on the same Unity thread as the other body APIs.
@@ -56,6 +56,7 @@ void SetOptions(const Options& options);
 void Load(int actor, const std::string& motion_utf8, const std::string& face_utf8);
 LoadState LoadStatus(int actor);
 double DurationSeconds(int actor);
+bool FaceFallback(int actor);
 
 // The character an actor drives: entity (Beyond.Gameplay.Core.Entity), its
 // Animator and MovementComponent. Pass nulls to clear.

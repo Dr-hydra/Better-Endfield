@@ -1,3 +1,6 @@
+# Manual diagnostic on an explicitly selected test device. This restarts the game.
+# -SkipInstall preserves the currently installed module. -KeepRunning leaves a
+# successful Replace session running for visual inspection, restoring its property.
 param(
     [Parameter(Mandatory=$true)][string]$Serial,
     [ValidateSet('MeshData','Rollback','Replace')][string]$Mode = 'MeshData',
@@ -6,6 +9,8 @@ param(
     [string]$Adb = 'adb',
     [ValidateRange(30,300)][int]$TimeoutSeconds = 180,
     [switch]$SkipInstall,
+    [switch]$KeepRunning,
+    [string]$WorkspaceConfig = '',
     [switch]$PipelineLod,
     [switch]$NpcParameters,
     [switch]$Inspect
@@ -15,7 +20,7 @@ $taskPackageList = if ($DevicePackages) { @($DevicePackages -split ',' | ForEach
 $taskRepo = Split-Path $PSScriptRoot -Parent
 $taskOutput = Join-Path $taskRepo ('artifacts/android-refactor/model-' + $Mode.ToLowerInvariant() + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Force $taskOutput | Out-Null
-$taskApk = Join-Path $PSScriptRoot 'app/build/outputs/apk/modern/debug/app-modern-debug.apk'
+. (Join-Path $PSScriptRoot 'tools/TestHostSupport.ps1')
 function Invoke-TaskAdb {
     # Some emulator commands (notably `monkey`) write harmless status text to
     # stderr even when they succeed. Keep the explicit exit-code check without
@@ -27,12 +32,18 @@ function Invoke-TaskAdb {
     if ($LASTEXITCODE -ne 0) { throw "ADB failed: $taskResult" }
     return $taskResult
 }
+if (([string](Invoke-TaskAdb get-state)).Trim() -ne 'device') { throw 'ADB target unavailable.' }
+if (-not ([string](Invoke-TaskAdb shell pm path com.hypergryph.endfield)).Contains('package:')) {
+    throw 'Selected test device does not have the requested game installed.'
+}
 if ((Invoke-TaskAdb shell id -u).Trim() -ne '0') { throw 'Run adb root on this emulator first.' }
 if (-not $taskPackageList) { Invoke-TaskAdb shell test -r $DevicePackage | Out-Null }
 if ($taskPackageList) {
-    foreach ($taskPackage in $taskPackageList) { Invoke-TaskAdb shell test -r $taskPackage | Out-Null }
+    foreach ($taskPackage in $taskPackageList) {
+        if ($taskPackage -notmatch '^/data/local/tmp/[a-zA-Z0-9_.-]+\.bem$') { throw 'Invalid test package path.' }
+        Invoke-TaskAdb shell test -r $taskPackage | Out-Null
+    }
 }
-if (-not $SkipInstall) { Invoke-TaskAdb install -r $taskApk | Out-Null }
 $taskPrevious = [string](Invoke-TaskAdb shell getprop debug.betterendfieldnext.custom_model_config)
 $taskConfig = if ($taskPackageList) {
     'resource=auto;packages=' + (($taskPackageList | ForEach-Object { Split-Path $_ -Leaf }) -join ',')
@@ -51,8 +62,13 @@ $taskExpected = switch ($Mode) {
 if ($taskConfig.Length -gt 91) { throw 'Android debug property exceeds its 91-byte limit; use a shorter device BEM filename.' }
 # Do not pass untrusted prior property text through a shell when restoring it.
 if ($taskPrevious -match '[^a-zA-Z0-9_./,;=:+-]') { throw 'Existing property needs manual preservation before this test.' }
+if (-not $SkipInstall) {
+    $taskApk = Resolve-BEAndroidDebugApk $WorkspaceConfig
+    Write-Output "Installing debug module for the $Mode check on $Serial"
+    Invoke-TaskAdb install -r $taskApk | Out-Null
+}
 $taskPassed = $false
-Write-Output "Starting $Mode test; enter the game to trigger character resource delivery."
+Write-Output "Starting $Mode test on $Serial. Enter the game to trigger character resource delivery."
 if ($Mode -eq 'Rollback') {
     Write-Output 'Rollback mode restores original models immediately; it must not be used for visual replacement validation.'
 }
@@ -93,12 +109,18 @@ try {
     if (($taskFinal -join "`n") -match 'Fatal signal|FATAL EXCEPTION|commit/restore FAIL|CRITICAL:') {
         $taskPassed = $false; throw 'Runtime failure after the passing marker.'
     }
-    Write-Output "PASS $Mode pid=$taskPid evidence=$taskOutput"
-    Write-Output 'This is a data/binding test. Visual verification remains separate.'
-    if ($Mode -eq 'Replace') { Write-Output 'Replacement remains enabled for visual validation. Only Android world LOD1 is currently bound.' }
 } finally {
-    if ($Mode -ne 'Replace' -or -not $taskPassed) {
-        & $Adb -s $Serial shell am force-stop com.hypergryph.endfield | Out-Null
-        & $Adb -s $Serial shell "setprop debug.betterendfieldnext.custom_model_config '$taskPrevious'" | Out-Null
+    try {
+        if (-not ($KeepRunning -and $Mode -eq 'Replace' -and $taskPassed)) {
+            Invoke-TaskAdb shell am force-stop com.hypergryph.endfield | Out-Null
+        }
+    } finally {
+        Invoke-TaskAdb shell "setprop debug.betterendfieldnext.custom_model_config '$taskPrevious'" | Out-Null
+        if ([string](Invoke-TaskAdb shell getprop debug.betterendfieldnext.custom_model_config) -cne $taskPrevious) {
+            throw 'Failed to restore the previous module property.'
+        }
     }
 }
+Write-Output "PASS $Mode pid=$taskPid evidence=$taskOutput"
+Write-Output 'This is a data and binding test. Visual verification remains separate.'
+if ($KeepRunning -and $Mode -eq 'Replace') { Write-Output 'The current game session remains open for visual inspection.' }

@@ -23,6 +23,8 @@ public sealed class NamedPipeRpcClient : IAsyncDisposable
 
     public event Action<RpcNotification>? NotificationReceived;
 
+    public bool IsConnected => !_lifetime.IsCancellationRequested && _pipe.IsConnected;
+
     public static string SharedPipeName()
     {
         using var identity = WindowsIdentity.GetCurrent();
@@ -61,6 +63,7 @@ public sealed class NamedPipeRpcClient : IAsyncDisposable
             {
                 await RpcFraming.WriteFrameAsync(_pipe, bytes, _lifetime.Token).ConfigureAwait(false);
             }
+            catch (IOException) { _lifetime.Cancel(); throw; }
             finally { _writeGate.Release(); }
             RpcResponse response = await completion.Task.WaitAsync(waiting.Token).ConfigureAwait(false);
             if (response.Error is { } error) throw new RpcCallException(error.Code, error.Message);

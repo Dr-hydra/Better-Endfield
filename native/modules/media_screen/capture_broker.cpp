@@ -53,8 +53,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     if (pending.active && !Ipc::Dimensions(value)) {
                         Ipc::Error(value, "Capture output dimensions unsupported"); value.active = 0; pending.active = false;
                     }
-                    DWORD foreground_pid=0; GetWindowThreadProcessId(GetForegroundWindow(),&foreground_pid);
-                    if (value.control_active && foreground_pid!=value.client_pid) Ipc::InputError(value,"Game lost foreground focus");
+                    if (value.control_active) {
+                        DWORD foreground_pid=0; GetWindowThreadProcessId(GetForegroundWindow(),&foreground_pid);
+                        if (foreground_pid!=value.client_pid) Ipc::InputError(value,"Game lost foreground focus");
+                    }
                     if (value.control_active && value.window_pid==value.client_pid) Ipc::InputError(value,"Projection game cannot also be its own input source");
                     generation=value.control_generation; control=pending.active && value.control_active && value.status==Ipc::Playing;
                     geometry=value.geometry;
@@ -78,7 +80,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
             if (!pending.active) {
                 if (capturing) { capture.Stop(); capturing = false; }
-                if (WaitForSingleObject(owner, 0) == WAIT_OBJECT_0) break;
+                // Stay well inside the 3s heartbeat budget and wake on owner exit.
+                if (WaitForSingleObject(owner, 100) == WAIT_OBJECT_0) break;
+                continue;
             } else {
                 if (request != pending.id) {
                     capture.Stop(); request = pending.id; last = 0; capturing = false;
@@ -105,7 +109,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     }
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(pending.active ? 3 : 10));
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
         }
         { Ipc::Lock lock(channel); if (lock.acquired) { channel.data->broker_pid = 0; channel.data->broker_heartbeat = 0; } }
     } catch (...) { result = 1; }

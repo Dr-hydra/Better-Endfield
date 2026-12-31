@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../ui/tests/ModelOverlaySettings/BemTestFixture.cs" Link="BemTestFixture.cs" />
     <Compile Include="../../../ui/BetterEndfieldNext.Core/Services/BemPackageService.cs" Link="BemPackageService.cs" />
     <Compile Include="../../../ui/BetterEndfieldNext.Core/Services/BemReportPresentation.cs" Link="BemReportPresentation.cs" />
     <Compile Include="../../../ui/BetterEndfieldNext.Core/Services/BemText.cs" Link="BemText.cs" />

@@ -1,6 +1,7 @@
 #pragma once
 #include "../../shared/input/hotkey.h"
 #include "output_limits.h"
+#include "../../shared/config_bool.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -18,7 +19,9 @@ inline std::string Trim(std::string_view text) {
     if (first == text.npos) return {};
     return std::string(text.substr(first, text.find_last_not_of(" \t\r") - first + 1));
 }
+inline constexpr size_t kMaxSlides = 256;
 struct Configuration {
+    bool inspect_receivers = false;
     bool enabled = false, audio = true, loop = true, pause_window_bgm = true;
     bool wall_screen_enabled = true, desk_screen_enabled = true;
     std::string desk_fit_mode = "fit";
@@ -46,10 +49,9 @@ inline bool ParseConfiguration(std::string_view text, Configuration& out, std::s
     auto string = [&](const char* key, std::string& value) { if (values.contains(key)) value = values[key]; };
     auto boolean = [&](const char* key, bool& value) {
         if (!values.contains(key)) return true;
-        const auto& v = values[key];
-        if (v == "true" || v == "1") value = true;
-        else if (v == "false" || v == "0") value = false;
-        else return false;
+        const auto parsed = Config::Boolean(std::string_view(values[key]));
+        if (!parsed) return false;
+        value = *parsed;
         return true;
     };
     auto integer = [&](const char* key, auto& value) {
@@ -67,17 +69,48 @@ inline bool ParseConfiguration(std::string_view text, Configuration& out, std::s
         input >> std::noskipws >> value;
         return !input.fail() && input.eof() && std::isfinite(value);
     };
-    string("source", next.source); string("source_path", next.path);
-    string("image_paths", next.images); string("target_object", next.target);
-    string("desk_fit_mode", next.desk_fit_mode);
-    if (!boolean("enabled", next.enabled) || !boolean("audio_enabled", next.audio) || !boolean("loop", next.loop) ||
-        !boolean("pause_window_bgm", next.pause_window_bgm) ||
-        !boolean("wall_screen_enabled", next.wall_screen_enabled) || !boolean("desk_screen_enabled", next.desk_screen_enabled) ||
+    if (!boolean("enabled", next.enabled)) { error = "Invalid media switch"; return false; }
+    if (values.contains("enabled") && !next.enabled) {
+        out = Configuration{};
+        error.clear();
+        return true;
+    }
+    string("source", next.source);
+    const bool video = next.source == "video", window = next.source == "window";
+    const bool slides = next.source == "slideshow";
+    if (!video && !window && !slides && next.source != "image") {
+        error = "Unknown media source"; return false;
+    }
+    if (!boolean("wall_screen_enabled", next.wall_screen_enabled) ||
+        !boolean("desk_screen_enabled", next.desk_screen_enabled) ||
         !integer("width", next.width) || !integer("height", next.height) ||
-        !integer("fps", next.fps) || !integer("window_handle", next.window) || !integer("window_pid", next.window_pid) ||
-        !number("slide_interval", next.interval) || !number("gain", next.gain)) {
+        (window && (!integer("fps", next.fps) || !integer("window_handle", next.window) ||
+            !integer("window_pid", next.window_pid) || !boolean("pause_window_bgm", next.pause_window_bgm))) ||
+        (video && (!boolean("audio_enabled", next.audio) || (next.audio && !number("gain", next.gain)))) ||
+        (slides && !number("slide_interval", next.interval)) ||
+        ((slides || video) && !boolean("loop", next.loop))) {
         error = "Invalid media screen setting"; return false;
     }
+    if (next.wall_screen_enabled) string("target_object", next.target);
+    if (next.desk_screen_enabled) string("desk_fit_mode", next.desk_fit_mode);
+    if (slides) {
+        string("image_paths", next.images);
+        std::string_view remaining(next.images);
+        size_t count = 0;
+        while (!remaining.empty()) {
+            const auto end = remaining.find('|');
+            if (!Trim(remaining.substr(0,end)).empty()) ++count;
+            if (end == remaining.npos) break;
+            remaining.remove_prefix(end + 1);
+        }
+        if (count > kMaxSlides) {
+            error = "Slideshow rejected: " + std::to_string(count) + " images, limit " + std::to_string(kMaxSlides);
+            return false;
+        }
+    } else if (!window) string("source_path", next.path);
+#ifdef _WIN32
+    boolean("inspect_receivers", next.inspect_receivers);
+#endif
     // Text bindings use the same key/modifier encoding as camera and HUD.
     // Migrate the old prototype's fixed F8 default to the main-keyboard minus.
     if (values.contains("toggle_hotkey")) next.hotkey = Input::ParseKey(values["toggle_hotkey"], -1);
@@ -87,16 +120,19 @@ inline bool ParseConfiguration(std::string_view text, Configuration& out, std::s
         }
         if (next.hotkey == VK_F1 + 7) next.hotkey = VK_OEM_MINUS;
     }
-    if (values.contains("pause_hotkey")) next.pause_hotkey = values["pause_hotkey"].empty() ? 0 : Input::ParseKey(values["pause_hotkey"], -1);
-    if (values.contains("control_hotkey")) next.control_hotkey = values["control_hotkey"].empty() ? 0 : Input::ParseKey(values["control_hotkey"], -1);
+    if (video && values.contains("pause_hotkey")) next.pause_hotkey = values["pause_hotkey"].empty() ? 0 : Input::ParseKey(values["pause_hotkey"], -1);
+    if (window && values.contains("control_hotkey")) next.control_hotkey = values["control_hotkey"].empty() ? 0 : Input::ParseKey(values["control_hotkey"], -1);
     auto valid_binding = [](int key) {
         return key == 0 || (key > 0 && Input::BaseKey(key) > 0 && Input::BaseKey(key) <= 255);
     };
-    if ((next.source != "image" && next.source != "slideshow" && next.source != "video" && next.source != "window") ||
-        next.target.empty() || !valid_binding(next.hotkey) || !valid_binding(next.pause_hotkey) || !valid_binding(next.control_hotkey) ||
+#ifdef __ANDROID__
+    next.control_hotkey = 0;
+    next.gain = std::min(next.gain, 1.0);
+#endif
+    if (next.target.empty() || !valid_binding(next.hotkey) || !valid_binding(next.pause_hotkey) || !valid_binding(next.control_hotkey) ||
         (next.desk_fit_mode!="fit" && next.desk_fit_mode!="crop" && next.desk_fit_mode!="stretch") ||
-        (next.hotkey && (next.hotkey == next.pause_hotkey || next.hotkey == next.control_hotkey)) ||
-        (next.pause_hotkey && next.pause_hotkey == next.control_hotkey) ||
+        (next.hotkey && ((video && next.hotkey == next.pause_hotkey) ||
+            (window && next.hotkey == next.control_hotkey))) ||
         !ValidOutput(next.width, next.height, next.fps) || next.interval < 1 || next.interval > 3600 || next.gain < 0 || next.gain > 2) {
         error = "Media screen setting is out of range"; return false;
     }
@@ -106,7 +142,7 @@ inline std::vector<std::string> ImagePaths(const Configuration& config) {
     if (config.source != "slideshow") return config.path.empty() ? std::vector<std::string>{} : std::vector<std::string>{config.path};
     std::vector<std::string> result;
     std::string_view list(config.images);
-    while (!list.empty() && result.size() < 256) {
+    while (!list.empty() && result.size() < kMaxSlides) {
         auto end = list.find('|'); auto item = Trim(list.substr(0, end));
         if (!item.empty()) result.push_back(std::move(item));
         list = end == list.npos ? std::string_view{} : list.substr(end + 1);

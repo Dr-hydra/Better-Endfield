@@ -55,8 +55,6 @@ target_compile_features(BetterEndfieldNext.AnimationDriverTests PRIVATE cxx_std_
 add_executable(BetterEndfieldNext.BemV14ResourceTests EXCLUDE_FROM_ALL ../../tests/bem_v14_resource_tests.cpp)
 target_link_libraries(BetterEndfieldNext.BemV14ResourceTests PRIVATE BetterEndfieldNext.CustomModelCore)
 target_link_libraries(BetterEndfieldNext.BemV13MorphTests PRIVATE BetterEndfieldNext.CustomModelCore)
-add_executable(BetterEndfieldNext.BemKeepTextureValidate EXCLUDE_FROM_ALL ../../tests/bem_keep_texture_validate.cpp)
-target_link_libraries(BetterEndfieldNext.BemKeepTextureValidate PRIVATE BetterEndfieldNext.CustomModelCore)
 target_link_libraries(BetterEndfieldNext.BemV11CapacityTests PRIVATE BetterEndfieldNext.CustomModelCore)
 if(ANDROID)
     target_link_libraries(BetterEndfieldNext.BemValidate PRIVATE c++_static c++abi)

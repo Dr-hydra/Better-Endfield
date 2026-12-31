@@ -8,5 +8,10 @@
   <ItemGroup>
     <Compile Include="../../BetterEndfieldNext.Core/Models/GachaModels.cs" Link="GachaModels.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Services/GachaRecordStore.cs" Link="GachaRecordStore.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/GachaRules.cs" Link="GachaRules.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/GachaStatistics.cs" Link="GachaStatistics.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/GachaWebSnapshot.cs" Link="GachaWebSnapshot.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/SettingsFile.cs" Link="SettingsFile.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/GachaApiClient.cs" Link="GachaApiClient.cs" />
   </ItemGroup>
 </Project>

@@ -159,6 +159,7 @@ __pycache__/
 !scripts/Clean-Workspace.ps1
 !scripts/Test-Workspace.ps1
 !scripts/run_workspace_tests.py
+!scripts/build_workspace_tests.py
 !scripts/migrate_workspace.py
 !scripts/migrate_research.py
 !scripts/migrate_documents.py

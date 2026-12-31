@@ -8,7 +8,6 @@ touch F:\\zmd. The cases encode the seven defects the rewrite was meant to fix.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import struct
 import sys
@@ -24,10 +23,6 @@ sys.path.insert(0, str(SCRIPTS))
 import bem_repair as repair  # noqa: E402
 
 
-def sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def gate_available() -> bool:
     """True when the CLI modules import, i.e. the entry gate can be rechecked.
 
@@ -38,7 +33,9 @@ def gate_available() -> bool:
     try:
         repair._component_auto()
         return True
-    except Exception:
+    except ModuleNotFoundError as error:
+        if error.name != "zstandard":
+            raise
         return False
 
 
@@ -215,12 +212,12 @@ class RepairCase(unittest.TestCase):
     def test_ib_clamp_returns_count_and_leaves_file_untouched(self) -> None:
         ib = self.tmp / "ib.buf"
         ib.write_bytes(b"\x00" * (300 * 2))
-        before = sha(ib)
+        before = ib.read_bytes()
         report = repair.clamp_ib(ib, first=0, count=303, accept_truncation=True)
         self.assertTrue(report["changed"])
         self.assertEqual(report["clamped_count"], 300)
         self.assertEqual(report["dropped_triangles"], 1)
-        self.assertEqual(sha(ib), before)
+        self.assertEqual(ib.read_bytes(), before)
 
     def test_ib_clamp_refuses_unaligned_tail(self) -> None:
         ib = self.tmp / "ib.buf"
@@ -250,29 +247,24 @@ class RepairCase(unittest.TestCase):
         self.assertEqual(report["dropped"], 1)
         expected = info["header_len"] + (info["per_slice"] - info["mip_sizes"][0]) * 6
         self.assertEqual(out.stat().st_size, expected)
-        self.assertEqual(sha(path), sha(path))  # input untouched
-        self.assertEqual(path.stat().st_size, len(raw))
+        self.assertEqual(path.read_bytes(), raw)
 
-    def test_mipdrop_refuses_single_mip(self) -> None:
-        path = self.tmp / "single.dds"
-        path.write_bytes(dds_dx10(1024, 1024, 1))
-        with self.assertRaises(repair.Refused) as caught:
-            repair.drop_mip0(path, self.tmp / "out.dds")
-        self.assertEqual(caught.exception.code, "DDS_SINGLE_MIP")
-
-    def test_mipdrop_refuses_header_size_mismatch(self) -> None:
-        path = self.tmp / "broken.dds"
-        path.write_bytes(dds_dx10(64, 64, 4)[:-32])
-        with self.assertRaises(repair.Refused) as caught:
-            repair.drop_mip0(path, self.tmp / "out.dds")
-        self.assertEqual(caught.exception.code, "DDS_SIZE_MISMATCH")
-
-    def test_mipdrop_refuses_still_over_limit(self) -> None:
-        path = self.tmp / "big.dds"
-        path.write_bytes(dds_dx10(256, 256, 4))
-        with self.assertRaises(repair.Refused) as caught:
-            repair.drop_mip0(path, self.tmp / "out.dds", limit=1024)
-        self.assertEqual(caught.exception.code, "DDS_STILL_OVER_LIMIT")
+    def test_mipdrop_refusals_keep_input_and_leave_no_output(self) -> None:
+        cases = (
+            ("DDS_SINGLE_MIP", dds_dx10(1024, 1024, 1), {}),
+            ("DDS_SIZE_MISMATCH", dds_dx10(64, 64, 4)[:-32], {}),
+            ("DDS_STILL_OVER_LIMIT", dds_dx10(256, 256, 4), {"limit": 1024}),
+        )
+        for code, raw, options in cases:
+            with self.subTest(code=code):
+                path = self.tmp / "input.dds"
+                output = self.tmp / "out.dds"
+                path.write_bytes(raw)
+                with self.assertRaises(repair.Refused) as caught:
+                    repair.drop_mip0(path, output, **options)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertFalse(output.exists())
 
     def test_mipdrop_never_overwrites_input(self) -> None:
         path = self.tmp / "tex.dds"
@@ -616,12 +608,12 @@ class RepairCase(unittest.TestCase):
             indices=[[0, 9, 9, 0], [1, 2, 0, 0]],
             draws=[[0, 1, 0]],
         )
-        before = sha(project)
+        before = project.read_bytes()
         out = self.tmp / "fixed"
         report = repair.fix_skin(project, out)
         self.assertTrue(report["written"])
         self.assertEqual(report["changed_meshes"][0]["zeroed_indices"], 2)
-        self.assertEqual(sha(project), before)          # input untouched
+        self.assertEqual(project.read_bytes(), before)          # input untouched
         after = repair.audit_skin(out / "project.json")
         self.assertTrue(after["ok"])
         self.assertEqual(after["meshes"][0]["out_of_palette_with_zero_weight"], 0)
@@ -951,10 +943,6 @@ class RepairCase(unittest.TestCase):
         "[CommandListDraw0]\n"
         "drawindexed = 300, 0, 0\n"
     )
-
-    @staticmethod
-    def _gate_available() -> bool:
-        return gate_available()
 
     def test_entry_normalize_lowers_an_old_inline_program(self) -> None:
         path = self._ini(self.OLD_ENTRY)

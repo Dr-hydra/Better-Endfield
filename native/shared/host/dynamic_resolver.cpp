@@ -94,8 +94,8 @@ bool DynamicResolver::Initialize(std::string& error) {
         !method_get_return_type_ || !type_get_name_ || !class_get_field_from_name_ ||
         !field_get_offset_ || !field_get_type_ || !string_length_ || !string_chars_ ||
         !thread_attach_ || !thread_detach_ || !class_get_type_ ||
-        !type_get_object_ || !object_new_ || !string_new_ || !runtime_invoke_ ||
-        !object_unbox_ || !field_get_value_object_ || !gchandle_new_ ||
+        !type_get_object_ || !string_new_ || !runtime_invoke_ ||
+        !object_unbox_ || !gchandle_new_ ||
         !gchandle_free_ ||
         executable_ranges_.empty()) {
         error = "The client does not export the required IL2CPP metadata contract.";

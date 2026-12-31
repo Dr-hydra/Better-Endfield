@@ -31,7 +31,7 @@ bool ResolveRendererMaterialReplacementApi() {
     auto field=[&](const char* type,const char* name,BE_ResolvedFieldV1& result) {
         const BE_FieldDescriptorV1 descriptor{"Rendering.Beyond.dll","Beyond.Rendering",type,name,nullptr};
         const bool ok=g_host->resolve_field(g_host->context,&descriptor,&result)==BE_Result_Ok && result.field_info;
-        if (!ok) Log(std::string("[MaterialCacheSync] Active rebase field unavailable: ")+type+"."+name);
+        if (!ok) BE_LOG(Warn, std::string("[MaterialCacheSync] Active rebase field unavailable: ")+type+"."+name);
         return ok;
     };
     constexpr auto owner="EntityRenderHelperMaterialController";
@@ -42,7 +42,7 @@ bool ResolveRendererMaterialReplacementApi() {
         "cache.property_id","material.get_texture_by_id","material.set_texture_by_id",
         "material.enable_keyword","material.disable_keyword"};
     for (auto key:methods) if (!Contract(key) || !Contract(key)->resolved) {
-        Log(std::string("[MaterialCacheSync] Active rebase method unavailable: ")+key);return false;
+        BE_LOG(Warn, std::string("[MaterialCacheSync] Active rebase method unavailable: ")+key);return false;
     }
     api.active_ready=g_il2cpp_array_new &&
         g_host->resolve_class(g_host->context,"mscorlib.dll","System","Int32",&api.int_class)==BE_Result_Ok && api.int_class.class_info &&
@@ -53,7 +53,7 @@ bool ResolveRendererMaterialReplacementApi() {
         field(group,"vectorProperties",api.vector_properties) && field(group,"textureProperties",api.texture_properties) &&
         field(group,"keywordStates",api.keyword_states) && field(group,"depthOnlyPassControlling",api.depth_control) &&
         field(group,"src2dstMaterialDict",api.material_map);
-    if (!api.active_ready) Log("[MaterialCacheSync] Active game material rebase contracts unavailable");
+    if (!api.active_ready) BE_LOG(Warn, "[MaterialCacheSync] Active game material rebase contracts unavailable");
     return api.active_ready;
 }
 bool CacheCollectionCount(void* collection,int32_t& count) {
@@ -91,7 +91,7 @@ bool PrepareRendererMaterialReplacement(void* owner,RendererMaterialCacheSnapsho
     auto& api=g_material_cache_api;auto result=std::make_shared<RendererMaterialReplacementSnapshot>();
     void* controller=ReadMaterialCacheField(owner,api.mesh_controller);
     void* groups=ReadMaterialCacheField(controller,api.groups);int32_t count=0;
-    if (!controller || !CacheCollectionCount(groups,count)) {Log("[MaterialCacheSync] Active rebase group list unavailable");return false;}
+    if (!controller || !CacheCollectionCount(groups,count)) {BE_LOG(Warn, "[MaterialCacheSync] Active rebase group list unavailable");return false;}
     void* matched=nullptr;bool ok=false;
     for (int32_t i=0;i<count;++i) {
         void* args[]{&i};void* group=InvokeMaterialCacheList(groups,"get_Item",args,1,ok);
@@ -102,12 +102,12 @@ bool PrepareRendererMaterialReplacement(void* owner,RendererMaterialCacheSnapsho
             void* member_args[]{&j};void* info=InvokeMaterialCacheList(infos,"get_Item",member_args,1,ok);
             if (!ok) return false;
             if (info==snapshot.info.Get()) {
-                if (matched && matched!=group) {Log("[MaterialCacheSync] Active rebase renderer belongs to multiple groups");return false;}
+                if (matched && matched!=group) {BE_LOG(Info, "[MaterialCacheSync] Active rebase renderer belongs to multiple groups");return false;}
                 matched=group;
             }
         }
     }
-    if (!matched) {Log("[MaterialCacheSync] Active rebase renderer group not found");return false;}
+    if (!matched) {BE_LOG(Warn, "[MaterialCacheSync] Active rebase renderer group not found");return false;}
     if (!result->controller.Set(controller) || !result->group.Set(matched) ||
         !result->map.Set(ReadMaterialCacheField(matched,api.material_map)) ||
         !ReadMaterialCacheValue(matched,api.depth_control,result->depth_control)) return false;

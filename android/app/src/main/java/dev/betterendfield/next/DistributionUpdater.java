@@ -40,16 +40,18 @@ final class DistributionUpdater {
     }
     static void checkCancelled() throws IOException {if(cancelled.get() || Thread.currentThread().isInterrupted())throw new IOException("Cancelled");}
     static JSONObject state(Context context) throws Exception {
-        File file=new File(GameResourceStore.root(context),"state.json");return file.isFile()?GameResourceStore.json(file):new JSONObject();
+        File file=GameResourceStore.inside(GameResourceStore.root(context),"state.json");
+        return Files.notExists(file.toPath())?new JSONObject():GameResourceStore.json(file);
     }
-    private static void resumeCore(Context context) throws Exception {
+    static boolean prepareUpdate(Context context,boolean resume) throws Exception {
         synchronized(GameResourceStore.class) {
-            JSONObject active=state(context);active.put("auto.core.android",true);
-            File root=GameResourceStore.root(context);root.mkdirs();File tmp=new File(root,UUID.randomUUID()+".state.tmp");
-            try {
-                Files.write(tmp.toPath(),active.toString().getBytes(StandardCharsets.UTF_8));
-                Files.move(tmp.toPath(),new File(root,"state.json").toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
-            }finally{tmp.delete();}
+            JSONObject active=state(context);
+            if(!active.has("core.android") || active.optBoolean("auto.core.android",false))return true;
+            if(!resume)return false;
+            active.put("auto.core.android",true);
+            GameResourceStore.writeAtomic(GameResourceStore.inside(GameResourceStore.root(context),"state.json"),
+                    active.toString().getBytes(StandardCharsets.UTF_8));
+            return true;
         }
     }
     static JSONObject latestCore(JSONArray candidates) {
@@ -66,20 +68,18 @@ final class DistributionUpdater {
     }
     static String update(Context context,boolean resume) throws Exception {
         if(!busy.compareAndSet(false,true))throw new IOException(Text.of("资源更新正在进行"));
-        String phase="index";
+        String phase="preferences";
         cancelled.set(false);
         try {
+            if(!prepareUpdate(context,resume))return "core "+Text.of("已固定版本");
+            phase="index";
             JSONObject index=index();if(index==null)throw new IOException(Text.of("资源发布尚未就绪"));
             checkCancelled();
             GameResourceStore.Snapshot current=GameResourceStore.resolveCore(context);
             String key="core.android";
-            JSONObject state=state(context);
-            if(state.has(key) && !state.optBoolean("auto."+key,false) && !resume)
-                return "core "+Text.of("已固定版本");
             JSONObject best=latestCore(index.getJSONArray("resources"));
             if(best==null)return "core "+Text.of("暂无兼容资源");
             if(current!=null && GameResourceStore.compare(current.version(),best.getString("version"))>=0) {
-                if(resume)resumeCore(context);
                 return "core "+current.version();
             }
             String asset=best.getString("asset"),url=best.getString("url");
@@ -100,23 +100,14 @@ final class DistributionUpdater {
                 phase="install-core";
                 synchronized(GameResourceStore.class) {
                     JSONObject now=state(context);
-                    if(now.has(key) && !now.optBoolean("auto."+key,false) && !resume)throw new IOException(Text.of("已固定版本"));
+                    if(now.has(key) && !now.optBoolean("auto."+key,false))throw new IOException(Text.of("已固定版本"));
                     try(InputStream input=new FilterInputStream(new FileInputStream(file)) {
                         @Override public int read(byte[] b,int off,int len)throws IOException{checkCancelled();return super.read(b,off,len);}
                     }) {return GameResourceStore.install(context,input,true,best);}
                 }
             }finally{connection.disconnect();file.delete();}
         }catch(Exception failure){
-            android.util.Log.e("BetterEndfieldNext.Resources", "Resource update failed at "+phase, failure);
-            android.util.AtomicFile log=new android.util.AtomicFile(new File(context.getCacheDir(),"betterendfieldnext-resources.log"));
-            FileOutputStream output=null;
-            try {
-                StringWriter stack=new StringWriter();failure.printStackTrace(new PrintWriter(stack));
-                String message=System.currentTimeMillis()+" phase="+phase+"\n"+stack;
-                if(message.length()>16384)message=message.substring(0,16384);
-                output=log.startWrite();output.write(message.getBytes(StandardCharsets.UTF_8));
-                log.finishWrite(output);output=null;
-            }catch(Exception ignored){if(output!=null)log.failWrite(output);}
+            AppLog.e("BetterEndfieldNext.Resources", "Resource update failed at "+phase, failure);
             throw failure;
         }finally{busy.set(false);}
     }

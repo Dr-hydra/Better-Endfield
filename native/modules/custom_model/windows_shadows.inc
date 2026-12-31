@@ -6,7 +6,7 @@
 // replacement fully prepared and the shadow state untouched.
 bool PrepareWindowsShadows(const CharacterAdapter& adapter,const BemPocData& bem,
     void* asset,std::vector<PreparedBinding>& bindings) {
-    const auto decline=[](const std::string& why) {Log("Windows shadow takeover declined: "+why);return false;};
+    const auto decline=[](const std::string& why) {BE_LOG(Warn, "Windows shadow takeover declined: "+why);return false;};
     if (bindings.size()!=bem.components.size()) return decline("component transaction is incomplete");
     auto prepared=bindings;
     std::vector<bool> changed(bindings.size(),false);

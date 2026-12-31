@@ -4,6 +4,8 @@
     <TargetFramework>net9.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../ui/tests/ModelOverlaySettings/BemTestFixture.cs" Link="BemTestFixture.cs" />
+    <Compile Include="../../../native/tests/bem_ui_state/BemReportChecks.cs" Link="BemReportChecks.cs" />
     <Compile Include="../../../ui/BetterEndfieldNext.Core/Services/BemPackageService.cs" Link="BemPackageService.cs" />
     <Compile Include="../../../ui/BetterEndfieldNext.Core/Services/BemReportPresentation.cs" Link="BemReportPresentation.cs" />
     <Compile Include="../../../ui/BetterEndfieldNext.Core/Services/BemRuntimeSettings.cs" Link="BemRuntimeSettings.cs" />

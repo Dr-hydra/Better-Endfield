@@ -45,7 +45,7 @@ public:
     // Whether a patched target has been entered; nullopt when untracked.
     std::optional<bool> Called(void* target);
     // Logs first calls and hooks still idle at the report checkpoints.
-    void Poll();
+    void Poll(bool diagnose_references = false);
 
 private:
     struct Probe {

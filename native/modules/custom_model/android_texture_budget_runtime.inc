@@ -110,7 +110,7 @@ void AndroidObserveQualityLevel(int32_t level,bool expensive) {
     // Restore the old tier's stored budget before leaving it. Otherwise a
     // return to that tier would mistake our saved override for a game base.
     if(pump && before!=level && !AndroidRestoreTierLease())
-        Log("Android texture budget: old tier restoration not confirmed before quality change");
+        BE_LOG(Debug, "Android texture budget: old tier restoration not confirmed before quality change");
     g_original_android_quality_setter(level,expensive);
     if(!pump) {AndroidRecordBudgetRequest(0,false,-1,false);return;}
     const int32_t after=g_android_quality_getter();
@@ -136,7 +136,7 @@ void InitializeAndroidTextureBudget() {
         reinterpret_cast<void*>(&AndroidObserveQualityLevel),
         reinterpret_cast<void**>(&g_original_android_quality_setter))==BE_Result_Ok && g_original_android_quality_setter;
     g_android_budget_hooks_ready.store(quality_hook,std::memory_order_release);
-    Log(quality_hook?"Android texture budget coordinator ready: native game requests and tier changes tracked":
+    BE_LOG(Debug, quality_hook?"Android texture budget coordinator ready: native game requests and tier changes tracked":
         "Android texture budget coordinator unavailable: original budget retained");
 }
 
@@ -226,7 +226,7 @@ bool TickAndroidTextureBudget(bool force_lod,bool restoring=false) noexcept {
             }
         }
         if(d.action!=AndroidTextureBudgetPolicy::Action::None || now>=g_android_next_budget_report_ms) {
-            Log("Android texture budget event="+std::string(AndroidTextureBudgetPolicy::ReasonText(d.reason))+
+            BE_LOG(Debug, "Android texture budget event="+std::string(AndroidTextureBudgetPolicy::ReasonText(d.reason))+
                 " baseMiB="+std::to_string(static_cast<double>(d.base_bytes)/AndroidTextureBudgetPolicy::MiB)+
                 " observedMiB="+std::to_string(budget)+
                 " desiredMiB="+std::to_string(static_cast<double>(s.desired_bytes)/AndroidTextureBudgetPolicy::MiB)+

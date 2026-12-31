@@ -62,7 +62,7 @@ void* BE_CALL StringFake(void*,const char* text){strings.push_back(std::make_uni
 void* BE_CALL UnboxFake(void*,void* box){return box;}
 uint32_t BE_CALL PinFake(void*,void* object,int){const auto pin=next_pin++;pins[pin]=object;return pin;}
 void BE_CALL UnpinFake(void*,uint32_t pin){pins.erase(pin);}
-void BE_CALL LogFake(void*,const char*,const char*){}
+void BE_CALL LogFake(void*,const char*, BE_LogLevel,const char*){}
 int main() {
     auto defaults=ParseConfiguration("");
     CHECK(!defaults.character_outline_enabled);CHECK(defaults.character_outline_key==0xDC);
@@ -76,10 +76,18 @@ int main() {
     config.enabled=false;CO::Publish(config);CHECK(!std::atomic_load(&CO::settings)->enabled);
     config.enabled=true;CO::Publish(config);CHECK(std::atomic_load(&CO::settings)->enabled);
 
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_new=NewFake;host.string_new=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_new=NewFake;host.string_new=StringFake;
     host.field_get_value_object=FieldFake;host.object_unbox=UnboxFake;host.gchandle_new=PinFake;host.gchandle_free=UnpinFake;host.log=LogFake;g_host=&host;
     for(size_t i=0;i<std::size(CO::methods);++i)CO::methods[i].value.method_info=reinterpret_cast<void*>(i+1);
     CO::Runtime runtime;
+    CO::Settings no_slots;no_slots.enabled=true;
+    for(auto& slot:no_slots.slots)slot.enabled=false;
+    runtime.Tick(no_slots);CHECK(runtime.resolve_attempts==0 && asset_loads==0);
+    CHECK(!runtime.Resolve(1000));CHECK(!runtime.Resolve(1100));CHECK(runtime.resolve_attempts==1);
+    CHECK(!runtime.Resolve(3000));CHECK(!runtime.Resolve(5000));CHECK(!runtime.Resolve(7000));
+    CHECK(runtime.resolve_attempts==3);
+    runtime.Tick(no_slots);no_slots.slots[0].enabled=true;
+    runtime.Tick(no_slots);CHECK(runtime.resolve_attempts==1); // re-enabled after a scene/loading boundary
     runtime.effect_class.type_object=effect_type;
     runtime.effect_data_field.field_info=reinterpret_cast<void*>(1);
     runtime.effect_material_field.field_info=reinterpret_cast<void*>(2);

@@ -1,3 +1,5 @@
+Imports BetterEndfieldNext.Core.Services
+
 Public Class PclLogger
     Inherits FileLogger
 
@@ -6,7 +8,7 @@ Public Class PclLogger
 
     Protected Shared Function FilterAccessToken(Raw As String, FilterChar As Char) As String
         If Raw Is Nothing Then Return Nothing
-        Return Raw.RegexReplace("(?i)(access[_-]?token[""'\s:=]+)[^""'\s&]+", Function(m) m.Groups(1).Value & New String(FilterChar, 8))
+        Return DiagnosticLogs.Redact(Raw)
     End Function
 
     Protected Shared Function FilterUserName(Raw As String, FilterChar As Char) As String
@@ -45,7 +47,7 @@ Public Class PclLogger
             Case LogBehavior.AlertThenCrash
                 '先同步落盘：这条路径会强退进程，StreamWriter 的缓冲会全丢，
                 '不在这里写就永远拿不到栈。
-                WriteCrashSync("AlertThenCrash", DetailText, Ex)
+                WriteDiagnostic("AlertThenCrash", DetailText, Ex)
                 Static FirstTrigger As Boolean = True
                 Static LastToastTick As Long = 0
                 If FirstTrigger Then
@@ -63,21 +65,32 @@ Public Class PclLogger
                     End If
                 End If
         End Select
-        '遥测
-        If Behavior >= LogBehavior.Toast Then Telemetry("错误日志", "Exception", DetailText)
     End Sub
 
-    ''' <summary>把崩溃信息同步追加到 logs/crash.log。失败也不抛，避免在异常处理里再炸一次。</summary>
-    Private Sub WriteCrashSync(source As String, detail As String, ex As Exception)
+    Private Shared ReadOnly DiagnosticLock As New Object()
+    Private Shared ExitRecorded As Boolean
+
+    Friend Shared Sub WriteDiagnostic(source As String, detail As String, ex As Exception, Optional normalExit As Boolean = False)
         Try
-            Dim folder = IO.Path.Combine(PathUtils.CurrentFolder, "logs")
-            IO.Directory.CreateDirectory(folder)
-            Dim text =
-                $"===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} {source}{Environment.NewLine}" &
-                detail & Environment.NewLine &
-                If(ex IsNot Nothing, ex.ToString(), "(无异常对象)") & Environment.NewLine
-            IO.File.AppendAllText(IO.Path.Combine(folder, "crash.log"), text)
+            SyncLock DiagnosticLock
+                If normalExit AndAlso ExitRecorded Then Return
+                If Logger.Instance.MinLevel > If(normalExit, LogLevel.Info, LogLevel.Error) Then Return
+                Dim folder = DiagnosticLogs.Folder
+                IO.Directory.CreateDirectory(folder)
+                Dim path = IO.Path.Combine(folder, If(normalExit, "exit.log", "crash.log"))
+                Dim severity = If(normalExit, "INFO", "ERROR")
+                Dim message = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{severity}] [manager] [tid={Environment.CurrentManagedThreadId}] pid={Environment.ProcessId} {source}" &
+                              Environment.NewLine & detail & Environment.NewLine & If(ex?.ToString(), "")
+                message = FilterUserName(FilterAccessToken(message, "*"c), "*"c)
+                If message.Length > 65536 Then message = message.Substring(0, 65536) & "…"
+                If IO.File.Exists(path) AndAlso New IO.FileInfo(path).Length >= 1024 * 1024 Then
+                    IO.File.Move(path, path & ".1", True)
+                End If
+                IO.File.AppendAllText(path, message & Environment.NewLine)
+                If normalExit Then ExitRecorded = True
+            End SyncLock
         Catch
+            ' Failure to persist an exit marker must never interrupt shutdown.
         End Try
     End Sub
 
@@ -86,63 +99,27 @@ End Class
 Public Class BetterEndfieldGuiLogger
     Inherits PclLogger
 
-    Private ReadOnly SessionId As String = Guid.NewGuid().ToString("N").Substring(0, 8)
-    Private ReadOnly SyncRoot As New Object
-    Private Writer As IO.StreamWriter
-
     Public Overrides Sub Init()
-        Dim Folder = If(String.IsNullOrWhiteSpace(logFolder), IO.Path.Combine(PathUtils.CurrentFolder, "logs"), logFolder)
-        Dim LogPath = IO.Path.Combine(Folder, "better_endfield_gui.log")
-        Try
-            IO.Directory.CreateDirectory(Folder)
-            SyncLock SyncRoot
-                For Index = 4 To 1 Step -1
-                    Dim Older = $"{LogPath}.{Index}"
-                    Dim Newer = $"{LogPath}.{Index + 1}"
-                    If IO.File.Exists(Newer) Then IO.File.Delete(Newer)
-                    If IO.File.Exists(Older) Then IO.File.Move(Older, Newer)
-                Next
-                If IO.File.Exists($"{LogPath}.1") Then IO.File.Delete($"{LogPath}.1")
-                If IO.File.Exists(LogPath) Then IO.File.Move(LogPath, $"{LogPath}.1")
-                Writer = New IO.StreamWriter(PathUtils.ForApi(LogPath), append:=True) With {.AutoFlush = True}
-            End SyncLock
-        Catch ex As Exception
-            System.Diagnostics.Debug.WriteLine($"GUI 日志初始化失败：{ex.Message}")
-        End Try
+        ' The shared writer owns batching, rotation, masking and export.
+    End Sub
+
+    Public Shared Function ConfiguredLevel() As LogLevel
+        Dim level As LogLevel
+        If System.Enum.TryParse(DiagnosticLogs.ManagerLevel, True, level) Then Return level
+        Return LogLevel.Info
+    End Function
+
+    Public Shared Sub Reload()
+        DiagnosticLogs.Reload()
+        Logger.Instance.MinLevel = ConfiguredLevel()
     End Sub
 
     Public Overrides Function Format(Text As String, Level As LogLevel, FilePath As String, Ex As Exception) As String
-        Dim Prefix = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} [{GetBackendLevelName(Level)}] [{SessionId}] GUI"
-        Dim Source = PathUtils.GetLastPart(FilePath).BeforeFirst(".")
-        If Not String.IsNullOrWhiteSpace(Source) Then Prefix &= $"[{Source}]"
-        Prefix &= ": "
-
-        Text = If(Text, "")
-        Text = FilterUserName(FilterAccessToken(Text, "*"c), "*"c)
-        Dim Lines = Text.Replace(vbCrLf, vbLf).Replace(vbCr, vbLf).Split({vbLf}, System.StringSplitOptions.None)
-        Return String.Join(vbCrLf, Lines.Select(Function(Line) Prefix & Line))
+        Dim source = PathUtils.GetLastPart(FilePath).BeforeFirst(".")
+        Return $"[{source}] " & FilterUserName(If(Text, ""), "*"c)
     End Function
 
-    Public Overrides Sub Output(entry As LogEntry)
-        System.Diagnostics.Debug.WriteLine(entry.message)
-        SyncLock SyncRoot
-            Writer?.WriteLine(entry.message)
-        End SyncLock
+    Protected Overrides Sub Publish(entry As LogEntry)
+        DiagnosticLogs.Write(entry.Level.ToString().ToLowerInvariant(), entry.message)
     End Sub
-
-    Private Shared Function GetBackendLevelName(Level As LogLevel) As String
-        Select Case Level
-            Case LogLevel.Trace
-                Return "Trace"
-            Case LogLevel.Info
-                Return "Information"
-            Case LogLevel.Warn
-                Return "Warning"
-            Case LogLevel.Error
-                Return "Error"
-            Case Else
-                Return Level.ToString()
-        End Select
-    End Function
-
 End Class

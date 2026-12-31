@@ -44,6 +44,8 @@
     <sys:String x:Key="Loc.Voice.PackSummary">已启用 {0}/{1} · 重复语音以上方为准</sys:String>
     <sys:String x:Key="Loc.Voice.PackActive">生效 {0}/{1} 条</sys:String>
     <sys:String x:Key="Loc.Voice.PackDisabled">已停用 · {0} 条</sys:String>
+    <sys:String x:Key="Loc.Voice.PackCleanup">设置已保存，部分旧语音包文件暂时无法清理。</sys:String>
+    <sys:String x:Key="Loc.Voice.PackRecovery">设置或文件不完整，请核对后启用或重新导入。</sys:String>
     <sys:String x:Key="Loc.Voice.PackDisabledSingle">已停用 · 1 条</sys:String>
     <sys:String x:Key="Loc.Voice.EnablePack">启用「{0}」</sys:String>
     <sys:String x:Key="Loc.Voice.DisablePack">停用「{0}」</sys:String>
@@ -81,6 +83,9 @@
     <sys:String x:Key="Loc.Combat.Operator">角色 {0}</sys:String>
     <sys:String x:Key="Loc.Combat.KeyConflict">记录和悬浮窗不能使用同一个快捷键。</sys:String>
     <sys:String x:Key="Loc.Combat.Loading">正在读取战斗记录…</sys:String>
+    <sys:String x:Key="Loc.Combat.Skipped">已跳过 {0} 条无法读取、{1} 条格式错误、{2} 条版本不支持的记录</sys:String>
+    <sys:String x:Key="Loc.Combat.PartialTotals">总量可能不完整</sys:String>
+    <sys:String x:Key="Loc.Combat.PartialDetails">明细不完整</sys:String>
     <sys:String x:Key="Loc.Combat.Failed">读取失败，请刷新重试。</sys:String>
     <sys:String x:Key="Loc.Combat.Filtered">已筛选</sys:String>
     <sys:String x:Key="Loc.Combat.HideFilters">收起筛选</sys:String>
@@ -131,6 +136,12 @@
 
     <sys:String x:Key="Loc.Display.Filter">ReShade 预设 (*.ini;*.txt)|*.ini;*.txt|所有文件 (*.*)|*.*</sys:String>
 
+    <sys:String x:Key="Loc.Steam.InvalidCache">元数据缓存不可用</sys:String>
+    <sys:String x:Key="Loc.Steam.InvalidReceipt">安装回执不可用</sys:String>
+    <sys:String x:Key="Loc.Steam.IncompleteLibraries">部分游戏库无法读取</sys:String>
+    <sys:String x:Key="Loc.Steam.PartialRestore">部分账号已还原。请检查缺失或手动修改的账号配置，修复后重试。</sys:String>
+    <sys:String x:Key="Loc.Steam.Changed">读取期间设置或缓存已改变，请重试。</sys:String>
+    <sys:String x:Key="Loc.Steam.TimedOut">读取 Steam 元数据超时，请稍后重试。</sys:String>
     <sys:String x:Key="Loc.Steam.Build">版本 {0}  ·  {1} 个资源清单</sys:String>
     <sys:String x:Key="Loc.Steam.Files">{0:N0} 个文件  ·  {1:N0} 字节</sys:String>
     <sys:String x:Key="Loc.Steam.Filter">Steam 元数据 (*.json)|*.json|所有文件 (*.*)|*.*</sys:String>
@@ -145,6 +156,10 @@
     <sys:String x:Key="Loc.About.Stable">最新正式版 {0}</sys:String>
     <sys:String x:Key="Loc.About.Latest">{0}可下载 {1}</sys:String>
     <sys:String x:Key="Loc.About.Updated">{0}已更新至 {1}</sys:String>
+    <sys:String x:Key="Loc.About.ResourceIncompatible">资源格式较新，请更新管理器。</sys:String>
+    <sys:String x:Key="Loc.About.ResourceRefresh">管理器已刷新资源。请重新打开当前功能页，已运行的游戏需重启。</sys:String>
+    <sys:String x:Key="Loc.About.ResourceDamaged">资源损坏，可导入同版资源包修复</sys:String>
+    <sys:String x:Key="Loc.Launch.NoInjection">本次按“不注入”启动，已开启的游戏内增强功能不会生效。</sys:String>
     <sys:String x:Key="Loc.About.Current">{0}已是最新版本</sys:String>
     <sys:String x:Key="Loc.About.Pinned">{0}已固定</sys:String>
     <sys:String x:Key="Loc.About.Unavailable">{0}暂无兼容版本</sys:String>

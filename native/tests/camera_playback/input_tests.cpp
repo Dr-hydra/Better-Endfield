@@ -40,6 +40,7 @@ void Reset() {
     g_raw_keyboard_seen = false;
     g_pad_down = 0;
     g_nav_down = 0;
+    g_main_enter_down = false;
     ClearMouseInput();
     original_calls = 0;
     g_original_raw_input_data = &ReadData;
@@ -158,7 +159,22 @@ int main() {
     }
     Reset();
     Deliver(Key(0x1C, 0, VK_RETURN));
-    CHECK(!KeyDown(kVkNumpadEnter));
+    CHECK(KeyDown(VK_RETURN) && !KeyDown(kVkNumpadEnter));
+    Deliver(Key(0x1C, RI_KEY_BREAK, VK_RETURN));
+    Deliver(Key(0x1C, RI_KEY_E0, VK_RETURN));
+    CHECK(!KeyDown(VK_RETURN) && KeyDown(kVkNumpadEnter));
+    Deliver(Key(0x1C, RI_KEY_E0 | RI_KEY_BREAK, VK_RETURN));
+    CHECK(!KeyDown(VK_RETURN) && !KeyDown(kVkNumpadEnter));
+    Shortcut command;
+    CHECK(!command.Update('K', true, false, true));
+    CHECK(!command.Update('K', true, true, false)); // Ctrl+K does not trigger the bare K
+    CHECK(!command.Update('K', true, true, true));  // Ctrl released first
+    CHECK(!command.Update('K', true, false, true));
+    CHECK(command.Update('K', true, true, true));
+    CHECK(!command.Update('K', false, false, true)); // focus lost
+    CHECK(!command.Update('K', true, true, true));   // held when focus returns
+    CHECK(!command.Update('K', true, false, true));
+    CHECK(command.Update('K', true, true, true));
     Deliver(Key(0x49, RI_KEY_E1, VK_PAUSE));
     CHECK(g_nav_down == 0 && g_pad_down == 0);
 

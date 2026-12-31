@@ -39,8 +39,8 @@ void BeginReceiverInspection() {
         int32_t dimension=0; void* size_args[]{&dimension}; inspection_count=Value<int32_t>(ControlArrayLength,inspection_array,size_args);
         if (inspection_count<0 || inspection_count>100000) throw std::runtime_error("Renderer survey exceeds bounds");
         inspection_index=inspection_nearby=0; inspection_deadline=Now()+10000;
-        Log("Screen receiver survey started: renderers="+std::to_string(inspection_count)+" camera="+InspectionVector(inspection_camera)+" radius=15; read-only");
-    } catch (const std::exception& error) { CancelReceiverInspection(); Log(std::string("Screen receiver survey unavailable: ")+error.what()); }
+        BE_LOG(Debug, "Screen receiver survey started: renderers="+std::to_string(inspection_count)+" camera="+InspectionVector(inspection_camera)+" radius=15; read-only");
+    } catch (const std::exception& error) { CancelReceiverInspection(); BE_LOG(Warn, std::string("Screen receiver survey unavailable: ")+error.what()); }
 }
 void ReceiverInspectionFrame() {
     if (!inspection_array) return;
@@ -60,7 +60,7 @@ void ReceiverInspectionFrame() {
                 void* component_args[]{control_mesh_class.type_object}; auto filter=Invoke(ControlComponent,renderer,component_args);
                 if (IsAlive(filter)) { auto mesh=Invoke(ControlMesh,filter); if (IsAlive(mesh)) mesh_name=String(Invoke(GetName,mesh)); }
             } catch (...) {}
-            Log("Screen survey receiver: id="+std::to_string(id)+" path="+path+" center="+InspectionVector(bounds.center)+" extents="+InspectionVector(bounds.extents)+" mesh="+mesh_name);
+            BE_LOG(Debug, "Screen survey receiver: id="+std::to_string(id)+" path="+path+" center="+InspectionVector(bounds.center)+" extents="+InspectionVector(bounds.extents)+" mesh="+mesh_name);
             auto array=Invoke(InspectMaterials,renderer);
             if (!array) continue;
             auto handle=host->gchandle_new(host->context,array,0);
@@ -78,16 +78,16 @@ void ReceiverInspectionFrame() {
                         auto texture=Invoke(MaterialGetTexture,material,id_args); if (!IsAlive(texture)) continue;
                         info+=" "+std::string(property)+"="+String(Invoke(GetName,texture));
                     }
-                    Log(info);
+                    BE_LOG(Info, info);
                 }
             } catch (...) { host->gchandle_free(host->context,handle); throw; }
             host->gchandle_free(host->context,handle);
         }
         if (inspection_index>=inspection_count || inspection_nearby>=96 || Now()>=inspection_deadline) {
-            Log("Screen receiver survey finished: scanned="+std::to_string(inspection_index)+"/"+std::to_string(inspection_count)+" nearby="+std::to_string(inspection_nearby)+" truncated="+(inspection_index<inspection_count?"true":"false"));
+            BE_LOG(Warn, "Screen receiver survey finished: scanned="+std::to_string(inspection_index)+"/"+std::to_string(inspection_count)+" nearby="+std::to_string(inspection_nearby)+" truncated="+(inspection_index<inspection_count?"true":"false"));
             CancelReceiverInspection(); inspection_done=true;
         }
-    } catch (const std::exception& error) { CancelReceiverInspection(); inspection_done=true; Log(std::string("Screen receiver survey stopped: ")+error.what()); }
+    } catch (const std::exception& error) { CancelReceiverInspection(); inspection_done=true; BE_LOG(Debug, std::string("Screen receiver survey stopped: ")+error.what()); }
 }
 void InspectionContracts() {
     Class(kCore,"UnityEngine","Renderer",inspection_renderer_class,false);

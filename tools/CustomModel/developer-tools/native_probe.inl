@@ -123,10 +123,10 @@ void ReadProbeRequest(const std::filesystem::path& root) {
     const std::string requested_path(reinterpret_cast<const char*>(encoded.data()),encoded.size());
     if (!std::filesystem::exists(request)) { WriteProbeStatus("request_not_found",requested_path); return; }
     if (g_probe_status_path.empty()) g_probe_status_path=root/"native-probe.status.json";
-    if (std::filesystem::file_size(request)>131072) { WriteProbeStatus("request_invalid","too large"); Log("Native probe request too large; disabled."); return; }
+    if (std::filesystem::file_size(request)>131072) { WriteProbeStatus("request_invalid","too large"); BE_LOG(Warn, "Native probe request too large; disabled."); return; }
     std::ifstream in(request,std::ios::binary);
     NativeProbeState state;
-    if (!ParseProbeRequest(in,state)) { WriteProbeStatus("request_invalid",requested_path); Log("Invalid native probe request; disabled."); return; }
+    if (!ParseProbeRequest(in,state)) { WriteProbeStatus("request_invalid",requested_path); BE_LOG(Warn, "Invalid native probe request; disabled."); return; }
     std::ifstream stop(root/"native-probe.stop"); std::string stopped_run; std::getline(stop,stopped_run);
     if(stopped_run==state.run) { WriteProbeStatus("stopped","This collection was explicitly stopped."); return; }
     state.request=request;
@@ -134,9 +134,9 @@ void ReadProbeRequest(const std::filesystem::path& root) {
     state.output=root/"native-probe"/(state.run+suffix+".jsonl");
     std::filesystem::create_directories(state.output.parent_path());
     // A run ID cannot append across launches and accidentally mix observations.
-    if (std::filesystem::exists(state.output)) { WriteProbeStatus("run_already_exists",state.run); Log("Native probe run already exists; generate a fresh request."); return; }
+    if (std::filesystem::exists(state.output)) { WriteProbeStatus("run_already_exists",state.run); BE_LOG(Warn, "Native probe run already exists; generate a fresh request."); return; }
     state.active=true; g_probe=std::move(state);
-    Log("Native probe armed: "+g_probe.run+" targets="+std::to_string(g_probe.items.size()));
+    BE_LOG(Info, "Native probe armed: "+g_probe.run+" targets="+std::to_string(g_probe.items.size()));
     WriteProbeStatus("armed",requested_path);
 }
 std::string ProbeRenderer(const NativeProbeItem& expected,void* renderer,bool& ok) {
@@ -250,7 +250,7 @@ void CaptureNativeProbe(void* asset) {
             if (ObjectName(renderer)!=expected->mesh || ProbeCanonicalPath(BuildTransformPath(renderer))!=expected->path) continue;
             if (found) ambiguous=true; else found=renderer;
         }
-        if (!found || ambiguous) { complete=false; Log("Native probe target missing/ambiguous: "+expected->path); continue; }
+        if (!found || ambiguous) { complete=false; BE_LOG(Warn, "Native probe target missing/ambiguous: "+expected->path); continue; }
         if(!first) rows+=','; first=false; rows+=ProbeRenderer(*expected,found,complete);
     }
     rows+=']';
@@ -264,8 +264,8 @@ void CaptureNativeProbe(void* asset) {
        <<",\"process_id\":"<<GetCurrentProcessId()<<",\"mode\":"<<ProbeJson(g_probe.sweep?"sweep":"targeted")
        <<",\"renderer_count\":"<<count<<",\"complete\":"<<(complete?"true":"false")<<",\"renderers\":"<<rows<<"}\n";
     out.flush();
-    if (!out) { WriteProbeStatus("capture_write_failed",resource); Log("Native probe write failed."); return; }
-    Log("Native probe captured: "+resource+" complete="+std::to_string(complete));
+    if (!out) { WriteProbeStatus("capture_write_failed",resource); BE_LOG(Error, "Native probe write failed."); return; }
+    BE_LOG(Info, "Native probe captured: "+resource+" complete="+std::to_string(complete));
     if (complete) g_probe.done.insert(resource);
     WriteProbeStatus(complete?"captured":"capture_incomplete",resource);
     bool all=true;
@@ -274,8 +274,8 @@ void CaptureNativeProbe(void* asset) {
     if (all && !g_probe.persistent) {
         g_probe.active=false;
         const auto completed=g_probe.request.parent_path()/(g_probe.run+".completed");
-        if (std::filesystem::exists(g_probe.request) && !MoveFileExW(g_probe.request.c_str(),completed.c_str(),MOVEFILE_REPLACE_EXISTING)) Log("Native probe disarm rename failed; run-ID guard remains active.");
-        Log("Native probe complete and disabled: "+g_probe.run);
+        if (std::filesystem::exists(g_probe.request) && !MoveFileExW(g_probe.request.c_str(),completed.c_str(),MOVEFILE_REPLACE_EXISTING)) BE_LOG(Error, "Native probe disarm rename failed; run-ID guard remains active.");
+        BE_LOG(Info, "Native probe complete and disabled: "+g_probe.run);
         WriteProbeStatus("complete");
     }
 }

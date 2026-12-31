@@ -9,7 +9,7 @@ namespace EiemFake {
 using BetterEndfieldNext::EiemBody::kMaxActors;
 using BetterEndfieldNext::EiemBody::LoadState;
 struct Actor {
-    bool ready = false, active = false;
+    bool ready = false, active = false, can_start = true, face_fallback = false;
     LoadState load_state = LoadState::Idle;
     std::string motion, face;
     void* entity = nullptr;
@@ -37,7 +37,7 @@ inline void SetAllLoadStates(LoadState state) {
 } // namespace EiemFake
 
 namespace BetterEndfieldNext::EiemBody {
-bool Initialize(const BE_HostApiV1*, const std::wstring&) {++EiemFake::initialize_calls;return EiemFake::available;}
+bool Initialize(const BE_HostApiV2*) {++EiemFake::initialize_calls;return EiemFake::available;}
 bool Available() {return EiemFake::available;}
 bool EnsureActor(int actor) {
     if (!EiemFake::available || actor < 0 || actor >= kMaxActors) return false;
@@ -51,6 +51,7 @@ void Load(int actor,const std::string& motion,const std::string& face) {
 }
 LoadState LoadStatus(int actor) {return EiemFake::actors[actor].load_state;}
 double DurationSeconds(int actor) {return EiemFake::actors[actor].duration;}
+bool FaceFallback(int actor) {return EiemFake::actors[actor].face_fallback;}
 void SetTarget(int actor,void* entity,void* animator,void* movement) {
     auto& a=EiemFake::actors[actor];a.entity=entity;a.animator=animator;a.movement=movement;
 }
@@ -64,7 +65,7 @@ void SetActorAnchor(int actor,bool valid,const float position[3],const float[4])
     if(valid)for(int i=0;i<3;++i)EiemFake::actor_anchor_position[actor][i]=position[i];
 }
 bool Start(int actor,const char*) {
-    auto& a=EiemFake::actors[actor];++a.starts;a.active=EiemFake::start_result;return EiemFake::start_result;
+    auto& a=EiemFake::actors[actor];++a.starts;a.active=a.can_start&&EiemFake::start_result;return a.active;
 }
 void Stop(int actor,const char*) {auto& a=EiemFake::actors[actor];++a.stops;a.active=false;}
 bool Active(int actor) {return EiemFake::actors[actor].active;}

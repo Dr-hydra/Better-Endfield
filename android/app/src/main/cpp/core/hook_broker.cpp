@@ -37,6 +37,7 @@ BetterEndfieldNext::Hooks::Chain& Chains(Registry& registry) {
 }
 // Registry mutex held. Logs the call order of target's active owners.
 void LogOwners(Registry& registry, void* target, const std::string& event) {
+    if (!RuntimeLogEnabled(nullptr, "host.hooks", BE_Log_Debug)) return;
     std::string owners;
     for (const auto& module : Chains(registry).Modules(target))
         owners += (owners.empty() ? "" : " -> ") + module;
@@ -45,7 +46,7 @@ void LogOwners(Registry& registry, void* target, const std::string& event) {
     const std::string text = std::string("native hook chain at ") + address + " after " + event + ": " +
         (owners.empty() ? std::string("all owners released, pass-through to original")
                         : owners + " -> original");
-    LogInfo("host.hooks", text.c_str());
+    RuntimeLog(nullptr, "host.hooks", BE_Log_Debug, text.c_str());
 }
 std::string BrokerOwner(const HookBroker* broker) {
     char text[48]{};

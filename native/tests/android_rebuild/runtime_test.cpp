@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include "core/startup_requirements.h"
 #include <string>
 #define private public
 #include "core/runtime.h"
@@ -20,6 +21,11 @@ static bool boxingFails=false,parseThrows=false;
 static void ParseEntry(){}
 static MethodInfo method{reinterpret_cast<void*>(&ParseEntry)};
 int main(){
+    static_assert(HasImageLookup(true, false, true, true));
+    static_assert(HasImageLookup(true, true, false, false));
+    static_assert(!HasImageLookup(true, false, false, true));
+    static_assert(!HasImageLookup(true, false, true, false));
+    static_assert(!HasImageLookup(false, true, true, true));
     Il2CppRuntime rt;
     rt.field_get_flags_=[](const FieldInfo*f){return f->flags;};
     rt.field_get_value_object_=[](const FieldInfo*,void*)->void*{++fieldCalls;return boxingFails?nullptr:&boxed;};

@@ -54,7 +54,7 @@ D(void, il2cpp_gchandle_free, uint32_t);
 #undef D
 
 static HMODULE hGA = nullptr;
-// BE-PATCH(hook-broker): set by eiem_body.cpp; wraps BE_HostApiV1::create_hook.
+// BE-PATCH(hook-broker): set by eiem_body.cpp; wraps BE_HostApiV2::create_hook.
 static bool (*g_eiemCreateHook)(void *target, void *detour, void **original) = nullptr;
 struct MInfo {
   void *mp;

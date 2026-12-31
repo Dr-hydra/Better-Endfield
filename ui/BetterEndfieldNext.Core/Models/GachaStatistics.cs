@@ -9,7 +9,10 @@ public sealed record GachaSixStarResult(
     bool IsFree,
     string? PoolId,
     string? GachaTs,
-    string SeqId);
+    string SeqId)
+{
+    public bool IsUpKnown { get; init; } = true;
+}
 
 public sealed record GachaPoolStatistics(
     string PoolType,
@@ -45,7 +48,7 @@ public static class GachaStatisticsCalculator
         rule ??= GachaPoolRules.For(records.FirstOrDefault()?.PoolType);
 
         int pity = Math.Max(0, startingPity), freePity = 0, paid = 0, free = 0, six = 0, up = 0;
-        int carryPity = Math.Max(0, startingPity);
+        int carryPity = Math.Max(0, startingPity), offRate = 0;
         var sixStars = new List<GachaSixStarResult>();
         var freeSixStars = new List<GachaSixStarResult>();
         foreach (GachaRecord item in records)
@@ -65,13 +68,16 @@ public static class GachaStatisticsCalculator
             if (item.Rarity != 6) continue;
 
             six++;
-            bool isUp = upIds is not null &&
+            bool known = upIds is { Count: > 0 } &&
+                (!string.IsNullOrWhiteSpace(item.CharId) || !string.IsNullOrWhiteSpace(item.WeaponId));
+            bool isUp = known && upIds is not null &&
                 ((item.CharId is not null && upIds.Contains(item.CharId)) ||
                  (item.WeaponId is not null && upIds.Contains(item.WeaponId)));
             if (isUp) up++;
+            else if (known) offRate++;
             var result = new GachaSixStarResult(item.Name, item.CharId ?? item.WeaponId, item.IsFree ? freePity : pity,
                 item.IsFree ? 0 : carryPity, isUp, item.IsFree,
-                item.PoolId, item.GachaTs, item.SeqId);
+                item.PoolId, item.GachaTs, item.SeqId) { IsUpKnown = known };
             (item.IsFree ? freeSixStars : sixStars).Add(result);
             if (countsForPity)
             {
@@ -84,7 +90,7 @@ public static class GachaStatisticsCalculator
             records.FirstOrDefault()?.PoolType ?? rule.PoolType,
             records.FirstOrDefault()?.PoolId,
             records.FirstOrDefault()?.PoolName ?? "未知卡池",
-            records.Count, paid, free, six, up, six - up, startingPity, pity,
+            records.Count, paid, free, six, up, offRate, startingPity, pity,
             sixStars.AsEnumerable().Reverse().ToList(), freeSixStars.AsEnumerable().Reverse().ToList());
     }
 
@@ -95,27 +101,22 @@ public static class GachaStatisticsCalculator
         var groups = source.GroupBy(x => new { x.PoolType, x.PoolId })
             .OrderBy(group => PoolOrder(group.Key.PoolId))
             .ThenBy(group => group.Max(x => SortNumber(x.GachaTs)))
+            .ThenBy(group => group.Max(x => SortNumber(x.SeqId)))
+            .ThenBy(group => group.Key.PoolId, StringComparer.Ordinal)
             .ToList();
         var result = new List<GachaPoolStatistics>(groups.Count);
-        int carry = 0;
-        string? previousCarryGroup = null;
-        bool previousCanCarry = false;
+        var carries = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var group in groups)
         {
             GachaPoolRule rule = GachaPoolRules.For(group.Key.PoolType);
             GachaPoolInfo? info = poolInfos is not null && group.Key.PoolId is not null && poolInfos.TryGetValue(group.Key.PoolId, out GachaPoolInfo? poolInfo)
                 ? poolInfo : null;
-            string? carryGroup = GetCarryGroup(rule, info, group.Key.PoolId);
-            bool canCarry = carryGroup is not null;
-            int startingPity = canCarry && previousCanCarry && string.Equals(previousCarryGroup, carryGroup, StringComparison.Ordinal) ? carry : 0;
-            ISet<string>? upIds = info
-                is not null
-                ? info.UpIds.ToHashSet(StringComparer.Ordinal) : null;
+            string? carryGroup = GetCarryGroup(rule, info);
+            int startingPity = carryGroup is null ? 0 : carries.GetValueOrDefault(carryGroup);
+            ISet<string>? upIds = info?.UpIds?.Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
             GachaPoolStatistics stats = Calculate(group, upIds, rule, startingPity);
             result.Add(stats);
-            carry = canCarry ? stats.CurrentPity : 0;
-            previousCarryGroup = carryGroup;
-            previousCanCarry = canCarry;
+            if (carryGroup is not null) carries[carryGroup] = stats.CurrentPity;
         }
         return result.AsEnumerable().Reverse().ToList();
     }
@@ -137,7 +138,7 @@ public static class GachaStatisticsCalculator
         return long.MaxValue;
     }
 
-    private static string? GetCarryGroup(GachaPoolRule rule, GachaPoolInfo? info, string? poolId)
+    private static string? GetCarryGroup(GachaPoolRule rule, GachaPoolInfo? info)
     {
         if (!string.IsNullOrWhiteSpace(info?.PityCarryGroup)) return info.PityCarryGroup;
         if (rule.PityCarriesAcrossPools) return rule.PoolType;

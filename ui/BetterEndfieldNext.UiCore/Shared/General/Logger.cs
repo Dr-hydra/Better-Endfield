@@ -6,7 +6,7 @@ namespace BetterEndfieldNext.UiCore;
 /// <summary>
 /// 日志等级。
 /// </summary>
-public enum LogLevel { Trace, Info, Warn, Error }
+public enum LogLevel { Trace, Debug, Info, Warn, Error, Off }
 
 /// <summary>
 /// 输出日志时执行的错误汇报行为。
@@ -83,7 +83,7 @@ public static class Logger {
     // VB.NET：由于不兼容 InterpolatedStringHandler，只能手动使用 Lambda
 
     public static void Log(Func<string?> messageFactory, LogLevel level = LogLevel.Info, LogBehavior behavior = LogBehavior.None, [CallerFilePath] string filePath = "") {
-        if (Instance.MinLevel > level) return;
+        if (Instance.MinLevel > level && behavior == LogBehavior.None) return;
         Instance.Log(null, messageFactory() ?? string.Empty, level, behavior, filePath);
     }
     public static void Trace(Func<string?> messageFactory, LogBehavior behavior = LogBehavior.None, [CallerFilePath] string filePath = "")
@@ -118,7 +118,7 @@ public static class Logger {
         private StringBuilder? _sb;
         public readonly bool isEnabled;
         public LogInterpolatedStringHandler(int literalLength, int formattedCount, LogLevel level, out bool isEnabled) {
-            this.isEnabled = isEnabled = Logger.Instance.MinLevel <= level;
+            this.isEnabled = isEnabled = Logger.Instance.MinLevel <= level || level >= LogLevel.Warn;
             _sb = this.isEnabled ? new StringBuilder(literalLength) : null;
         }
         public void AppendLiteral(string value) => _sb?.Append(value);
@@ -189,18 +189,15 @@ public class BaseLogger {
             Thread.CurrentThread.Interrupt();
             return;
         }
-        if (MinLevel > level) return;
+        // Filtering a file entry must never suppress a requested alert.
+        if (MinLevel > level && behavior == LogBehavior.None) return;
         try {
             // 格式化文本
             var formattedMessage = ex is null ?
                 (message ?? "") :
                 (message is null ? "" : $"{message}：") + ex.GetDisplay(true);
             formattedMessage = Format(formattedMessage, level, filePath, ex);
-            // 将格式化后的日志文本置入缓冲区
-            if (avaliable || queue.Count < 100) { // 在初始化前保留至多 100 条日志
-                queue.Enqueue(new(level, formattedMessage));
-                queuedEvent.Set();
-            }
+            if (MinLevel <= level) Publish(new(level, formattedMessage));
             // 执行事件
             HandleBehavior(message, formattedMessage, behavior, ex);
         } catch (Exception logEx) {
@@ -233,6 +230,13 @@ public class BaseLogger {
     /// </summary>
     public virtual void Output(LogEntry entry) {
         Debug.WriteLine(entry.message);
+    }
+
+    protected virtual void Publish(LogEntry entry) {
+        if (avaliable || queue.Count < 100) {
+            queue.Enqueue(entry);
+            queuedEvent.Set();
+        }
     }
 
     public virtual void Init() { }

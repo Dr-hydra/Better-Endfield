@@ -14,6 +14,8 @@ namespace BetterEndfieldNext::Host {
 class DynamicResolver {
 public:
     bool Initialize(std::string& error);
+    bool CanAllocateObjects() const { return object_new_ != nullptr; }
+    bool CanBoxFields() const { return field_get_value_object_ != nullptr; }
     bool AttachCurrentThread(std::string& error);
     void DetachCurrentThread();
     bool HasAssembly(const char* assembly_name) const;

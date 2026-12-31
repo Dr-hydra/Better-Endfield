@@ -1202,6 +1202,28 @@ def extract_icon_pngs(full_dict: Dict[str, Any], vfs_path: Path,
     return extract_named_icons(referenced, vfs_path, base_vfs_path, extractor_path, cache_dir, threads, ws)
 
 
+def verify_dictionary(reader, characters, weapons, dungeons, *, full=False, previous=None):
+    """Check every exportable source ID before publishing any derived files."""
+    counts = (previous or {}).get("metadata", {}).get("counts", {}) if full else {}
+    for name, filename, exported in (("characters", "CharacterTable.json", characters),
+                                     ("weapons", "WeaponBasicTable.json", weapons),
+                                     ("dungeons", "DungeonTable.json", dungeons)):
+        if not full and not (reader.table_dir / filename).is_file():
+            continue
+        source = reader.load_table(filename)
+        expected = {key for key, row in source.items() if isinstance(row, dict)
+                    and (name != "characters" or reader.get_text(row.get("name")))}
+        if full and not expected:
+            raise ValueError(f"{filename} has no exportable rows for a full snapshot")
+        if expected != set(exported):
+            missing = sorted(expected - set(exported))
+            extra = sorted(set(exported) - expected)
+            raise ValueError(f"{filename} ID mismatch: missing={missing[:5]}, extra={extra[:5]}")
+        before = counts.get(name)
+        if isinstance(before, int) and len(exported) < before:
+            print(f"[!] {name}: {before} -> {len(exported)} rows. Check the selected snapshot.")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="BetterEndfieldNext Combat Data Exporter & Incremental Sync Tool"
@@ -1352,8 +1374,8 @@ def main():
     )
     parser.add_argument(
         "--verify",
-        action="store_true",
-        help="Run integrity validation on the generated dictionary",
+        nargs="?", const="available", choices=("available", "full"),
+        help="Verify available table IDs, or require all core tables for a full snapshot",
     )
     args = parser.parse_args()
     ws = load_workspace(args.workspace_config)
@@ -1434,7 +1456,10 @@ def main():
     equipment = extract_equipment(reader)
     dungeons, series = extract_dungeons_and_series(reader)
     buffs = extract_buff_semantics(args.besem)
+    previous = read_metadata(args.output)
     try:
+        if args.verify:
+            verify_dictionary(reader, chars, weapons, dungeons, full=args.verify == "full", previous=previous)
         buff_sources, buff_source_stats, skill_buff_edges = build_buff_source_index(
             reader, args.json_data_dir, ws.path("resource_update.memorypack_schema")
         )
@@ -1449,7 +1474,7 @@ def main():
             f"{buff_source_stats['skillBuffEdges']} skill-buff edges)"
         )
     except (OSError, ValueError) as error:
-        print(f"[x] Error: Buff source map generation failed: {error}")
+        print(f"[x] Error: Combat data verification or source map generation failed: {error}")
         sys.exit(1)
 
     now_utc = datetime.now(timezone.utc).isoformat()
@@ -1487,7 +1512,6 @@ def main():
         "buffs": buffs,
     }
 
-    previous = read_metadata(args.output)
     for key, value in previous.items():
         if key not in full_dict:
             full_dict[key] = value
@@ -1497,11 +1521,6 @@ def main():
             metadata[key] = value
     if {**previous, "metadata": {k: v for k, v in old_metadata.items() if k != "exportedAt"}} == {**full_dict, "metadata": {k: v for k, v in metadata.items() if k != "exportedAt"}}:
         metadata["exportedAt"] = old_metadata.get("exportedAt", now_utc)
-
-    if args.verify:
-        assert len(chars) > 20, "Characters count too low"
-        assert len(weapons) > 30, "Weapons count too low"
-        assert len(dungeons) > 100, "Dungeons count too low"
 
     # Incremental diff against previous dictionary only if report path is explicitly specified
     if args.report:

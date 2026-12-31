@@ -34,10 +34,10 @@ std::shared_ptr<const ModelCloneLineage> CaptureModelCloneLineage(void* delivere
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
     auto refuse=[&](const char* reason,const std::string& path={}) -> std::shared_ptr<const ModelCloneLineage> {
         if (completed->animated_skeleton)
-            Log("BEM 1.6 clone source refused resource="+ObjectName(asset)+" reason="+reason+" path="+path);
+            BE_LOG(Warn, "BEM 1.6 clone source refused resource="+ObjectName(asset)+" reason="+reason+" path="+path);
         return {};
     };
-    if (!BuildGenericRendererIndex(*mod->adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index,ModelRuntimeDiagnosticsEnabled()))
+    if (!BuildGenericRendererIndex(*mod->adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index,BE_LOG_ENABLED(Debug)))
         return refuse("renderer index unavailable");
     auto lineage=std::make_shared<ModelCloneLineage>();
     lineage->adapter=completed->adapter;lineage->owner=completed->adapter_owner;lineage->receiver_id=ModelInstanceId(asset);
@@ -75,29 +75,25 @@ const CompletedResource* FindCloneTemplateRecord(const EnabledMod& mod,const Mod
     }
     return nullptr;
 }
-bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneLineage& lineage,std::string& why,
-    bool requireAnimatedOutput=false) {
+struct ModelClonePlan {
+    CompletedResource record;
+    std::vector<PreparedBinding> transfers;
+    bool all_output=true;
+};
+bool PrepareModelClone(void* asset,const EnabledMod& mod,const ModelCloneLineage& lineage,
+    ModelClonePlan& plan,bool inherit,std::string& why) {
     const auto refuse=[&](const char* text){why=text;return false;};
-    if (!g_clone_support_runtime.load() && !lineage.animated_skeleton) return refuse("clone support disabled");
-    if (!lineage.adapter || !SameAdapter(*lineage.adapter,*mod.adapter) ||
-        ResourceBaseName(ObjectName(asset))!=lineage.resource) return refuse("source resource/adapter differs");
-    // A receiver's own record always wins. Never overwrite its Original with a
-    // foreign template or turn an externally changed binding into pristine.
-    for (const auto& old:g_completed) if (SameAdapter(*old.adapter,*mod.adapter) && old.root.Is(asset)) {
-        if (requireAnimatedOutput && (!old.animated_skeleton || old.selection_key!=mod.selection_key))
-            return refuse("clone already has a different completed binding");
-        return true;
-    }
-    if (g_completed.size()>=4096) return refuse("completed instance limit");
+    auto& record=plan.record;
     std::vector<GenericRendererCandidate> index;
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
-    if (!BuildGenericRendererIndex(*mod.adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index,ModelRuntimeDiagnosticsEnabled()))
+    if (!BuildGenericRendererIndex(*mod.adapter,asset,Invoke(Contract("game_object.renderers"),asset,args),index,BE_LOG_ENABLED(Debug)))
         return refuse("receiver paths unavailable/ambiguous");
-    CompletedResource record;record.adapter=lineage.adapter;record.adapter_owner=lineage.owner;
+    record.adapter=lineage.adapter;record.adapter_owner=lineage.owner;
     record.selection_key=lineage.selection_key;
     if (!record.root.Set(asset)) return refuse("clone identity unavailable");
-    // Clone transforms by receiver-relative path, resolved lazily only when a
-    // binding has to inherit the template's generated output.
+    record.bindings.reserve(lineage.bindings.size());
+    // Resolve each path once for both the displayed and Original palettes.
+    // Null marks a duplicate path, which cannot identify a unique bone.
     std::unordered_map<std::string,void*> clone_transforms;
     bool clone_transforms_loaded=false;
     const auto ensure_clone_transforms=[&]() -> bool {
@@ -113,108 +109,61 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
         for (int i=0;i<count;++i) {
             void* node=ArrayValue(transforms,i);std::string path;
             if (!node || !IsNativeObjectAlive(node) || !ResourceRelativePath(asset,node,path)) continue;
-            clone_transforms.emplace(std::move(path),node);
+            auto [entry,inserted]=clone_transforms.emplace(std::move(path),node);
+            if (!inserted) entry->second=nullptr;
         }
         clone_transforms_loaded=true;
         return true;
     };
-    size_t inherited_bindings=0;
-    bool all_output=true;
+    const CompletedResource* template_record=nullptr;
+    const auto prepare_transfer=[&](const ModelCloneLineageBinding& source,const GenericRendererCandidate& current,
+        PreparedBinding& transfer) -> bool {
+        if (!template_record) template_record=FindCloneTemplateRecord(mod,lineage,asset);
+        if (!template_record) return false;
+        const auto& bindings=template_record->bindings;
+        const auto donor=std::find_if(bindings.begin(),bindings.end(),[&](const auto& binding){
+            return binding.receiver_key==source.key && binding.component_id==source.component_id &&
+                binding.mesh.instance_id==source.output_mesh_id;
+        });
+        if (donor==bindings.end()) return false;
+        transfer.renderer=current.renderer;
+        transfer.original_mesh=current.mesh;transfer.original_materials=current.materials;
+        transfer.original_bones=current.bones;transfer.original_enabled=current.enabled;
+        transfer.custom_mesh=donor->mesh.Get();transfer.custom_enabled=donor->enabled;
+        const int count=static_cast<int>(donor->materials.size());
+        if (!transfer.custom_mesh || count!=ArrayLength(current.materials)) return false;
+        transfer.custom_materials=NewArrayLike(current.materials,count,true);
+        if (!transfer.custom_materials) return false;
+        for (int i=0;i<count;++i)
+            if (!SetArrayValue(transfer.custom_materials,i,donor->materials[static_cast<size_t>(i)].Get())) return false;
+        if (!source.static_mesh) {
+            if (donor->bone_paths.empty() || !ensure_clone_transforms()) return false;
+            transfer.custom_bones=NewArrayLike(current.bones,static_cast<int>(donor->bone_paths.size()),true);
+            if (!transfer.custom_bones) return false;
+            for (size_t i=0;i<donor->bone_paths.size();++i) {
+                const auto bone=clone_transforms.find(donor->bone_paths[i]);
+                if (bone==clone_transforms.end() || !SetArrayValue(transfer.custom_bones,static_cast<int>(i),bone->second)) return false;
+            }
+        }
+#if defined(__ANDROID__) || defined(_WIN32)
+        transfer.change_shadow=donor->check_shadow;
+        if (transfer.change_shadow) {
+            if (!InvokeValue(Contract("android.shadow_get"),current.renderer,nullptr,transfer.original_shadow) ||
+                !ReadNullableObject(Contract("android.shadow_mesh_get"),current.renderer,transfer.original_shadow_mesh)) return false;
+            transfer.custom_shadow=donor->shadow;transfer.custom_shadow_mesh=donor->shadow_mesh.Get();
+            if (donor->shadow_mesh.instance_id && !transfer.custom_shadow_mesh) return false;
+        }
+#endif
+        return true;
+    };
     for (const auto& source:lineage.bindings) {
         const auto found=std::find_if(index.begin(),index.end(),[&](const auto& c){return c.key==source.key;});
         if (found==index.end() || !source.original) return refuse("source component/Original unavailable");
         auto candidate=*found;
         if (const char* error=GenericCandidateContractError(asset,candidate,source.static_mesh)) return refuse(error);
-        void* clone_original_bones=candidate.bones;
-        // Owner reload clones are instantiated by the game from its prefab cache
-        // and can still show the Original Mesh instead of the BEM output the
-        // template committed (seen on BEM 1.5 packages: sakiko/subaru). Applying
-        // the template's shared Mesh/material references is what a natural
-        // Instantiate of the refreshed template would already have produced, so
-        // adopt the lineage instead of queueing a full rebuild Job per clone.
-        if (ModelInstanceId(candidate.mesh)!=source.output_mesh_id) {
-            const CompletedResource* template_record=FindCloneTemplateRecord(mod,lineage,asset);
-            const CompletedBinding* template_binding=nullptr;
-            if (template_record) for (const auto& binding:template_record->bindings)
-                if (binding.receiver_key==source.key) {template_binding=&binding;break;}
-            if (template_binding) {
-                void* template_mesh=template_binding->mesh.Get();
-                const int material_count=static_cast<int>(template_binding->materials.size());
-                bool can=template_mesh && IsNativeObjectAlive(template_mesh) &&
-                    material_count==ArrayLength(candidate.materials);
-                void* output_materials=nullptr;void* output_bones=nullptr;
-                if (can) {
-                    output_materials=NewArrayLike(candidate.materials,material_count,true);
-                    can=output_materials!=nullptr;
-                    for (int i=0;can && i<material_count;++i) {
-                        void* material=template_binding->materials[static_cast<size_t>(i)].Get();
-                        can=material && IsNativeObjectAlive(material) && SetArrayValue(output_materials,i,material);
-                    }
-                }
-                if (can && !source.static_mesh) {
-                    can=!template_binding->bone_paths.empty() && ensure_clone_transforms();
-                    if (can) {
-                        output_bones=NewArrayLike(candidate.bones,static_cast<int>(template_binding->bone_paths.size()),true);
-                        can=output_bones!=nullptr;
-                        for (size_t i=0;can && i<template_binding->bone_paths.size();++i) {
-                            const auto bone=clone_transforms.find(template_binding->bone_paths[i]);
-                            can=bone!=clone_transforms.end() && bone->second &&
-                                SetArrayValue(output_bones,static_cast<int>(i),bone->second);
-                        }
-                    }
-                }
-                const void* original_mesh_state=candidate.mesh;
-                const void* original_materials_state=candidate.materials;
-                const bool original_enabled_state=candidate.enabled;
-                bool mutated=false;
-#if defined(__ANDROID__) || defined(_WIN32)
-                int32_t original_shadow_mode=-1;void* original_shadow_mesh_state=nullptr;
-                const bool had_shadow=template_binding->check_shadow &&
-                    InvokeValue(Contract("android.shadow_get"),candidate.renderer,nullptr,original_shadow_mode) &&
-                    ReadNullableObject(Contract("android.shadow_mesh_get"),candidate.renderer,original_shadow_mesh_state);
-#endif
-                if (can && !source.static_mesh && output_bones) {
-                    can=SetRendererBones(candidate.renderer,output_bones);
-                    mutated|=can;
-                }
-                if (can) {can=SetSharedMesh(candidate.renderer,template_mesh);mutated=true;}
-                if (can) {can=ApplyRendererMaterials(candidate.renderer,output_materials);mutated=true;}
-                if (can) {can=SetRendererEnabled(candidate.renderer,template_binding->enabled);mutated=true;}
-#if defined(__ANDROID__) || defined(_WIN32)
-                if (can && template_binding->check_shadow) {
-                    int32_t mode=template_binding->shadow;
-                    void* shadow_mesh=template_binding->shadow_mesh.Get();
-                    void* mode_args[]{&mode};void* mesh_args[]{shadow_mesh};
-                    can=InvokeVoid(Contract("android.shadow_set"),candidate.renderer,mode_args) &&
-                        InvokeVoid(Contract("android.shadow_mesh_set"),candidate.renderer,mesh_args);
-                    mutated=true;
-                }
-#endif
-                if (can) {
-                    candidate.mesh=template_mesh;candidate.materials=output_materials;
-                    if (!source.static_mesh && output_bones) candidate.bones=output_bones;
-                    candidate.enabled=template_binding->enabled;
-                    ++inherited_bindings;
-                } else if (mutated) {
-                    // Never leave a half-applied receiver: the normal lineage
-                    // path below records its Original and the pump rebuilds it.
-                    if (!source.static_mesh) SetRendererBones(candidate.renderer,clone_original_bones);
-                    SetSharedMesh(candidate.renderer,const_cast<void*>(original_mesh_state));
-                    ApplyRendererMaterials(candidate.renderer,const_cast<void*>(original_materials_state));
-                    SetRendererEnabled(candidate.renderer,original_enabled_state);
-#if defined(__ANDROID__) || defined(_WIN32)
-                    if (had_shadow) {
-                        void* mode_args[]{&original_shadow_mode};void* mesh_args[]{original_shadow_mesh_state};
-                        InvokeVoid(Contract("android.shadow_set"),candidate.renderer,mode_args);
-                        InvokeVoid(Contract("android.shadow_mesh_set"),candidate.renderer,mesh_args);
-                    }
-#endif
-                }
-            }
-        }
-        const bool output=ModelInstanceId(candidate.mesh)==source.output_mesh_id;
-        if (!output && !source.original->mesh.Is(candidate.mesh)) return refuse("clone Mesh is neither source output nor saved Original");
-        all_output&=output;
+        const bool output=source.output_mesh_id && ModelInstanceId(candidate.mesh)==source.output_mesh_id;
+        if (!output && !source.original->mesh.Is(candidate.mesh))
+            return refuse("clone Mesh is neither source output nor saved Original");
         void* original_mesh=source.original->ResolveMesh(candidate.mesh);
         if (!original_mesh || !IsNativeObjectAlive(original_mesh)) return refuse("saved Original Mesh released");
         CompletedBinding binding;binding.receiver_key=candidate.key;binding.renderer_name=ObjectName(candidate.renderer);
@@ -251,6 +200,19 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
                 " expected="+component.name+"/"+std::to_string(component.indices);
             return false;
         }
+        // A prefab reload may still display the exact saved Original. Stage
+        // the template output locally, keeping the live receiver for rollback.
+        const PreparedBinding* transfer=nullptr;
+        if (!output && inherit && plan.all_output) {
+            PreparedBinding pending;
+            if (prepare_transfer(source,candidate,pending)) {
+                transfer=&plan.transfers.emplace_back(std::move(pending));
+                candidate.mesh=transfer->custom_mesh;candidate.materials=transfer->custom_materials;
+                candidate.enabled=transfer->custom_enabled;
+                if (transfer->custom_bones) candidate.bones=transfer->custom_bones;
+            }
+        }
+        if (!output && !transfer) plan.all_output=false;
         binding.component_id=source.component_id;
         binding.enabled=candidate.enabled;binding.generated_mesh=!source.original->mesh.Is(candidate.mesh);
         if (!binding.renderer.Set(candidate.renderer)) return refuse("clone Renderer identity unavailable");
@@ -273,28 +235,15 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
                 binding.bone_names.push_back(ObjectName(bone));binding.bone_paths.push_back(std::move(path));
                 binding.bones.push_back(std::move(weak));
             }
-            void* original_bones=clone_original_bones;
+            void* original_bones=found->bones;
             if (!source.original->bone_paths.empty()) {
-                BE_ResolvedClassV1 transform{};
-                if (!g_host->resolve_class || g_host->resolve_class(g_host->context,"UnityEngine.CoreModule.dll",
-                    "UnityEngine","Transform",&transform)!=BE_Result_Ok || !transform.type_object)
-                    return refuse("Transform type unavailable");
-                void* parameters[]{transform.type_object,&inactive};
-                void* transforms=Invoke(Contract("game_object.renderers"),asset,parameters);
-                const int count=ArrayLength(transforms);
-                if (count<0 || count>8192) return refuse("clone Transform count invalid");
-                const std::unordered_set<std::string> wanted(source.original->bone_paths.begin(),source.original->bone_paths.end());
-                std::unordered_map<std::string,void*> paths;
-                for (int i=0;i<count;++i) {
-                    void* bone=ArrayValue(transforms,i);std::string path;
-                    if (!bone || !IsNativeObjectAlive(bone) || !ResourceRelativePath(asset,bone,path) || !wanted.contains(path)) continue;
-                    if (!paths.emplace(path,bone).second) return refuse("Original bone path ambiguous");
-                }
+                if (!ensure_clone_transforms()) return refuse("clone Transforms unavailable");
                 original_bones=NewArrayLike(candidate.bones,static_cast<int>(source.original->bone_paths.size()));
                 if (!original_bones) return refuse("clone Original palette allocation failed");
                 for (size_t i=0;i<source.original->bone_paths.size();++i) {
-                    const auto path_found=paths.find(source.original->bone_paths[i]);
-                    if (path_found==paths.end() || !SetArrayValue(original_bones,static_cast<int>(i),path_found->second))
+                    const auto path_found=clone_transforms.find(source.original->bone_paths[i]);
+                    if (path_found!=clone_transforms.end() && !path_found->second) return refuse("Original bone path ambiguous");
+                    if (path_found==clone_transforms.end() || !SetArrayValue(original_bones,static_cast<int>(i),path_found->second))
                         return refuse("Original bone path unavailable");
                 }
             }
@@ -304,7 +253,9 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
         binding.check_shadow=source.check_shadow;binding.shadow=source.shadow;
         if (source.check_shadow) {
             int32_t mode=-1;void* shadow_mesh=nullptr;
-            if (!InvokeValue(Contract("android.shadow_get"),candidate.renderer,nullptr,mode) ||
+            if (transfer && transfer->change_shadow) {
+                mode=transfer->custom_shadow;shadow_mesh=transfer->custom_shadow_mesh;
+            } else if (!InvokeValue(Contract("android.shadow_get"),candidate.renderer,nullptr,mode) ||
                 !ReadNullableObject(Contract("android.shadow_mesh_get"),candidate.renderer,shadow_mesh))
                 return refuse("clone shadow state unavailable");
             if (mode!=source.shadow) return refuse("clone shadow mode differs");
@@ -318,18 +269,50 @@ bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneL
         record.bindings.push_back(std::move(binding));
     }
     if (record.bindings.empty()) return refuse("source has no model bindings");
-    // A reset Mesh needs a rebuild; recording it as the current package would
-    // incorrectly make IsCompletedResource return success on the bare clone.
-    if (requireAnimatedOutput && (!all_output || !lineage.animated_skeleton))
-        return refuse("clone no longer inherits all animated output meshes");
-    if (!all_output) record.selection_key.clear();
-    if (all_output && lineage.animated_skeleton) {
+    if (!plan.all_output) record.selection_key.clear();
+    else if (lineage.animated_skeleton) {
         record.animated_skeleton=BindClonedAnimatedSkeleton(asset,*lineage.animated_skeleton);
         if (!record.animated_skeleton) return refuse("clone animated skeleton unavailable");
     }
-    g_completed.push_back(std::move(record));
-    if (ModelRuntimeDiagnosticsEnabled()) Log("Experimental clone lineage accepted: "+ObjectName(asset)+" generation="+lineage.selection_key+
-        " components="+std::to_string(lineage.bindings.size())+(all_output?" inherited":" re-prepare")+
-        (inherited_bindings?" template-outputs="+std::to_string(inherited_bindings):""));
+    return true;
+}
+bool AdoptObservedModelClone(void* asset,const EnabledMod& mod,const ModelCloneLineage& lineage,std::string& why,
+    bool requireAnimatedOutput=false) {
+    const auto refuse=[&](const char* text){why=text;return false;};
+    if (!g_clone_support_runtime.load() && !lineage.animated_skeleton) return refuse("clone support disabled");
+    if (!lineage.adapter || !SameAdapter(*lineage.adapter,*mod.adapter) ||
+        ResourceBaseName(ObjectName(asset))!=lineage.resource) return refuse("source resource/adapter differs");
+    // A receiver's own record always wins. Never overwrite its Original with a
+    // foreign template or turn an externally changed binding into pristine.
+    for (const auto& old:g_completed) if (SameAdapter(*old.adapter,*mod.adapter) && old.root.Is(asset)) {
+        if (requireAnimatedOutput && (!old.animated_skeleton || old.selection_key!=mod.selection_key))
+            return refuse("clone already has a different completed binding");
+        return true;
+    }
+    if (g_completed.size()>=4096) return refuse("completed instance limit");
+    // Prepare every receiver, including its Original palette, before the first
+    // setter. A later unknown Mesh must leave the whole clone untouched.
+    ModelClonePlan plan;
+    if (!PrepareModelClone(asset,mod,lineage,plan,true,why)) return false;
+    if (requireAnimatedOutput && !plan.record.animated_skeleton)
+        return refuse("clone no longer inherits all animated output meshes");
+    if (plan.all_output && !plan.transfers.empty()) {
+        // A failed setter cannot establish inheritance, even in force-apply mode.
+        const auto apply=[](PreparedBinding& binding){return ApplyPreparedBindingSteps(binding,false);};
+        const auto result=CommitResource<PreparedBinding>(plan.transfers,apply,RestorePreparedBinding);
+        if (result==CommitResult::RestoreFailed) return refuse("clone template transfer rollback failed");
+        plan.all_output=result==CommitResult::Committed;
+    }
+    if (!plan.all_output && !plan.transfers.empty()) {
+        if (requireAnimatedOutput) return refuse("clone animated output transfer failed");
+        // The transfer was incomplete or rolled back. Record the actual clone
+        // instead of the staged outputs so the pump can rebuild it normally.
+        plan={};
+        if (!PrepareModelClone(asset,mod,lineage,plan,false,why)) return false;
+    }
+    g_completed.push_back(std::move(plan.record));
+    if (BE_LOG_ENABLED(Debug)) BE_LOG(Debug, "Experimental clone lineage accepted: "+ObjectName(asset)+" generation="+lineage.selection_key+
+        " components="+std::to_string(lineage.bindings.size())+(plan.all_output?" inherited":" re-prepare")+
+        (plan.transfers.empty()?"":" template-outputs="+std::to_string(plan.transfers.size())));
     return true;
 }

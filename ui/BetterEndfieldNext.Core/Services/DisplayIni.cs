@@ -1,13 +1,14 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace BetterEndfieldNext.Host.Rpc;
+namespace BetterEndfieldNext.Core.Services;
 
 // Preserve the installed version's template, including comments and keys we do not manage.
 internal sealed class DisplayIni
 {
     private readonly string _path;
     private readonly byte[] _original;
+    private readonly bool _existed;
     private readonly Encoding _encoding;
     private readonly string _newline;
     private string _text;
@@ -15,12 +16,14 @@ internal sealed class DisplayIni
     private static readonly Regex Lines = new(@"^[^\r\n]*(?:\r\n|\n|$)", RegexOptions.Multiline);
     private static readonly Regex Entry = new(@"^\s*(?<key>[^;#=\s][^=]*?)\s*=[ \t]*(?<value>.*?)(?:[ \t]+[;#].*)?[ \t]*$");
 
-    public DisplayIni(string path)
+    public DisplayIni(string path, string? template = null)
     {
         _path = path;
         if (new FileInfo(path).LinkTarget != null) throw new IOException("不支持编辑链接文件。");
-        _original = File.Exists(path) ? File.ReadAllBytes(path) : [];
-        using var reader = new StreamReader(new MemoryStream(_original), new UTF8Encoding(false, true), true);
+        _existed = File.Exists(path);
+        _original = _existed ? File.ReadAllBytes(path) : [];
+        var source = !_existed && template is not null ? File.ReadAllBytes(template) : _original;
+        using var reader = new StreamReader(new MemoryStream(source), new UTF8Encoding(false, true), true);
         _text = reader.ReadToEnd();
         _encoding = reader.CurrentEncoding;
         _newline = _text.Contains('\n') && !_text.Contains("\r\n") ? "\n" : "\r\n";
@@ -81,7 +84,7 @@ internal sealed class DisplayIni
         _text = _text.Insert(end, extra);
     }
 
-    public void Save()
+    public void Save(string? backup = null)
     {
         string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -89,11 +92,11 @@ internal sealed class DisplayIni
             File.WriteAllText(temp, _text, _encoding);
             if (File.Exists(_path))
             {
-                if (!File.ReadAllBytes(_path).AsSpan().SequenceEqual(_original))
+                if (!_existed || !File.ReadAllBytes(_path).AsSpan().SequenceEqual(_original))
                     throw new IOException("配置文件已更改，请刷新后重试。");
-                File.Replace(temp, _path, null);
+                File.Replace(temp, _path, backup);
             }
-            else if (_original.Length == 0) File.Move(temp, _path);
+            else if (!_existed) File.Move(temp, _path);
             else throw new IOException("配置文件已更改，请刷新后重试。");
         }
         finally { File.Delete(temp); }

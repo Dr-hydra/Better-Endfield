@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace BetterEndfieldNext.Core.Services;
 
 internal sealed record VoiceReplacementPack(string Id, string Name, string Version,
-    bool Enabled, int EntryCount, int EffectiveCount);
+    bool Enabled, int EntryCount, int EffectiveCount, bool NeedsRecovery);
 
 internal static class VoiceReplacementPackageService
 {
@@ -98,9 +98,30 @@ internal static class VoiceReplacementPackageService
         ConfigurationService.SettingsDirectory, "voice-pack-order.json");
 
     private sealed record Preference(string Id, bool Enabled);
-    private sealed record Installed(PackageManifest Manifest, bool Enabled)
+    private static string OrderBackupPath => OrderPath + ".last-good";
+    private sealed record Installed(PackageManifest Manifest, bool Enabled, bool NeedsRecovery = false)
     {
         public string Id => Manifest.Id;
+    }
+
+    private static Preference[]? Preferences()
+    {
+        foreach (string path in new[] { OrderPath, OrderBackupPath })
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                var entries = JsonSerializer.Deserialize<Preference[]>(File.ReadAllText(path), JsonOptions);
+                if (entries is not null && entries.All(item => item is not null && IsSafeId(item.Id)) &&
+                    entries.DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase).Count() == entries.Length)
+                    return entries;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning("语音包顺序不可用：{0}", Path.GetFileName(path));
+            }
+        }
+        return null;
     }
 
     private static List<Installed> InstalledPacks()
@@ -111,9 +132,11 @@ internal static class VoiceReplacementPackageService
         {
             try
             {
+                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
                 PackageManifest manifest = ReadManifest(directory);
                 if (Path.GetFileName(directory).Equals(manifest.Id, StringComparison.OrdinalIgnoreCase)
-                    && manifest.Entries is { Count: > 0 })
+                    && IsSafeId(manifest.Id) && manifest.Entries is { Count: > 0 } &&
+                    manifest.Entries.All(entry => entry is not null))
                     available[manifest.Id] = manifest;
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException
@@ -121,17 +144,24 @@ internal static class VoiceReplacementPackageService
         }
 
         var packs = new List<Installed>();
-        if (File.Exists(OrderPath))
+        foreach (var pref in Preferences() ?? [])
         {
-            var preferences = JsonSerializer.Deserialize<Preference[]>(File.ReadAllText(OrderPath), JsonOptions);
-            foreach (Preference pref in preferences ?? [])
-                if (available.Remove(pref.Id, out var manifest))
-                    packs.Add(new Installed(manifest, pref.Enabled));
+            if (!available.Remove(pref.Id, out var manifest)) continue;
+            try
+            {
+                if (pref.Enabled) ValidateManifest(manifest, Path.Combine(PackageRoot, pref.Id));
+                packs.Add(new Installed(manifest, pref.Enabled));
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                packs.Add(new Installed(manifest, false, NeedsRecovery: true));
+            }
         }
-        // Existing installations used an alphabetical list with every pack active.
+        // A missing order is ambiguous on both legacy and damaged installs.
+        // List unclaimed folders without silently re-enabling disabled packs.
         foreach (var manifest in available.Values.OrderBy(m => m.Name, StringComparer.CurrentCultureIgnoreCase)
                      .ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
-            packs.Add(new Installed(manifest, true));
+            packs.Add(new Installed(manifest, false, NeedsRecovery: true));
         return packs;
     }
 
@@ -141,8 +171,8 @@ internal static class VoiceReplacementPackageService
         return InstalledPacks().Select(pack =>
         {
             PackageManifest m = pack.Manifest;
-            int active = pack.Enabled ? m.Entries.Count(e => claimed.Add(e.VoiceId)) : 0;
-            return new VoiceReplacementPack(m.Id, m.Name, m.Version, pack.Enabled, m.Entries.Count, active);
+            int active = pack.Enabled ? m.Entries.Count(e => claimed.Add(e.CharacterId + "\0" + e.VoiceId)) : 0;
+            return new VoiceReplacementPack(m.Id, m.Name, m.Version, pack.Enabled, m.Entries.Count, active, pack.NeedsRecovery);
         }).ToArray();
     }
 
@@ -154,8 +184,8 @@ internal static class VoiceReplacementPackageService
         if (from < 0) throw new ArgumentException("找不到已安装的语音包。");
         if (enabled is bool value)
         {
-            if (packs[from].Enabled == value) return;
-            packs[from] = packs[from] with { Enabled = value };
+            if (packs[from].Enabled == value && !packs[from].NeedsRecovery) return;
+            packs[from] = packs[from] with { Enabled = value, NeedsRecovery = false };
         }
         else
         {
@@ -166,7 +196,9 @@ internal static class VoiceReplacementPackageService
         await CommitAsync(packs, cancellationToken, onChanged);
     }
 
-    public static async Task ImportAsync(
+    // Return true when a directory from the previous installation remains
+    // after a successful publication. A cleanup failure must never trigger rollback.
+    public static async Task<bool> ImportAsync(
         string archivePath,
         CancellationToken cancellationToken,
         Func<bool, Task> onChanged)
@@ -192,28 +224,33 @@ internal static class VoiceReplacementPackageService
             string previous = destination + ".previous-" + Guid.NewGuid().ToString("N");
             if (Directory.Exists(destination))
             {
+                if ((File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0 ||
+                    !string.Equals(ReadManifest(destination).Id, manifest.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("语音包目标目录归属不明。");
                 Directory.Move(destination, previous);
             }
+            bool moved = false;
             try
             {
                 Directory.Move(staging, destination);
+                moved = true;
                 await CommitAsync(packs, cancellationToken, onChanged);
             }
             catch
             {
-                if (Directory.Exists(destination)) Directory.Delete(destination, recursive: true);
+                if (moved) Directory.Move(destination, staging);
                 if (Directory.Exists(previous)) Directory.Move(previous, destination);
                 throw;
             }
-            if (Directory.Exists(previous)) Directory.Delete(previous, recursive: true);
+            return !VoicePublication.Clean(previous, directory: true);
         }
         finally
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            VoicePublication.Clean(staging, directory: true);
         }
     }
 
-    public static async Task RemoveAsync(
+    public static async Task<bool> RemoveAsync(
         string id,
         CancellationToken cancellationToken,
         Func<bool, Task> onChanged)
@@ -236,9 +273,9 @@ internal static class VoiceReplacementPackageService
                 Directory.Move(removed, path);
                 throw;
             }
-            await Task.Run(
-                () => Directory.Delete(removed, recursive: true));
+            return !await Task.Run(() => VoicePublication.Clean(removed, directory: true));
         }
+        return false;
     }
 
     private static async Task CommitAsync(List<Installed> packs, CancellationToken ct, Func<bool, Task> onChanged)
@@ -248,50 +285,28 @@ internal static class VoiceReplacementPackageService
         string token = "." + Guid.NewGuid().ToString("N");
         string catalog = CatalogPath + token;
         string order = OrderPath + token;
+        string backup = OrderBackupPath + token;
+        object generation = GameResourceStore.Generation;
         try
         {
             if (enabled.Count > 0) await PrepareAsync(enabled, catalog, ct);
             var state = packs.Select(p => new Preference(p.Id, p.Enabled)).ToArray();
-            await File.WriteAllTextAsync(order, JsonSerializer.Serialize(state), ct);
+            string json = JsonSerializer.Serialize(state);
+            await File.WriteAllTextAsync(order, json, ct);
+            await File.WriteAllTextAsync(backup, json, ct);
             ct.ThrowIfCancellationRequested();
-            await PublishAsync(CatalogPath, enabled.Count == 0 ? null : catalog, () =>
-                PublishAsync(OrderPath, order, () => onChanged(enabled.Count > 0)));
+            if (enabled.Count > 0 && !ReferenceEquals(generation, GameResourceStore.Generation))
+                throw new IOException("资源已更新，请重新操作语音包。");
+            await VoicePublication.PublishAsync([
+                (CatalogPath, enabled.Count == 0 ? null : catalog),
+                (OrderPath, order), (OrderBackupPath, backup)
+            ], () => onChanged(enabled.Count > 0));
         }
         finally
         {
-            File.Delete(catalog);
-            File.Delete(order);
-        }
-    }
-
-    // Keep the previous catalog and preferences until the host INI is saved.
-    private static async Task PublishAsync(string path, string? pending, Func<Task> next)
-    {
-        string backup = path + "." + Guid.NewGuid().ToString("N") + ".old";
-        bool exists = File.Exists(path);
-        if (pending is null)
-        {
-            if (exists) File.Move(path, backup);
-        }
-        else if (exists) File.Replace(pending, path, backup);
-        else File.Move(pending, path);
-        try
-        {
-            await next();
-        }
-        catch
-        {
-            if (exists) File.Move(backup, path, overwrite: true);
-            else File.Delete(path);
-            throw;
-        }
-        if (exists)
-        {
-            try { File.Delete(backup); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                System.Diagnostics.Debug.WriteLine(ex);
-            }
+            VoicePublication.Clean(catalog);
+            VoicePublication.Clean(order);
+            VoicePublication.Clean(backup);
         }
     }
 
@@ -299,7 +314,7 @@ internal static class VoiceReplacementPackageService
     {
         CatalogIndex index = LoadIndex();
         var replacements = new List<Replacement>();
-        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var claimed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Installed pack in packs)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -310,7 +325,12 @@ internal static class VoiceReplacementPackageService
             foreach (PackageEntry entry in manifest.Entries)
             {
                 // Only overlapping lines are shadowed. Keep every other entry in lower packs.
-                if (!claimed.Add(entry.VoiceId)) continue;
+                if (!claimed.TryAdd(entry.VoiceId, entry.CharacterId))
+                {
+                    if (!claimed[entry.VoiceId].Equals(entry.CharacterId, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"语音时长标识对应多个角色：{entry.VoiceId}");
+                    continue;
+                }
                 string audioPath = ResolvePackageFile(directory, entry.File);
                 replacements.Add(new Replacement(
                     entry.CharacterId,
@@ -408,7 +428,7 @@ internal static class VoiceReplacementPackageService
         var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (PackageEntry entry in manifest.Entries)
         {
-            if (string.IsNullOrWhiteSpace(entry.CharacterId) ||
+            if (entry is null || string.IsNullOrWhiteSpace(entry.CharacterId) ||
                 string.IsNullOrWhiteSpace(entry.VoiceId) ||
                 string.IsNullOrWhiteSpace(entry.File) ||
                 !double.IsFinite(entry.DurationSeconds) ||
@@ -416,7 +436,7 @@ internal static class VoiceReplacementPackageService
                 !identities.Add(entry.CharacterId + "\0" + entry.VoiceId))
             {
                 throw new InvalidDataException(
-                    $"语音包条目无效或重复：{entry.VoiceId}");
+                    $"语音包条目无效或重复：{entry?.VoiceId}");
             }
             if (!entry.File.StartsWith("audio/", StringComparison.Ordinal))
             {
@@ -613,6 +633,9 @@ internal static class VoiceReplacementPackageService
         {
             throw new InvalidDataException($"语音包引用的文件不存在：{relative}");
         }
+        for (string? part = path; part is not null && part.Length >= root.Length; part = Path.GetDirectoryName(part))
+            if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("语音包文件不能通过目录链接读取。");
         return path;
     }
 

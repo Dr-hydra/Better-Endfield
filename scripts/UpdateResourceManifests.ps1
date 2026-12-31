@@ -99,7 +99,7 @@ if ((Test-Path -LiteralPath $tableDir -PathType Container) -or -not $SkipInputRe
         '--output', $outputs.combat_dictionary,
         '--min-output', $outputs.web_combat_dictionary,
         '--fill-missing-icons',
-        '--verify'
+        '--verify', 'full'
     )
     if ($SkipInputRefresh) { $combatArgs += @('--no-refresh-tables', '--no-refresh-json-data') }
     Invoke-ResourceStep 'tools/CombatDataExporter/export_combat_data.py' $combatArgs 'Combat data dictionary export failed.'

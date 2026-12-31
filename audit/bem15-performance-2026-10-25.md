@@ -46,7 +46,7 @@ D:/work/MSYS2/mingw64/bin/g++.exe -O2 -std=c++2a <file>.cpp -o <file>.exe
 - `bench_morph.cpp` —— 逐字复制 `bem.cpp:1361-1401` 的 `SampleMorphChannel` 与 `module.cpp:1044-1071` 的 `UploadMeshPositions` CPU 半段（去掉 `set_native_channel` / `upload_mesh_data`）。
 - `bench_morph2.cpp` —— 同输入四种实现对比（A 出货 / B 预计算下标 / C 持久 positions 增量修补）。
 - `bench_material.cpp` —— `Contract()` 线性扫描 + FNV key + `unordered_map` 查找 + 字符串分配，不含 `MethodInfo.Invoke`。
-- `scan_bem15.py` / `detail15.py` —— 直接读 BEM 头与 manifest，统计语料里的真实规模。
+- `scan_bem15.py` / `detail15.py` —— 当时从临时包统计语料规模，脚本已退役。下文保留原始样本范围和统计数字。
 
 **语料实测**：仓库内 98 个可解析 `.bem` 中只有 4 个是 1.5（`temp/bemcheck/pkg.bem`、`temp/v4-check.bem` 字节相同，另两个是同结构的变体），规模完全一致。它正好是一个完整用例：9 个网格、4 条形态通道 / 9609 条 delta、4 个驱动、12 条 draw 带材质覆盖。下文的「真实包」指的就是它。
 
@@ -424,24 +424,22 @@ cd worktree/audit/bench
 g++ -O2 -std=c++2a bench_morph.cpp   -o bench_morph.exe   && ./bench_morph.exe
 g++ -O2 -std=c++2a bench_morph2.cpp  -o bench_morph2.exe  && ./bench_morph2.exe
 g++ -O2 -std=c++2a bench_material.cpp -o bench_material.exe && ./bench_material.exe
-g++ -O2 -std=c++2a bench_log3.cpp   -o bench_log3.exe   && ./bench_log3.exe   # §11 的 open/close 成本
-g++ -O2 -std=c++2a bench_log4.cpp   -o bench_log4.exe   && ./bench_log4.exe   # 改前/改后四种写法对照
-python scan_bem15.py      # 语料里 1.5 包的规模分布
-python detail15.py        # 单个包的通道/驱动明细
 ```
 
-§11.6 的真实 `Logger` 探针（链接仓库里的 `logging.cpp`，不是模拟实现；用 MSVC，因为 `logging.cpp` 依赖 `localtime_s`）：
+§11.6 的日志实验现已合并到 `bench_log.cpp`。以下从仓库根目录执行，目录参数使用空的临时目录。基准数字仅用于对照。
 
 ```bash
 # INCLUDE/LIB 指向 MSVC 14.44 + Windows SDK 10.0.26100
 cl.exe -nologo -std:c++20 -EHsc -utf-8 -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
   -I native/shared/include -I native/shared -I native/shared/host \
-  worktree/audit/bench/logger_probe.cpp native/shared/host/logging.cpp \
+  audit/bench/logger_probe.cpp native/shared/host/logging.cpp \
   -Fe:logger_probe.exe -Fo:obj/
 
-./logger_probe.exe <dir>             # 存活期可读性：应输出三个 yes / line_count=3
+./logger_probe.exe <dir>             # 存活期可读性：应输出两个 yes 和 line_count=3
 ./logger_probe.exe crash <dir>       # 硬退出后尾部：日志末行应为 tail before hard exit
-./logger_probe.exe bench <dir> 200   # 每行成本 A/B
+cl.exe -nologo -std:c++20 -EHsc -utf-8 -O2 -I native/shared/host \
+  audit/bench/bench_log.cpp native/shared/host/logging.cpp -Fe:bench_log.exe -Fo:obj/
+./bench_log.exe <new-dir> 200        # 新文件、已有文件、句柄和刷新策略
 ```
 
 环境：Windows 10/11，mingw-w64 g++ `-O2`，单线程，数据为 200 帧均值（前 5 帧预热不计）。基准里的数据是合成的（按真实包的顶点数与 delta 数生成），顶点索引随机分布 —— 这比真实情况**乐观**，因为真实 delta 往往集中在局部区域、cache 命中更好；但 `lower_bound` 的随机访问模式也更接近实测。

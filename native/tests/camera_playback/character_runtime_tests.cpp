@@ -73,8 +73,9 @@ void* BE_CALL InvokeFake(void*,const void* method,void* instance,void** a,void**
 void* BE_CALL UnboxFake(void*,void* v){return v;}
 uint32_t BE_CALL PinFake(void*,void* p,int){auto id=next_pin++;pins[id]=p;return id;}
 void BE_CALL UnpinFake(void*,uint32_t p){pins.erase(p);}
-void BE_CALL LogFake(void*,const char*,const char*){}
-static BE_HostApiV1 host{};
+void BE_CALL LogFake(void*,const char*, BE_LogLevel,const char*){}
+void __fastcall TailFake(void*,float,void*){}
+static BE_HostApiV2 host{};
 static auto Config() {
     auto config=std::make_shared<CM::Config>();
     config->enabled=config->face=true;config->terrain=true;config->motion_scale=1.5f;config->cloth=EiemBody::ClothMode::Freeze;config->file="C:/dance.vmd";
@@ -92,7 +93,7 @@ static std::vector<CM::Part> Cast(int count) {
     parts.resize(size_t(count));return parts;
 }
 int main() {
-    host.abi_version=1;host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.gchandle_new=PinFake;host.gchandle_free=UnpinFake;
+    host.abi_version=BETTER_ENDFIELD_NEXT_MODULE_ABI_V2;host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.gchandle_new=PinFake;host.gchandle_free=UnpinFake;
     host.log=LogFake;g_host=&host;
     for(size_t i=0;i<std::size(CM::methods);++i)CM::methods[i].value.method_info=reinterpret_cast<void*>(i+1);
     Contract("player_controller.get_main_character")->method_info=reinterpret_cast<void*>(1001);
@@ -131,6 +132,19 @@ int main() {
     CM::requests.store(2);PumpCharacterMotion();CHECK(!EiemFake::clock_playing);
     CM::requests.store(2);PumpCharacterMotion();CHECK(EiemFake::clock_playing);
 
+    // Publishing from the Host worker must neither read the mutable runtime
+    // nor replace the current session for an equal actor configuration.
+    g_original_tail_late_tick=TailFake;
+    const std::string settings="enabled=true\nvmd_body_enabled=true\nvmd_face_enabled=true\n"
+        "vmd_terrain_enabled=true\nvmd_motion_scale=1.5\nvmd_cloth_mode=freeze\nvmd_motion_file=C:/dance.vmd\n";
+    const auto prior_lease=r.actors[0].lease;
+    std::thread save([&]{
+        ConfigurationChanged(settings.c_str());
+        ConfigurationChanged((settings+"diagnostics=true\nvmd_outline=true\nvmd_outline_width=12\n").c_str());
+    });
+    save.join();PumpCharacterMotion();
+    CHECK(Dancing()==1 && a0.starts==1 && r.actors[0].lease==prior_lease);
+    CHECK(std::atomic_load(&CM::config)==r.applied);
     // A switched model stops EIEM and releases lease and pins; no rebind.
     const int stops=a0.stops;
     Object new_model;leader.component.model_go=&new_model;PumpCharacterMotion();
@@ -142,6 +156,12 @@ int main() {
     CM::requests.store(1);PumpCharacterMotion();CHECK(!r.Playing());CHECK(pins.empty());
     CM::requests.store(1);PumpCharacterMotion();Ready();CHECK(Dancing()==1);
     CM::requests.store(4);PumpCharacterMotion();CHECK(!r.Playing());CHECK(pins.empty());
+
+    // A real standalone source change still cancels an in-flight motion.
+    CM::requests.store(1);PumpCharacterMotion();CHECK(r.Loading());
+    ConfigurationChanged((settings+"vmd_motion_file=C:/other.vmd\n").c_str());
+    Ready();CHECK(!r.Playing()&&!r.Loading()&&pins.empty());
+    ConfigurationChanged(settings.c_str());
 
     // Load failure releases everything.
     CM::requests.store(1);PumpCharacterMotion();EiemFake::SetAllLoadStates(LoadState::Failed);PumpCharacterMotion();
@@ -165,8 +185,17 @@ int main() {
     CM::requests.store(1);PumpCharacterMotion();CHECK(a0.loads==before_loads);CHECK(pins.empty());
     leader.model.animators={&leader.animator};
 
+    // Candidates after the former 16-entry cutoff may be the only body
+    // Animator, or may make an apparently safe choice ambiguous.
+    leader.model.animators.assign(17,&prop);leader.model.animators.push_back(&leader.animator);
+    CM::requests.store(1);PumpCharacterMotion();CHECK(r.Loading() && a0.animator==&leader.animator);
+    CM::requests.store(4);PumpCharacterMotion();CHECK(pins.empty());
+    leader.model.animators[0]=&sub_rig;
+    CM::requests.store(1);PumpCharacterMotion();CHECK(!r.Loading() && pins.empty());
+    leader.model.animators={&leader.animator};
+
     // Director, one dancer: phases, duration, and the director's clock.
-    RequestCharacterDirectorLoad("C:/w/motion.vmd","C:/w/face.vmd");
+    RequestCharacterDirectorLoad({{"C:/w/motion.vmd","C:/w/face.vmd"}});
     CHECK(CM::director_phase.load()==CM::DirectorLoading);
     PumpCharacterMotion();CHECK(a0.motion=="C:/w/motion.vmd"&&a0.face=="C:/w/face.vmd");
     CHECK(CM::director_phase.load()==CM::DirectorLoading);
@@ -174,6 +203,10 @@ int main() {
     CHECK(CM::director_phase.load()==CM::DirectorBound);CHECK(nearly(CM::director_duration.load(),12.5));
     CHECK(CM::director_dancers.load()==1);
     CHECK(nearly(EiemFake::clock_seconds,MmdDirectorSeconds()));CHECK(EiemFake::clock_playing==MmdDirectorPlaying());
+    const int directed_starts=a0.starts;
+    ConfigurationChanged((settings+"vmd_motion_file=C:/standalone.vmd\nvmd_motion_loop=true\n").c_str());
+    PumpCharacterMotion();CHECK(Dancing()==1 && a0.starts==directed_starts);
+    ConfigurationChanged(settings.c_str());PumpCharacterMotion();
     // The director's VMD camera follows EIEM's stage anchor and the dancer's size.
     {
         Mmd::g.state=Mmd::State::Playing;Mmd::g.body_ok=true;Mmd::g.sources.camera_from_motion=true;
@@ -189,6 +222,11 @@ int main() {
         g_vmd_camera_scale=0.14f;
         CHECK(MmdCameraReference(anchor,rotation,scale,offset));CHECK(nearly(scale,2*0.07*1.5/1.245));
         ref.motion_scale=0;Mmd::g.sources.camera_from_motion=true;
+        CHECK(MmdCameraReference(anchor,rotation,scale,offset));
+        CHECK(nearly(scale,2*0.07*1.5/1.245) && nearly(offset.y,0.2)); // in-place motion
+        Mmd::g.sources.camera_from_motion=false;
+        CHECK(MmdCameraReference(anchor,rotation,scale,offset) && scale>0);
+        ref.motion_scale=std::numeric_limits<float>::quiet_NaN();
         CHECK(!MmdCameraReference(anchor,rotation,scale,offset));
         EiemFake::camera_ok=false;Mmd::g.state=Mmd::State::Idle;
         CHECK(!MmdCameraReference(anchor,rotation,scale,offset));
@@ -230,6 +268,27 @@ int main() {
     RequestCharacterDirectorLoad(Cast(3));PumpCharacterMotion();
     EiemFake::actors[0].load_state=LoadState::Failed;PumpCharacterMotion();
     CHECK(Dancing()==0);CHECK(pins.empty());CHECK(CM::director_phase.load()==CM::DirectorFailed);
+    // A slow secondary file cannot prevent a ready leader from starting.
+    RequestCharacterDirectorLoad(Cast(3));PumpCharacterMotion();
+    EiemFake::actors[0].load_state=LoadState::Ready;
+    EiemFake::actors[2].load_state=LoadState::Ready;
+    CompleteCharacterDirectorLoad();CHECK(Dancing()==2 && !r.actors[1].Bound());
+    EiemFake::actors[1].load_state=LoadState::Ready;PumpCharacterMotion();CHECK(Dancing()==2);
+    CM::requests.store(16);PumpCharacterMotion();CHECK(pins.empty());
+
+    EiemFake::actors[1].face_fallback=true;
+    RequestCharacterDirectorLoad(Cast(2));PumpCharacterMotion();Ready();
+    CHECK(Dancing()==2 && CM::director_face_fallback.load());
+    EiemFake::actors[1].face_fallback=false;
+    CM::requests.store(16);PumpCharacterMotion();CHECK(pins.empty());
+
+    // A long part which could not start must not extend the live clock.
+    EiemFake::actors[1].can_start=false;
+    RequestCharacterDirectorLoad(Cast(3));PumpCharacterMotion();Ready();
+    CHECK(Dancing()==2 && !r.actors[1].Bound() && nearly(CM::director_duration.load(),12.5));
+    EiemFake::actors[1].can_start=true;
+    CM::requests.store(16);PumpCharacterMotion();CHECK(pins.empty());
+
     // Squad contracts missing: only the controlled character dances.
     CM::methods[CM::SquadMember].value.method_info=nullptr;
     RequestCharacterDirectorLoad(Cast(3));PumpCharacterMotion();Ready();CHECK(Dancing()==1);CHECK(!EiemFake::anchor_valid);
@@ -253,6 +312,11 @@ int main() {
     CHECK(!EiemFake::anchor_valid);
     Ready();CHECK(Dancing()==3);
     CM::requests.store(16);PumpCharacterMotion();CHECK(pins.empty());
+    // A multi-part work keeps its authored formation with squad follow on.
+    RequestCharacterDirectorLoad(Cast(2));PumpCharacterMotion();CHECK(EiemFake::anchor_valid);
+    Ready();CHECK(Dancing()==2);
+    CM::requests.store(16);PumpCharacterMotion();CHECK(pins.empty());
+
     // Per-actor anchor alone re-spots a real multi-dancer work but copies no part.
     {auto config=Config();config->per_actor_anchor=true;r.applied=config;std::atomic_store(&CM::config,r.applied);}
     RequestCharacterDirectorLoad(Cast(2));PumpCharacterMotion();
@@ -263,12 +327,22 @@ int main() {
     Ready();CHECK(Dancing()==2);
     CM::requests.store(16);PumpCharacterMotion();CHECK(pins.empty());
 
+    // A missing member origin is local. The leader must still be trustworthy.
+    member1.root.position.x=std::numeric_limits<float>::quiet_NaN();
+    RequestCharacterDirectorLoad(Cast(3));PumpCharacterMotion();Ready();
+    CHECK(Dancing()==2 && Owned(leader,0) && !Owned(member1,1) && Owned(member2,2));
+    CM::requests.store(16);PumpCharacterMotion();CHECK(pins.empty());member1.root.position.x=10;
+    leader.root.position.x=std::numeric_limits<float>::quiet_NaN();
+    RequestCharacterDirectorLoad(Cast(3));PumpCharacterMotion();Ready();
+    CHECK(!r.Playing() && CM::director_phase.load()==CM::DirectorFailed && pins.empty());
+    leader.root.position.x=3;
+
     // Configuration invalidation dominates a running session.
     r.applied=Config();std::atomic_store(&CM::config,r.applied);
     CM::requests.store(1);PumpCharacterMotion();Ready();CHECK(Dancing()==1);
     std::atomic_store(&CM::config,std::make_shared<const CM::Config>());PumpCharacterMotion();CHECK(!r.Playing());CHECK(pins.empty());
     // Disabled: a director load is refused immediately.
-    RequestCharacterDirectorLoad("C:/w/motion.vmd","");PumpCharacterMotion();CHECK(CM::director_phase.load()==CM::DirectorFailed);
+    RequestCharacterDirectorLoad({{"C:/w/motion.vmd",""}});PumpCharacterMotion();CHECK(CM::director_phase.load()==CM::DirectorFailed);
     r.applied=Config();std::atomic_store(&CM::config,r.applied);
 
     // Two Animators under the model: refuse rather than animate a sub-rig.
@@ -300,20 +374,21 @@ int main() {
     CHECK(!ParseConfiguration("").vmd_squad_follow&&!ParseConfiguration("").vmd_per_actor_anchor);
     auto follow=ParseConfiguration("vmd_squad_follow=true\nvmd_per_actor_anchor=true\n");
     CHECK(follow.vmd_squad_follow&&follow.vmd_per_actor_anchor);
-    // Retired MMD settings are still parsed for old configuration compatibility.
-    CHECK(nearly(ParseConfiguration("").vmd_outline_width,3));
-    CHECK(nearly(ParseConfiguration("vmd_outline_width=5\n").vmd_outline_width,5));
-    CHECK(nearly(ParseConfiguration("vmd_outline_width=99\n").vmd_outline_width,8));
-    CHECK(nearly(ParseConfiguration("vmd_outline_width=0.1\n").vmd_outline_width,0.5));
     // Cloth mode: EIEM's playback service by default; unknown values keep it.
     CHECK(ParseConfiguration("").vmd_cloth_mode==1);
     CHECK(ParseConfiguration("vmd_cloth_mode=game\n").vmd_cloth_mode==0);
     CHECK(ParseConfiguration("vmd_cloth_mode=Freeze\n").vmd_cloth_mode==2);
     CHECK(ParseConfiguration("vmd_cloth_mode=stable\n").vmd_cloth_mode==1);
     CHECK(ParseConfiguration("vmd_cloth_mode=whatever\n").vmd_cloth_mode==1);
-    // Layout 1 hotkeys are replaced by the MMD numpad defaults (F8 is no longer bound).
-    CHECK(ParseConfiguration("vmd_motion_hotkey=F11\nkeyframe_clear_hotkey=NUMPAD4\n").vmd_motion_key==0);
-    CHECK(ParseConfiguration("keyframe_clear_hotkey=NUMPAD4\n").keyframe_clear_key==0);
+    auto legacy = ParseConfiguration("vmd_motion_hotkey=F11\nkeyframe_clear_hotkey=NUMPAD4\n"
+        "roll_left_hotkey=NONE\nroll_right_hotkey=CTRL+K\nfov_wide_hotkey=CTRL+NUMPAD1\n"
+        "keyframe_add_hotkey=SUBTRACT\nmmd_play_hotkey=NUMPAD3\n");
+    CHECK(legacy.vmd_motion_key==VK_F1+10 && legacy.keyframe_clear_key==0);
+    CHECK(legacy.roll_left_key==0 && legacy.roll_right_key==ParseVirtualKey("CTRL+K",0));
+    CHECK(legacy.fov_wide_key==ParseVirtualKey("CTRL+NUMPAD1",0));
+    CHECK(legacy.keyframe_add_key==VK_NUMPAD0 && legacy.mmd_play_key==VK_NUMPAD3);
+    CHECK(ParseConfiguration("hotkey_layout=2\nkeyframe_clear_hotkey=NUMPAD4\n").keyframe_clear_key==VK_NUMPAD4);
+    CHECK(ParseConfiguration("").mmd_play_key==kVkNumpadEnter);
     CHECK(ParseConfiguration("mmd_play_hotkey=NUMPAD_ENTER\nhotkey_layout=2\n").mmd_play_key==kVkNumpadEnter);
     // Shutdown from Host's thread: no Unity calls, EIEM workers stopped.
     StopCharacterMotion();CHECK(EiemFake::shutdowns==1);

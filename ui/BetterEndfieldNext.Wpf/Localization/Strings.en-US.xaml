@@ -238,6 +238,8 @@
     <sys:String x:Key="Loc.Voice.PackSummary">{0}/{1} enabled · First matching pack wins</sys:String>
     <sys:String x:Key="Loc.Voice.PackActive">Active lines {0}/{1}</sys:String>
     <sys:String x:Key="Loc.Voice.PackDisabled">Disabled · {0} lines</sys:String>
+    <sys:String x:Key="Loc.Voice.PackCleanup">Saved. Some old voice pack files are still in use and could not be removed.</sys:String>
+    <sys:String x:Key="Loc.Voice.PackRecovery">Missing settings or files. Review before enabling or importing again.</sys:String>
     <sys:String x:Key="Loc.Voice.PackDisabledSingle">Disabled · 1 line</sys:String>
     <sys:String x:Key="Loc.Voice.EnablePack">Enable {0}</sys:String>
     <sys:String x:Key="Loc.Voice.DisablePack">Disable {0}</sys:String>
@@ -275,6 +277,9 @@
     <sys:String x:Key="Loc.Combat.Operator">Operator {0}</sys:String>
     <sys:String x:Key="Loc.Combat.KeyConflict">Choose different hotkeys for recording and the overlay.</sys:String>
     <sys:String x:Key="Loc.Combat.Loading">Loading combat history…</sys:String>
+    <sys:String x:Key="Loc.Combat.Skipped">Skipped {0} unreadable, {1} invalid and {2} unsupported records</sys:String>
+    <sys:String x:Key="Loc.Combat.PartialTotals">Partial totals</sys:String>
+    <sys:String x:Key="Loc.Combat.PartialDetails">Partial details</sys:String>
     <sys:String x:Key="Loc.Combat.Failed">Could not load combat history. Refresh to try again.</sys:String>
     <sys:String x:Key="Loc.Combat.Filtered">Filtered</sys:String>
     <sys:String x:Key="Loc.Combat.HideFilters">Hide filters</sys:String>
@@ -609,6 +614,12 @@
     <sys:String x:Key="Loc.Source.OptiScaler 仅支持单键，Backspace / Delete 清空。">OptiScaler supports a single key. Press Backspace or Delete to clear.</sys:String>
     <sys:String x:Key="Loc.Source.ReShade 不支持 Win 组合键。">ReShade does not support the Windows key as a modifier.</sys:String>
 
+    <sys:String x:Key="Loc.Steam.InvalidCache">Metadata cache unavailable</sys:String>
+    <sys:String x:Key="Loc.Steam.InvalidReceipt">Invalid installation receipt</sys:String>
+    <sys:String x:Key="Loc.Steam.IncompleteLibraries">Some libraries are unavailable</sys:String>
+    <sys:String x:Key="Loc.Steam.PartialRestore">Some accounts were restored. Check missing or edited settings before retrying.</sys:String>
+    <sys:String x:Key="Loc.Steam.Changed">Settings or cache changed while reading. Please retry.</sys:String>
+    <sys:String x:Key="Loc.Steam.TimedOut">Steam metadata request timed out. Please retry.</sys:String>
     <sys:String x:Key="Loc.Steam.Build">Build {0}  ·  Depots {1}</sys:String>
     <sys:String x:Key="Loc.Steam.Files">{0:N0} files  ·  {1:N0} bytes</sys:String>
     <sys:String x:Key="Loc.Steam.Filter">Steam metadata (*.json)|*.json|All files (*.*)|*.*</sys:String>
@@ -691,6 +702,10 @@
     <sys:String x:Key="Loc.About.NewVersion">Stable release {0} is available on the Downloads page.</sys:String>
     <sys:String x:Key="Loc.About.Latest">{0} {1} available</sys:String>
     <sys:String x:Key="Loc.About.Updated">{0} updated to {1}</sys:String>
+    <sys:String x:Key="Loc.About.ResourceIncompatible">This resource pack requires a newer manager.</sys:String>
+    <sys:String x:Key="Loc.About.ResourceRefresh">The manager refreshed its resources. Reopen any open pages and restart the game if it is running.</sys:String>
+    <sys:String x:Key="Loc.About.ResourceDamaged">Damaged resources. Import the same version to repair.</sys:String>
+    <sys:String x:Key="Loc.Launch.NoInjection">Launching without injection. In-game enhancements will be inactive.</sys:String>
     <sys:String x:Key="Loc.About.Current">{0} up to date</sys:String>
     <sys:String x:Key="Loc.About.Pinned">{0} pinned</sys:String>
     <sys:String x:Key="Loc.About.Unavailable">No compatible release for {0}</sys:String>
@@ -730,7 +745,6 @@
     <sys:String x:Key="Loc.Source.下载">Download</sys:String>
     <sys:String x:Key="Loc.Source.未安装">Not installed</sys:String>
     <sys:String x:Key="Loc.Source.无法读取本地资源状态。">Could not read installed resources.</sys:String>
-    <sys:String x:Key="Loc.Source.基础资源已更改，请重启程序和游戏。">Core resources changed. Restart the app and game.</sys:String>
     <sys:String x:Key="Loc.Source.正在检查资源版本…">Checking resource versions…</sys:String>
     <sys:String x:Key="Loc.Source.正在检查并更新资源…">Checking and updating resources…</sys:String>
     <sys:String x:Key="Loc.Source.正在校验资源…">Validating resources…</sys:String>
@@ -858,4 +872,29 @@
     <sys:String x:Key="Loc.Source.已固定">Pinned</sys:String>
     <sys:String x:Key="Loc.Source.拖动排序，或按 ↑ ↓ 移动">Drag to reorder or use ↑ and ↓</sys:String>
     <sys:String x:Key="Loc.Source.拖动排序">Drag to reorder</sys:String>
+    <sys:String x:Key="Loc.Source.日志与诊断">Logs and diagnostics</sys:String>
+    <sys:String x:Key="Loc.Source.全局日志级别">Global log level</sys:String>
+    <sys:String x:Key="Loc.Source.日志级别">Log level</sys:String>
+    <sys:String x:Key="Loc.Source.导出日志">Export logs</sys:String>
+    <sys:String x:Key="Loc.Source.日志目录">Log folder</sys:String>
+    <sys:String x:Key="Loc.Source.清空日志">Clear logs</sys:String>
+    <sys:String x:Key="Loc.Source.高级设置 · 模块日志级别">Advanced · Log levels by module</sys:String>
+    <sys:String x:Key="Loc.Source.跟随全局">Use global level</sys:String>
+    <sys:String x:Key="Loc.Source.错误 · Error">Error</sys:String>
+    <sys:String x:Key="Loc.Source.警告 · Warn">Warning</sys:String>
+    <sys:String x:Key="Loc.Source.信息 · Info">Info</sys:String>
+    <sys:String x:Key="Loc.Source.调试 · Debug">Debug</sys:String>
+    <sys:String x:Key="Loc.Source.追踪 · Trace">Trace</sys:String>
+    <sys:String x:Key="Loc.Source.桌面管理器">Desktop manager</sys:String>
+    <sys:String x:Key="Loc.Source.游戏内宿主">Game runtime</sys:String>
+    <sys:String x:Key="Loc.Source.相机与 MMD">Camera and MMD</sys:String>
+    <sys:String x:Key="Loc.Source.日志已导出">Logs exported</sys:String>
+    <sys:String x:Key="Loc.Source.暂无可导出的日志">No logs available to export</sys:String>
+    <sys:String x:Key="Loc.Source.清空日志？">Clear logs?</sys:String>
+    <sys:String x:Key="Loc.Source.将删除本软件保存的运行日志，保留战斗记录和已导出的文件。">This removes application logs. Battle records and exported files will be kept.</sys:String>
+    <sys:String x:Key="Loc.Source.日志已清空">Logs cleared</sys:String>
+    <sys:String x:Key="Loc.Source.部分日志暂时无法清空">Some logs could not be cleared</sys:String>
+    <sys:String x:Key="Loc.Source.第三方模型">Custom models</sys:String>
+    <sys:String x:Key="Loc.Source.无效的日志设置">Invalid logging settings</sys:String>
+    <sys:String x:Key="Loc.Source.无效的日志模块或级别">Invalid log source or level</sys:String>
 </ResourceDictionary>

@@ -3,6 +3,8 @@ package dev.betterendfield.next;
 import android.content.Context;
 import java.io.*;
 import java.util.HashSet;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 import org.json.*;
 
@@ -11,21 +13,35 @@ final class MmdInstalledResources {
     static void prepare(Context context, String index, BemInstalledResources.Source source,
                         Consumer<String> log) throws Exception {
         File root = new File(context.getFilesDir(), "betterendfieldnext/mmd");
+        if (Files.isSymbolicLink(root.toPath()) || Files.isSymbolicLink(root.getParentFile().toPath()))
+            throw new IOException("Invalid MMD directory");
         if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Cannot create MMD directory");
         HashSet<String> advertised = new HashSet<>();
         JSONArray works = new JSONArray(index);
         if (works.length() > 512) throw new IOException("Too many MMD works");
+        boolean reliable = true;
         for (int i = 0; i < works.length(); i++) {
-            JSONObject work = works.getJSONObject(i);
-            String folderName = work.getString("folder"), generation = work.getString("generation");
-            if (!folderName.equals(generation) || !generation.matches("[a-f0-9-]{36}"))
-                throw new IOException("Invalid MMD generation");
-            File folder = new File(root, folderName);
-            File stage = new File(root, ".stage-" + generation);
-            JSONArray files = work.getJSONArray("files");
+            String folderName = "#" + i;
+            File stage = null;
             try {
+                JSONObject work = works.getJSONObject(i);
+                String generation = work.getString("generation");
+                if (!work.getString("folder").equals(generation) || !generation.matches("[a-f0-9-]{36}")
+                        || advertised.contains(generation)) throw new IOException("Invalid MMD generation");
+                folderName = generation;
+                String revision = work.optString("revision", "");
+                if (!revision.isEmpty() && !revision.matches("[a-f0-9-]{36}")) throw new IOException("Invalid MMD revision");
+                String prefix = "mmd-" + generation + "-" + (revision.isEmpty() ? "" : revision + "-");
+                File folder = new File(root, folderName);
+                if (Files.isSymbolicLink(folder.toPath())) throw new IOException("Invalid MMD folder");
+                stage = new File(root.getParentFile(), ".mmd-stage-" + generation);
+                JSONArray files = work.getJSONArray("files");
                 if (files.length() < 2 || files.length() > 32) throw new IOException("Invalid MMD file count");
-                boolean complete = folder.isDirectory(), set = false;
+                File marker = new File(folder, ".revision");
+                boolean complete = folder.isDirectory() && (revision.isEmpty() ? !marker.exists()
+                        : !Files.isSymbolicLink(marker.toPath()) && marker.isFile() && marker.length() == revision.length()
+                        && revision.equals(new String(Files.readAllBytes(marker.toPath()), StandardCharsets.US_ASCII)));
+                boolean set = false;
                 HashSet<String> names = new HashSet<>();
                 long total = 0;
                 for (int j = 0; j < files.length(); j++) {
@@ -34,12 +50,12 @@ final class MmdInstalledResources {
                     long size = file.getLong("bytes"); total += size;
                     MmdInstaller.requirePlainName(name);
                     if (!names.add(name) || !FrameworkSettings.validMmdRemote(remote)
-                            || !remote.startsWith("mmd-" + generation + "-")
+                            || !remote.equals(prefix + name) || name.equals(".revision")
                             || size <= 0 || size > 512L * 1024 * 1024 || total > 1024L * 1024 * 1024)
                         throw new IOException("Invalid MMD payload");
                     set |= "set.ini".equals(name);
                     File cached = new File(folder, name);
-                    complete &= cached.isFile() && cached.length() == size;
+                    complete &= !Files.isSymbolicLink(cached.toPath()) && cached.isFile() && cached.length() == size;
                 }
                 if (!set) throw new IOException("Missing set.ini");
                 if (!complete) {
@@ -60,19 +76,30 @@ final class MmdInstalledResources {
                             out.getFD().sync();
                         }
                     }
-                    // Withdraw only an incomplete owned generation before publishing a complete one.
-                    deleteOwned(folder);
-                    if (!stage.renameTo(folder)) throw new IOException("Cannot publish MMD work");
+                    if (!revision.isEmpty())
+                        Files.write(new File(stage, ".revision").toPath(), revision.getBytes(StandardCharsets.US_ASCII));
+                    File previous = new File(root.getParentFile(), ".mmd-previous-" + generation);
+                    if (folder.exists()) {
+                        deleteOwned(previous);
+                        AtomicFiles.publishDirectory(folder.toPath(), previous.toPath());
+                    }
+                    try {
+                        AtomicFiles.publishDirectory(stage.toPath(), folder.toPath());
+                    } catch (IOException error) {
+                        if (previous.isDirectory()) AtomicFiles.publishDirectory(previous.toPath(), folder.toPath());
+                        throw error;
+                    }
+                    deleteOwned(previous);
                 }
                 advertised.add(folderName);
             } catch (Exception error) {
-                log.accept("MMD work unavailable " + folderName + ": " + error.getMessage());
-                deleteOwned(folder);
-            } finally { deleteOwned(stage); }
+                log.accept("MMD work unavailable " + folderName + ": " + error);
+                reliable = false;
+            } finally { if (stage != null) deleteOwned(stage); }
         }
         // Called before runtime startup: withdrawn works must not appear in the library.
         File[] folders = root.listFiles();
-        if (folders != null) for (File folder : folders)
+        if (reliable && folders != null) for (File folder : folders)
             if (folder.getName().matches("[a-f0-9-]{36}") && !advertised.contains(folder.getName())) deleteOwned(folder);
         log.accept("MMD works prepared: " + advertised.size());
     }

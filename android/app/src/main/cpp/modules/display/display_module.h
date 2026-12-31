@@ -1,7 +1,6 @@
 #pragma once
 
 #include "modules/module.h"
-#include "core/hook_broker.h"
 #include "core/runtime.h"
 
 namespace betterendfieldnext {
@@ -19,13 +18,6 @@ public:
     const char* Id() const override { return "betterendfieldnext.display"; }
     ModuleResult Start(Il2CppRuntime& runtime) override;
 
-private:
-    HookBroker hook_broker_;
-    void* resolution_stub_ = nullptr;
-    void* frame_rate_stub_ = nullptr;
-    void* geometry_stub_ = nullptr;
-    void* surface_rate_stub_ = nullptr;
-    void* dpi_factor_stub_ = nullptr;
 };
 
 }  // namespace betterendfieldnext

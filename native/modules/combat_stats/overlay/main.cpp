@@ -1,3 +1,4 @@
+#include "../../../shared/host/companion_logging.h"
 #include "../combat_overlay_protocol.h"
 #include "../../../shared/game_resources.h"
 
@@ -95,7 +96,6 @@ bool g_has_saved_position = false;
 HWND g_game_window = nullptr;
 HWND g_owned_game_window = nullptr;
 std::filesystem::path g_settings_path;
-std::filesystem::path g_log_path;
 ULONG_PTR g_gdiplus_token = 0;
 std::unordered_map<std::string, std::unique_ptr<Bitmap>> g_avatar_cache;
 ULONGLONG g_last_diagnostic_tick = 0;
@@ -104,7 +104,6 @@ LONG g_last_snapshot_after = 0;
 uint32_t g_last_snapshot_magic = 0;
 uint32_t g_last_snapshot_version = 0;
 uint32_t g_last_snapshot_size = 0;
-bool g_snapshot_read_succeeded = false;
 bool g_render_succeeded = false;
 int g_last_show_state = -1;
 bool g_game_was_foreground = false;
@@ -121,16 +120,9 @@ std::filesystem::path DataDirectory() {
     return directory;
 }
 
-void OverlayLog(std::string_view message) {
-    if (g_log_path.empty()) g_log_path = DataDirectory() / L"combat-overlay.log";
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    char prefix[64]{};
-    std::snprintf(prefix, sizeof(prefix), "[%02u:%02u:%02u.%03u] ",
-        now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
-    std::ofstream output(g_log_path, std::ios::app | std::ios::binary);
-    if (!output) return;
-    output << prefix << message << "\r\n";
+void OverlayLog(BE_LogLevel level, std::string_view message) {
+    static BetterEndfieldNext::Host::CompanionLog logger("combat_stats.overlay", L"combat-overlay.log");
+    logger.Write(level, message);
 }
 
 std::string HexHandle(HWND window) {
@@ -381,11 +373,9 @@ void FillDemoSnapshot() {
 bool ReadSharedSnapshot() {
     if (g_demo) {
         FillDemoSnapshot();
-        g_snapshot_read_succeeded = true;
         return true;
     }
     if (!g_shared) {
-        g_snapshot_read_succeeded = false;
         return false;
     }
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -396,23 +386,23 @@ bool ReadSharedSnapshot() {
             continue;
         }
         MemoryBarrier();
-        std::memcpy(&g_snapshot, g_shared, sizeof(g_snapshot));
+        CombatOverlayProtocol::SharedSnapshot candidate;
+        std::memcpy(&candidate, g_shared, sizeof(candidate));
         MemoryBarrier();
         const LONG after = g_shared->sequence;
         g_last_snapshot_after = after;
-        g_last_snapshot_magic = g_snapshot.magic;
-        g_last_snapshot_version = g_snapshot.version;
-        g_last_snapshot_size = g_snapshot.structure_size;
-        if (before == after && !(after & 1) &&
-            g_snapshot.magic == CombatOverlayProtocol::kMagic &&
-            g_snapshot.version == CombatOverlayProtocol::kVersion &&
-            g_snapshot.structure_size == sizeof(g_snapshot)) {
-            g_snapshot_read_succeeded = true;
+        g_last_snapshot_magic = candidate.magic;
+        g_last_snapshot_version = candidate.version;
+        g_last_snapshot_size = candidate.structure_size;
+        if (before == after && !(after & 1) && candidate.game_pid == g_game_pid &&
+            candidate.magic == CombatOverlayProtocol::kMagic &&
+            candidate.version == CombatOverlayProtocol::kVersion &&
+            candidate.structure_size == sizeof(candidate)) {
+            g_snapshot = candidate;
             return true;
         }
         YieldProcessor();
     }
-    g_snapshot_read_succeeded = false;
     return false;
 }
 
@@ -507,12 +497,12 @@ bool BindOverlayToGameWindow() {
         reinterpret_cast<LONG_PTR>(g_game_window));
     const DWORD error = GetLastError();
     if (!previous && error != ERROR_SUCCESS) {
-        OverlayLog("owner binding failed gameWindow=" + HexHandle(g_game_window) +
+        OverlayLog(BE_Log_Error, "owner binding failed gameWindow=" + HexHandle(g_game_window) +
             " error=" + std::to_string(error));
         return false;
     }
     g_owned_game_window = g_game_window;
-    OverlayLog("owner binding succeeded gameWindow=" + HexHandle(g_game_window));
+    OverlayLog(BE_Log_Debug, "owner binding succeeded gameWindow=" + HexHandle(g_game_window));
     return true;
 }
 
@@ -759,13 +749,13 @@ void Render() {
     const BOOL layered = UpdateLayeredWindow(g_window, screen, &g_window_position, &size,
         memory, &source, 0, &blend, ULW_ALPHA);
     if (!layered) {
-        OverlayLog("UpdateLayeredWindow failed error=" + std::to_string(GetLastError()) +
+        OverlayLog(BE_Log_Error, "UpdateLayeredWindow failed error=" + std::to_string(GetLastError()) +
             " position=" + std::to_string(g_window_position.x) + "," +
             std::to_string(g_window_position.y) + " size=" +
             std::to_string(kWindowWidth) + "x" + std::to_string(g_window_height));
     } else if (!g_render_succeeded) {
         g_render_succeeded = true;
-        OverlayLog("first frame rendered position=" +
+        OverlayLog(BE_Log_Info, "first frame rendered position=" +
             std::to_string(g_window_position.x) + "," +
             std::to_string(g_window_position.y) + " size=" +
             std::to_string(kWindowWidth) + "x" + std::to_string(g_window_height));
@@ -786,15 +776,39 @@ bool ShouldShow() {
 
 void Tick() {
     if (!g_demo && g_game_process && WaitForSingleObject(g_game_process, 0) != WAIT_TIMEOUT) {
-        OverlayLog("game process exited; companion stopping");
+        OverlayLog(BE_Log_Info, "game process exited; companion stopping");
         PostQuitMessage(0);
         return;
     }
-    if (!ReadSharedSnapshot()) {
+    static ULONGLONG last_update = GetTickCount64();
+    static LONG last_sequence = -1;
+    const bool valid = ReadSharedSnapshot();
+    const auto checked_at = GetTickCount64();
+    if (valid && last_sequence != g_snapshot.sequence) {
+        last_sequence = g_snapshot.sequence;
+        last_update = checked_at;
+    }
+    // A hidden overlay is deliberately not published continuously. A visible
+    // one advances every 100 ms even if no damage has been dealt.
+    if (!g_demo && checked_at - last_update > 3000 &&
+        (!valid || (g_snapshot.overlay_enabled && g_snapshot.overlay_visible))) {
+        if (g_last_show_state != 0) {
+            ShowWindow(g_window, SW_HIDE);
+            g_last_show_state = 0;
+            OverlayLog(BE_Log_Warn, "publisher stale; hiding until a fresh snapshot arrives");
+        }
+        if (!g_game_process && checked_at - last_update > 30000) PostQuitMessage(0);
+        return;
+    }
+    if (!g_demo && !g_game_process && checked_at - last_update > 30000) {
+        PostQuitMessage(0);
+        return;
+    }
+    if (!valid) {
         const ULONGLONG now = GetTickCount64();
         if (now - g_last_diagnostic_tick >= 1000) {
             g_last_diagnostic_tick = now;
-            OverlayLog("snapshot rejected before=" + std::to_string(g_last_snapshot_before) +
+            OverlayLog(BE_Log_Error, "snapshot rejected before=" + std::to_string(g_last_snapshot_before) +
                 " after=" + std::to_string(g_last_snapshot_after) +
                 " magic=0x" + [&] {
                     std::ostringstream value;
@@ -807,7 +821,7 @@ void Tick() {
         return;
     }
     if (g_snapshot.shutdown_requested) {
-        OverlayLog("shutdown requested by module");
+        OverlayLog(BE_Log_Info, "shutdown requested by module");
         PostQuitMessage(0);
         return;
     }
@@ -832,7 +846,7 @@ void Tick() {
         if (foreground) GetWindowThreadProcessId(foreground, &foreground_pid);
         RECT client{};
         const bool has_client = GameClientRect(client);
-        OverlayLog("tick snapshot=ok seq=" + std::to_string(g_snapshot.sequence) +
+        OverlayLog(BE_Log_Trace, "tick snapshot=ok seq=" + std::to_string(g_snapshot.sequence) +
             " enabled=" + std::to_string(g_snapshot.overlay_enabled) +
             " visible=" + std::to_string(g_snapshot.overlay_visible) +
             " session=" + std::to_string(g_snapshot.session_active) +
@@ -862,10 +876,10 @@ void Tick() {
         const BOOL promoted = SetWindowPos(g_window, insert_after, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (!promoted) {
-            OverlayLog("owner z-order promotion failed error=" +
+            OverlayLog(BE_Log_Error, "owner z-order promotion failed error=" +
                 std::to_string(GetLastError()));
         } else {
-            OverlayLog(std::string(g_demo ? "demo topmost" : "owner z-order") +
+            OverlayLog(BE_Log_Debug, std::string(g_demo ? "demo topmost" : "owner z-order") +
                 " promotion succeeded");
         }
     }
@@ -909,36 +923,35 @@ bool ParseArguments(std::wstring& mapping_name) {
 
 int Run(HINSTANCE instance) {
     g_instance = instance;
-    g_log_path = DataDirectory() / L"combat-overlay.log";
-    OverlayLog("companion starting pid=" + std::to_string(GetCurrentProcessId()));
+    OverlayLog(BE_Log_Info, "companion starting pid=" + std::to_string(GetCurrentProcessId()));
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::wstring mapping_name;
     if (!ParseArguments(mapping_name)) {
-        OverlayLog("argument parsing failed");
+        OverlayLog(BE_Log_Error, "argument parsing failed");
         return 2;
     }
-    OverlayLog(std::string("mode=") + (g_demo ? "demo" : "game") +
+    OverlayLog(BE_Log_Info, std::string("mode=") + (g_demo ? "demo" : "game") +
         " gamePid=" + std::to_string(g_game_pid));
     if (!g_demo) {
         g_game_process = OpenProcess(SYNCHRONIZE, FALSE, g_game_pid);
         g_mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, mapping_name.c_str());
         if (!g_mapping) {
-            OverlayLog("OpenFileMapping failed error=" + std::to_string(GetLastError()));
+            OverlayLog(BE_Log_Error, "OpenFileMapping failed error=" + std::to_string(GetLastError()));
             return 3;
         }
         g_shared = static_cast<const Protocol*>(MapViewOfFile(g_mapping, FILE_MAP_READ,
             0, 0, sizeof(Protocol)));
         if (!g_shared) {
-            OverlayLog("MapViewOfFile failed error=" + std::to_string(GetLastError()));
+            OverlayLog(BE_Log_Error, "MapViewOfFile failed error=" + std::to_string(GetLastError()));
             return 4;
         }
-        OverlayLog("shared mapping opened expectedSize=" +
+        OverlayLog(BE_Log_Debug, "shared mapping opened expectedSize=" +
             std::to_string(sizeof(Protocol)) + " processHandle=" +
             std::to_string(g_game_process != nullptr));
     }
     GdiplusStartupInput startup;
     if (GdiplusStartup(&g_gdiplus_token, &startup, nullptr) != Ok) {
-        OverlayLog("GDI+ startup failed");
+        OverlayLog(BE_Log_Error, "GDI+ startup failed");
         return 5;
     }
     LoadPosition();
@@ -953,10 +966,10 @@ int Run(HINSTANCE instance) {
             WS_EX_NOACTIVATE, kWindowClass, L"Better Endfield Next 战斗数据",
         WS_POPUP, 0, 0, kWindowWidth, kMinimumHeight, nullptr, nullptr, instance, nullptr);
     if (!g_window) {
-        OverlayLog("CreateWindowEx failed error=" + std::to_string(GetLastError()));
+        OverlayLog(BE_Log_Error, "CreateWindowEx failed error=" + std::to_string(GetLastError()));
         return 6;
     }
-    OverlayLog("overlay window created hwnd=" + HexHandle(g_window));
+    OverlayLog(BE_Log_Info, "overlay window created hwnd=" + HexHandle(g_window));
     SetWindowPos(g_window, g_demo ? HWND_TOPMOST : HWND_TOP, 0, 0,
         kWindowWidth, kMinimumHeight,
         SWP_NOMOVE | SWP_NOACTIVATE | SWP_HIDEWINDOW);
@@ -974,7 +987,7 @@ int Run(HINSTANCE instance) {
     if (g_game_process) CloseHandle(g_game_process);
     g_avatar_cache.clear();
     GdiplusShutdown(g_gdiplus_token);
-    OverlayLog("companion stopped normally");
+    OverlayLog(BE_Log_Info, "companion stopped normally");
     return 0;
 }
 

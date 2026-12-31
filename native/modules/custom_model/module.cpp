@@ -3,6 +3,9 @@
 // Build Jobs own unpublished objects across frames; published Mesh/Texture
 // assets are only observed weakly (no idle retention), with receiver-local bindings.
 #include "BetterEndfieldNext/ModuleApi.h"
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
 #include "BetterEndfieldNext/CustomModelGeometry.h"
 #include "bem.h"
 #include "bem_skin.h"
@@ -59,7 +62,7 @@ std::string AndroidModelDrivers(const char* generation, const char* id, int stat
 namespace BetterEndfieldNext::CustomModel {
 namespace {
 constexpr char kModuleId[]="betterendfieldnext.custom_model";
-const BE_HostApiV1* g_host=nullptr;
+const BE_HostApiV2* g_host=nullptr;
 std::atomic_bool g_hot_switch_runtime{false};
 std::atomic_bool g_force_apply_runtime{false};
 std::atomic_bool g_clone_support_runtime{false};
@@ -610,12 +613,7 @@ MethodContract* Contract(std::string_view key) {
 }
 std::atomic_bool g_model_runtime_diagnostics{false};
 bool ModelRuntimeDiagnosticsEnabled() {
-    return g_model_runtime_diagnostics.load(std::memory_order_relaxed);
-}
-void Log(const std::string& message) {
-    if (g_host && g_host->log) {
-        g_host->log(g_host->context, kModuleId, message.c_str());
-    }
+    return g_model_runtime_diagnostics.load(std::memory_order_relaxed) && BE_LOG_ENABLED(Debug);
 }
 
 void DestroyUnityObject(void* object);
@@ -727,7 +725,7 @@ void* Invoke(const MethodContract* method, void* instance, void** parameters,
     void* result = g_host->runtime_invoke(
         g_host->context, method->method_info, instance, parameters, &exception);
     if (exception && log_exception) {
-        Log(std::string("Managed exception from ") + method->key);
+        BE_LOG(Error, std::string("Managed exception from ") + method->key);
     }
     return exception ? nullptr : RootTemporary(result);
 }
@@ -762,7 +760,7 @@ bool InvokeVoid(const MethodContract* method, void* instance, void** parameters)
     g_host->runtime_invoke(
         g_host->context, method->method_info, instance, parameters, &exception);
     if (exception) {
-        Log(std::string("Managed exception from ") + method->key);
+        BE_LOG(Error, std::string("Managed exception from ") + method->key);
         return false;
     }
     return true;
@@ -1015,11 +1013,11 @@ bool ReadVertexDeclaration(void* mesh, VertexDeclaration& declaration) {
     int32_t count = 0;
     if (!InvokeValue(Contract("mesh.get_vertex_attribute_count"),
             mesh, nullptr, count)) {
-        Log("Failed to read vertexAttributeCount from the source Mesh.");
+        BE_LOG(Error, "Failed to read vertexAttributeCount from the source Mesh.");
         return false;
     }
     if (count <= 0 || count > kMaxVertexAttributes) {
-        Log("Implausible vertexAttributeCount=" + std::to_string(count));
+        BE_LOG(Info, "Implausible vertexAttributeCount=" + std::to_string(count));
         return false;
     }
 
@@ -1029,7 +1027,7 @@ bool ReadVertexDeclaration(void* mesh, VertexDeclaration& declaration) {
         VertexAttributeDescriptorRaw entry{};
         if (!InvokeValue(Contract("mesh.get_vertex_attribute"),
                 mesh, p_index, entry)) {
-            Log("Failed to read vertex attribute " + std::to_string(i));
+            BE_LOG(Error, "Failed to read vertex attribute " + std::to_string(i));
             return false;
         }
         declaration.entries[static_cast<size_t>(i)] = entry;
@@ -1042,10 +1040,10 @@ bool ReadVertexDeclaration(void* mesh, VertexDeclaration& declaration) {
 void LogVertexChannel(
     const char* name, const VertexChannelInfo& info) {
     if (!info.present) {
-        Log(std::string("  ") + name + ": absent");
+        BE_LOG(Info, std::string("  ") + name + ": absent");
         return;
     }
-    Log(std::string("  ") + name + ": format=" +
+    BE_LOG(Info, std::string("  ") + name + ": format=" +
         VertexFormatName(info.format) + "(" + std::to_string(info.format) +
         ") dim=" + std::to_string(info.dimension) +
         " stream=" + std::to_string(info.stream));
@@ -1055,7 +1053,7 @@ void LogVertexDeclaration(const VertexDeclaration& declaration) {
     for (int32_t i = 0; i < declaration.count; ++i) {
         const VertexAttributeDescriptorRaw& entry =
             declaration.entries[static_cast<size_t>(i)];
-        Log("  [" + std::to_string(i) + "] " +
+        BE_LOG(Info, "  [" + std::to_string(i) + "] " +
             VertexAttributeName(entry.attribute) + "(" +
             std::to_string(entry.attribute) + ") format=" +
             VertexFormatName(entry.format) + "(" +
@@ -1269,7 +1267,7 @@ bool ResolveEngineBindings() {
     g_vertex_upload_available[kVertexUploadChannel] = g_channel.set_native_channel != nullptr;
     g_vertex_upload_available[kVertexUploadByteRange] = false; // stripped on Android
     g_vertex_upload_mode.store(kVertexUploadChannel, std::memory_order_relaxed);
-    Log("Android engine bindings: upload=" + std::to_string(g_engine.upload_mesh_data != nullptr) +
+    BE_LOG(Info, "Android engine bindings: upload=" + std::to_string(g_engine.upload_mesh_data != nullptr) +
         " channel=" + std::to_string(g_vertex_upload_available[kVertexUploadChannel]));
     // Never gate model construction on the optional position channel setter: a
     // missing icall must degrade to a static (non-animated) model, not to a
@@ -1283,7 +1281,7 @@ bool ResolveEngineBindings() {
                    GetProcAddress(game, "il2cpp_resolve_icall"))
              : nullptr);
     if (!resolve) {
-        Log("il2cpp_resolve_icall unavailable; engine bindings cannot be bound.");
+        BE_LOG(Warn, "il2cpp_resolve_icall unavailable; engine bindings cannot be bound.");
         return false;
     }
 
@@ -1314,7 +1312,7 @@ bool ResolveEngineBindings() {
     for (const Binding& binding : bindings) {
         void* pointer = nullptr;
         if (!SafeResolveIcall(resolve, binding.name, &pointer) || !pointer) {
-            Log(std::string("Engine binding unresolved: ") + binding.name);
+            BE_LOG(Warn, std::string("Engine binding unresolved: ") + binding.name);
             complete = false;
             continue;
         }
@@ -1332,7 +1330,7 @@ bool ResolveEngineBindings() {
         // Prefer the channel path, but only when it is actually present.
         g_vertex_upload_mode.store(g_vertex_upload_available[kVertexUploadChannel]
             ? kVertexUploadChannel : kVertexUploadByteRange, std::memory_order_relaxed);
-        Log("Desktop morph upload: channel=" + std::to_string(g_vertex_upload_available[kVertexUploadChannel]) +
+        BE_LOG(Info, "Desktop morph upload: channel=" + std::to_string(g_vertex_upload_available[kVertexUploadChannel]) +
             " byte_range=" + std::to_string(g_vertex_upload_available[kVertexUploadByteRange]) +
             " default=" + (g_vertex_upload_mode.load() == kVertexUploadChannel ? "channel" : "byte_range"));
     }
@@ -1345,11 +1343,11 @@ bool ResolveEngineBindings() {
             if (g_host->resolve_field(g_host->context, &cached_ptr, &field) == BE_Result_Ok &&
                 field.field_info && field.offset >= 0) {
                 g_engine.cached_ptr_offset = field.offset;
-                Log(std::string("Engine binding resolved m_CachedPtr offset: ") + std::to_string(field.offset));
+                BE_LOG(Info, std::string("Engine binding resolved m_CachedPtr offset: ") + std::to_string(field.offset));
             }
         }
         if (g_engine.cached_ptr_offset < 0) {
-            Log("m_CachedPtr metadata is unavailable; refusing native access.");
+            BE_LOG(Warn, "m_CachedPtr metadata is unavailable; refusing native access.");
             return false;
         }
     }
@@ -1364,8 +1362,8 @@ bool ResolveEngineBindings() {
         size_t size = MappedImageSize(player);
         complete = size && ResolveNativeMeshLayout({reinterpret_cast<const uint8_t*>(player),size},g_native_layout,error);
 #endif
-        if (!complete) Log("Native mesh layout: " + error);
-        else Log("Native mesh layout resolved: offset=" + std::to_string(g_native_layout.bones_per_vertex_offset) +
+        if (!complete) BE_LOG(Warn, "Native mesh layout: " + error);
+        else BE_LOG(Info, "Native mesh layout resolved: offset=" + std::to_string(g_native_layout.bones_per_vertex_offset) +
             " serializers=" + std::to_string(g_native_layout.agreeing_serializers));
     }
     g_engine.resolved = complete;
@@ -1476,25 +1474,25 @@ bool MatchesDeclaration(
     const std::vector<int32_t>& expected_strides, const std::string& label) {
     VertexDeclaration actual;
     if (!ReadVertexDeclaration(mesh, actual)) {
-        Log("  " + label + ": declaration unreadable");
+        BE_LOG(Info, "  " + label + ": declaration unreadable");
         return false;
     }
     if (!DeclarationsEqual(actual, expected)) {
-        Log("  " + label + ": declaration differs from the source");
-        Log("    expected:");
+        BE_LOG(Info, "  " + label + ": declaration differs from the source");
+        BE_LOG(Info, "    expected:");
         LogVertexDeclaration(expected);
-        Log("    actual:");
+        BE_LOG(Info, "    actual:");
         LogVertexDeclaration(actual);
         return false;
     }
 
     std::vector<int32_t> actual_strides;
     if (!ReadMeshStrides(mesh, actual_strides)) {
-        Log("  " + label + ": strides unreadable");
+        BE_LOG(Info, "  " + label + ": strides unreadable");
         return false;
     }
     if (actual_strides != expected_strides) {
-        Log("  " + label + ": strides " + StrideText(actual_strides) +
+        BE_LOG(Info, "  " + label + ": strides " + StrideText(actual_strides) +
             " differ from the source's " + StrideText(expected_strides));
         return false;
     }
@@ -1516,7 +1514,7 @@ bool DecodeComponentSkin(const BemComponent& component,
             counts.push_back(count);
         },
         [&](uint32_t v, float sum) {
-            Log("C" + std::to_string(component.info.component_id) + " invalid skin weights at vertex " +
+            BE_LOG(Warn, "C" + std::to_string(component.info.component_id) + " invalid skin weights at vertex " +
                 std::to_string(v) + " sum=" + std::to_string(sum));
         });
 }
@@ -1550,7 +1548,7 @@ bool ValidateRendererSkin(const BemComponent& component, void* renderer, void* s
             valid = valid && magnitude > 0;
         }
         if (!valid) {
-            Log("Skin palette incomplete: C" + std::to_string(component.info.component_id) +
+            BE_LOG(Warn, "Skin palette incomplete: C" + std::to_string(component.info.component_id) +
                 " bone=" + std::to_string(index) + " renderer=" + ObjectName(renderer));
             return false;
         }
@@ -1567,7 +1565,7 @@ bool BuildMeshFromComponent(
     const std::string label = "C" + std::to_string(info.component_id);
 
     if (!ResolveEngineBindings()) {
-        Log(label + " needs the engine Mesh layout bindings; refusing.");
+        BE_LOG(Warn, label + " needs the engine Mesh layout bindings; refusing.");
         return false;
     }
 
@@ -1577,7 +1575,7 @@ bool BuildMeshFromComponent(
     // In particular, Android may compress a native mesh differently from the
     // Windows profile used to author an otherwise valid BEM package.
     if (component.attributes.empty() || component.attributes.size()>declaration.entries.size()) {
-        Log(label + " replacement declaration is missing or too large; refusing.");
+        BE_LOG(Warn, label + " replacement declaration is missing or too large; refusing.");
         return false;
     }
     declaration.count=static_cast<int32_t>(component.attributes.size());
@@ -1586,7 +1584,7 @@ bool BuildMeshFromComponent(
     if (ReadVertexDeclaration(source_mesh,source_declaration) &&
         (source_declaration.count!=declaration.count ||
         std::memcmp(source_declaration.entries.data(),declaration.entries.data(),component.attributes.size()*16)!=0)) {
-        Log(label + " native vertex layout differs; rebuilding from the BEM declaration.");
+        BE_LOG(Info, label + " native vertex layout differs; rebuilding from the BEM declaration.");
     }
 
     std::vector<int32_t> payload_strides{
@@ -1596,15 +1594,15 @@ bool BuildMeshFromComponent(
     while (!payload_strides.empty() && !payload_strides.back()) payload_strides.pop_back();
     if (component.static_mesh && (!component.bones.empty() || !component.bone_names.empty() ||
         std::any_of(component.attributes.begin(),component.attributes.end(),[](const auto& a){return a[0]==12 || a[0]==13;}))) {
-        if (!component.skip_validation) { Log(label+" static Mesh carries a skin contract; refusing."); return false; }
-        Log(label+" Developer mode: static Mesh skin contract ignored.");
+        if (!component.skip_validation) { BE_LOG(Warn, label+" static Mesh carries a skin contract; refusing."); return false; }
+        BE_LOG(Warn, label+" Developer mode: static Mesh skin contract ignored.");
     }
 
     void* bindposes = component.static_mesh?nullptr:(prepared_bindposes ? prepared_bindposes : Invoke(
         Contract("mesh.get_bindposes"), source_mesh, nullptr));
     const int bindpose_count = ArrayLength(bindposes);
     if (!component.static_mesh && (!bindposes || (!component.skip_validation && bindpose_count <= static_cast<int>(info.max_bone)))) {
-        Log(label + " bindpose palette too small: bindposes=" +
+        BE_LOG(Info, label + " bindpose palette too small: bindposes=" +
             std::to_string(bindpose_count) + " maxBone=" +
             std::to_string(info.max_bone));
         return false;
@@ -1612,7 +1610,7 @@ bool BuildMeshFromComponent(
 
     void* mesh = NewAsset(g_mesh_class.class_info);
     if (!mesh || !InvokeVoid(Contract("mesh.ctor"), mesh, nullptr)) {
-        Log(label + " failed to construct UnityEngine.Mesh.");
+        BE_LOG(Error, label + " failed to construct UnityEngine.Mesh.");
         return false;
     }
 
@@ -1639,17 +1637,17 @@ bool BuildMeshFromComponent(
             (component.skip_validation || source_native_influences == 1 || source_native_influences == 2 || source_native_influences == 4)) {
             const bool write_ok = TryWriteNativeUInt32(new_native + g_native_layout.bones_per_vertex_offset, source_native_influences);
             if (!write_ok) {
-                Log(label + " failed to write native Mesh m_BonesPerVertex; refusing.");
+                BE_LOG(Error, label + " failed to write native Mesh m_BonesPerVertex; refusing.");
                 DestroyUnityObject(mesh);
                 return false;
             }
         } else {
-            Log(label + " failed to read native Mesh m_BonesPerVertex from source; refusing.");
+            BE_LOG(Error, label + " failed to read native Mesh m_BonesPerVertex from source; refusing.");
             DestroyUnityObject(mesh);
             return false;
         }
     } else {
-        Log(label + " failed to obtain native Mesh pointers (source=" +
+        BE_LOG(Error, label + " failed to obtain native Mesh pointers (source=" +
             std::to_string(source_native) + " new=" + std::to_string(new_native) + "); refusing.");
         DestroyUnityObject(mesh);
         return false;
@@ -1659,7 +1657,7 @@ bool BuildMeshFromComponent(
         std::vector<uint8_t> counts; std::vector<BoneWeight1Raw> weights;
         if (!DecodeComponentSkin(component,counts,weights) ||
             std::any_of(counts.begin(),counts.end(),[&](uint8_t count){ return count>source_native_influences; })) {
-            Log(label+" source native skin field cannot represent replacement influences.");
+            BE_LOG(Warn, label+" source native skin field cannot represent replacement influences.");
             DestroyUnityObject(mesh); return false;
         }
     }
@@ -1668,7 +1666,7 @@ bool BuildMeshFromComponent(
     int sub_mesh_count = component.draws.empty() ? 1 : static_cast<int>(component.draws.size());
 #if defined(__ANDROID__)
     if (!betterendfieldnext::AndroidSubmitMesh(mesh,component)) {
-        Log(label + " Android MeshData submission/readback failed.");
+        BE_LOG(Error, label + " Android MeshData submission/readback failed.");
         DestroyUnityObject(mesh); return false;
     }
 #else
@@ -1679,7 +1677,7 @@ bool BuildMeshFromComponent(
     }
     if (!SafeSetVertexBufferParams(
             mesh, vertex_count, attributes.data(), declaration.count)) {
-        Log(label + " SetVertexBufferParams faulted.");
+        BE_LOG(Info, label + " SetVertexBufferParams faulted.");
         DestroyUnityObject(mesh);
         return false;
     }
@@ -1698,7 +1696,7 @@ bool BuildMeshFromComponent(
             component.streams[static_cast<size_t>(stream)];
         if (!SafeSetVertexBufferData(
                 mesh, stream, data.data(), static_cast<int32_t>(data.size()))) {
-            Log(label + " SetVertexBufferData faulted on stream " +
+            BE_LOG(Info, label + " SetVertexBufferData faulted on stream " +
                 std::to_string(stream));
             DestroyUnityObject(mesh);
             return false;
@@ -1706,7 +1704,7 @@ bool BuildMeshFromComponent(
     }
 
     if (!UploadComponentIndices(mesh,component)) {
-        Log(label + " index buffer upload faulted.");
+        BE_LOG(Info, label + " index buffer upload faulted.");
         DestroyUnityObject(mesh);
         return false;
     }
@@ -1716,7 +1714,7 @@ bool BuildMeshFromComponent(
     void* p_sub_mesh_count[1]{&sub_mesh_count};
     if (!InvokeVoid(
             Contract("mesh.set_sub_mesh_count"), mesh, p_sub_mesh_count)) {
-        Log(label + " failed to set the submesh count.");
+        BE_LOG(Error, label + " failed to set the submesh count.");
         DestroyUnityObject(mesh);
         return false;
     }
@@ -1734,7 +1732,7 @@ bool BuildMeshFromComponent(
             descriptor.index_count=static_cast<int32_t>(component.draws[sub].count);
         }
         if (!SafeSetSubMesh(mesh, sub, &descriptor)) {
-            Log(label + " SetSubMesh faulted."); DestroyUnityObject(mesh); return false;
+            BE_LOG(Info, label + " SetSubMesh faulted."); DestroyUnityObject(mesh); return false;
         }
     }
 #endif
@@ -1752,13 +1750,13 @@ bool BuildMeshFromComponent(
             auto channels = component.morph->channels.size();
             auto vertices = component.morph->vertices.size();
             g_dynamic_meshes[mesh_id] = std::move(rec);
-            Log(label + " registered morph source: " + std::to_string(channels) + " channels, " +
+            BE_LOG(Info, label + " registered morph source: " + std::to_string(channels) + " channels, " +
                 std::to_string(vertices) + " sampled vertices");
         }
     }
     void* p_bindposes[1]{bindposes};
     if (!component.static_mesh && !InvokeVoid(Contract("mesh.set_bindposes"), mesh, p_bindposes)) {
-        Log(label + " failed to install the original bindpose palette.");
+        BE_LOG(Error, label + " failed to install the original bindpose palette.");
         DestroyUnityObject(mesh);
         return false;
     }
@@ -1770,13 +1768,13 @@ bool BuildMeshFromComponent(
         poses_equal = Unbox(ArrayValue(bindposes,i),expected) && Unbox(ArrayValue(read_poses,i),actual) &&
             std::memcmp(&expected,&actual,sizeof(expected)) == 0;
     }
-    if (!component.skip_validation && !poses_equal) { Log(label+" bindpose readback differs."); DestroyUnityObject(mesh); return false; }
+    if (!component.skip_validation && !poses_equal) { BE_LOG(Info, label+" bindpose readback differs."); DestroyUnityObject(mesh); return false; }
 #endif
 
     // Do not RecalculateNormals/Tangents. Endfield packs normal, encoded
     // tangent and bitangent sign into a single channel the shader unpacks.
     if (!InvokeVoid(Contract("mesh.recalculate_bounds"), mesh, nullptr)) {
-        Log(label + " RecalculateBounds failed.");
+        BE_LOG(Error, label + " RecalculateBounds failed.");
         DestroyUnityObject(mesh);
         return false;
     }
@@ -1796,7 +1794,7 @@ bool BuildMeshFromComponent(
     }
     if (!component.skip_validation && (built_vertex_count != vertex_count ||
         built_index_count != static_cast<uint32_t>(index_count))) {
-        Log(label + " built geometry counts disagree with the payload: vtx=" +
+        BE_LOG(Info, label + " built geometry counts disagree with the payload: vtx=" +
             std::to_string(built_vertex_count) + " idx=" +
             std::to_string(built_index_count));
         DestroyUnityObject(mesh);
@@ -1808,7 +1806,7 @@ bool BuildMeshFromComponent(
     // than as a corrupted renderer.
     if (!component.skip_validation && !MatchesDeclaration(mesh, declaration, payload_strides, label +
             " built")) {
-        Log(label + " does not reproduce the BEM declaration; refusing.");
+        BE_LOG(Warn, label + " does not reproduce the BEM declaration; refusing.");
         DestroyUnityObject(mesh);
         return false;
     }
@@ -1819,13 +1817,13 @@ bool BuildMeshFromComponent(
     uint8_t has_skin = 0;
     const bool skin_read = InvokeValue(Contract("mesh.has_bone_weights"), mesh, nullptr, has_skin);
     if (!component.skip_validation && (!skin_read || static_cast<bool>(has_skin)==component.static_mesh)) {
-        Log(label + (component.static_mesh?" static Mesh skin metadata is unexpected or unreadable; original mesh retained.":
+        BE_LOG(Info, label + (component.static_mesh?" static Mesh skin metadata is unexpected or unreadable; original mesh retained.":
             " packed stream did not activate skin metadata; original mesh retained."));
         DestroyUnityObject(mesh);
         return false;
     }
     if (!SafeUploadMeshData(mesh)) {
-        Log(label + " UploadMeshData(false) faulted; original mesh retained.");
+        BE_LOG(Info, label + " UploadMeshData(false) faulted; original mesh retained.");
         DestroyUnityObject(mesh);
         return false;
     }
@@ -1840,7 +1838,7 @@ bool BuildMeshFromComponent(
     uint32_t final_influences = 0;
     if (!component.static_mesh && (!TryReadNativeUInt32(new_native + g_native_layout.bones_per_vertex_offset,final_influences) ||
         final_influences != source_native_influences)) {
-        Log(label + " native skin field changed after upload; refusing.");
+        BE_LOG(Warn, label + " native skin field changed after upload; refusing.");
         DestroyUnityObject(mesh); return false;
     }
 
@@ -1987,13 +1985,13 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     int32_t supported_format=info.create_format; uint8_t supported=0;
     void* supported_args[]{&supported_format};
     if(!InvokeValue(Contract("android.texture_supported"),nullptr,supported_args,supported) || !supported) {
-        Log("Texture format unsupported by game backend: "+texture.name);return nullptr;
+        BE_LOG(Warn, "Texture format unsupported by game backend: "+texture.name);return nullptr;
     }
 #endif
     void* object =
         NewAsset(g_texture2d_class.class_info);
     if (!object) {
-        Log("  failed to allocate a Texture2D for t=" + texture.name);
+        BE_LOG(Error, "  failed to allocate a Texture2D for t=" + texture.name);
         return nullptr;
     }
 
@@ -2004,7 +2002,7 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     uint8_t linear = info.create_srgb != 0 ? 0 : 1;
     void* ctor_parameters[5]{&width, &height, &format, &mip_count, &linear};
     if (!InvokeVoid(Contract("texture2d.ctor"), object, ctor_parameters)) {
-        Log("  Texture2D construction failed for t=" + texture.name);
+        BE_LOG(Error, "  Texture2D construction failed for t=" + texture.name);
         return nullptr;
     }
     if (g_construction) ++g_construction->texture_constructed;
@@ -2016,7 +2014,7 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     if (texture.Deferred()) {
         std::string error;
         if (!bem.payload_source || !DecodeBemTexturePayload(*bem.payload_source,texture,decoded,error)) {
-            Log("  texture payload decode failed for t=" + texture.name + ": " + error);
+            BE_LOG(Error, "  texture payload decode failed for t=" + texture.name + ": " + error);
             DestroyUnityObject(object);
             return nullptr;
         }
@@ -2025,7 +2023,7 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     }
     const uint64_t payload_bytes=bytes->size();
     if (bytes->empty() || payload_bytes>INT32_MAX || payload_bytes!=info.data_size) {
-        Log("  texture payload size mismatch for t=" + texture.name);
+        BE_LOG(Warn, "  texture payload size mismatch for t=" + texture.name);
         if (g_construction) g_construction->ReleaseDecoded(decoded.size());
         DestroyUnityObject(object);
         return nullptr;
@@ -2038,7 +2036,7 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     if (g_construction) g_construction->ReleaseDecoded(decoded.size());
     std::vector<uint8_t>().swap(decoded); // Unity holds its own copy now.
     if (!loaded) {
-        Log("  LoadRawTextureData failed for t=" + texture.name);
+        BE_LOG(Error, "  LoadRawTextureData failed for t=" + texture.name);
         DestroyUnityObject(object);
         return nullptr;
     }
@@ -2049,7 +2047,7 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     uint8_t no_longer_readable = 1;
     void* apply_parameters[2]{&update_mipmaps, &no_longer_readable};
     if (!InvokeVoid(Contract("texture2d.apply"), object, apply_parameters)) {
-        Log("  Apply failed for t=" + texture.name);
+        BE_LOG(Error, "  Apply failed for t=" + texture.name);
         DestroyUnityObject(object);
         return nullptr;
     }
@@ -2086,7 +2084,7 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     int32_t expected_graphics_format=-1;
     if (!SlotGraphicsFormat(info.create_format,info.create_srgb,expected_graphics_format) ||
         built_graphics_format!=expected_graphics_format || built_width != width || built_height != height) {
-        Log("  built texture t=" + texture.name + " is " +
+        BE_LOG(Debug, "  built texture t=" + texture.name + " is " +
             std::to_string(built_width) + "x" + std::to_string(built_height) +
             ", expected " + std::to_string(width) + "x" +
             std::to_string(height) + "; refusing it.");
@@ -2109,14 +2107,14 @@ void* CreateTextureFromBem(const BemPocData& bem,size_t index) {
     if (g_construction) {
         ++g_construction->texture_formats[{info.create_format, info.create_srgb != 0}];
         if (g_construction->texture_detailed++ == 0)
-            Log("  built t=" + texture.name + " " + std::to_string(built_width) + "x" +
+            BE_LOG(Debug, "  built t=" + texture.name + " " + std::to_string(built_width) + "x" +
                 std::to_string(built_height) + " mips=" +
                 std::to_string(info.mip_count) + " " +
                 TextureFormatName(info.create_format) +
                 (info.create_srgb != 0 ? " sRGB" : " linear") + " graphicsFormat=" +
                 std::to_string(built_graphics_format) + " (first of this transaction)");
     } else {
-        Log("  built t=" + texture.name + " " + std::to_string(built_width) + "x" +
+        BE_LOG(Debug, "  built t=" + texture.name + " " + std::to_string(built_width) + "x" +
             std::to_string(built_height) + " mips=" +
             std::to_string(info.mip_count) + " " +
             TextureFormatName(info.create_format) +
@@ -2176,7 +2174,7 @@ void DestroyUnityObject(void* object) {
     }
 }
 ConstructionScope::~ConstructionScope() {
-    if (ModelRuntimeDiagnosticsEnabled() && (texture_constructed || mesh_submitted || texture_live_reuse || texture_dedup_hits)) {
+    if (BE_LOG_ENABLED(Debug) && (texture_constructed || mesh_submitted || texture_live_reuse || texture_dedup_hits)) {
         try {
             // "BC7 sRGB x8,RGBA32 linear x2" carries the same information the
             // per-texture detail lines used to, in one field.
@@ -2187,7 +2185,7 @@ ConstructionScope::~ConstructionScope() {
                 formats += key.second ? " sRGB x" : " linear x";
                 formats += std::to_string(count);
             }
-            Log("Model upload transaction resource="+resource_name+
+            BE_LOG(Info, "Model upload transaction resource="+resource_name+
                 " mode="+delivery_mode+
                 " published="+(published?"true":"false")+
                 " textureRefs="+std::to_string(texture_references)+
@@ -2449,7 +2447,7 @@ bool CopyMaterials(PreparedBinding& binding,bool skip_validation=false) {
         if (!copy || !InvokeVoid(Contract("material.copy"),copy,ctor)) return false;
         if (!MaterialCopyCompatible(source,copy)) {
             if (!skip_validation) return false;
-            Log("Developer mode: copied material shader differs; continuing.");
+            BE_LOG(Debug, "Developer mode: copied material shader differs; continuing.");
         }
         if (i < static_cast<int>(binding.material_overrides.size()) && !binding.material_overrides[i].empty()) {
             if (!ApplyMaterialOverrides(copy, binding.material_overrides[i], skip_validation)) {
@@ -2522,7 +2520,7 @@ void LogMeshSpaceDifference(void* ui,void* world) {
     for (int i=0;i<16;++i) text+=(i?",":"")+std::to_string(a.m[i]);
     text+="] world=[";
     for (int i=0;i<16;++i) text+=(i?",":"")+std::to_string(b.m[i]);
-    Log(text+"]");
+    BE_LOG(Info, text+"]");
 }
 bool SameMeshSpace(void* a,void* b) {
     if (a==b) return true;
@@ -2614,7 +2612,7 @@ void LogSkeletonTemplateComponents(void* asset,const std::string& resourceId) {
             !g_host || !g_host->resolve_class ||
             g_host->resolve_class(g_host->context,"UnityEngine.CoreModule.dll","UnityEngine","Component",&component)!=BE_Result_Ok ||
             !component.type_object) {
-            Log(prefix+" skipped: component/type contracts unavailable");
+            BE_LOG(Warn, prefix+" skipped: component/type contracts unavailable");
             return;
         }
         bool includeInactive=true;
@@ -2623,7 +2621,7 @@ void LogSkeletonTemplateComponents(void* asset,const std::string& resourceId) {
         int dimension=0,count=0;
         void* lengthArgs[]{&dimension};
         if (!array || !InvokeValue(Contract("array.get_length"),array,lengthArgs,count)) {
-            Log(prefix+" skipped: could not read component array");
+            BE_LOG(Warn, prefix+" skipped: could not read component array");
             return;
         }
         std::unordered_set<void*> classes;
@@ -2632,7 +2630,7 @@ void LogSkeletonTemplateComponents(void* asset,const std::string& resourceId) {
             void* entry=nullptr;
             void* indexArgs[]{&i};
             if (!ReadNullableObject(Contract("array.get_value"),array,entry,indexArgs)) {
-                Log(prefix+" skipped: could not read component at index="+std::to_string(i));
+                BE_LOG(Warn, prefix+" skipped: could not read component at index="+std::to_string(i));
                 return;
             }
             if (!entry) continue;
@@ -2641,7 +2639,7 @@ void LogSkeletonTemplateComponents(void* asset,const std::string& resourceId) {
             const auto* type=klass?classType(klass):nullptr;
             std::unique_ptr<char,decltype(freeName)> name(type?typeName(type):nullptr,freeName);
             if (!name) {
-                Log(prefix+" skipped: could not resolve component type at index="+std::to_string(i));
+                BE_LOG(Warn, prefix+" skipped: could not resolve component type at index="+std::to_string(i));
                 return;
             }
             names.emplace(name.get());
@@ -2651,9 +2649,9 @@ void LogSkeletonTemplateComponents(void* asset,const std::string& resourceId) {
             if (!list.empty()) list+=", ";
             list+=name;
         }
-        Log(prefix+" types=["+list+"]");
+        BE_LOG(Info, prefix+" types=["+list+"]");
     } catch (...) {
-        try { Log("BEM 1.6 template components resource="+resourceId+" skipped: native diagnostic failure"); }
+        try { BE_LOG(Error, "BEM 1.6 template components resource="+resourceId+" skipped: native diagnostic failure"); }
         catch (...) { /* Diagnostics must not interrupt resource preparation. */ }
     }
 }
@@ -2683,7 +2681,7 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
         std::string available;
         for(const auto& candidate:bem.skeletons)
             available+=(available.empty()?"":",")+candidate.resource_id;
-        Log("BEM 1.6 skeleton resource key missing asset="+ObjectName(asset)+
+        BE_LOG(Warn, "BEM 1.6 skeleton resource key missing asset="+ObjectName(asset)+
             " resource_id="+resourceId+" available=["+available+"]");
         return false;
     }
@@ -2719,11 +2717,11 @@ bool PreparePackageSkeletons(const CharacterAdapter& adapter,const BemPocData& b
             auto found=sourceTransforms.find(node.source_path);
             if(found==sourceTransforms.end()) {
                 if(optionalNativePaths.contains(node.path)) {
-                    if (ModelRuntimeDiagnosticsEnabled())
-                        Log("BEM 1.6 optional native bone absent resource="+resourceId+" node="+node.path);
+                    if (BE_LOG_ENABLED(Debug))
+                        BE_LOG(Debug, "BEM 1.6 optional native bone absent resource="+resourceId+" node="+node.path);
                     continue;
                 }
-                Log("BEM 1.6 native skeleton source path missing resource="+resourceId+" node="+node.source_path);
+                BE_LOG(Warn, "BEM 1.6 native skeleton source path missing resource="+resourceId+" node="+node.source_path);
                 return false;
             }
             if(!found->second) return false;
@@ -2794,7 +2792,7 @@ bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* 
         const auto resourceId=PackageResourceId(adapter,asset);
         const auto* palette=FindSkeletonPalette(component,resourceId);
         if(!palette) {
-            Log("BEM 1.6 palette resource key missing asset="+ObjectName(asset)+
+            BE_LOG(Warn, "BEM 1.6 palette resource key missing asset="+ObjectName(asset)+
                 " resource_id="+resourceId+" component="+std::to_string(component.info.component_id));
             return false;
         }
@@ -2826,7 +2824,7 @@ bool PreparePalette(const CharacterAdapter& adapter,const BemPocData& bem,void* 
             for(const auto& node:skeleton->nodes) if(node.source_path.empty() &&
                 std::find(palette->bone_paths.begin(),palette->bone_paths.end(),node.path)!=palette->bone_paths.end())
                 ++addedBones;
-        if (addedBones && ModelRuntimeDiagnosticsEnabled()) Log("BEM 1.6 package palette prepared resource="+palette->resource_id+
+        if (addedBones && BE_LOG_ENABLED(Debug)) BE_LOG(Debug, "BEM 1.6 package palette prepared resource="+palette->resource_id+
             " component="+std::to_string(component.info.component_id)+
             " bones="+std::to_string(palette->bone_paths.size())+
             " addedBones="+std::to_string(addedBones));
@@ -2851,7 +2849,7 @@ bool PreparePalette(const BemComponent& component,PreparedBinding& target,
     for (size_t i=0;i<component.bones.size();++i) {
         const auto& ref=component.bones[i]; const auto* donor=FindPrepared(bindings,ref.component);
         if (!donor || (!skip_validation && !SameMeshSpace(target.renderer,donor->renderer))) {
-            Log("Merged palette donor missing or mesh spaces differ."); return false;
+            BE_LOG(Warn, "Merged palette donor missing or mesh spaces differ."); return false;
         }
         void* donor_poses=Invoke(Contract("mesh.get_bindposes"),DonorMesh(*donor),nullptr);
         uint32_t donor_index=ref.index;
@@ -2859,7 +2857,7 @@ bool PreparePalette(const BemComponent& component,PreparedBinding& target,
         if (donor->aurora_legacy_163) {
             if (donor->component_id!=1 || i>=component.bone_names.size()) return false;
             const auto mapped=AuroraLegacy::RemapBone(ref.index,component.bone_names[i]);
-            if (!mapped) {Log("Aurora legacy palette source does not match the verified old bone slot.");return false;}
+            if (!mapped) {BE_LOG(Debug, "Aurora legacy palette source does not match the verified old bone slot.");return false;}
             donor_index=*mapped;
         }
 #endif
@@ -2900,7 +2898,7 @@ void LogTexturePinFailure(const char* reason,void* material,
             std::to_string(slot.width)+"x"+std::to_string(slot.height)+
             " format="+std::to_string(slot.graphics_format)+"]";
     }
-    Log(message);
+    BE_LOG(Info, message);
 }
 using DeferredTextureFn=bool(*)(void*,size_t,void*,const std::vector<int32_t>&);
 thread_local DeferredTextureFn g_deferred_texture=nullptr;
@@ -2982,7 +2980,7 @@ bool ApplyTextureMask(void* copy,uint64_t mask,const BemPocData& bem,
                 texture=CreateTextureFromBem(bem,t);
                 if (!texture || !CopySamplerState(match->texture,texture)) return false;
 #if defined(__ANDROID__)
-                if (ModelRuntimeDiagnosticsEnabled())
+                if (BE_LOG_ENABLED(Debug))
                     betterendfieldnext::AndroidAuditTextureColorSpace(match->texture,texture,tex.original_name);
                 betterendfieldnext::AndroidAuditNormalTexture(match->texture,tex.original_name);
 #endif
@@ -3002,7 +3000,7 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
     auto& texture_cache=transaction_textures?*transaction_textures:local_textures;
     auto fail=[&](const char* reason,size_t draw_index,const PreparedBinding* =nullptr,
             void* =nullptr,void* =nullptr) {
-        Log(std::string("Material preparation failed: reason=")+reason+
+        BE_LOG(Error, std::string("Material preparation failed: reason=")+reason+
             " component="+std::to_string(component.info.component_id)+" draw="+std::to_string(draw_index));
         return false;
     };
@@ -3028,7 +3026,7 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
         if (!bem.skip_validation) {
             const auto materialName=ObjectName(material);
             if (materialName!=component.material_names[i]) {
-                Log("Material donor mismatch slot="+std::to_string(draw.material_slot)+
+                BE_LOG(Warn, "Material donor mismatch slot="+std::to_string(draw.material_slot)+
                     " expected="+component.material_names[i]+" actual="+materialName);
                 return fail("material-name",i,donor,material);
             }
@@ -3038,7 +3036,7 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
         if (!InvokeVoid(Contract("material.copy"),copy,ctor)) return fail("copy-constructor",i,donor,material,copy);
         if (!MaterialCopyCompatible(material,copy)) {
             if (!bem.skip_validation) return fail("copy-shader",i,donor,material,copy);
-            Log("Developer mode: copied material shader differs component="+std::to_string(component.info.component_id)+" draw="+std::to_string(i));
+            BE_LOG(Debug, "Developer mode: copied material shader differs component="+std::to_string(component.info.component_id)+" draw="+std::to_string(i));
         }
         if (!SetArrayValue(target.custom_materials,static_cast<int>(i),copy))
             return fail("set-array",i,donor,material,copy);
@@ -3048,7 +3046,7 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
 #endif
         if (!ApplyTextureMask(copy,draw.textures,bem,texture_cache)) {
             if (!bem.skip_validation) return fail("texture-mask",i,donor,material,copy);
-            Log("Developer mode: texture mask preparation failed component="+std::to_string(component.info.component_id)+" draw="+std::to_string(i));
+            BE_LOG(Error, "Developer mode: texture mask preparation failed component="+std::to_string(component.info.component_id)+" draw="+std::to_string(i));
         }
         if (i < component.draw_material_overrides.size() && !component.draw_material_overrides[i].empty()) {
             const auto& overrides=component.draw_material_overrides[i];
@@ -3060,7 +3058,7 @@ bool PrepareDrawMaterials(const BemComponent& component,PreparedBinding& target,
         }
     }
     if (override_draws)
-        Log("Applied BEM 1.5 material overrides: C"+std::to_string(component.info.component_id)+
+        BE_LOG(Debug, "Applied BEM 1.5 material overrides: C"+std::to_string(component.info.component_id)+
             " draws="+std::to_string(override_draws)+
             " properties="+std::to_string(override_properties));
     return true;
@@ -3081,7 +3079,7 @@ bool PrepareKeepMaterials(const BemComponent& component,PreparedBinding& target,
         if (!source || !copy || (!bem.skip_validation && ObjectName(source)!=component.keep_material_names[i])) return false;
         if (!ApplyTextureMask(copy,override.textures,bem,texture_cache)) {
             if (!bem.skip_validation) return false;
-            Log("Developer mode: keep material texture mask failed component="+std::to_string(component.info.component_id)+" slot="+std::to_string(override.material_slot));
+            BE_LOG(Error, "Developer mode: keep material texture mask failed component="+std::to_string(component.info.component_id)+" slot="+std::to_string(override.material_slot));
         }
     }
     // CopyMaterials applied the authored overrides slot by slot; report them as
@@ -3092,7 +3090,7 @@ bool PrepareKeepMaterials(const BemComponent& component,PreparedBinding& target,
         override_properties+=OverridePropertyCount(overrides);
     }
     if (override_slots)
-        Log("Applied BEM 1.5 material overrides: C"+std::to_string(component.info.component_id)+
+        BE_LOG(Debug, "Applied BEM 1.5 material overrides: C"+std::to_string(component.info.component_id)+
             " slots="+std::to_string(override_slots)+
             " properties="+std::to_string(override_properties));
     return true;
@@ -3111,12 +3109,11 @@ bool PrepareVisualRoot(void* asset,const BemPocData& bem,std::vector<PreparedBin
 bool PrepareRendererMaterialCache(const PreparedBinding& binding,bool inspect_only=false);
 bool ApplyRendererMaterialCache(const PreparedBinding& binding);
 bool RestoreRendererMaterialCache(const PreparedBinding& binding);
-bool ApplyPreparedBinding(PreparedBinding& binding) {
-    const bool force=g_force_apply_runtime.load();
+bool ApplyPreparedBindingSteps(PreparedBinding& binding,bool force) {
     const auto keep=[&](bool ok,const char* step) {
         if (ok) return true;
         if (!force) return false;
-        Log(std::string("[ForceApply] Binding step failed step=")+step+" receiver="+DescribeBindingObject(binding.renderer));
+        BE_LOG(Error, std::string("[ForceApply] Binding step failed step=")+step+" receiver="+DescribeBindingObject(binding.renderer));
         return true;
     };
 #if defined(__ANDROID__) || defined(_WIN32)
@@ -3152,6 +3149,9 @@ bool ApplyPreparedBinding(PreparedBinding& binding) {
         GetRendererEnabled(binding.renderer,read) && read==binding.custom_enabled;
     if (!keep(enabled,"enabled")) return false;
     return true;
+}
+bool ApplyPreparedBinding(PreparedBinding& binding) {
+    return ApplyPreparedBindingSteps(binding,g_force_apply_runtime.load());
 }
 bool RestorePreparedBinding(PreparedBinding& binding) {
     // No short-circuit: independently restore every field even if another fails.
@@ -3190,11 +3190,11 @@ bool ValidatePayloadAdapter(const CharacterAdapter& adapter,const BemPocData& be
     if (adapter.explicit_resource && std::any_of(adapter.components.begin(),adapter.components.end(),[&](const auto& c){
         return !GenericMatching::ReceiverLodAgrees(c.receiver_path,adapter.receiver_lod);
     })) {
-        Log("Explicit receiver path disagrees with resource LOD: "+std::string(adapter.world_resource));return false;
+        BE_LOG(Debug, "Explicit receiver path disagrees with resource LOD: "+std::string(adapter.world_resource));return false;
     }
 #if !defined(__ANDROID__)
     if (adapter.explicit_resource && adapter.receiver_lod!=0) {
-        Log("Explicit Windows resource requires LOD0: "+std::string(adapter.world_resource)); return false;
+        BE_LOG(Info, "Explicit Windows resource requires LOD0: "+std::string(adapter.world_resource)); return false;
     }
 #endif
     if (bem.components.size()!=adapter.components.size()) return false;
@@ -3233,20 +3233,20 @@ bool PrepareResource(const CharacterAdapter& adapter,const BemPocData& bem,void*
         if (!(component.info.flags&kComponentFlagNoGeometry)) {
             void* poses=nullptr;
             if (!PreparePalette(adapter,bem,asset,component,binding,bindings,poses,bem.skip_validation)) {
-                Log("PrepareResource: PreparePalette failed for C" + std::to_string(i));
+                BE_LOG(Error, "PrepareResource: PreparePalette failed for C" + std::to_string(i));
                 return false;
             }
             if (!g_model_build_mesh(component,DonorMesh(binding),binding.custom_mesh,poses)) {
-                Log("PrepareResource: g_model_build_mesh failed for C" + std::to_string(i));
+                BE_LOG(Error, "PrepareResource: g_model_build_mesh failed for C" + std::to_string(i));
                 return false;
             }
             if (!PrepareDrawMaterials(component,binding,bindings,bem,&transaction_textures)) {
-                Log("PrepareResource: PrepareDrawMaterials failed for C" + std::to_string(i));
+                BE_LOG(Error, "PrepareResource: PrepareDrawMaterials failed for C" + std::to_string(i));
                 return false;
             }
         } else {
             if (!PrepareKeepMaterials(component,binding,bem,&transaction_textures)) {
-                Log("PrepareResource: PrepareKeepMaterials failed for C" + std::to_string(i));
+                BE_LOG(Error, "PrepareResource: PrepareKeepMaterials failed for C" + std::to_string(i));
                 return false;
             }
         }
@@ -3260,7 +3260,7 @@ bool PrepareResource(const CharacterAdapter& adapter,const BemPocData& bem,void*
     // projection in place. Android SP_Mobile ownership stays strict.
     if (!PrepareWindowsShadows(adapter,bem,asset,bindings)) {
         if (g_construction->failed) return false;
-        Log("Windows shadow takeover skipped; model replacement continues with original projection");
+        BE_LOG(Warn, "Windows shadow takeover skipped; model replacement continues with original projection");
     }
     #endif
     #if defined(__ANDROID__)
@@ -3457,7 +3457,7 @@ std::shared_ptr<OriginalMeshPin> AcquireOriginalMeshPin(void* mesh) {
         }
     } else {
         static bool logged=false;
-        if (!logged) { logged=true; Log("Original Mesh pin: hideFlags unavailable; GC handle only (may not survive unloading)"); }
+        if (!logged) { logged=true; BE_LOG(Warn, "Original Mesh pin: hideFlags unavailable; GC handle only (may not survive unloading)"); }
     }
     g_original_mesh_pins[id]=pin;
     return pin;
@@ -3544,7 +3544,7 @@ bool PrepareVisualRoot(void* asset,const BemPocData& bem,std::vector<PreparedBin
     const auto& t=bem.root_offset.translation;const auto base=owner->visual_pristine;
     owner->visual_custom={base.x+t[0],base.y+t[1],base.z+t[2]};owner->visual_root=node;owner->visual_root_path=path;
     for(float v:{base.x,base.y,base.z,owner->visual_custom.x,owner->visual_custom.y,owner->visual_custom.z})if(!std::isfinite(v))return false;
-    Log("Root offset prepared path="+path+" y="+std::to_string(t[1]));return true;
+    BE_LOG(Info, "Root offset prepared path="+path+" y="+std::to_string(t[1]));return true;
 }
 // RenderPipeline is a managed IDisposable, not a UnityEngine.Object. It has no
 // native Unity instance ID and must never go through Object.op_Implicit.
@@ -3609,7 +3609,7 @@ void AndroidRegisterLodBias(void* pipeline,void* method) {
     // the managed setters. Reapply only after the game's registration returns.
     const bool ready=InvokeVoid(Contract("pipeline.enable_force_lod0"),pipeline,nullptr);
     static unsigned logged=0;
-    if (!ready || logged++<8) Log(std::string("Android pipeline bias after game registration ")+(ready?"PASS":"FAIL"));
+    if (!ready || logged++<8) BE_LOG(Info, std::string("Android pipeline bias after game registration ")+(ready?"PASS":"FAIL"));
     g_in_register_bias=false;
 }
 #endif
@@ -4030,7 +4030,7 @@ void ReleaseDriverMaterials(const std::unordered_set<uint64_t>* keep) {
         });
         it=g_driver_material_writes.erase(it);
     }
-    if (restored||given_back) Log("[AnimDriver] Released material modulation: "+
+    if (restored||given_back) BE_LOG(Debug, "[AnimDriver] Released material modulation: "+
         std::to_string(restored)+" restored to authored value, "+
         std::to_string(given_back)+" to binding lower bound.");
 }
@@ -4058,7 +4058,7 @@ void UnloadAnimationDriver(const char* reason) {
 #elif defined(__ANDROID__)
     ClearAndroidDriverOverrides();
 #endif
-    if (loaded) Log("[AnimDriver] Unloaded: package="+package+" resources="+
+    if (loaded) BE_LOG(Info, "[AnimDriver] Unloaded: package="+package+" resources="+
         std::to_string(resources)+" reason="+reason);
 }
 void WriteDriverMaterial(DriverMaterialKind kind,uint32_t component,uint32_t slot,
@@ -4081,7 +4081,7 @@ void WriteDriverMaterial(DriverMaterialKind kind,uint32_t component,uint32_t slo
     if (matched) write.matched=true;
     else if (!write.warned) {
         write.warned=true;
-        Log("[AnimDriver] No live material for component "+std::to_string(component)+
+        BE_LOG(Debug, "[AnimDriver] No live material for component "+std::to_string(component)+
             " slot "+std::to_string(slot)+"; '"+name+"' is not modulated.");
     }
 }
@@ -4145,14 +4145,14 @@ void* ResolveOriginalMaterials(const SavedOriginalBinding& original,void* type_t
             }
             found[slots[i]]=live[i];
         }
-        Log("Hot switch recovered "+std::to_string(wanted.size())+" Original material(s) by exact identity from loaded resources");
+        BE_LOG(Debug, "Hot switch recovered "+std::to_string(wanted.size())+" Original material(s) by exact identity from loaded resources");
     }
     for (int i=0;i<count;++i) if (!SetArrayValue(result,i,found[i])) { why="Original material array assignment failed"; return nullptr; }
     return result;
 }
 bool UseSavedOriginal(void* asset,PreparedBinding& binding,bool require_materials,bool restoring_original) {
     const auto refuse=[&](const std::string& reason) {
-        if (g_instance_rebind_active) Log("Hot switch Original binding refused resource="+ObjectName(asset)+
+        if (g_instance_rebind_active) BE_LOG(Warn, "Hot switch Original binding refused resource="+ObjectName(asset)+
             " receiver="+binding.receiver_key.path+" reason="+reason);
         return false;
     };
@@ -4191,12 +4191,12 @@ bool UseSavedOriginal(void* asset,PreparedBinding& binding,bool require_material
             binding.donor_bones=old.original->bones.Get();
             binding.donor_enabled=old.original->enabled;
             if (!binding.donor_mesh || !IsNativeObjectAlive(binding.donor_mesh)) {
-                Log("Hot switch Original Mesh unavailable: "+key.resource+"/"+key.path); return false;
+                BE_LOG(Warn, "Hot switch Original Mesh unavailable: "+key.resource+"/"+key.path); return false;
             }
             std::string why;
             binding.donor_materials=ResolveOriginalMaterials(*old.original,binding.original_materials,asset,*record->adapter,why);
             if (!binding.donor_materials) {
-                Log("Hot switch Original materials unavailable: "+key.resource+"/"+key.path+" ("+why+")"+
+                BE_LOG(Warn, "Hot switch Original materials unavailable: "+key.resource+"/"+key.path+" ("+why+")"+
                     (require_materials?"; refused":"; continuing without them"));
                 if (require_materials) return false;
             }
@@ -4338,7 +4338,7 @@ bool RememberResource(const CharacterAdapter& adapter,void* asset,
                         if (name_obj) {
                             std::string name = ManagedString(name_obj);
                             completed.blend_shapes.push_back({ std::move(name), i });
-                            Log("Renderer " + completed.renderer_name + " cached BlendShape [" + std::to_string(i) + "]: " + completed.blend_shapes.back().name);
+                            BE_LOG(Info, "Renderer " + completed.renderer_name + " cached BlendShape [" + std::to_string(i) + "]: " + completed.blend_shapes.back().name);
                         }
                     }
                 }
@@ -4538,13 +4538,13 @@ void InspectAndroidRenderers() {
             if (binding.generated_mesh && binding.mesh.Is(mesh)) custom=true;
         const size_t lod=name.back()-'0';
         if (custom) ++customs[lod]; else ++originals[lod];
-        if (!custom && examples++<3) Log("Android visible source renderer: "+BuildTransformPath(renderer)+
+        if (!custom && examples++<3) BE_LOG(Info, "Android visible source renderer: "+BuildTransformPath(renderer)+
             " bones="+std::to_string(ArrayLength(GetRendererBones(renderer))));
     }
     std::string status="Android visible renderer audit";
     for (size_t i=0;i<4;++i) status+=" LOD"+std::to_string(i)+" custom/source="+
         std::to_string(customs[i])+"/"+std::to_string(originals[i]);
-    Log(status);
+    BE_LOG(Info, status);
 }
 #endif
 #if defined(__ANDROID__)
@@ -4589,7 +4589,7 @@ bool ReadCompletedAndroidDonor(const CharacterAdapter& adapter,const BemPocData&
         binding.material_overrides=component.draw_material_overrides;
         bindings.push_back(binding);
     }
-    Log("Android donor reuses a verified committed UI resource");
+    BE_LOG(Info, "Android donor reuses a verified committed UI resource");
     return true;
 }
 #endif
@@ -4606,7 +4606,7 @@ void LogGenericLineageNote(const GenericMatching::ReceiverKey& key,const char* n
     static std::unordered_set<std::string> logged;
     auto entry=key.resource+"/"+key.path+"|"+note;
     if (logged.size()>=256 || !logged.insert(entry).second) return;
-    Log(std::string("Generic lineage: ")+note+": "+key.resource+"/"+key.path);
+    BE_LOG(Info, std::string("Generic lineage: ")+note+": "+key.resource+"/"+key.path);
 }
 bool ReadGenericPristineMesh(const CharacterAdapter& adapter,void* asset,
     const GenericRendererCandidate& candidate,GenericMatching::MeshIdentity& identity) {
@@ -4785,7 +4785,7 @@ GenericMatching::Match SelectCompatibleModelDonor(const CharacterAdapter& adapte
     GenericMatching::RepairContext context{adapter,asset,candidates,component_id,request,match};
     match=GenericMatching::SelectRepairedFrom(context,match,candidate_valid,
         [](const char* id,const char* note) {
-            Log("Compatibility repair applied: id="+std::string(id?id:"")+" note="+std::string(note?note:""));
+            BE_LOG(Info, "Compatibility repair applied: id="+std::string(id?id:"")+" note="+std::string(note?note:""));
         },&repair);
     // The aurora donor still needs its binding-time palette check and the remap
     // of the two moved bone slots; the repair id carries that. Every other
@@ -4795,13 +4795,13 @@ GenericMatching::Match SelectCompatibleModelDonor(const CharacterAdapter& adapte
 }
 bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPocData& bem,void* asset,
     std::vector<PreparedBinding>& bindings) {
-    if (!IsGameObjectResource(asset)) { Log("CaptureGenericResourceBindings: !IsGameObjectResource"); return false; }
-    if (!ValidatePayloadAdapter(adapter,bem)) { Log("CaptureGenericResourceBindings: !ValidatePayloadAdapter for " + std::string(adapter.world_resource)); return false; }
+    if (!IsGameObjectResource(asset)) { BE_LOG(Info, "CaptureGenericResourceBindings: !IsGameObjectResource"); return false; }
+    if (!ValidatePayloadAdapter(adapter,bem)) { BE_LOG(Info, "CaptureGenericResourceBindings: !ValidatePayloadAdapter for " + std::string(adapter.world_resource)); return false; }
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
     std::vector<GenericRendererCandidate> index;
-    if (!BuildGenericRendererIndex(adapter,asset,renderers,index,ModelRuntimeDiagnosticsEnabled()) || index.empty()) {
-        Log("CaptureGenericResourceBindings: BuildGenericRendererIndex failed or empty: count=" + std::to_string(index.size()));
+    if (!BuildGenericRendererIndex(adapter,asset,renderers,index,BE_LOG_ENABLED(Debug)) || index.empty()) {
+        BE_LOG(Error, "CaptureGenericResourceBindings: BuildGenericRendererIndex failed or empty: count=" + std::to_string(index.size()));
         return false;
     }
     std::vector<GenericMatching::Candidate> candidates;
@@ -4822,7 +4822,7 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
         const auto match=SelectCompatibleModelDonor(adapter,asset,index,candidates,component.info.component_id,
             component.static_mesh,request,compatible_aurora);
         if (match.status!=GenericMatching::MatchStatus::Matched) {
-            Log("Generic model donor is missing/ambiguous: "+std::string(identity.name)+
+            BE_LOG(Warn, "Generic model donor is missing/ambiguous: "+std::string(identity.name)+
                 DescribeGenericDonorFailure(asset,index,candidates,request,match.status,component.static_mesh));return false;
         }
         chosen.push_back(match.index);unique.push_back(index[match.index].renderer);
@@ -4839,9 +4839,9 @@ bool CaptureGenericResourceBindings(const CharacterAdapter& adapter,const BemPoc
 #if defined(_WIN32)
         if (legacy_aurora[i]) {
             if (!ValidateAuroraLegacyDonor(asset,b)) {
-                Log("Aurora legacy donor palette/path/material/bindpose contract refused; original retained.");return false;
+                BE_LOG(Warn, "Aurora legacy donor palette/path/material/bindpose contract refused; original retained.");return false;
             }
-            Log("Aurora legacy donor accepted resource="+b.receiver_key.resource+
+            BE_LOG(Info, "Aurora legacy donor accepted resource="+b.receiver_key.resource+
                 " oldIndices=87120 currentIndices=87288 vertices=23141 palette=87 remappedSlots=10");
         }
 #endif
@@ -4953,7 +4953,7 @@ std::shared_ptr<const BemPocData> AcquirePayload(const EnabledMod& mod) {
     auto payload=std::make_shared<BemPocData>(); std::string error;
     if (!LoadBem(mod.package,*payload,error,mod.appearance,nullptr,mod.skip_validation,mod.loading_optimization,mod.parameters,UINT64_MAX,true,mod.resource_id) ||
         !ValidatePayloadAdapter(*mod.adapter,*payload)) {
-        Log("Package refused for "+std::string(mod.adapter->id)+": "+error); return {};
+        BE_LOG(Warn, "Package refused for "+std::string(mod.adapter->id)+": "+error); return {};
     }
     size_t size=0;
     for (const auto& component:payload->components) {
@@ -4991,14 +4991,14 @@ std::string ActiveSelectionKey(const CharacterAdapter& adapter) {
 }
 bool InstallRegistryUpdate(std::string_view text) {
     ModRegistry candidate; std::string error;
-    if (!ParseModRegistry(text,g_registry_root,candidate,error)) { Log("Hot switch configuration rejected; previous selection retained: "+error); return false; }
+    if (!ParseModRegistry(text,g_registry_root,candidate,error)) { BE_LOG(Warn, "Hot switch configuration rejected; previous selection retained: "+error); return false; }
     if (candidate.hot_switch!=g_registry.hot_switch || candidate.skip_validation!=g_registry.skip_validation ||
         candidate.fast_loading!=g_registry.fast_loading || candidate.clone_support!=g_registry.clone_support ||
         candidate.release_retired_resources!=g_registry.release_retired_resources || candidate.force_apply!=g_registry.force_apply) {
-        Log("Hot switch flags changed; restart the game to apply experimental/validation settings."); return false;
+        BE_LOG(Info, "Hot switch flags changed; restart the game to apply experimental/validation settings."); return false;
     }
     for (const auto& diagnostic:candidate.diagnostics) if (!diagnostic.starts_with("Developer mode:")) {
-        Log("Hot switch configuration rejected; previous selection retained: "+diagnostic); return false;
+        BE_LOG(Warn, "Hot switch configuration rejected; previous selection retained: "+diagnostic); return false;
     }
     // Registry parsing validates metadata/selections. Payload work is admitted
     // by the global CPU queue; a failed Job preserves the currently bound model.
@@ -5011,7 +5011,7 @@ bool InstallRegistryUpdate(std::string_view text) {
             for (const auto* resource:{adapter.world_resource,adapter.ui_resource}) {
                 g_pending_model_resources.emplace(resource);
             }
-            Log("Hot switch selection changed owner="+std::string(adapter.id)+" world="+adapter.world_resource+
+            BE_LOG(Info, "Hot switch selection changed owner="+std::string(adapter.id)+" world="+adapter.world_resource+
                 " ui="+adapter.ui_resource+" state="+state+" package="+mod.package_id+
                 " revision="+std::to_string(g_model_revision+1));
         };
@@ -5033,7 +5033,7 @@ bool InstallRegistryUpdate(std::string_view text) {
     // jobs/assets. Actual model edits keep the established generation path.
     if(selections_changed) {
         ++g_model_revision;
-        Log("Experimental hot switch selection accepted; resource discovery pending.");
+        BE_LOG(Info, "Experimental hot switch selection accepted; resource discovery pending.");
     }
     return true;
 }
@@ -5119,7 +5119,7 @@ void PublishCompleted(CompletedResource&& record,void* asset) {
     g_completed.push_back(std::move(record));
     if (g_clone_support_runtime.load() || animated) {
         try {WatchModelCloneSource(asset);}
-        catch (...) {Log("Experimental clone source observation failed; committed resource retained");}
+        catch (...) {BE_LOG(Error, "Experimental clone source observation failed; committed resource retained");}
     }
 }
 bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::vector<PreparedBinding>& bindings) {
@@ -5142,10 +5142,10 @@ bool PrepareDisabledResource(void* asset,const CharacterAdapter* adapter,std::ve
         binding.original_materials=Invoke(Contract("renderer.get_shared_materials"),binding.renderer,nullptr);
         binding.original_bones=GetRendererBones(binding.renderer);
         if (!GetRendererEnabled(binding.renderer,binding.original_enabled)) {
-            if (g_instance_rebind_active) Log("Hot switch Original restore refused resource="+ObjectName(asset)+" receiver="+key.path+" reason=renderer-state-unavailable");return false;
+            if (g_instance_rebind_active) BE_LOG(Warn, "Hot switch Original restore refused resource="+ObjectName(asset)+" receiver="+key.path+" reason=renderer-state-unavailable");return false;
         }
         if (!UseSavedOriginal(asset,binding,true,true) || !binding.saved_original) {
-            if (g_instance_rebind_active) Log("Hot switch Original restore refused resource="+ObjectName(asset)+" receiver="+key.path+" reason=saved-binding-unavailable");return false;
+            if (g_instance_rebind_active) BE_LOG(Warn, "Hot switch Original restore refused resource="+ObjectName(asset)+" receiver="+key.path+" reason=saved-binding-unavailable");return false;
         }
         binding.custom_mesh=DonorMesh(binding); binding.custom_materials=DonorMaterials(binding);
         binding.custom_bones=DonorBones(binding); binding.custom_enabled=binding.donor_enabled;
@@ -5171,7 +5171,7 @@ bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope
     if (!g_hot_switch_runtime.load() && std::none_of(g_completed.begin(),g_completed.end(),
         [asset](const auto& item) { return item.animated_skeleton && item.root.Is(asset); })) return false;
     const auto refuse=[&](const char* reason) {
-        if (g_instance_rebind_active) Log("Hot switch disable preparation refused resource="+ObjectName(asset)+" reason="+reason);return false;
+        if (g_instance_rebind_active) BE_LOG(Warn, "Hot switch disable preparation refused resource="+ObjectName(asset)+" reason="+reason);return false;
     };
     name=ResourceBaseName(name);
     const CharacterAdapter* adapter=nullptr;
@@ -5224,13 +5224,13 @@ bool RestoreDisabledResource(void* asset,std::string_view name,ConstructionScope
     const auto result=CommitResource<PreparedBinding>(*transaction,ApplyPreparedBinding,RestorePreparedBinding,g_force_apply_runtime.load());
     if (result!=CommitResult::Committed) {
         if (result==CommitResult::RestoreFailed) construction.published=true;
-        Log("Hot switch disable failed; previous bindings retained: "+std::string(name)); return false;
+        BE_LOG(Error, "Hot switch disable failed; previous bindings retained: "+std::string(name)); return false;
     }
     construction.published=true; PublishCompleted(std::move(completed),asset);
 #if defined(__ANDROID__)
     if (!ui_bindings.empty()) PublishCompleted(std::move(paired_completed),paired_ui_asset);
 #endif
-    Log("Hot switch restored original resource: "+std::string(name));
+    BE_LOG(Info, "Hot switch restored original resource: "+std::string(name));
     return true;
 }
 
@@ -5263,10 +5263,10 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
         if (ready && betterendfieldnext::AndroidMeshRollbackTest() && betterendfieldnext::AndroidPipelineLodEnabled()) {
             const bool restored=g_lod.Restore();
             const bool reapplied=restored && g_lod.Update(true);
-            Log(std::string("Android LOD restore/reapply ")+(reapplied?"PASS":"FAIL"));
+            BE_LOG(Debug, std::string("Android LOD restore/reapply ")+(reapplied?"PASS":"FAIL"));
             ready=reapplied;
         }
-        Log(std::string("Android paired world/UI ")+
+        BE_LOG(Info, std::string("Android paired world/UI ")+
             (betterendfieldnext::AndroidMeshRollbackTest()?"validation ":"publication ")+(ready?"PASS":"FAIL"));
         return ready;
     };
@@ -5275,7 +5275,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
     // LOD is already requested by configuration; ensure it is actually applied
     // before publishing a package which contains only LOD0 geometry.
     if (!g_lod.Update(EffectiveLodEnabled(!g_registry.enabled.empty(),g_standalone_lod.load()))) {
-        Log("LOD prerequisite unavailable; original resource delivered: "+name); return false;
+        BE_LOG(Warn, "LOD prerequisite unavailable; original resource delivered: "+name); return false;
     }
 #endif
     PruneCompletedResources();
@@ -5294,7 +5294,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
 #endif
         prepared=PrepareResource(*mod->adapter,*payload,asset,bindings);
     if (!prepared) {
-        Log("Resource preparation failed; original retained: "+name); return false;
+        BE_LOG(Error, "Resource preparation failed; original retained: "+name); return false;
     }
     CompletedResource completed;
     if (!RememberResource(*mod->adapter,asset,bindings,completed,mod->selection_key) || construction.failed) return false;
@@ -5333,14 +5333,14 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
                         AndroidLodRelations(),AndroidLodAssetScope());
                 } catch (...) { cache_ready=false; }
                 g_completed.pop_back();
-                Log(std::string("Android cached UI donor/world prepare ")+(cache_ready?"PASS":"FAIL"));
+                BE_LOG(Info, std::string("Android cached UI donor/world prepare ")+(cache_ready?"PASS":"FAIL"));
             }
             bool restored=true;
             for (auto it=transaction->rbegin();it!=transaction->rend();++it)
                 if (!RestorePreparedBinding(*it)) restored=false;
             construction.published=!restored;
             if (restored && !mod->adapter->explicit_resource && base_name==mod->adapter->world_resource) g_android_test_world.Set(asset);
-            Log(std::string("Android renderer commit/restore ")+(restored?"PASS: ":"FAIL: ")+name+
+            BE_LOG(Info, std::string("Android renderer commit/restore ")+(restored?"PASS: ":"FAIL: ")+name+
                 " components="+std::to_string(bindings.size()));
             return restored && cache_ready && ensure_ui();
         }
@@ -5350,7 +5350,7 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
 #if defined(__ANDROID__)
         if (!paired_ui_bindings.empty()) PublishCompleted(std::move(paired_completed),paired_ui_asset);
 #endif
-        Log("Resource committed: "+name+" components="+std::to_string(bindings.size()));
+        BE_LOG(Info, "Resource committed: "+name+" components="+std::to_string(bindings.size()));
 #if defined(__ANDROID__)
         // The donor may already be cached after our synchronous load, so a
         // later UI request need not hit _FinishWithAsset again. Explicitly
@@ -5364,8 +5364,8 @@ bool ProcessResource(void* asset,ConstructionScope& construction) {
         // Never destroy an asset which a failed setter may have left bound.
         // This is a hard engine failure, not a successful or atomic replacement.
         construction.published=true;
-        Log("CRITICAL: resource restoration failed; potentially bound assets preserved: "+name);
-    } else Log("Resource commit rejected and original bindings restored: "+name);
+        BE_LOG(Error, "CRITICAL: resource restoration failed; potentially bound assets preserved: "+name);
+    } else BE_LOG(Warn, "Resource commit rejected and original bindings restored: "+name);
     return false;
 }
 #include "model_job_runtime.inc"
@@ -5382,11 +5382,11 @@ void SynchronousModelDelivery(void* asset,const char* reason) {
     // Separate temporary ownership so a failed observation cannot
     // contaminate the following replacement transaction.
     try { ConstructionScope observation; CaptureNativeProbe(asset); }
-    catch (const std::exception& error) { Log(std::string("Native probe failed: ")+error.what()); }
-    catch (...) { Log("Native probe failed."); }
+    catch (const std::exception& error) { BE_LOG(Error, std::string("Native probe failed: ")+error.what()); }
+    catch (...) { BE_LOG(Error, "Native probe failed."); }
     if (g_probe.sweep) return;
     if (!g_sync_deliveries.fetch_add(1))
-        Log(std::string("Model delivery mode=synchronous reason=")+reason+" (first delivery)");
+        BE_LOG(Info, std::string("Model delivery mode=synchronous reason=")+reason+" (first delivery)");
     ConstructionScope construction;
     const auto name=ObjectName(asset);
     void* receiver=RootTemporary(asset);
@@ -5394,7 +5394,7 @@ void SynchronousModelDelivery(void* asset,const char* reason) {
     if (!receiver || !RootTemporary(receiver)) return;
     const EnabledMod* mod=g_registry.Match(ObjectName(receiver));
     const std::string selection=mod?mod->selection_key:std::string{};
-    if (mod && ModelRuntimeDiagnosticsEnabled()) Log("Model delivery synchronous resource="+name+" role="+std::string(mod->adapter->id)+" reason="+reason);
+    if (mod && BE_LOG_ENABLED(Debug)) BE_LOG(Debug, "Model delivery synchronous resource="+name+" role="+std::string(mod->adapter->id)+" reason="+reason);
     const bool ok=ProcessResource(receiver,construction);
     if (ok && mod && g_clone_support_runtime.load()) WatchModelCloneSource(asset);
     // Record the receiver for hot switch / verification. A refused selection
@@ -5415,10 +5415,10 @@ void __fastcall ResourceFinish(void* proxy,void* asset,void* method) {
                 // Instances cloned before the frame-sliced commit are registered too.
                 WatchModelCloneSource(asset);
                 if (g_model_deliveries_registered.load()==1)
-                    Log("Model delivery mode=frame-sliced (first registration; clone coverage + pump confirmed)");
+                    BE_LOG(Debug, "Model delivery mode=frame-sliced (first registration; clone coverage + pump confirmed)");
             }
-        } catch (const std::exception& error) { Log(std::string("Resource delivery failed: ")+error.what()); }
-        catch (...) { Log("Resource delivery failed with a native C++ exception."); }
+        } catch (const std::exception& error) { BE_LOG(Error, std::string("Resource delivery failed: ")+error.what()); }
+        catch (...) { BE_LOG(Error, "Resource delivery failed with a native C++ exception."); }
         g_in_delivery=false;
     }
     // Unmatched, duplicate, failed and reentrant deliveries all continue the
@@ -5445,7 +5445,7 @@ void __fastcall ResourcePump(void* method) {
         if (!frame_known) {
             // Never let a missing frame counter stop LOD maintenance as well.
             static bool logged=false;
-            if (!logged) { logged=true; Log("Model pump: UnityEngine.Time.get_frameCount unavailable; async Jobs paused, deliveries stay synchronous"); }
+            if (!logged) { logged=true; BE_LOG(Warn, "Model pump: UnityEngine.Time.get_frameCount unavailable; async Jobs paused, deliveries stay synchronous"); }
         }
         if (!stop) { ReloadRegistryAtDelivery(); if (frame_known) PumpModelJobs(static_cast<uint64_t>(frame)); }
         else CancelModelJobs();
@@ -5553,8 +5553,8 @@ void __fastcall ResourcePump(void* method) {
 #endif
             g_next_prune=now+1000;
         }
-    } catch (const std::exception& error) { Log(std::string("Resource maintenance failed: ")+error.what()); }
-    catch (...) { Log("Resource maintenance failed."); }
+    } catch (const std::exception& error) { BE_LOG(Error, std::string("Resource maintenance failed: ")+error.what()); }
+    catch (...) { BE_LOG(Error, "Resource maintenance failed."); }
 }
 // UTF-8, not path::string(): package names are routinely non-ASCII and the
 // companion compares this against its own UTF-8 path text.
@@ -5627,7 +5627,7 @@ void MaterializeDriverSounds(const std::filesystem::path& package) {
     const auto sounds = g_animation_driver.Sounds();
     if (sounds.empty()) return;
     if (!DriverAudioAvailable()) {
-        Log("[driver-audio] no audio backend on this platform; driver sounds stay silent");
+        BE_LOG(Info, "[driver-audio] no audio backend on this platform; driver sounds stay silent");
         return;
     }
     std::error_code error;
@@ -5644,14 +5644,14 @@ void MaterializeDriverSounds(const std::filesystem::path& package) {
             std::to_string(sound.payload) + "." + extension);
         std::string why;
         if (!ExtractBemPayload(package, sound.payload, target, why)) {
-            Log("[driver-audio] payload " + std::to_string(sound.payload) + " unavailable: " + why);
+            BE_LOG(Warn, "[driver-audio] payload " + std::to_string(sound.payload) + " unavailable: " + why);
             continue;
         }
         g_animation_driver.SetSoundPathByPayload(sound.payload, PackagePathUtf8(target));
         ++written;
     }
     if (written)
-        Log("[driver-audio] cached " + std::to_string(written) + " driver sound payload(s)");
+        BE_LOG(Info, "[driver-audio] cached " + std::to_string(written) + " driver sound payload(s)");
 }
 
 void EnsureAnimationDriverLoaded() {
@@ -5681,11 +5681,11 @@ void EnsureAnimationDriverLoaded() {
         BemPackageInfo info; std::string why;
         if (!ReadBemManagementInfo(mod.package,info,why,true) || info.manifest_json.empty()) {
             retry_at[package]=now+5000;
-            Log("[AnimDriver] Manifest unavailable; retry deferred: "+package+" reason="+why);
+            BE_LOG(Warn, "[AnimDriver] Manifest unavailable; retry deferred: "+package+" reason="+why);
             continue;
         }
         AnimationDriverHost candidate;
-        candidate.SetLogger([](const std::string& message){Log(message);});
+        candidate.SetLogger([](const std::string& message){BE_LOG(Info, message);});
         if (!candidate.LoadFromManifest(info.manifest_json,package)) {
             driverless_packages.insert(package); continue;
         }
@@ -5701,7 +5701,7 @@ void EnsureAnimationDriverLoaded() {
 #if defined(_WIN32)
         PublishAnimationDrivers(mod.package);
 #endif
-        Log("[AnimDriver] Owner loaded: package="+package+" resources="+
+        BE_LOG(Info, "[AnimDriver] Owner loaded: package="+package+" resources="+
             std::to_string(g_driver_resources.size())+" drivers="+std::to_string(g_animation_driver.DriverCount()));
         return;
     }
@@ -5784,10 +5784,10 @@ bool ReadRuntimeRegistry() {
     std::error_code diagnosticsError;
     g_model_runtime_diagnostics.store(!diagnosticsFlag.empty() &&
         std::filesystem::is_regular_file(diagnosticsFlag,diagnosticsError),std::memory_order_relaxed);
-    if (ModelRuntimeDiagnosticsEnabled()) Log("BEM runtime developer diagnostics enabled");
+    if (ModelRuntimeDiagnosticsEnabled()) BE_LOG(Debug, "BEM runtime developer diagnostics enabled");
     ++g_registry_generation;
     try { ReadProbeRequest(root); }
-    catch (const std::exception& error) { g_probe.active=false; WriteProbeStatus("request_failed",error.what()); Log(std::string("Native probe disabled: ")+error.what()); }
+    catch (const std::exception& error) { g_probe.active=false; WriteProbeStatus("request_failed",error.what()); BE_LOG(Error, std::string("Native probe disabled: ")+error.what()); }
     std::string text;
 #if defined(__ANDROID__)
     // Android modules do not have permission to create a sibling directory
@@ -5803,9 +5803,9 @@ bool ReadRuntimeRegistry() {
     catch(const std::exception&) {return false;}
 #endif
     std::string error;
-    if (!ParseModRegistry(text,root,g_registry,error)) { Log(error); return false; }
+    if (!ParseModRegistry(text,root,g_registry,error)) { BE_LOG(Error, error); return false; }
     g_fast_loading=g_registry.fast_loading;
-    Log(std::string("Model loading mode=")+(g_fast_loading?"fast (render sync every 128MiB)":"low-peak (render sync every 4MiB)"));
+    BE_LOG(Info, std::string("Model loading mode=")+(g_fast_loading?"fast (render sync every 128MiB)":"low-peak (render sync every 4MiB)"));
     g_last_registry_text=text;
     g_hot_switch_runtime.store(g_registry.hot_switch);
     g_force_apply_runtime.store(g_registry.force_apply);
@@ -5814,19 +5814,19 @@ bool ReadRuntimeRegistry() {
     g_owner_reload_runtime.store(g_registry.hot_switch);
     g_clone_support_runtime.store(g_registry.clone_support);
     if (g_registry.force_apply)
-        Log("Force apply runtime enabled: validation bypassed; failures are not rolled back.");
+        BE_LOG(Error, "Force apply runtime enabled: validation bypassed; failures are not rolled back.");
     if (g_registry.hot_switch)
-        Log("Owner reload follows hot switch: template refresh recreates live owners.");
+        BE_LOG(Info, "Owner reload follows hot switch: template refresh recreates live owners.");
     g_release_retired_resources_runtime.store(g_registry.release_retired_resources);
-    Log(std::string("[RetiredResourceCleanup] enabled=")+(g_registry.release_retired_resources?"1 delayMs=1000":"0"));
+    BE_LOG(Info, std::string("[RetiredResourceCleanup] enabled=")+(g_registry.release_retired_resources?"1 delayMs=1000":"0"));
     g_model_clone_hooks_requested=g_registry.clone_support;
-    Log(std::string("Experimental clone support=")+(g_registry.clone_support?"on; template delivery remains synchronous":"off"));
+    BE_LOG(Info, std::string("Experimental clone support=")+(g_registry.clone_support?"on; template delivery remains synchronous":"off"));
     if(g_probe.sweep) {
         g_registry.enabled.clear();
-        Log("Native sweep session: model replacement paused in memory; saved configuration unchanged.");
+        BE_LOG(Info, "Native sweep session: model replacement paused in memory; saved configuration unchanged.");
     }
     g_standalone_lod.store(g_registry.standalone_lod);
-    for (const auto& message:g_registry.diagnostics) Log(message);
+    for (const auto& message:g_registry.diagnostics) BE_LOG(Debug, message);
     return true;
 }
 bool ResolveRuntimeContracts() {
@@ -5847,11 +5847,11 @@ bool ResolveRuntimeContracts() {
         method.method_info=resolved.method_info; method.pointer=resolved.method_pointer;
         if (key.starts_with("probe.") && !method.resolved) {
             WriteProbeStatus("contract_unavailable",key);
-            Log("Native probe contract unavailable: "+std::string(key));
+            BE_LOG(Warn, "Native probe contract unavailable: "+std::string(key));
             g_probe.active=false;
         }
         if (!method.resolved && method.required) {
-            Log("Required contract unavailable: "+std::string(key)); return false;
+            BE_LOG(Error, "Required contract unavailable: "+std::string(key)); return false;
         }
     }
     const auto resolve_class=[&](const char* name,BE_ResolvedClassV1& result) {
@@ -5868,7 +5868,7 @@ bool ResolveRuntimeContracts() {
     if (models) {
         ResolveModelOwnerReloadClass();
         if (g_registry.hot_switch) {
-            Log(std::string("[OwnerReload] lifecycle available=")+(ModelOwnerReloadContractsResolved()?"1":"0"));
+            BE_LOG(Info, std::string("[OwnerReload] lifecycle available=")+(ModelOwnerReloadContractsResolved()?"1":"0"));
             LogOwnerReloadApiState();
         }
     }
@@ -5888,10 +5888,10 @@ bool ResolveRuntimeContracts() {
     g_value_box=reinterpret_cast<ValueBoxFn>(GetProcAddress(game,"il2cpp_value_box"));
 #if defined(__ANDROID__)
     if (models)
-        Log(std::string("BEM 1.6 il2cpp_value_box=")+(g_value_box?"exported":"unavailable; using typed array boxing"));
+        BE_LOG(Warn, std::string("BEM 1.6 il2cpp_value_box=")+(g_value_box?"exported":"unavailable; using typed array boxing"));
 #endif
 #if defined(_WIN32)
-    Log(std::string("[AnimDriver] Contract check: add_blend_shape_frame=") + (Contract("mesh.add_blend_shape_frame") && Contract("mesh.add_blend_shape_frame")->resolved ? "OK" : "FAILED") +
+    BE_LOG(Error, std::string("[AnimDriver] Contract check: add_blend_shape_frame=") + (Contract("mesh.add_blend_shape_frame") && Contract("mesh.add_blend_shape_frame")->resolved ? "OK" : "FAILED") +
         " get_blend_shape_count=" + (Contract("mesh.get_blend_shape_count") && Contract("mesh.get_blend_shape_count")->resolved ? "OK" : "FAILED") +
         " get_blend_shape_name=" + (Contract("mesh.get_blend_shape_name") && Contract("mesh.get_blend_shape_name")->resolved ? "OK" : "FAILED") +
         " set_blend_shape_weight=" + (Contract("skinned.set_blend_shape_weight") && Contract("skinned.set_blend_shape_weight")->resolved ? "OK" : "FAILED") +
@@ -5906,21 +5906,21 @@ bool ResolveRuntimeContracts() {
 #endif
         (!models || (g_object_class && ResolveEngineBindings()));
 }
-BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
+BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV2* host) {
 #if defined(__ANDROID__)
     // The private Android platform adapter must be configured before this
     // shared transaction can be enabled. Never resolve PC raw setters here.
     if (!betterendfieldnext::AndroidMeshBuilderReady()) return BE_Result_NotReady;
 #endif
-    if (!host || host->abi_version!=BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 || !host->log || !host->resolve_method ||
+    if (!host || host->abi_version!=BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 || !host->log || !host->resolve_method ||
         !host->resolve_field || !host->resolve_class || !host->create_hook || !host->copy_catalog_root ||
         !host->copy_managed_string || !host->runtime_invoke || !host->object_new || !host->object_unbox ||
         !host->string_new || !host->gchandle_new || !host->gchandle_free) return BE_Result_InvalidArgument;
     g_host=host;
     try {
         BeginProbeStatus();
-        g_animation_driver.SetLogger([](const std::string& msg){ Log(msg); });
-        SetDriverAudioLogger([](const std::string& msg){ Log(msg); });
+        g_animation_driver.SetLogger([](const std::string& msg){ BE_LOG(Info, msg); });
+        SetDriverAudioLogger([](const std::string& msg){ BE_LOG(Info, msg); });
     if (!ReadRuntimeRegistry() || !ResolveRuntimeContracts()) { WriteProbeStatus("initialization_failed"); return BE_Result_ContractMismatch; }
 #if defined(__ANDROID__)
         g_retire_hooks=host->release_module_hooks;
@@ -5930,7 +5930,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(host->create_hook),&host_module)) return BE_Result_ContractMismatch;
         g_retire_hooks=reinterpret_cast<RetireHooksFn>(GetProcAddress(host_module,"BetterEndfieldNext_RetireModuleHooksV1"));
-        if (!g_retire_hooks) { Log("Host lacks safe hook retirement; update Host and CustomModel together."); return BE_Result_ContractMismatch; }
+        if (!g_retire_hooks) { BE_LOG(Info, "Host lacks safe hook retirement; update Host and CustomModel together."); return BE_Result_ContractMismatch; }
         HMODULE pinned=nullptr;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&InitializeResourceModule),&pinned)) return BE_Result_Failed;
@@ -5952,7 +5952,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
 #endif
             ((!g_registry.enabled.empty() || g_probe.active || g_registry.hot_switch) && !install("resource.finish",reinterpret_cast<void*>(&ResourceFinish),reinterpret_cast<void**>(&g_original_finish)))) {
             g_retire_hooks(host->context,kModuleId);
-            Log("Hook installation failed; entry points retired, module remains disabled.");
+            BE_LOG(Error, "Hook installation failed; entry points retired, module remains disabled.");
             return BE_Result_Failed;
         }
         g_pump_thread.store(0);g_model_frame=UINT64_MAX;g_model_foreground_streak=0;g_model_pump_ms.store(0);
@@ -5972,7 +5972,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
                 reinterpret_cast<void*>(&AndroidObserveLodStreamingOffset),
                 reinterpret_cast<void**>(&g_original_android_lod_streaming_offset))==BE_Result_Ok && g_original_android_lod_streaming_offset;
             g_android_lod_streaming_observer_installed.store(offset_observer,std::memory_order_release);
-            Log(offset_observer ? "Android LOD streaming offset observer active: original values forwarded; no policy writes" :
+            BE_LOG(Debug, offset_observer ? "Android LOD streaming offset observer active: original values forwarded; no policy writes" :
                 "Android LOD streaming offset observer unavailable; model/LOD policy unchanged");
         }
 #endif
@@ -5990,10 +5990,10 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
             }
             if(g_probe.active) WriteProbeStatus("ready");
         }
-        Log("Resource runtime enabled: mods="+std::to_string(g_registry.enabled.size())+
+        BE_LOG(Info, "Resource runtime enabled: mods="+std::to_string(g_registry.enabled.size())+
             " standaloneLOD="+std::to_string(g_standalone_lod.load()));
 #if defined(__ANDROID__)
-        Log(std::string("Android replacement mode=")+
+        BE_LOG(Info, std::string("Android replacement mode=")+
             (betterendfieldnext::AndroidMeshRollbackTest()?"rollback (original bindings restored)":"replace (bindings retained)")+
             (betterendfieldnext::AndroidNpcParametersEnabled()?"; pipeline + NPC parameters; geometry quality unchanged":
             betterendfieldnext::AndroidPipelineLodEnabled()?"; pipeline bias only; quality/NPC/camera culling unchanged":
@@ -6002,7 +6002,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
 #if defined(_WIN32)
         if(!g_model_overlay.Start(g_registry_root,g_hot_switch_runtime.load(),
             reinterpret_cast<const void*>(&InitializeResourceModule)))
-            Log("Model overlay IPC initialization failed; resource runtime remains available.");
+            BE_LOG(Error, "Model overlay IPC initialization failed; resource runtime remains available.");
 #endif
         return BE_Result_Ok;
     } catch (const std::exception& error) {
@@ -6014,7 +6014,7 @@ BE_Result BE_CALL InitializeResourceModule(const BE_HostApiV1* host) {
         if (g_model_loader) g_model_loader->Shutdown();
         if (g_texture_streamer) g_texture_streamer->Shutdown();
         if (g_retire_hooks) g_retire_hooks(host->context,kModuleId);
-        Log(std::string("Initialization failed: ")+error.what()); return BE_Result_Failed;
+        BE_LOG(Error, std::string("Initialization failed: ")+error.what()); return BE_Result_Failed;
     }
 }
 BE_Result BE_CALL ResourceConfigurationChanged(const char* configuration) {
@@ -6077,7 +6077,7 @@ void BE_CALL ShutdownResourceModule() {
     if (need_restore && !g_shutdown_ack.load()) {
         std::unique_lock lock(g_shutdown_mutex);
         g_shutdown_cv.wait_for(lock,std::chrono::seconds(2),[]{return g_shutdown_ack.load();});
-        if (!g_shutdown_ack.load()) Log("LOD/texture-pool restoration was not acknowledged on the Unity thread before shutdown.");
+        if (!g_shutdown_ack.load()) BE_LOG(Debug, "LOD/texture-pool restoration was not acknowledged on the Unity thread before shutdown.");
     }
     g_enabled.store(false,std::memory_order_release);
     DisableModelCloneHooks();
@@ -6086,7 +6086,7 @@ void BE_CALL ShutdownResourceModule() {
     g_lod_bias_locked.store(false,std::memory_order_release);
     const bool hooks_retired=g_retire_hooks && g_retire_hooks(g_host->context,kModuleId)==BE_Result_Ok;
     if (g_retire_hooks && !hooks_retired)
-        Log("Hook disable reported failure; pinned inactive detours remain pass-through.");
+        BE_LOG(Error, "Hook disable reported failure; pinned inactive detours remain pass-through.");
 #if defined(__ANDROID__)
     if (hooks_retired) g_android_lod_streaming_observer_installed.store(false,std::memory_order_release);
     if (hooks_retired) g_android_budget_hooks_ready.store(false,std::memory_order_release);
@@ -6114,12 +6114,12 @@ void BE_CALL ShutdownResourceModule() {
     ResetModelOwnerReload();
     // Model bindings are intentionally not rolled back on module shutdown.
 }
-const BE_ModuleApiV1 kResourceApi{
-    {kModuleId,"Custom Model","0.1.0",BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kResourceApi{
+    {kModuleId,"Custom Model","0.1.0",BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     InitializeResourceModule,ResourceConfigurationChanged,ShutdownResourceModule
 };
 }
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() { return &kResourceApi; }
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() { return &kResourceApi; }
 BE_EXPORT BE_Result BE_CALL BetterEndfieldNext_QueryCustomModelGeometryV1(void* mesh,
     BE_CustomModelGeometryVisitorV1 visitor,void* context) {
     if(!mesh || !visitor) return BE_Result_InvalidArgument;
@@ -6153,3 +6153,6 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved) {
     if (reason==DLL_PROCESS_DETACH && reserved) BetterEndfieldNext::CustomModel::g_process_terminating.store(true);
     return TRUE;
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

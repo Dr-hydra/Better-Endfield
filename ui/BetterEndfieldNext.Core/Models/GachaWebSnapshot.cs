@@ -48,7 +48,11 @@ public sealed record GachaSnapshotStar(
     [property: JsonPropertyName("isUp")] bool IsUp,
     [property: JsonPropertyName("isFree")] bool IsFree,
     [property: JsonPropertyName("seqId")] string SeqId,
-    [property: JsonPropertyName("gachaTs")] string? GachaTs);
+    [property: JsonPropertyName("gachaTs")] string? GachaTs)
+{
+    [JsonPropertyName("isUpKnown")]
+    public bool IsUpKnown { get; init; } = true;
+}
 
 public static class GachaWebSnapshotBuilder
 {
@@ -67,7 +71,9 @@ public static class GachaWebSnapshotBuilder
         IReadOnlyDictionary<string, GachaPoolInfo> infos = poolInfos ??
             new Dictionary<string, GachaPoolInfo>(StringComparer.Ordinal);
 
-        // 每个分类独立结算继承垫抽，避免同一期的武器池打断限定池。
+        // Compute pity once, using the same carry groups as the HUD.
+        var statsByPool = GachaStatisticsCalculator.GroupByPool(source, infos)
+            .ToDictionary(item => (item.PoolId, item.PoolType));
         var groups = source.GroupBy(x => GetCategory(x, infos).Id)
             .OrderBy(x => CategoryOrder(x.Key)).ThenBy(x => x.Key, StringComparer.Ordinal).ToList();
         var pools = new List<GachaSnapshotPool>();
@@ -76,7 +82,8 @@ public static class GachaWebSnapshotBuilder
         {
             var category = GetCategory(group.First(), infos);
             var recordsByPool = group.ToLookup(x => (x.PoolId, x.PoolType ?? "unknown"));
-            var poolStats = GachaStatisticsCalculator.GroupByPool(group, infos);
+            var keys = recordsByPool.Select(items => items.Key).ToHashSet();
+            var poolStats = statsByPool.Where(pair => keys.Contains(pair.Key)).Select(pair => pair.Value).ToList();
             foreach (var stats in poolStats)
             {
                 string? lastSeqId = recordsByPool[(stats.PoolId, stats.PoolType)]
@@ -104,7 +111,7 @@ public static class GachaWebSnapshotBuilder
 
     private static GachaSnapshotStar ToSnapshotStar(GachaSixStarResult value) => new(
         StableId(value), value.Name, value.ItemId, value.Pity, value.CarryPity,
-        value.IsUp, value.IsFree, value.SeqId, value.GachaTs);
+        value.IsUp, value.IsFree, value.SeqId, value.GachaTs) { IsUpKnown = value.IsUpKnown };
 
     public static string StableId(GachaSixStarResult value) => string.Join('|',
         value.PoolId ?? "", value.SeqId, value.ItemId ?? "", value.GachaTs ?? "");

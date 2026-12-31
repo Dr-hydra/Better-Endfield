@@ -118,7 +118,6 @@ using OpenInstanceUtf8Fn = Handle(__cdecl*)(const char*);
 using CloseFn = void(__cdecl*)(Handle);
 using IsOpenFn = int(__cdecl*)(Handle);
 using GetVersionFn = uint32_t(__cdecl*)(Handle);
-using GetLastErrorFn = const char*(__cdecl*)(Handle);
 using GetSnapshotV2Fn = int(__cdecl*)(Handle, SnapshotV2*);
 using BindCurrentStreamFn = int(__cdecl*)(Handle);
 using ReadFramesFn = int64_t(__cdecl*)(Handle, float*, int32_t);
@@ -140,7 +139,6 @@ struct Api {
     CloseFn close = nullptr;
     IsOpenFn is_open = nullptr;
     GetVersionFn get_version = nullptr;
-    GetLastErrorFn get_last_error = nullptr;
     GetSnapshotV2Fn get_snapshot_v2 = nullptr;
     BindCurrentStreamFn bind_current_stream = nullptr;
     ReadFramesFn read_frames = nullptr;

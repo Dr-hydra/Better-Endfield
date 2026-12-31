@@ -1,6 +1,6 @@
 #pragma once
 
-// Pure name mapping for the Hongyuan ink appearance override. Free of
+// Pure mapping and settings for the Hongyuan ink appearance override. Free of
 // Windows/IL2CPP dependencies so the table is unit testable directly.
 //
 // Every pair below was verified against the installed Windows 1.6.3 manifest
@@ -100,6 +100,47 @@ inline constexpr EffectPair kEffectPairs[]{
 
 inline constexpr std::string_view kTrailInk =
     "p_fxbat_endminf_skin_ink_attack_trail";
+
+enum class BodyPart {
+  kUnknown = 0,
+  kHairShadow,
+  kHair,
+  kEyeshadow,
+  kEyebrow,
+  kIris,
+  kFace,
+  kCloth01,
+  kCloth02,
+  kCloth03,
+  kCloth04,
+  kCloth05,
+  kBody,
+  kVfxPart
+};
+
+struct RendererPart {
+  BodyPart part = BodyPart::kUnknown;
+  int priority = 0;
+};
+
+// Shadow casters are excluded even when their mesh also names a known part.
+RendererPart DescribeRenderer(std::string_view name, std::string_view mesh = {});
+bool MatchesRequestedPrefab(std::string_view path, std::string_view delivered);
+
+enum class AppearanceMode { kDefault, kInk, kUnmasked };
+
+struct Configuration {
+  bool enabled = false;
+  bool replace_weapon = true;
+  AppearanceMode weapon_mode = AppearanceMode::kInk;
+  bool replace_character = true;
+  AppearanceMode character_mode = AppearanceMode::kInk;
+  bool replace_effects = true;
+  AppearanceMode effects_mode = AppearanceMode::kInk;
+};
+
+Configuration ParseConfiguration(std::string_view text,
+    void (*on_unknown)(std::string_view) = nullptr);
 
 // Returns the file stem without directories or a trailing ".prefab".
 std::string_view BaseName(std::string_view path);

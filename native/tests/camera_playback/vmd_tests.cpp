@@ -44,9 +44,8 @@ int main() {
     CHECK(motion.cameras.size()==2 && motion.cameras.back().interest.x==20);
     CHECK(motion.duplicate_keys==4);CHECK(motion.last_frame==20);
     CHECK(motion.ik.at("right").size()==1 && motion.ik.at("left").back().enabled);
-    CHECK(Vmd::SampleSwitch(motion.visibility,2));CHECK(!Vmd::SampleSwitch(motion.visibility,3));
-    CHECK(nearly(Vmd::SampleMorph(motion.morphs.at("mouth"),5),0.5));
-    Vmd::BoneSample bone;CHECK(Vmd::SampleBone(motion.bones.at(center),5,bone));CHECK(nearly(bone.position.x,1));
+    CHECK(motion.visibility.size()==1 && !motion.visibility[0].enabled);
+    CHECK(motion.morphs.at("mouth").size()==2 && motion.morphs.at("mouth").back().weight==1);
     Vmd::CameraSample camera;CHECK(Vmd::SampleCamera(motion.cameras,5,camera));CHECK(nearly(camera.interest.x,10));
     // Only complete section boundaries may omit trailing sections.
     for(size_t i=0;i<all.bytes.size();++i) {
@@ -61,6 +60,8 @@ int main() {
     const uint32_t nan=0x7fc00000; for(int i=0;i<4;++i)bad[73+i]=uint8_t(nan>>(8*i));
     CHECK(!Vmd::Parse(bad,motion,error));CHECK(error.find("non-finite")!=std::string::npos);
     Vmd::Limits small;small.file_bytes=10;CHECK(!Vmd::Parse(all.bytes,motion,error,small));
+    small={};small.bone_keys=3;CHECK(!Vmd::Parse(all.bytes,motion,error,small));
+    CHECK(error.find("bones")!=std::string::npos && error.find("limit 3")!=std::string::npos);
     small={};small.tracks=1;CHECK(!Vmd::Parse(all.bytes,motion,error,small));
     small={};small.ik_per_frame=1;CHECK(!Vmd::Parse(all.bytes,motion,error,small));
     small={};small.ik_entries=2;CHECK(!Vmd::Parse(all.bytes,motion,error,small));
@@ -85,7 +86,7 @@ int main() {
     CHECK(Vmd::SampleCamera({a,b},1,camera));CHECK(camera.interest.x==10);
     CHECK(Vmd::SampleCamera({a,b},std::numeric_limits<double>::infinity(),camera));CHECK(camera.interest.x==10);
     CHECK(Vmd::SampleCamera({a,b},std::numeric_limits<double>::quiet_NaN(),camera));CHECK(camera.interest.x==0);
-    CHECK(!Vmd::SampleCamera({},0,camera));CHECK(!Vmd::SampleBone({},0,bone));
+    CHECK(!Vmd::SampleCamera({},0,camera));
     auto q=Vmd::Slerp({0,0,0,1},{0,0,0,-1},0.5);CHECK(nearly(std::abs(q.w),1));
     for(int i=0;i<=100;++i) {
         const double t=i/100.0;
@@ -99,7 +100,12 @@ int main() {
         auto bytes=all.bytes;
         bytes.resize(rng()%(bytes.size()+1));
         for(int j=0;j<4 && !bytes.empty();++j) bytes[rng()%bytes.size()]=uint8_t(rng());
-        Vmd::Motion trial;Vmd::Parse(bytes,trial,error);
+        Vmd::Motion trial;
+        const bool parsed=Vmd::Parse(bytes,trial,error);
+        CHECK(parsed==error.empty());
+        if (parsed) {
+            for (size_t k=1;k<trial.cameras.size();++k) CHECK(trial.cameras[k-1].frame<trial.cameras[k].frame);
+        } else CHECK(trial.version==0 && trial.cameras.empty());
     }
     std::cout<<"PASS VMD parser/samplers: "<<checks<<" checks + 3000 deterministic mutations\n";
 }

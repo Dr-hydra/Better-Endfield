@@ -6,10 +6,6 @@ Friend Module ModSecret
     Public Const VersionBranchMain As String = "OpenSource"
     '注册表设置路径
     Public Const RegFolder As String = "BetterEndfieldNext"
-    '用于匿名数据收集的腾讯云日志服务上报 URL，形如 https://{region}.cls.tencentcs.com/track?topic_id={topic_id}
-    'Better Endfield 不做匿名遥测，保持为空即关闭上报。
-    Public Const ClsBaseUrl As String = ""
-
 #Region "网络鉴权"
 
     ''' <summary>
@@ -247,18 +243,6 @@ Friend Module ModSecret
 
     Friend Sub UpdateCheckByButton()
         Hint("该版本中不包含更新功能……")
-    End Sub
-
-    Friend IsUpdateWaitingRestart As Boolean = False
-    Public Sub UpdateRestart(TriggerRestartAndByEnd As Boolean)
-    End Sub
-    Public Sub UpdateReplace(ProcessId As Integer, OldFileName As String, NewFileName As String, TriggerRestart As Boolean)
-    End Sub
-
-    ''' <summary>
-    ''' 兼容旧事件入口。当前前端不提供独立更新器。
-    ''' </summary>
-    Friend Sub DownloadLatestFrontend(Optional LoaderToSyncProgress As LoaderBase = Nothing)
     End Sub
 
 #End Region

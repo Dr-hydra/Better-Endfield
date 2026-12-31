@@ -74,9 +74,9 @@ public:
     explicit Reader(std::span<const uint8_t> bytes) : bytes_(bytes) {}
     size_t remaining() const { return bytes_.size() - offset_; }
     void section(const char* name) { section_ = name; }
-    [[noreturn]] void fail(const char* text) const {
+    [[noreturn]] void fail(std::string_view text) const {
         throw std::runtime_error(std::string(section_) + " @ byte " +
-            std::to_string(offset_) + ": " + text);
+            std::to_string(offset_) + ": " + std::string(text));
     }
     std::span<const uint8_t> take(size_t count) {
         if (count > remaining()) fail("truncated data");
@@ -115,7 +115,7 @@ public:
         section(name);
         if (!required && remaining() == 0) return 0; // older writers omit tails
         const uint32_t n = u32();
-        if (n > limit) fail("record count exceeds limit");
+        if (n > limit) fail("record count " + std::to_string(n) + " exceeds limit " + std::to_string(limit));
         if (n > remaining() / record_bytes) fail("record count exceeds available bytes");
         return n;
     }
@@ -276,32 +276,6 @@ inline std::pair<const Key*, const Key*> Segment(const std::vector<Key>& keys, d
     if (next == keys.begin()) return {&keys.front(),&keys.front()};
     if (next == keys.end()) return {&keys.back(),&keys.back()};
     return {&*(next-1),&*next};
-}
-struct BoneSample { Vec3 position; Quaternion rotation; };
-inline bool SampleBone(const std::vector<BoneKey>& keys, double frame, BoneSample& out) {
-    auto [a,b] = Segment(keys, frame);
-    if (!a) return false;
-    out = {a->position,a->rotation};
-    if (a == b) return true;
-    const double t = (SafeFrame(frame)-a->frame)/double(b->frame-a->frame);
-    const auto& ip = b->interpolation;
-    auto curve = [&](size_t i) { return Bezier(ip[i],ip[i+4],ip[i+8],ip[i+12],t); };
-    out.position = {Mix(a->position.x,b->position.x,curve(0)),
-        Mix(a->position.y,b->position.y,curve(1)),Mix(a->position.z,b->position.z,curve(2))};
-    out.rotation = Slerp(a->rotation,b->rotation,curve(3));
-    return true;
-}
-inline float SampleMorph(const std::vector<MorphKey>& keys, double frame) {
-    auto [a,b] = Segment(keys, frame);
-    if (!a) return 0;
-    return a == b ? a->weight : Mix(a->weight,b->weight,
-        (SafeFrame(frame)-a->frame)/double(b->frame-a->frame));
-}
-inline bool SampleSwitch(const std::vector<SwitchKey>& keys, double frame, bool fallback = true) {
-    frame = SafeFrame(frame);
-    auto next = std::upper_bound(keys.begin(), keys.end(), frame,
-        [](double f, const SwitchKey& k) { return f < k.frame; });
-    return next == keys.begin() ? fallback : (next-1)->enabled;
 }
 struct CameraSample {
     Vec3 interest, euler;

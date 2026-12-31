@@ -17,7 +17,7 @@ public final class OverlaySettingsProvider extends ContentProvider {
     private volatile String lastRejectedCaller = "";
     @Override public boolean onCreate() {
         try { OverlayWriteAuthorization.initialize(getContext()); }
-        catch (java.io.IOException unavailable) { android.util.Log.e("BetterEndfieldNext.Overlay", "overlay authorization unavailable", unavailable); }
+        catch (java.io.IOException unavailable) { AppLog.e("BetterEndfieldNext.Overlay", "overlay authorization unavailable", unavailable); }
         return true;
     }
     @Override public Bundle call(String method, String arg, Bundle extras) {
@@ -36,7 +36,7 @@ public final class OverlaySettingsProvider extends ContentProvider {
                     + " owner_ready=" + OverlayWritePolicy.validToken(expected);
             if (!failure.equals(lastRejectedCaller)) {
                 lastRejectedCaller = failure;
-                android.util.Log.e("BetterEndfieldNext.Overlay", failure);
+                AppLog.e("BetterEndfieldNext.Overlay", failure);
                 OverlaySettingsDiagnostics.record(app, failure);
             }
             throw new SecurityException("Caller cannot modify module settings");
@@ -47,6 +47,12 @@ public final class OverlaySettingsProvider extends ContentProvider {
         long identity = Binder.clearCallingIdentity();
         Bundle result = new Bundle();
         try {
+            if ("command_status".equals(method)) {
+                if (extras == null || !extras.keySet().equals(java.util.Set.of("status")))
+                    throw new IllegalArgumentException("Unexpected status fields");
+                result.putBoolean("ok", FrameworkSettings.writeRemoteStatus(extras.getString("status")));
+                return result;
+            }
             if ("read_panel_style".equals(method)) {
                 if (extras != null && !extras.isEmpty()) throw new IllegalArgumentException("Unexpected style fields");
                 UiSkin skin = AppTheme.skin(app);
@@ -73,10 +79,15 @@ public final class OverlaySettingsProvider extends ContentProvider {
             if ("read_custom_voice_catalog".equals(method)) {
                 if (extras != null && !extras.isEmpty())
                     throw new IllegalArgumentException("Unexpected voice catalog request fields");
-                java.io.File file = VoiceReplacementPackageService.catalogFile(app);
-                if (file.isFile()) {
-                    result.putParcelable("file", android.os.ParcelFileDescriptor.open(
-                            file, android.os.ParcelFileDescriptor.MODE_READ_ONLY));
+                synchronized (VoiceReplacementPackageService.class) {
+                    String revision = VoiceReplacementPackageService.revision(FrameworkSettings.open(app).getAll());
+                    result.putString("revision", revision);
+                    if (!revision.isEmpty()) {
+                        java.io.File file = VoiceReplacementPackageService.managerCatalog(app, revision);
+                        result.putLong("length", file.length());
+                        result.putParcelable("file", android.os.ParcelFileDescriptor.open(
+                                file, android.os.ParcelFileDescriptor.MODE_READ_ONLY));
+                    }
                 }
                 result.putBoolean("success", true);
                 return result;
@@ -84,12 +95,15 @@ public final class OverlaySettingsProvider extends ContentProvider {
             if("read_resource".equals(method)) {
                 String path=extras==null?null:extras.getString("path");
                 if(path==null || path.length()>1024)throw new java.io.IOException("Invalid resource request");
-                GameResourceStore.ensureBundledCore(app);
-                GameResourceStore.Snapshot snapshot=GameResourceStore.resolveCore(app);
-                if(snapshot==null)throw new java.io.IOException("Missing Android core resource pack");
-                java.io.File file=snapshot.file(path);
-                result.putParcelable("file",android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY));
-                result.putString("version",snapshot.version());result.putLong("length",file.length());result.putBoolean("success",true);return result;
+                GameResourceStore.Snapshot snapshot;
+                java.io.File file;
+                synchronized(GameResourceStore.class) {
+                    snapshot=GameResourceStore.ensureBundledCore(app);
+                    file=snapshot.file(path);
+                    result.putLong("length", file.length());
+                    result.putParcelable("file",android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY));
+                }
+                result.putString("version",snapshot.version());result.putBoolean("success",true);return result;
             }
             boolean models = "read_models".equals(method) || "edit_models".equals(method) || "disable_models".equals(method);
             if (!models && !"read_fov".equals(method) && !"edit_fov".equals(method))

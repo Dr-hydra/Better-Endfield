@@ -336,7 +336,7 @@ AttachmentSample CaptureAttachmentSample(void* root,AnimatedSkeleton& skeleton) 
     if (!InvokeValue(Contract("audit.active_hierarchy"),root,nullptr,active) || !active) return {};
     std::unordered_map<std::string,void*> transforms;
     if (!ReadResourceTransforms(root,transforms)) {
-        if (!skeleton.attachment_scan_failed) Log("BEM 1.6 attachment hierarchy scan failed resource="+resource);
+        if (!skeleton.attachment_scan_failed) BE_LOG(Error, "BEM 1.6 attachment hierarchy scan failed resource="+resource);
         skeleton.attachment_scan_failed=true;
         return {};
     }
@@ -408,7 +408,7 @@ void WriteAttachmentSample(const CompletedResource& record,AttachmentSample& sam
     const bool first=!skeleton.attachment_dump_started;
     std::ofstream stream(path,std::ios::binary|(first?std::ios::trunc:std::ios::app));
     if (!stream) {
-        Log("BEM 1.6 attachment sample open failed: "+PackagePathUtf8(path));
+        BE_LOG(Error, "BEM 1.6 attachment sample open failed: "+PackagePathUtf8(path));
         return;
     }
     if (first) stream<<"tick_ms\tapplied\tactive_weapons\tkind\tpath\tparent_path\tweapon_active"
@@ -441,7 +441,7 @@ void WriteAttachmentSample(const CompletedResource& record,AttachmentSample& sam
     skeleton.attachment_dump_started=true;
     if (first || skeleton.last_active_weapon_count!=sample.active_weapons) {
         skeleton.last_active_weapon_count=sample.active_weapons;
-        Log("BEM 1.6 attachment sample resource="+skeleton.description->resource_id+
+        BE_LOG(Info, "BEM 1.6 attachment sample resource="+skeleton.description->resource_id+
             " instanceId="+std::to_string(record.root.instance_id)+
             " activeWeapons="+std::to_string(sample.active_weapons)+" file="+PackagePathUtf8(path));
     }
@@ -458,7 +458,7 @@ void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage)
     const DWORD pathLength=GetEnvironmentVariableW(L"LOCALAPPDATA",localAppData,
         static_cast<DWORD>(std::size(localAppData)));
     if (!pathLength || pathLength>=std::size(localAppData)) {
-        Log("BEM 1.6 runtime dump skipped: LOCALAPPDATA unavailable");
+        BE_LOG(Warn, "BEM 1.6 runtime dump skipped: LOCALAPPDATA unavailable");
         return;
     }
     const auto directory=std::filesystem::path(localAppData)/L"BetterEndfieldNext"/L"logs";
@@ -466,7 +466,7 @@ void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage)
     std::error_code error;
     std::filesystem::create_directories(directory,error);
     if (error) {
-        Log("BEM 1.6 runtime dump directory failed: "+error.message());
+        BE_LOG(Error, "BEM 1.6 runtime dump directory failed: "+error.message());
         return;
     }
     const auto filename="BEM16_skeleton_"+skeleton.description->resource_id+"_"+
@@ -475,7 +475,7 @@ void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage)
     const auto path=directory/Utf8Path(filename);
     std::ofstream stream(path,std::ios::binary|std::ios::trunc);
     if (!stream) {
-        Log("BEM 1.6 runtime dump open failed: "+PackagePathUtf8(path));
+        BE_LOG(Error, "BEM 1.6 runtime dump open failed: "+PackagePathUtf8(path));
         return;
     }
     stream<<"type\tindex\tpath\tparent\tsource_path\tdriver\tdriver_source_path"
@@ -560,8 +560,8 @@ void DumpSkeletonRuntime(const CompletedResource& record,std::string_view stage)
         }
     }
     stream.close();
-    if (!stream) Log("BEM 1.6 runtime dump write failed: "+PackagePathUtf8(path));
-    else Log("BEM 1.6 runtime dump written: "+PackagePathUtf8(path)+" nodes="+
+    if (!stream) BE_LOG(Error, "BEM 1.6 runtime dump write failed: "+PackagePathUtf8(path));
+    else BE_LOG(Info, "BEM 1.6 runtime dump written: "+PackagePathUtf8(path)+" nodes="+
         std::to_string(skeleton.description->nodes.size())+" renderers="+
         std::to_string(record.bindings.size()));
 }
@@ -616,7 +616,7 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         else if (!retarget && PoseRotationDot(sourceRest->second,node.target_rest)<0.9999f)
             reason="follow_source rest rotation mismatch";
         if (reason) {
-            Log("BEM 1.6 cannot bind animated pose resource="+assetName+" node="+node.path+
+            BE_LOG(Warn, "BEM 1.6 cannot bind animated pose resource="+assetName+" node="+node.path+
                 " source_path="+sourcePath+" reason="+reason);
             return {};
         }
@@ -652,7 +652,7 @@ std::shared_ptr<AnimatedSkeleton> BindAnimatedSkeleton(void* asset,
         result->driven.push_back(std::move(output));
     }
     BindSkeletonOffhand(*result,targetTransforms,sourceTransforms);
-    if (ModelRuntimeDiagnosticsEnabled()) Log("BEM 1.6 animated skeleton bound resource="+assetName+
+    if (BE_LOG_ENABLED(Debug)) BE_LOG(Debug, "BEM 1.6 animated skeleton bound resource="+assetName+
         " total_nodes="+std::to_string(result->description->nodes.size())+
         " driven="+std::to_string(result->driven.size())+
         " skipped_unchanged="+std::to_string(skippedUnchanged)+
@@ -702,7 +702,7 @@ void RetireAnimatedSkeleton(const std::shared_ptr<AnimatedSkeleton>& prior,
 std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const AnimatedSkeleton& source) {
     std::unordered_map<std::string,void*> transforms;
     if (!ReadResourceTransforms(asset,transforms)) {
-        Log("BEM 1.6 clone transform scan failed resource="+ObjectName(asset));
+        BE_LOG(Error, "BEM 1.6 clone transform scan failed resource="+ObjectName(asset));
         return {};
     }
     if (!source.description) {
@@ -722,7 +722,7 @@ std::shared_ptr<AnimatedSkeleton> BindClonedAnimatedSkeleton(void* asset,const A
         const auto found=transforms.find(fullPath);
         if (found==transforms.end() || !found->second) {
             if (found==transforms.end() && source.optional_native_paths.contains(node.path)) continue;
-            Log("BEM 1.6 clone target transform missing or ambiguous resource="+ObjectName(asset)+
+            BE_LOG(Warn, "BEM 1.6 clone target transform missing or ambiguous resource="+ObjectName(asset)+
                 " fullPath="+fullPath+" node.path="+node.path);
             return {};
         }
@@ -769,7 +769,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         g_skeleton_early_pending=false;
         if (!g_skeleton_valid_order) {
             g_skeleton_valid_order=true;
-            Log("BEM 1.6 PlayerLoop callbacks observed: ScriptRunBehaviourUpdate -> UpdateAllSkinnedMeshes");
+            BE_LOG(Info, "BEM 1.6 PlayerLoop callbacks observed: ScriptRunBehaviourUpdate -> UpdateAllSkinnedMeshes");
         }
     }
     const bool diagnostics=ModelRuntimeDiagnosticsEnabled();
@@ -847,13 +847,13 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
         }
         if (diagnostics && applied && !skeleton->reported) {
             skeleton->reported=true;
-            Log("BEM 1.6 animated pose applied resource="+skeleton->description->resource_id+
+            BE_LOG(Debug, "BEM 1.6 animated pose applied resource="+skeleton->description->resource_id+
                 " instance="+ObjectName(record.root.Get())+
                 " instance_id="+std::to_string(record.root.instance_id)+
                 " driven="+std::to_string(skeleton->driven.size()));
         } else if (!applied && !skeleton->reported_failure) {
             skeleton->reported_failure=true;
-            Log("BEM 1.6 animated pose update incomplete resource="+skeleton->description->resource_id);
+            BE_LOG(Warn, "BEM 1.6 animated pose update incomplete resource="+skeleton->description->resource_id);
         }
         if (diagnostics && applied && !skeleton->initial_dumped) {
             skeleton->initial_dumped=true;
@@ -882,7 +882,7 @@ void TickAnimatedSkeletons(bool beforeAnimation) {
                     if (!sample.empty()) sample+="; ";
                     sample+=FormatMotionSample(bone,skeleton->sources[bone.source]);
                 }
-                Log("BEM 1.6 motion sample resource="+skeleton->description->resource_id+
+                BE_LOG(Info, "BEM 1.6 motion sample resource="+skeleton->description->resource_id+
                     " instance="+ObjectName(record.root.Get())+" bones="+sample);
             }
         }
@@ -1012,7 +1012,7 @@ void InstallSkeletonPlayerLoop() {
     void* early=nullptr;
     void* skinning=nullptr;
     if (!ResolveSkeletonLoop(early,skinning)) {
-        Log("BEM 1.6 PlayerLoop order or native stage entry unavailable");
+        BE_LOG(Warn, "BEM 1.6 PlayerLoop order or native stage entry unavailable");
         return;
     }
     const bool before=g_host->create_hook(g_host->context,kModuleId,early,
@@ -1020,14 +1020,14 @@ void InstallSkeletonPlayerLoop() {
     const bool after=g_host->create_hook(g_host->context,kModuleId,skinning,
         reinterpret_cast<void*>(&SkeletonBeforeSkinning),reinterpret_cast<void**>(&g_original_skeleton_skinning))==BE_Result_Ok;
     if (before && after)
-        Log("BEM 1.6 PlayerLoop hooks installed: ScriptRunBehaviourUpdate / UpdateAllSkinnedMeshes");
+        BE_LOG(Warn, "BEM 1.6 PlayerLoop hooks installed: ScriptRunBehaviourUpdate / UpdateAllSkinnedMeshes");
     else
-        Log("BEM 1.6 PlayerLoop hook installation refused before="+std::to_string(before)+" skinning="+std::to_string(after));
+        BE_LOG(Warn, "BEM 1.6 PlayerLoop hook installation refused before="+std::to_string(before)+" skinning="+std::to_string(after));
 }
 
 bool AnimatedSkeletonAvailable() {
     if (!g_skeleton_valid_order || !g_original_skeleton_early || !g_original_skeleton_skinning) {
-        Log("BEM 1.6 animated resource awaits PlayerLoop phase confirmation");
+        BE_LOG(Info, "BEM 1.6 animated resource awaits PlayerLoop phase confirmation");
         return false;
     }
     if (!g_skeleton_clone_hooks) g_skeleton_clone_hooks=InstallSkeletonCloneHooks();

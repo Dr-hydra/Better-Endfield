@@ -90,11 +90,14 @@ final class OverlayMediaPage extends OverlayUi {
         boolean loading = value.startsWith("loading:"), playing = value.startsWith("playing:");
         boolean paused = value.startsWith("paused:"), ended = value.startsWith("ended:");
         boolean bound = loading || playing || paused || ended;
-        video = preview || (bound && !loading && value.endsWith(":video"));
-        source.setText(Text.of(bound && value.endsWith(":video") ? "视频文件" : bound ? "图片轮播" : "会客室媒体屏"));
+        boolean muted = value.endsWith(":video:muted");
+        boolean videoSource = bound && (value.endsWith(":video") || muted);
+        video = preview || (videoSource && !loading);
+        source.setText(Text.of(videoSource ? "视频文件" : bound ? "图片轮播" : "会客室媒体屏"));
         state.setText(preview ? Text.of("预览模式") : playing ? Text.of("播放中") : loading ? Text.of("加载中") :
                 paused ? Text.of("已暂停") : ended ? Text.of("播放结束") : value.startsWith("error:") ?
                 Text.of("操作失败：") + value.substring(6) : value.isEmpty() ? Text.of("控制不可用") : Text.of("空闲"));
+        if (muted && !preview) state.append(Text.of(" · 音轨不可用，已静音"));
         start.setText(Text.of(bound ? "恢复原画" : "开始"));
         start.setSelected(!bound);
         available(start, preview || !value.isEmpty());

@@ -108,6 +108,13 @@ internal static class SteamLaunchOptionsChecks
         accountRunning = false;
         Login(accountsRoot, (401, false), (402, true));
         accounts.EnsureConfigured(Exe(accountsRoot), second);
+        File.WriteAllText(accountA, Config("manual override"));
+        Reject(accounts.Restore, "launch_options_partial");
+        var unresolved = JsonSerializer.Deserialize<SteamLaunchOptionsReceipt>(
+            File.ReadAllText(Path.Combine(accountsRoot, "state", "launch-options.json")))!;
+        Check(unresolved.Entries.Single().AccountId == 401 && File.ReadAllText(accountA) == Config("manual override") &&
+              File.ReadAllText(accountB) == Config("B-original"), "A conflict blocked the other account or lost its receipt.");
+        File.WriteAllText(accountA, Config(first));
         accounts.Restore();
         Check(File.ReadAllText(accountA) == Config("A-original") && File.ReadAllText(accountB) == Config("B-original"), "Multi-account restore missed a managed account.");
         Login(accountsRoot, (401, true), (402, true));

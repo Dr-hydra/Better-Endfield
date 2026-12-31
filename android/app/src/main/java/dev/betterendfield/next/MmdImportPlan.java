@@ -28,6 +28,23 @@ final class MmdImportPlan {
     final List<Work> works = new ArrayList<>();
     final List<String> warnings = new ArrayList<>();
     private MmdImportPlan(File root) { this.root = root; }
+    private static boolean audio(String lower) {
+        return lower.matches(".*\\.(mp3|wav|ogg|m4a|aac|flac|opus)");
+    }
+    static boolean supported(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".vmd") || audio(lower) || base(lower).equals("set.ini");
+    }
+    static String slotPath(String filename, String slot) throws IOException {
+        String path = MmdImportArchive.path(filename == null || filename.isBlank() ? "resource" : filename);
+        if (path.contains("/")) throw new IOException(Text.of("无效文件名"));
+        if (!"music".equals(slot) && !path.toLowerCase(Locale.ROOT).endsWith(".vmd")) {
+            // The VMD parser decides which slots are supported, even for
+            // providers without a display name or with a generic extension.
+            return "resource.vmd";
+        }
+        return path;
+    }
     static MmdImportPlan inspect(File root) throws IOException {
         MmdImportPlan plan = new MmdImportPlan(root);
         List<String> paths = new ArrayList<>(); scan(root, root, paths, 0, new MmdImportArchive.Budget());
@@ -38,7 +55,7 @@ final class MmdImportPlan {
             if (lower.endsWith(".vmd")) {
                 try { plan.assets.add(new Asset(path, MmdVmdParser.read(MmdImportArchive.target(root, path)))); }
                 catch (IOException invalid) { plan.warnings.add(path + Text.of("：") + invalid.getMessage()); }
-            } else if (lower.matches(".*\\.(mp3|wav|ogg|m4a|aac|flac|opus)")) plan.assets.add(new Asset(path, null));
+            } else if (audio(lower)) plan.assets.add(new Asset(path, null));
             else if (base(path).equalsIgnoreCase("set.ini")) sets.add(path);
         }
         Set<String> covered = new HashSet<>();
@@ -105,7 +122,7 @@ final class MmdImportPlan {
         return null;
     }
     void validate(String name, Map<String, String> slots) throws IOException {
-        safeValue(name); if (name.trim().isEmpty() || name.length() > 120) throw new IOException(Text.of("请输入作品名（最多 120 字）"));
+        safeValue(name); if (name.trim().isEmpty() || name.trim().codePointCount(0, name.trim().length()) > 120) throw new IOException(Text.of("请输入作品名（最多 120 字）"));
         requirePlayable(slots); long total = 0; Set<String> used = new HashSet<>();
         for (String slot : SLOTS) {
             String path = slots.get(slot); if (path == null || path.isEmpty()) continue;

@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class DiagnosticsExport {
     static final String GAME_PACKAGE = "com.hypergryph.endfield";
+    static final String GLOBAL_PACKAGE = "com.gryphline.endfield.gp";
     static final String DIRECTORY = "diagnostics";
     private static final String MARK = "@@";
     private static final int MAX_REPORT_BYTES = 4 * 1024 * 1024;
@@ -49,10 +50,14 @@ final class DiagnosticsExport {
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
         File target = new File(directory, "bem-diagnostics-" + stamp + ".txt");
         StringBuilder report = new StringBuilder(200_000);
-        appendHeader(context, report);
-        appendLocal(context, report);
-        appendInjected(report);
-        byte[] bytes = report.toString().getBytes(StandardCharsets.UTF_8);
+        List<String> packages = targetPackages();
+        appendHeader(context, report, packages);
+        AppLog.flush();
+        appendLocal(context, report, "application");
+        appendLocal(context, report, "resources");
+        appendLocal(context, report, "overlay-settings");
+        appendInjected(report, packages);
+        byte[] bytes = LogSettings.redact(report.toString()).getBytes(StandardCharsets.UTF_8);
         try (FileOutputStream stream = new FileOutputStream(target)) {
             stream.write(bytes, 0, Math.min(bytes.length, MAX_REPORT_BYTES));
         }
@@ -64,7 +69,7 @@ final class DiagnosticsExport {
                 .appendPath(file.getName()).build();
     }
 
-    private static void appendHeader(Context context, StringBuilder report) {
+    private static void appendHeader(Context context, StringBuilder report, List<String> packages) {
         report.append("==== Better Endfield Next diagnostics ====\n");
         report.append("exported: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US)
                 .format(new Date())).append('\n');
@@ -73,40 +78,42 @@ final class DiagnosticsExport {
                 .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n");
         report.append("device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
         report.append("framework: connected=").append(FrameworkSettings.isConnected()).append('\n');
-        try {
-            report.append("game: ").append(context.getPackageManager()
-                    .getPackageInfo(GAME_PACKAGE, 0).versionName).append('\n');
-        } catch (PackageManager.NameNotFoundException missing) {
-            report.append("game: not installed\n");
+        for (String pkg : packages) {
+            report.append("game ").append(pkg).append(": ");
+            try {
+                report.append(context.getPackageManager().getPackageInfo(pkg, 0).versionName);
+            } catch (PackageManager.NameNotFoundException | SecurityException missing) {
+                report.append("not installed or not visible");
+            }
+            report.append('\n');
         }
         report.append('\n');
     }
 
-    private static void appendLocal(Context context, StringBuilder report) {
-        report.append("---- module overlay-settings.log ----\n");
-        File file = new File(context.getCacheDir(), "betterendfieldnext-overlay-settings.log");
-        if (!file.isFile()) {
+    private static void appendLocal(Context context, StringBuilder report, String name) {
+        report.append("---- module ").append(name).append(".log ----\n");
+        File file = new File(context.getCacheDir(), "betterendfieldnext-" + name + ".log");
+        if (!file.isFile() || java.nio.file.Files.isSymbolicLink(file.toPath())) {
             report.append("(missing)\n\n");
             return;
         }
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                new FileInputStream(file), StandardCharsets.UTF_8))) {
-            String line;
-            int total = 0;
-            while ((line = reader.readLine()) != null && total < 32 * 1024) {
-                report.append(line).append('\n');
-                total += line.length() + 1;
-            }
+        // Keep whole recent lines so a cropped secret never loses its key.
+        try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+            long offset = Math.max(0, input.length() - 128 * 1024);
+            input.seek(offset);
+            byte[] tail = new byte[(int)Math.min(128 * 1024, input.length() - offset)];
+            input.readFully(tail);
+            String text = new String(tail, StandardCharsets.UTF_8);
+            if (offset > 0) text = text.contains("\n") ? text.substring(text.indexOf('\n') + 1) : "";
+            report.append(text).append('\n');
         } catch (IOException unreadable) {
             report.append("(unreadable: ").append(unreadable.getMessage()).append(")\n");
         }
         report.append('\n');
     }
 
-    private static void appendInjected(StringBuilder report) {
-        String[] names = {"betterendfieldnext-diagnostics.log",
-                "betterendfieldnext-resources.log", "betterendfieldnext-overlay-settings.log"};
-        List<String> packages = targetPackages();
+    private static void appendInjected(StringBuilder report, List<String> packages) {
+        String[] names = {"betterendfieldnext-diagnostics.log", AppLog.NAME, "betterendfieldnext-overlay-settings.log"};
         StringBuilder script = new StringBuilder(2048);
         script.append("echo \"").append(MARK).append("PROBE\"\n").append("id 2>&1\n");
         for (int i = 0; i < packages.size(); ++i) {
@@ -125,7 +132,7 @@ final class DiagnosticsExport {
                 script.append("echo \"").append(MARK).append(pkg).append('|').append(name).append("\"\n");
                 // Keep the newest bytes: the interesting events are at the end
                 // of a rotating log, and a plain cat would keep the stale head.
-                script.append("tail -c ").append(MAX_GAME_BYTES / names.length)
+                script.append("tail -c ").append(MAX_GAME_BYTES / packages.size() / names.length)
                         .append(" \"$").append(base).append('/').append(name).append("\" 2>&1\n");
             }
         }
@@ -155,32 +162,26 @@ final class DiagnosticsExport {
                 report.append("-- ").append(name).append(" --\n");
                 String content = sections.getOrDefault(pkg + "|" + name, "");
                 if (content.trim().isEmpty()) report.append("(missing or empty)\n");
-                else report.append(bounded(content, MAX_GAME_BYTES / names.length + 1024));
+                else report.append(bounded(recentLines(content), MAX_GAME_BYTES / packages.size() / names.length + 1024));
             }
         }
         report.append("-- logcat --\n");
         String logcat = sections.getOrDefault("LOGCAT", "");
         if (logcat.trim().isEmpty())
             report.append("(empty: the game was not running, or the ring buffer already rotated)\n");
-        else report.append(bounded(logcat, MAX_LOGCAT_BYTES));
+        else report.append(bounded(recentLines(logcat), MAX_LOGCAT_BYTES));
         report.append('\n');
     }
 
-    /**
-     * Framework scope first, then the known package. The scope list is the only
-     * source that also covers a second installed region or a user-added package.
-     */
-    private static List<String> targetPackages() {
-        List<String> candidates = new ArrayList<>(FrameworkSettings.scope());
-        if (!candidates.contains(GAME_PACKAGE)) candidates.add(0, GAME_PACKAGE);
-        List<String> valid = new ArrayList<>();
-        for (String pkg : candidates) {
-            if (pkg == null || !pkg.matches("[a-zA-Z0-9_.]{1,128}") || valid.contains(pkg)) continue;
-            valid.add(pkg);
-            if (valid.size() >= 8) break;
+    static List<String> targetPackages() {
+        List<String> packages = new ArrayList<>(List.of(GAME_PACKAGE, GLOBAL_PACKAGE));
+        for (String pkg : FrameworkSettings.scope()) {
+            if (pkg == null || pkg.length() > 128 || !pkg.matches("[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+") ||
+                    packages.contains(pkg) || BuildConfig.APPLICATION_ID.equals(pkg)) continue;
+            packages.add(pkg);
+            if (packages.size() >= 8) break;
         }
-        if (valid.isEmpty()) valid.add(GAME_PACKAGE);
-        return valid;
+        return packages;
     }
 
     private static Map<String, String> splitSections(String output) {
@@ -192,6 +193,24 @@ final class DiagnosticsExport {
             sections.put(parts[i].substring(0, newline).trim(), parts[i].substring(newline + 1));
         }
         return sections;
+    }
+
+    // Android owns the shared logcat ring. Never clear it or export lines from
+    // before a user's cleanup request, even if a game process has not restarted.
+    private static String recentLines(String content) {
+        long cutoff = AppLog.settings().clearBefore;
+        String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(new Date(cutoff));
+        var pattern = java.util.regex.Pattern.compile("\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d{3}");
+        StringBuilder out = new StringBuilder();
+        boolean first = true;
+        for (String line : content.split("\n")) {
+            var timestamp = pattern.matcher(line);
+            boolean dated = timestamp.find();
+            if (cutoff > 0 ? dated && timestamp.group().compareTo(stamp) > 0 : !first || dated)
+                out.append(line).append('\n');
+            first = false;
+        }
+        return out.toString();
     }
 
     private static String bounded(String content, int limit) {

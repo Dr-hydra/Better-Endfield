@@ -18,56 +18,20 @@ bool g_has_bootstrap = false;
 // Wwise, MinHook, or FreeLibrary while Windows holds the loader lock.
 BetterEndfieldNext::Host::HostRuntime* g_runtime = nullptr;
 
-void WriteAttachMarker(const wchar_t* message) {
-    wchar_t local_app_data[32768]{};
-    const DWORD length = GetEnvironmentVariableW(
-        L"LOCALAPPDATA", local_app_data,
-        static_cast<DWORD>(_countof(local_app_data)));
-    if (length == 0 || length >= _countof(local_app_data)) {
-        return;
-    }
-    std::wstring directory(local_app_data);
-    directory += L"\\BetterEndfieldNext\\logs";
-    CreateDirectoryW((directory.substr(0, directory.find_last_of(L'\\'))).c_str(), nullptr);
-    CreateDirectoryW(directory.c_str(), nullptr);
-    const std::wstring path = directory + L"\\host-attach.marker";
-    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    wchar_t line[256]{};
-    const int line_length = _snwprintf_s(line, _countof(line), _TRUNCATE,
-        L"%04u-%02u-%02u %02u:%02u:%02u %s\r\n",
-        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
-        now.wSecond, message ? message : L"<null>");
-    if (line_length > 0) {
-        DWORD written = 0;
-        WriteFile(file, line, static_cast<DWORD>(line_length * sizeof(wchar_t)),
-            &written, nullptr);
-    }
-    CloseHandle(file);
-}
-
 DWORD WINAPI HostThread(void*) {
-    WriteAttachMarker(L"HostThread entered");
     HMODULE pinned_module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
             GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(g_host_module), &pinned_module)) {
-        WriteAttachMarker(L"Host pin failed");
+        OutputDebugStringW(L"BetterEndfieldNext: Host pin failed");
         return 0;
     }
-    WriteAttachMarker(L"Host pinned for process lifetime");
 
     const void* bootstrap = g_has_bootstrap ? &g_bootstrap : nullptr;
     g_runtime = new (std::nothrow) BetterEndfieldNext::Host::HostRuntime(
         g_host_module, bootstrap);
     if (!g_runtime) {
-        WriteAttachMarker(L"Host runtime allocation failed");
+        OutputDebugStringW(L"BetterEndfieldNext: Host runtime allocation failed");
         return 0;
     }
     g_runtime->Run();
@@ -89,7 +53,6 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     }
 
     DisableThreadLibraryCalls(instance);
-    WriteAttachMarker(L"DllMain attach");
     g_host_module = instance;
     if (reserved) {
         __try {

@@ -31,10 +31,12 @@ resolution, worker loop) are re-implemented in `eiem_slot.inc`.
 | --- | --- | --- |
 | `il2cpp_api.h` | `Hook()` calls `g_eiemCreateHook` (Better Endfield Host `create_hook`) instead of MinHook | Host owns every hook; conflicts are reported instead of double-hooking |
 | `il2cpp_api.h` | `Log` forward declaration is `static` | EIEM is one TU inside the Camera DLL |
-| `globals.h` | `Log` is `static`, capped at 32 MiB | same; DirectVmd diagnostics are verbose |
+| `globals.h` | `Log` forwards to the shared camera trace queue | same; DirectVmd diagnostics are verbose |
 | `vmd_parser.h` | `LoadVmd` opens the path as UTF-8 via `_wfopen_s` | library paths may contain CJK characters |
 | `smc_face.h` | `morphMappingNames` has no fixed-offset fallback | a missing field disables the name table instead of reading 0x38 |
 | `smc_face.h` | no permanent eye look-at disable when an SMC is first confirmed | the ghost rig saves/disables/restores it for the playback owner |
+| `ghost_rig.h` | camera references accept zero displacement | a stationary actor still contributes a live anchor, height and terrain offset |
+| `direct_vmd_runtime.h` | wider bounded UTF-8 work paths, checked by the caller, and file-level diagnostics | slot workers report actual mapped channels after resolving face overrides |
 | `ghost_rig.h` | `g_beFixedAnchor*`: optional shared stage origin, no first-frame placement | squad playback keeps the formation authored in multi-dancer VMDs; squad follow sets one per actor instead |
 | `cloth.h` | main-thread check uses `g_beMainThreadId` instead of the game window | no window handle in the slot |
 | `cloth.h` | includes `compat/cloth_be.h` instead of `cloth/core/cloth_collision.h`; service gated by the cloth mode; freeze mode and one-time collider report in the tick loop | custom models replace meshes, so the outfit-specific enhancement is not used |
@@ -93,7 +95,7 @@ The Android source configuration currently uses the canonical EIEM reference;
 the PC source-preset/PMX configuration command interface is not wired here.
 
 `compat/android_managed_features.inc` resolves concrete classes, fields and
-method signatures through `BE_HostApiV1`. Retained objects and temporary boxes
+method signatures through `BE_HostApiV2`. Retained objects and temporary boxes
 are pinned with host GC handles. Box payloads come from host `object_unbox`;
 there are no `+16`/array-data-offset substitutes. Generic List/NativeArray
 methods are resolved by name and complete signatures on their actual managed
@@ -147,6 +149,10 @@ Run from the workspace with:
 & native/modules/camera/eiem/compat/tests/run_android_tests.ps1
 ```
 
+Use `-Mode Host` for the two offline executables and `-Mode Ndk` for the five
+syntax checks. The default runs both when the NDK is present and reports the
+NDK check as skipped if unavailable. Assertions stay enabled in the host build.
+
 The script checks all four slots and `eiem_body.cpp` using NDK 27.2 clang++
 `--target=aarch64-linux-android24 -std=c++20 -fno-char8_t -fsyntax-only`, with
 warnings treated as errors. It builds/runs two native host fixtures against
@@ -163,6 +169,15 @@ owned synthetic managed objects, never loading or attaching to a game:
   FinalIK suppression and unrelated-actor pass-through, SMC evaluation,
   terrain height applied through actual body transform setters, background
   Stop/Start and worker shutdown cleanup.
+
+The shared `compat/playback_tracks.inc` binds supported morph names before
+sampling. The actor duration uses mapped skeletal and foot IK tracks plus the
+enabled, usable face track. Unknown names, camera, lighting and shadow tails do
+not extend this clock. A longer standalone face holds the final body pose while
+its own keys continue. The director also accounts for the separate camera and
+audio duration, including the configured music offset. Host cases exercise
+unknown names preceding valid vowels, optional face failure, late superseded
+loads, in-place movement and recovery after unavailable metadata.
 
 Only test sources, scripts and synthetic fixtures belong in source control;
 `compat/tests/.gitignore` excludes `.exe`, object files and `.build/`.

@@ -1,9 +1,16 @@
 // Production capture/commit, Instantiate observation, pump registration and
 // Original restoration. The game/GPU are replaced by the existing typed fake.
-void CloneSupportTests() {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+bool CloneSupportTests() {
+    unsigned failures = 0;
+    const auto expect = [&](bool value, const std::string& message) {
+        if (!value) {
+            ++failures;
+            std::cerr << "FAIL clone support: " << message << '\n';
+        }
+    };
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
-    host.log=[](void*,const char*,const char* text){captured_logs.emplace_back(text?text:"");};g_host=&host;
+    host.log=[](void*,const char*, BE_LogLevel,const char* text){captured_logs.emplace_back(text?text:"");};g_host=&host;
     ConfigureFakeObjectClasses();g_weak_new=TrackedWeak;
     g_weak_target=[](uint32_t h)->void* {auto it=tracked_handles.find(h);return it==tracked_handles.end()?nullptr:it->second;};
     g_array_new_specific=[](void*,uintptr_t count)->void* {auto* a=Make();a->array.resize(count);return a;};
@@ -97,27 +104,80 @@ void CloneSupportTests() {
     }
     {
         ConstructionScope scope;std::string why;
-        auto unknown=receiver(owner->world+"(Clone)#3",Make("blade_mesh"));
-        Check(!AdoptObservedModelClone(unknown.root,g_registry.enabled[0],*snapshot,why) && why.find("neither")!=why.npos,
-            "same-name unknown Mesh acquired clone provenance");
-        Check(unknown.filter->mesh!=original,"clone refusal mutated displayed Mesh");
-        auto reset=receiver(owner->world+"(Clone)#4",original);
-        Check(AdoptObservedModelClone(reset.root,g_registry.enabled[0],*snapshot,why) &&
-            !IsCompletedResource(owner->adapter,reset.root,"A"),"reset clone was incorrectly marked as completed output");
-        std::vector<PreparedBinding> bindings;
-        Check(CaptureGenericResourceBindings(owner->adapter,bem,reset.root,bindings),"reset clone could not re-prepare");
-        auto bad_indices=receiver(owner->world+"(Clone)#5",output);original->index_count=7;
-        Check(!AdoptObservedModelClone(bad_indices.root,g_registry.enabled[0],*snapshot,why),"clone bypassed Original index validation");
+        const auto refusesWithoutWrites = [&](const char* suffix, Fake* mesh, const char* context) {
+            auto unknown=receiver(owner->world+suffix,mesh);
+            const auto countBefore=g_completed.size();
+            const auto writesBefore=fake_binding_write_calls;
+            const auto displayed=unknown.filter->mesh;
+            const auto materials=unknown.renderer->materials;
+            const auto enabled=unknown.renderer->enabled;
+            why.clear();
+            const bool adopted=AdoptObservedModelClone(unknown.root,g_registry.enabled[0],*snapshot,why);
+            const bool completed=IsCompletedResource(owner->adapter,unknown.root,"A");
+            const bool unchanged=unknown.filter->mesh==displayed &&
+                unknown.renderer->materials==materials && unknown.renderer->enabled==enabled;
+            const auto writes=fake_binding_write_calls-writesBefore;
+            expect(!adopted && !why.empty() && !completed && g_completed.size()==countBefore &&
+                unchanged && writes==0, std::string(context)+": adopted="+
+                std::to_string(adopted)+" completed="+std::to_string(completed)+
+                " writes="+std::to_string(writes)+" receiverUnchanged="+std::to_string(unchanged));
+        };
+        {
+            // The captured source identity can outlive the completed template.
+            // Its saved Original is still valid, but no current output can be inherited.
+            decltype(g_completed) retained;
+            retained.swap(g_completed);
+            refusesWithoutWrites("(Clone)#3",Make("blade_mesh"),"unknown Mesh without live template");
+            auto reset=receiver(owner->world+"(Clone)#4",original);
+            const auto writesBefore=fake_binding_write_calls;
+            expect(AdoptObservedModelClone(reset.root,g_registry.enabled[0],*snapshot,why) &&
+                !IsCompletedResource(owner->adapter,reset.root,"A") && reset.filter->mesh==original &&
+                writesBefore==fake_binding_write_calls,"orphaned Original was marked as completed output");
+            std::vector<PreparedBinding> bindings;
+            expect(CaptureGenericResourceBindings(owner->adapter,bem,reset.root,bindings),
+                "reset clone could not re-prepare");
+            g_completed.swap(retained);
+        }
+        {
+            // A live, matching template can supply generated outputs to a
+            // clone which still holds the exact Original object.
+            auto reset=receiver(owner->world+"(Clone)#40",original);
+            expect(AdoptObservedModelClone(reset.root,g_registry.enabled[0],*snapshot,why) &&
+                IsCompletedResource(owner->adapter,reset.root,"A") && reset.filter->mesh==output &&
+                SameMaterialSet(reset.renderer->materials,source.renderer->materials),
+                "live template did not transfer the recorded output to its Original");
+            std::vector<PreparedBinding> restore;
+            expect(PrepareDisabledResource(reset.root,&owner->adapter,restore) &&
+                CommitResource<PreparedBinding>(restore,ApplyPreparedBinding,RestorePreparedBinding)==CommitResult::Committed &&
+                reset.filter->mesh==original,"inherited output did not restore its Original");
+        }
+        // Matching names and counts do not establish ownership of a new Mesh.
+        refusesWithoutWrites("(Clone)#41",Make("blade_mesh"),"same-name unknown Mesh with live template");
+        auto* foreign=Make("other_mesh");foreign->index_count=12;
+        refusesWithoutWrites("(Clone)#42",foreign,"foreign Mesh with live template");
+        original->index_count=7;
+        refusesWithoutWrites("(Clone)#5",output,"changed Original behind inherited output");
+        refusesWithoutWrites("(Clone)#43",original,"changed Original before template transfer");
         original->index_count=6;
         auto wrong_root=receiver("other_resource(Clone)",output);
         Check(!AdoptObservedModelClone(wrong_root.root,g_registry.enabled[0],*snapshot,why),"clone source bypassed resource identity");
         g_clone_support_runtime=false;
-        Check(!AdoptObservedModelClone(bad_indices.root,g_registry.enabled[0],*snapshot,why),"disabled clone support still adopted instances");
+        refusesWithoutWrites("(Clone)#44",output,"disabled clone support");
         g_clone_support_runtime=true;
         // A queued clone remains tied to A even when its source now shows B.
         auto old_clone=receiver(owner->world+"(Clone)#6",output);
         NoteModelClone(source.root,old_clone.root,"clone.single");
         Check(g_model_deliveries.size()==1 && g_model_deliveries[0].clone_lineage->selection_key=="A","queued generation changed");
+        // Rebuilding the same selection can replace its published Mesh. Never
+        // transfer a newer output while processing an older observation.
+        auto reset=receiver(owner->world+"(Clone)#45",original);
+        source.filter->mesh=Make("BEM-output-A-rebuilt");
+        Check(g_completed.front().root.Is(source.root) &&
+            g_completed.front().bindings[0].mesh.Set(source.filter->mesh),"source rebuild fixture failed");
+        const auto writes_before=fake_binding_write_calls;
+        expect(AdoptObservedModelClone(reset.root,g_registry.enabled[0],*snapshot,why) &&
+            !IsCompletedResource(owner->adapter,reset.root,"A") && reset.filter->mesh==original &&
+            fake_binding_write_calls==writes_before,"older clone inherited a different template output");
         source.filter->mesh=Make("BEM-output-B");g_registry.enabled[0].selection_key="B";
         Check(AdoptObservedModelClone(old_clone.root,g_registry.enabled[0],*g_model_deliveries[0].clone_lineage,why) &&
             IsCompletedResource(owner->adapter,old_clone.root,"A") && !IsCompletedResource(owner->adapter,old_clone.root,"B"),
@@ -172,11 +232,38 @@ void CloneSupportTests() {
         const auto& saved_proxy=g_completed.back().bindings[1];
         Check(!saved_proxy.enabled && saved_proxy.original->enabled && saved_proxy.original->mesh.Is(proxy_mesh),
             "desktop shadow proxy lost its own Original Mesh or enabled state");
-        auto missing=receiver(skin_owner->ui+"(Clone)#7",output,true);missing.root->transforms=Array({});
-        Check(!AdoptObservedModelClone(missing.root,g_registry.enabled.back(),*skin_snapshot,why),"missing Original bone path accepted");
-        auto ambiguous=receiver(skin_owner->ui+"(Clone)#8",output,true);auto* duplicate=Make("bone");duplicate->parent=ambiguous.root;
+        // A setter can fail after the palette and Mesh have been changed.
+        // The pump needs the actual restored binding, never a completed output.
+        auto retry=receiver(skin_owner->ui+"(Clone)#10",original,true);
+        add_proxy(retry)->enabled=false;
+        const auto previous_bones=retry.renderer->bones,previous_materials=retry.renderer->materials;
+        reject_material_renderer=retry.renderer;rejected=false;
+        const bool adopted=AdoptObservedModelClone(retry.root,*formationMod,*skin_snapshot,why);
+        reject_material_renderer=nullptr;
+        expect(rejected && adopted && retry.renderer->mesh==original &&
+            retry.renderer->bones==previous_bones && retry.renderer->materials==previous_materials &&
+            g_completed.back().root.Is(retry.root) && g_completed.back().selection_key.empty() &&
+            !IsCompletedResource(skin_owner->adapter,retry.root,"skin"),
+            "failed template transfer did not restore the clone for re-prepare");
+        rejected=false;
+        // The first renderer can inherit. A later refusal must leave it untouched.
+        auto partial=receiver(skin_owner->ui+"(Clone)#9",original,true);
+        auto* foreign_proxy=Make("blade_mesh_lod1");foreign_proxy->index_count=3;
+        add_proxy(partial)->mesh=foreign_proxy;
+        const auto count_before=g_completed.size();
+        const auto writes_before=fake_binding_write_calls;
+        why.clear();
+        expect(!AdoptObservedModelClone(partial.root,*formationMod,*skin_snapshot,why) &&
+            !why.empty() && g_completed.size()==count_before && fake_binding_write_calls==writes_before &&
+            partial.renderer->mesh==original,"unknown shadow proxy allowed a partial clone transfer");
+        auto missing=receiver(skin_owner->ui+"(Clone)#7",output,true);add_proxy(missing);missing.root->transforms=Array({});
+        Check(!AdoptObservedModelClone(missing.root,*formationMod,*skin_snapshot,why),"missing Original bone path accepted");
+        auto ambiguous=receiver(skin_owner->ui+"(Clone)#8",original,true);add_proxy(ambiguous);
+        auto* duplicate=Make("bone");duplicate->parent=ambiguous.root;
         static_cast<Fake*>(ambiguous.root->transforms)->array.push_back(duplicate);
-        Check(!AdoptObservedModelClone(ambiguous.root,g_registry.enabled.back(),*skin_snapshot,why),"ambiguous Original bone path accepted");
+        const auto before_ambiguous=fake_binding_write_calls;
+        expect(!AdoptObservedModelClone(ambiguous.root,*formationMod,*skin_snapshot,why) &&
+            fake_binding_write_calls==before_ambiguous,"ambiguous Original bone path accepted or wrote bindings");
     }
     {
         ConstructionScope scope;
@@ -248,5 +335,10 @@ void CloneSupportTests() {
     Check(roots==0 && tracked_handles.empty(),"clone support leaked GC handles");
     g_renderer_class={};g_static_renderer_class={};g_mesh_filter_class={};g_skinned_renderer_class={};
     fake_transform_type=nullptr;g_weak_new=nullptr;g_weak_target=nullptr;g_host=nullptr;
-    std::cout<<"PASS experimental clones: synchronous delivery, hot-switch-off Original, private materials, nested observation, pump adoption, reset, restoration, generations and bone isolation/refusal\n";
+    if (failures) {
+        std::cerr << failures << " clone contract failure(s) after cleanup\n";
+        return false;
+    }
+    std::cout<<"PASS experimental clones: synchronous delivery, private materials, nested observation, pump adoption, Original restoration, generations, bone isolation, refusal before writes and rollback\n";
+    return true;
 }

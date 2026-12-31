@@ -7,7 +7,7 @@ struct Settings {
     int key=0xDC;
     CharacterOutlineStyle slots[4];
 };
-std::shared_ptr<const Settings> settings=std::make_shared<const Settings>();
+PublishedSettings<Settings> settings{std::make_shared<const Settings>()};
 std::atomic_bool stopping{false}, cleaned{true};
 std::recursive_mutex gate;
 thread_local bool pumping=false;
@@ -61,7 +61,10 @@ struct Slot {
 };
 struct Runtime {
     std::atomic<DWORD> thread{0};
-    bool resolved=false,attempted=false,visible=true,was_enabled=false,was_down=false;
+    bool resolved=false,visible=true,was_enabled=false;
+    Shortcut toggle;
+    uint64_t next_resolve=0;
+    unsigned resolve_attempts=0;
     uint64_t next_scan=0,next_load=0;
     BE_ResolvedClassV1 hash_class{},material_class{},add_config_class{},effect_class{};
     BE_ResolvedFieldV1 squad_field{},controller_field{},effect_data_field{},effect_material_field{};
@@ -71,15 +74,17 @@ struct Runtime {
     void* Field(const BE_ResolvedFieldV1& field,void* instance) {
         return instance&&field.field_info?g_host->field_get_value_object(g_host->context,field.field_info,instance):nullptr;
     }
-    bool Resolve() {
-        if(attempted)return resolved;
-        attempted=true;
+    bool Resolve(uint64_t now) {
+        if(resolved)return true;
+        if(resolve_attempts>=3 || now<next_resolve)return false;
+        ++resolve_attempts;
+        next_resolve=now+2000;
         if(!g_host||!g_host->resolve_method||!g_host->resolve_class||!g_host->resolve_field||
             !g_host->field_get_value_object||!g_host->object_new||!g_host->object_unbox||
             !g_host->gchandle_new||!g_host->gchandle_free||!g_host->string_new)return false;
         resolved=true;
         for(auto& method:methods)if(g_host->resolve_method(g_host->context,&method.spec,&method.value)!=BE_Result_Ok) {
-            resolved=false;Log(std::string("Character outline contract missing: ")+method.spec.class_name+"."+method.spec.method_name);
+            resolved=false;BE_LOG(Warn, std::string("Character outline contract missing: ")+method.spec.class_name+"."+method.spec.method_name);
         }
         auto cls=[&](const char* assembly,const char* ns,const char* name,BE_ResolvedClassV1& value) {
             resolved=(g_host->resolve_class(g_host->context,assembly,ns,name,&value)==BE_Result_Ok&&value.class_info)&&resolved;
@@ -97,8 +102,8 @@ struct Runtime {
         resolved=(g_host->resolve_field(g_host->context,&squad,&squad_field)==BE_Result_Ok)&&resolved;
         resolved=(g_host->resolve_field(g_host->context,&controller,&controller_field)==BE_Result_Ok)&&resolved;
         resolved=resolved&&effect_class.type_object&&squad_field.field_info&&controller_field.field_info;
-        if(!resolved)Log("Character outline unavailable: native additive-material contracts did not resolve.");
-        else Log("Character outline: native additive-material contracts ready.");
+        if(!resolved)BE_LOG(Warn, "Character outline unavailable: native additive-material contracts did not resolve.");
+        else BE_LOG(Debug, "Character outline: native additive-material contracts ready.");
         return resolved;
     }
     void DestroyMaterial(Slot& slot) {
@@ -161,9 +166,9 @@ struct Runtime {
         if(!Live(source)){
             bool done=false;
             if(Value(Done,g_host->object_unbox(g_host->context,asset_handle),done)&&!done)return nullptr;
-            Clear();Log("Character outline: outline effect or its referenced material was not loaded; retrying.");return nullptr;
+            Clear();BE_LOG(Warn, "Character outline: outline effect or its referenced material was not loaded; retrying.");return nullptr;
         }
-        Log("Character outline: loaded material through native outline effect asset.");
+        BE_LOG(Debug, "Character outline: loaded material through native outline effect asset.");
         return source;
     }
     bool Appearance(void* material,const CharacterOutlineStyle& style) {
@@ -202,25 +207,29 @@ struct Runtime {
         if(!slot.helper_pin){Detach(slot);return;}
         int mask=-67108865; // EntityVFXRendererMask.AllWithoutAlphaQuad, as in stock asset.
         void* args[]{slot.material,&mask,g_host->object_unbox(g_host->context,config)};
-        if(!Value(Add,controller,slot.handle,args)||slot.handle<0){Detach(slot);Log("Character outline: failed to attach slot "+std::to_string(index+1));return;}
+        if(!Value(Add,controller,slot.handle,args)||slot.handle<0){Detach(slot);BE_LOG(Error, "Character outline: failed to attach slot "+std::to_string(index+1));return;}
         slot.attached=true;slot.style=style;
-        Log("Character outline: attached private material to squad slot "+std::to_string(index+1));
+        BE_LOG(Debug, "Character outline: attached private material to squad slot "+std::to_string(index+1));
     }
     void Tick(const Settings& config) {
-        const bool focused=GameWindowHasFocus();
-        const bool down=KeyDown(config.key);
-        if(config.enabled&&!was_enabled){visible=true;next_scan=0;}
-        if(config.enabled&&focused&&down&&!was_down){visible=!visible;next_scan=0;Log(visible?"Character outline: visible.":"Character outline: hidden.");}
-        was_down=down;was_enabled=config.enabled;
-        if(stopping.load()||!config.enabled||!visible) {if(Clear())cleaned=true;return;}
+        const bool enabled=config.enabled && std::any_of(std::begin(config.slots),std::end(config.slots),
+            [](const CharacterOutlineStyle& slot){return slot.enabled;});
+        if(enabled&&!was_enabled){visible=true;next_scan=0;next_resolve=0;resolve_attempts=0;}
+        if(toggle.Pressed(config.key,enabled&&GameWindowHasFocus())){
+            visible=!visible;next_scan=0;next_resolve=0;resolve_attempts=0;
+            BE_LOG(Info, visible?"Character outline: visible.":"Character outline: hidden.");
+        }
+        was_enabled=enabled;
+        if(stopping.load()||!enabled||!visible) {if(Clear())cleaned=true;return;}
         cleaned=false;
-        if(!Resolve())return;
         const auto now=GetTickCount64();if(now<next_scan)return;next_scan=now+250;
+        if(!Resolve(now))return;
         void* player=Call(Player);
         void* squad=Field(squad_field,player);
         bool loading=true;int count=0;
         if(!squad||!Value(Loading,squad,loading)||loading||!Value(Count,squad,count)){Clear();return;}
-        void* source=Source(now);
+        void* source=nullptr;
+        bool requested=false;
         for(int i=0;i<4;++i) {
             void* controller=nullptr;void* helper=nullptr;
             if(config.slots[i].enabled&&i<count) {
@@ -228,9 +237,11 @@ struct Runtime {
                 void* model=entity?Invoke(Contract("entity.get_model_com"),entity,nullptr):nullptr;
                 helper=model?Call(Helper,model):nullptr;
                 controller=Field(controller_field,helper);
+                if(controller&&!requested){source=Source(now);requested=true;}
             }
             UpdateSlot(i,helper,controller,source,config.slots[i]);
         }
+        if(!requested&&asset_handle)Clear();
     }
 };
 Runtime runtime;
@@ -247,12 +258,12 @@ void Pump(bool capture=true) {
     if(runtime.thread!=thread)return;
     struct Guard{Guard(){pumping=true;}~Guard(){pumping=false;}} guard;
     try{runtime.Tick(*std::atomic_load(&settings));}
-    catch(...){Log("Character outline: runtime error; cleaning owned materials.");runtime.Clear();}
+    catch(...){BE_LOG(Error, "Character outline: runtime error; cleaning owned materials.");runtime.Clear();}
 }
 void Shutdown() {
     stopping=true;
     if(runtime.thread==GetCurrentThreadId())Pump(false);
     else for(int i=0;i<50&&!cleaned.load();++i)std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    if(!cleaned.load())Log("Character outline: Unity cleanup unavailable during shutdown; remaining materials live until process exit.");
+    if(!cleaned.load())BE_LOG(Warn, "Character outline: Unity cleanup unavailable during shutdown; remaining materials live until process exit.");
 }
 } // namespace CharacterOutline

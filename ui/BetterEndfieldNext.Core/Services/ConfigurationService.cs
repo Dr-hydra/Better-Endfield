@@ -15,9 +15,6 @@ internal static class ConfigurationService
         WriteIndented = true
     };
 
-    private static readonly SemaphoreSlim NativeConfigurationWriteLock = new(1, 1);
-    private static readonly SemaphoreSlim AppSettingsWriteLock = new(1, 1);
-
     public static string SettingsDirectory { get; } =
         Environment.GetEnvironmentVariable("BE_HUD_SETTINGS_ROOT") is { Length: > 0 } settingsRoot
             ? Path.GetFullPath(settingsRoot) :
@@ -28,282 +25,187 @@ internal static class ConfigurationService
     public static string SettingsPath { get; } =
         Path.Combine(SettingsDirectory, "ui-settings.json");
 
-    public static AppSettings LoadAppSettings()
-    {
-        try
-        {
-            if (File.Exists(SettingsPath))
-            {
-                string json = File.ReadAllText(SettingsPath);
-                AppSettings? settings = JsonSerializer.Deserialize<AppSettings>(
-                    json,
-                    JsonOptions);
-                if (settings is not null)
-                {
-                    settings.AutoUpdateResources ??= settings.AutoCheckUpdates;
-                    return settings;
-                }
-            }
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-        catch (IOException)
-        {
-        }
-        catch (JsonException)
-        {
-        }
-
-        return new AppSettings { AutoUpdateResources = true };
-    }
+    public static AppSettings LoadAppSettings() =>
+        LoadAppSettingsAsync().GetAwaiter().GetResult();
 
     public static async Task<AppSettings> LoadAppSettingsAsync()
     {
-        try
-        {
-            if (File.Exists(SettingsPath))
-            {
-                await using FileStream stream = File.OpenRead(SettingsPath);
-                AppSettings? settings = await JsonSerializer.DeserializeAsync<AppSettings>(
-                    stream,
-                    JsonOptions);
-                if (settings is not null)
-                {
-                    settings.AutoUpdateResources ??= settings.AutoCheckUpdates;
-                    return settings;
-                }
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (JsonException)
-        {
-        }
-
-        return new AppSettings { AutoUpdateResources = true };
+        AppSettings app = await ReadJsonAsync<AppSettings>(SettingsPath).ConfigureAwait(false);
+        // Older clients sometimes serialized empty optional fields as JSON
+        // null. Keep all other values, including an explicit loading mode.
+        app.GameExecutablePath ??= "";
+        app.OfficialLauncherPath ??= "";
+        app.GameExecutableHistory ??= [];
+        app.OfficialLauncherHistory ??= [];
+        app.LoaderMode ??= AppSettings.DefaultLoaderMode;
+        app.GameLaunchArguments ??= "";
+        app.Theme ??= "Default";
+        app.Language ??= "System";
+        app.DisclaimerAcceptedVersion ??= "";
+        app.SteamIntegration ??= new();
+        app.SteamIntegration.LibraryPath ??= "";
+        app.SteamIntegration.SteamExecutablePath ??= "";
+        app.AutoUpdateResources ??= app.AutoCheckUpdates;
+        return app;
     }
 
-    public static async Task SaveAppSettingsAsync(AppSettings settings)
-    {
-        await AppSettingsWriteLock.WaitAsync();
-        string temporary = SettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            Directory.CreateDirectory(SettingsDirectory);
-            string json = JsonSerializer.Serialize(settings, JsonOptions);
-            await File.WriteAllTextAsync(temporary, json, new UTF8Encoding(false));
-            File.Move(temporary, SettingsPath, true);
-        }
-        finally
-        {
-            try { if (File.Exists(temporary)) File.Delete(temporary); }
-            finally { AppSettingsWriteLock.Release(); }
-        }
-    }
-
-    /// <summary>
-    /// 显示增强的设置单独存放：它是部署期选项，由 UI 投影到客户端目录的
-    /// OptiScaler.ini，不经 BetterEndfieldNext.ini，也不会被 Host 或任何模块读取。
-    /// </summary>
     public static string DisplaySettingsPath { get; } =
         Path.Combine(SettingsDirectory, "display-settings.json");
 
-    public static async Task<DisplayConfiguration> LoadDisplayConfigurationAsync()
+    public static Task<DisplayConfiguration> LoadDisplayConfigurationAsync() =>
+        ReadJsonAsync<DisplayConfiguration>(DisplaySettingsPath);
+
+    private static async Task<T> ReadJsonAsync<T>(string path) where T : class, new()
     {
         try
         {
-            if (File.Exists(DisplaySettingsPath))
-            {
-                await using FileStream stream = File.OpenRead(DisplaySettingsPath);
-                DisplayConfiguration? configuration =
-                    await JsonSerializer.DeserializeAsync<DisplayConfiguration>(
-                        stream,
-                        JsonOptions);
-                if (configuration is not null)
-                {
-                    return configuration;
-                }
-            }
+            string? text = await SettingsFile.ReadAsync(path).ConfigureAwait(false);
+            T document = text is null ? new T() :
+                JsonSerializer.Deserialize<T>(text, JsonOptions) ?? throw new JsonException();
+            return SettingsFile.Remember(document, text);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or DecoderFallbackException)
         {
+            return SettingsFile.Remember(new T(), null, ex);
         }
-        catch (JsonException)
-        {
-        }
+    }
 
-        return new DisplayConfiguration();
+    public static async Task SaveAppSettingsAsync(AppSettings settings, bool linkGacha = false)
+    {
+        var edit = JsonEdit(settings, SettingsPath);
+        if (linkGacha)
+        {
+            string path = GetNativeConfigurationPath("");
+            string? original = await SettingsFile.ReadAsync(path);
+            string updated = PatchSection(original ?? "", "betterendfieldnext.gacha",
+                new() { ["enabled"] = settings.GachaEnabled ? "true" : "false" });
+            await SettingsFile.CommitAsync(edit, new(path, original, updated, Encoding.Unicode));
+        }
+        else await SettingsFile.CommitAsync(edit);
+        SettingsFile.Remember(settings, edit.Updated);
     }
 
     public static async Task SaveDisplayConfigurationAsync(DisplayConfiguration configuration)
     {
-        Directory.CreateDirectory(SettingsDirectory);
-        await using FileStream stream = File.Create(DisplaySettingsPath);
-        await JsonSerializer.SerializeAsync(stream, configuration, JsonOptions);
+        var edit = JsonEdit(configuration, DisplaySettingsPath);
+        await SettingsFile.CommitAsync(edit);
+        SettingsFile.Remember(configuration, edit.Updated);
     }
 
-    public static async Task SaveModConfigurationAsync(
-        string injectorPath,
-        string loaderMode,
-        ModConfiguration configuration)
+    private static SettingsFile.Edit JsonEdit<T>(T document, string path) where T : class =>
+        new(path, SettingsFile.Original(document, path), JsonSerializer.Serialize(document, JsonOptions));
+
+    public static async Task SaveModConfigurationAsync(string injectorPath, AppSettings app, ModConfiguration configuration)
     {
-        if (!loaderMode.Equals("injector", StringComparison.OrdinalIgnoreCase) &&
-            !loaderMode.Equals("xinput", StringComparison.OrdinalIgnoreCase) &&
-            !loaderMode.Equals("none", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException("不支持的加载方式。");
-        }
         string path = GetNativeConfigurationPath(injectorPath);
-        string? directory = Path.GetDirectoryName(path);
-        if (string.IsNullOrWhiteSpace(directory))
+        string? original = SettingsFile.Original(configuration, path);
+        string existing = original ?? "";
+        string? root = TryResolveInstallRootFromInjector(injectorPath) ?? TryGetInstallRoot();
+        string output = configuration.ToIni(app.Language);
+        if (SettingsFile.Unreadable(app) && ReadIniSection(existing, "Launcher").TryGetValue("Language", out string? language))
+            output = PatchSection(output, "Launcher", new() { ["Language"] = language });
+        if (root is not null)
         {
-            throw new InvalidOperationException("注入器路径没有有效的父目录。");
+            output += Environment.NewLine +
+                "[Host]" + Environment.NewLine +
+                "modules_root=" + Path.Combine(root, "modules") + Environment.NewLine +
+                "[Loader]" + Environment.NewLine +
+                "install_root=" + root + Environment.NewLine +
+                "load_host=true" + Environment.NewLine;
         }
-
-        Directory.CreateDirectory(directory);
-        string installRoot = ResolveInstallRoot(injectorPath, loaderMode);
-        string hostConfiguration = configuration.ToIni() +
-            Environment.NewLine +
-            "[Host]" + Environment.NewLine +
-            "modules_root=" + Path.Combine(installRoot, "modules") +
-            Environment.NewLine +
-            "[Loader]" + Environment.NewLine +
-            "install_root=" + installRoot + Environment.NewLine +
-            "load_host=true" + Environment.NewLine;
-        await NativeConfigurationWriteLock.WaitAsync();
-        try
+        else
         {
-            string existing = File.Exists(path) ? await File.ReadAllTextAsync(path) : string.Empty;
-            hostConfiguration = ActionIniPreservation.PreserveNativeSettings(existing, hostConfiguration);
-            await File.WriteAllTextAsync(
-                path,
-                hostConfiguration,
-                Encoding.Unicode);
+            // An incomplete installation must not invalidate ordinary settings
+            // or discard the previously configured runtime location.
+            foreach (string name in new[] { "Host", "Loader" })
+            {
+                var section = ReadIniSection(existing, name);
+                if (section.Count != 0) output = PatchSection(output, name, section);
+            }
         }
-        finally
-        {
-            NativeConfigurationWriteLock.Release();
-        }
+        // Explicit sampling settings remain independent of output verbosity.
+        foreach (var (section, key) in new[] { ("Host", "hook_diagnostics"), ("betterendfieldnext.combat_stats", "diagnostics") })
+            if (ReadIniSection(existing, section).TryGetValue(key, out var value))
+                output = PatchSection(output, section, new() { [key] = value });
+        output = ActionIniPreservation.PreserveNativeSettings(existing, output);
+        await SettingsFile.CommitAsync(new SettingsFile.Edit(path, original, output, Encoding.Unicode));
+        SettingsFile.Remember(configuration, output);
     }
 
-    public static async Task SaveUiEnhancementConfigurationAsync(
-        bool mobileUiEnabled,
-        bool hideUidEnabled,
-        bool hideHudEnabled,
-        string hideHudHotkey)
+    internal static LoggingConfiguration ReadLogging(string text)
     {
-        string path = GetNativeConfigurationPath(string.Empty);
-        Directory.CreateDirectory(SettingsDirectory);
-
-        await NativeConfigurationWriteLock.WaitAsync();
-        try
-        {
-            string existing = File.Exists(path)
-                ? await File.ReadAllTextAsync(path)
-                : string.Empty;
-            static string Boolean(bool value) => value ? "true" : "false";
-            bool anyEnabled = mobileUiEnabled || hideUidEnabled || hideHudEnabled;
-            string section =
-                "[betterendfieldnext.ui]" + Environment.NewLine +
-                "schema_version=3" + Environment.NewLine +
-                "enabled=" + Boolean(anyEnabled) + Environment.NewLine +
-                "mobile_ui_enabled=" + Boolean(mobileUiEnabled) + Environment.NewLine +
-                "hide_uid_enabled=" + Boolean(hideUidEnabled) + Environment.NewLine +
-                "hide_hud_enabled=" + Boolean(hideHudEnabled) + Environment.NewLine +
-                "hide_hud_hotkey=" + hideHudHotkey + Environment.NewLine +
-                "diagnostics=true" + Environment.NewLine;
-            string updated = UpsertIniSection(existing, "betterendfieldnext.ui", section);
-            string temporary = path + ".ui.tmp";
-            await File.WriteAllTextAsync(temporary, updated, Encoding.Unicode);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            NativeConfigurationWriteLock.Release();
-        }
+        var values = ReadIniSection(text, "Logging");
+        bool Previous(string module, string key) => values.Count == 0 &&
+            Boolean(ReadIniSection(text, "betterendfieldnext." + module), key, false);
+        return LoggingConfiguration.FromIni(values, Previous("music", "diagnostics"),
+            Previous("voice", "voice_diagnostics"), Previous("actions", "verbose"));
     }
 
-    public static async Task SaveCameraEnhancementConfigurationAsync(
-        bool freeCameraEnabled,
-        bool disableDitherEnabled,
-        bool pauseEnabled,
-        string freeCameraHotkey,
-        string pauseHotkey,
-        double movementSpeed,
-        double fieldOfView,
-        FreeCameraExtras? extras = null)
+    // A level change must never rewrite or reinitialize a running feature.
+    public static Task SaveLogSettingAsync(string key, string value) => UpdateProfileAsync(text =>
     {
-        static string Boolean(bool value) => value ? "true" : "false";
-        static string Number(double value) =>
-            value.ToString("0.########", CultureInfo.InvariantCulture);
+        var logging = ReadLogging(text);
+        logging.Set(key, value);
+        var changes = logging.ToValues();
+        if (value == "inherit") changes["module." + key[8..]] = value;
+        return PatchSection(text, "Logging", changes);
+    });
 
-        string path = GetNativeConfigurationPath(string.Empty);
-        Directory.CreateDirectory(SettingsDirectory);
-        await NativeConfigurationWriteLock.WaitAsync();
-        try
+    public static Task SaveLauncherLanguageAsync(string preference) =>
+        UpdateProfileAsync(text => PatchSection(text, "Launcher",
+            new() { ["Language"] = LocalizationService.ResolveLanguage(preference).Replace('-', '_') }));
+
+    public static async Task<bool> SetDefaultMmdWorkAsync(string expected, string replacement)
+    {
+        const string section = "betterendfieldnext.camera";
+        return await UpdateProfileAsync(text =>
         {
-            string existing = File.Exists(path)
-                ? await File.ReadAllTextAsync(path)
-                : string.Empty;
-            // Callers that do not edit the extras keep the values already saved.
-            extras ??= FreeCameraExtras.FromValues(ReadIniSection(existing, "betterendfieldnext.camera"));
-            string section =
-                "[betterendfieldnext.camera]" + Environment.NewLine +
-                "schema_version=4" + Environment.NewLine +
-                "enabled=" + Boolean(freeCameraEnabled || disableDitherEnabled || pauseEnabled ||
-                    extras.RequiresCameraModule) + Environment.NewLine +
-                "free_camera_enabled=" + Boolean(freeCameraEnabled) + Environment.NewLine +
-                "disable_dither_enabled=" + Boolean(disableDitherEnabled) + Environment.NewLine +
-                "pause_enabled=" + Boolean(pauseEnabled) + Environment.NewLine +
-                "toggle_hotkey=" + freeCameraHotkey + Environment.NewLine +
-                "pause_hotkey=" + pauseHotkey + Environment.NewLine +
-                "movement_speed=" + Number(movementSpeed) + Environment.NewLine +
-                "field_of_view=" + Number(fieldOfView) + Environment.NewLine +
-                extras.ToIniLines() +
-                "diagnostics=true" + Environment.NewLine;
-            string updated = UpsertIniSection(existing, "betterendfieldnext.camera", section);
-            updated = LinkMusicModule(updated, extras.RequiresMusicModule);
-            string temporary = path + ".camera.tmp";
-            await File.WriteAllTextAsync(temporary, updated, Encoding.Unicode);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            NativeConfigurationWriteLock.Release();
-        }
+            string current = Text(ReadIniSection(text, section), "mmd_work", "");
+            return string.Equals(current, expected, StringComparison.OrdinalIgnoreCase)
+                ? PatchSection(text, section, new() { ["mmd_work"] = replacement }) : null;
+        });
     }
 
-    public static async Task SaveActionConfigurationAsync(ModConfiguration configuration)
+    internal static async Task<string> UpdateOmniMixAsync(string backend, Func<string> createClientId)
     {
-        string path = GetNativeConfigurationPath(string.Empty);
-        Directory.CreateDirectory(SettingsDirectory);
-        await NativeConfigurationWriteLock.WaitAsync();
-        try
+        const string section = "betterendfieldnext.music";
+        string clientId = "";
+        await UpdateProfileAsync(text =>
         {
-            string existing = File.Exists(path) ? await File.ReadAllTextAsync(path) : string.Empty;
-            string section = ActionIniPreservation.PreserveNativeSettings(existing, configuration.ToActionsIniSection());
-            string updated = UpsertIniSection(existing, "betterendfieldnext.actions", section);
-            string temporary = path + ".actions.tmp";
-            await File.WriteAllTextAsync(temporary, updated, Encoding.Unicode);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            NativeConfigurationWriteLock.Release();
-        }
+            var music = ReadIniSection(text, section);
+            var changes = new Dictionary<string, string> { ["backend_exe"] = backend };
+            if (backend.Length > 0)
+                clientId = music.TryGetValue("client_id", out string? saved) && !string.IsNullOrWhiteSpace(saved)
+                    ? saved : createClientId();
+            else
+            {
+                bool mmd = FreeCameraExtras.FromValues(ReadIniSection(text, "betterendfieldnext.camera")).RequiresMusicModule;
+                var media = MediaScreenConfiguration.FromValues(ReadIniSection(text, "betterendfieldnext.media_screen"));
+                changes["music_replacement_enabled"] = "false";
+                changes["enabled"] = mmd || media.RequiresMusicModule ? "true" : "false";
+                changes["local_playback_enabled"] = mmd || media.RequiresAudio ? "true" : "false";
+            }
+            changes["client_id"] = clientId;
+            return PatchSection(text, section, changes);
+        });
+        return clientId;
     }
 
-    internal static string ResolveInstallRoot(string injectorPath, string loaderMode)
+    private static async Task<bool> UpdateProfileAsync(Func<string, string?> update)
     {
-        if (!loaderMode.Equals("injector", StringComparison.OrdinalIgnoreCase) &&
-            !loaderMode.Equals("xinput", StringComparison.OrdinalIgnoreCase) &&
-            !loaderMode.Equals("none", StringComparison.OrdinalIgnoreCase))
+        string path = GetNativeConfigurationPath("");
+        for (int attempt = 0; ; attempt++)
         {
-            throw new InvalidOperationException("不支持的加载方式。");
+            string? original = await SettingsFile.ReadAsync(path);
+            string? updated = update(original ?? "");
+            if (updated is null) return false;
+            try
+            {
+                await SettingsFile.CommitAsync(new SettingsFile.Edit(path, original, updated, Encoding.Unicode));
+                return true;
+            }
+            catch (SettingsChangedException) when (attempt < 2) { }
         }
-        return ResolveInstallRoot(injectorPath);
     }
 
     /// <summary>
@@ -402,42 +304,20 @@ internal static class ConfigurationService
         return null;
     }
 
-    internal static bool IsCompleteInstallRoot(string installRoot)
+    public static async Task<ModConfiguration> LoadModConfigurationAsync(string mapperPath)
     {
-        if (string.IsNullOrWhiteSpace(installRoot) ||
-            !File.Exists(Path.Combine(installRoot, "runtime", "BetterEndfieldNext.Host.dll")) ||
-            !Directory.Exists(Path.Combine(installRoot, "modules")) ||
-            !File.Exists(Path.Combine(
-                installRoot,
-                "loaders",
-                "BetterEndfieldNext.Injector.exe")))
-        {
-            return false;
-        }
-        return true;
-    }
-
-    public static async Task<ModConfiguration> LoadModConfigurationAsync(
-        string mapperPath)
-    {
-        var configuration = ModConfiguration.CreateDefaults();
         string path = GetNativeConfigurationPath(mapperPath);
-        if (!File.Exists(path))
-        {
-            return configuration;
-        }
-
-        await EnsureUnicodeProfileEncodingAsync(path);
-        string[] lines = await File.ReadAllLinesAsync(path);
+        string? original = await SettingsFile.ReadAsync(path);
+        var configuration = SettingsFile.Remember(ModConfiguration.CreateDefaults(), original);
+        if (original is null) return configuration;
+        configuration.Logging = ReadLogging(original);
+        string[] lines = original.ReplaceLineEndings("\n").Split('\n');
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         bool inSection = false;
         bool inActionsSection = false;
         var actionValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         bool inGachaSection = false;
         var gachaValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        bool cameraSectionPresent = false;
-        bool inCameraSection = false;
-        int cameraSchemaVersion = 0;
         foreach (string sourceLine in lines)
         {
             string line = sourceLine.Trim();
@@ -451,9 +331,6 @@ internal static class ConfigurationService
                 string section = line[1..^1];
                 inActionsSection = section.Equals("betterendfieldnext.actions", StringComparison.OrdinalIgnoreCase);
                 inGachaSection = section.Equals("betterendfieldnext.gacha", StringComparison.OrdinalIgnoreCase);
-                inCameraSection = section.Equals(
-                    "betterendfieldnext.camera", StringComparison.OrdinalIgnoreCase);
-                cameraSectionPresent |= inCameraSection;
                 inSection = section.Equals("betterendfieldnext.model",
                     StringComparison.OrdinalIgnoreCase) ||
                     section.Equals("betterendfieldnext.voice",
@@ -496,12 +373,6 @@ internal static class ConfigurationService
             {
                 string key = line[..separator].Trim();
                 string value = line[(separator + 1)..].Trim();
-                if (inCameraSection &&
-                    key.Equals("schema_version", StringComparison.OrdinalIgnoreCase))
-                {
-                    int.TryParse(value, NumberStyles.Integer,
-                        CultureInfo.InvariantCulture, out cameraSchemaVersion);
-                }
                 values[key] = value;
             }
         }
@@ -602,10 +473,6 @@ internal static class ConfigurationService
             values,
             "replace_narrative_voice",
             configuration.ReplaceNarrativeVoice);
-        configuration.VoiceDiagnostics = Boolean(
-            values,
-            "voice_diagnostics",
-            configuration.VoiceDiagnostics);
         configuration.VoiceLanguageRules = VoiceRulesForEditor(
             Text(values, "voice_language_rules", configuration.VoiceLanguageRules));
         configuration.MusicReplacementEnabled = Boolean(
@@ -629,9 +496,7 @@ internal static class ConfigurationService
         configuration.FallbackToNativeMusic = Boolean(
             values, "fallback_to_native", configuration.FallbackToNativeMusic);
         // Generic keys such as "enabled" and "diagnostics" occur in several sections.
-        string contents = string.Join(Environment.NewLine, lines);
-        configuration.MusicDiagnostics = Boolean(
-            ReadIniSection(contents, "betterendfieldnext.music"), "diagnostics", configuration.MusicDiagnostics);
+        string contents = original;
         configuration.CombatStatsEnabled = Boolean(
             values, "combat_stats_enabled", configuration.CombatStatsEnabled);
         configuration.HideDamageNumbers = Boolean(
@@ -676,7 +541,7 @@ internal static class ConfigurationService
             values, "movement_speed", configuration.FreeCameraMovementSpeed);
         configuration.FreeCameraFieldOfView = Number(
             values, "field_of_view", configuration.FreeCameraFieldOfView);
-        configuration.FreeCameraExtras = FreeCameraExtras.FromValues(values);
+        configuration.FreeCameraExtras = FreeCameraExtras.FromValues(ReadIniSection(contents, "betterendfieldnext.camera"));
         configuration.GachaEnabled = Boolean(gachaValues, "enabled", configuration.GachaEnabled);
         configuration.MediaScreen = MediaScreenConfiguration.FromValues(ReadIniSection(
             contents, "betterendfieldnext.media_screen"));
@@ -685,32 +550,7 @@ internal static class ConfigurationService
         return configuration;
     }
 
-    // MMD music plays through the Music module, so its "enabled" (module load)
-    // follows either OmniMix replacement or MMD music; the replacement switch
-    // itself is kept in music_replacement_enabled.
-    private static string LinkMusicModule(string contents, bool mmdMusic)
-    {
-        Dictionary<string, string> music = ReadIniSection(contents, "betterendfieldnext.music");
-        static bool Truthy(string? value) =>
-            value?.Trim().ToLowerInvariant() is "true" or "1" or "yes" or "on";
-        bool replacement = music.TryGetValue("music_replacement_enabled", out string? flag)
-            ? Truthy(flag)
-            : music.TryGetValue("enabled", out string? legacy) && Truthy(legacy);
-        var media = MediaScreenConfiguration.FromValues(ReadIniSection(contents, "betterendfieldnext.media_screen"));
-        music["enabled"] = replacement || mmdMusic || media.RequiresMusicModule ? "true" : "false";
-        music["music_replacement_enabled"] = replacement ? "true" : "false";
-        music["local_playback_enabled"] = mmdMusic || media.RequiresAudio ? "true" : "false";
-        if (!music.ContainsKey("schema_version")) music["schema_version"] = "1";
-        var section = new StringBuilder();
-        section.Append("[betterendfieldnext.music]").Append(Environment.NewLine);
-        foreach ((string key, string value) in music)
-        {
-            section.Append(key).Append('=').Append(value).Append(Environment.NewLine);
-        }
-        return UpsertIniSection(contents, "betterendfieldnext.music", section.ToString());
-    }
-
-    private static Dictionary<string, string> ReadIniSection(string contents, string sectionName)
+    internal static Dictionary<string, string> ReadIniSection(string contents, string sectionName)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         bool inSection = false;
@@ -730,65 +570,48 @@ internal static class ConfigurationService
         return values;
     }
 
-    private static string UpsertIniSection(
-        string contents,
-        string sectionName,
-        string replacement)
+    // Change only owned keys. Keep comments, unknown keys, and unrelated sections.
+    private static string PatchSection(string text, string section, Dictionary<string, string> changes)
     {
-        string[] lines = contents.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        int start = Array.FindIndex(lines, line =>
-            line.Trim().Equals($"[{sectionName}]", StringComparison.OrdinalIgnoreCase));
-        if (start < 0)
+        var pending = new Dictionary<string, string>(changes, StringComparer.OrdinalIgnoreCase);
+        string header = $"[{section}]";
+        var output = new StringBuilder();
+        bool active = false, found = false;
+        void Flush()
         {
-            string separator = contents.Length == 0 || contents.EndsWith('\n')
-                ? string.Empty
-                : Environment.NewLine;
-            return contents + separator +
-                (contents.Length == 0 ? string.Empty : Environment.NewLine) + replacement;
+            foreach (var (key, value) in pending) output.AppendLine($"{key}={value}");
+            pending.Clear();
         }
 
-        int end = start + 1;
-        while (end < lines.Length)
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } source)
         {
-            string line = lines[end].Trim();
+            string line = source.Trim();
             if (line.StartsWith('[') && line.EndsWith(']'))
             {
-                break;
+                if (active) Flush();
+                active = line.Equals(header, StringComparison.OrdinalIgnoreCase);
+                found |= active;
             }
-            end++;
-        }
-
-        string prefix = string.Join(Environment.NewLine, lines[..start]);
-        string suffix = string.Join(Environment.NewLine, lines[end..]);
-        return string.IsNullOrEmpty(prefix)
-            ? replacement + suffix
-            : prefix + Environment.NewLine + replacement + suffix;
-    }
-
-    private static async Task EnsureUnicodeProfileEncodingAsync(string path)
-    {
-        byte[] prefix = new byte[2];
-        await using (FileStream stream = new(
-            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        {
-            if (await stream.ReadAsync(prefix) == prefix.Length &&
-                prefix[0] == 0xFF && prefix[1] == 0xFE)
+            if (active && line.IndexOf('=') is int separator && separator > 0)
             {
-                return;
+                string key = line[..separator].Trim();
+                if (pending.Remove(key, out var replacement))
+                {
+                    output.AppendLine($"{key}={replacement}");
+                    continue;
+                }
+                if (changes.Keys.Contains(key, StringComparer.OrdinalIgnoreCase)) continue;
             }
+            output.AppendLine(source);
         }
-
-        string contents = await File.ReadAllTextAsync(path);
-        string temporary = path + ".encoding.tmp";
-        await File.WriteAllTextAsync(temporary, contents, Encoding.Unicode);
-        File.Move(temporary, path, overwrite: true);
+        if (!found) output.AppendLine(header);
+        Flush();
+        return output.ToString();
     }
 
-    public static string GetNativeConfigurationPath(string _)
-    {
-        Directory.CreateDirectory(SettingsDirectory);
-        return Path.Combine(SettingsDirectory, NativeConfigurationFileName);
-    }
+    public static string GetNativeConfigurationPath(string _) =>
+        Path.Combine(SettingsDirectory, NativeConfigurationFileName);
 
     public static string GetLogPath(string _)
     {
@@ -819,8 +642,7 @@ internal static class ConfigurationService
         double fallback) =>
         values.TryGetValue(key, out string? value) &&
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)
-            ? number
-            : fallback;
+            && double.IsFinite(number) ? number : fallback;
 
     private static bool Boolean(
         IReadOnlyDictionary<string, string> values,

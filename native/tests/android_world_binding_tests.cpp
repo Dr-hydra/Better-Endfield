@@ -82,8 +82,8 @@ struct PreparedBinding {
 };
 std::vector<PreparedBinding> ui_sources;
 std::atomic_bool g_hot_switch_runtime{false};
-BE_HostApiV1 host{};
-const BE_HostApiV1* g_host=&host;
+BE_HostApiV2 host{};
+const BE_HostApiV2* g_host=&host;
 BE_ResolvedClassV1 g_skinned_renderer_class{};
 bool IsStaticRenderer(void* object) {return object && static_cast<Object*>(object)->static_renderer;}
 bool IsModelRenderer(void* object) {return object!=nullptr;}
@@ -93,6 +93,7 @@ void* GetRendererBones(void* object) {return IsStaticRenderer(object)?nullptr:st
 struct Construction { bool failed=false; } construction;
 Construction* g_construction=&construction;
 void Log(const std::string&) {}
+#define BE_LOG(level, ...) Log(__VA_ARGS__)
 void* RootTemporary(void* value) { return value; }
 std::string ObjectName(void* value) { return value?static_cast<Object*>(value)->name:std::string{}; }
 std::string BuildTransformPath(void* value) { return value?static_cast<Object*>(value)->path:std::string{}; }
@@ -178,6 +179,35 @@ bool ReadGenericPristineMesh(const CharacterAdapter&,void*,const GenericRenderer
     } else { identity.origin=GenericMatching::DonorOrigin::Pristine; identity.mesh=candidate.mesh; }
     const auto mesh=identity.mesh; const auto origin=identity.origin;
     return ReadGenericMeshIdentity(mesh,origin,identity);
+}
+// Keep managed skeleton/mesh construction outside the host. Exercise the
+// production adapter's selection of world-specific poses and its failure exits.
+bool skeleton_ready = true, palette_ready = true, build_ready = true;
+void* prepared_world = nullptr;
+void* palette_poses = nullptr;
+void* mesh_donor = nullptr;
+bool PreparePackageSkeletons(const CharacterAdapter&, const BemPocData&, void* asset) {
+    prepared_world = asset;
+    return skeleton_ready;
+}
+const BemComponentPalette* FindSkeletonPalette(const BemComponent& component, std::string_view resource) {
+    for (const auto& palette : component.skeleton_palettes)
+        if (palette.resource_id == resource) return &palette;
+    return nullptr;
+}
+bool PreparePalette(const CharacterAdapter& adapter, const BemPocData& bem, void* asset, const BemComponent& component,
+        PreparedBinding& target, const std::vector<PreparedBinding>&, void*& poses, bool skip) {
+    if (!palette_ready || asset != prepared_world || skip != bem.skip_validation ||
+            !FindSkeletonPalette(component,adapter.world_resource)) return false;
+    poses = palette_poses;
+    target.custom_bones = DonorBones(target);
+    return true;
+}
+bool g_model_build_mesh(const BemComponent&, void* donor, void*& mesh, void* poses) {
+    if (!build_ready || !poses || poses != palette_poses) return false;
+    mesh_donor = donor;
+    mesh = Make("world package mesh");
+    return true;
 }
 #include "../../android/app/src/main/cpp/modules/custom_model/world_resource_adapter.inc"
 bool shadow_contracts=true,shadow_getter=true;
@@ -414,6 +444,20 @@ int main() {
             Fixture fixture; Check(fixture.Run(),"baseline world binding failed");
             Check(ArrayValue(fixture.bindings[0].custom_bones,0)==fixture.world_bone,"world renderer retained UI bones");
             Check(fixture.bindings[0].change_shadow && fixture.bindings[0].custom_shadow==1,"replacement lost its shadow");
+        }
+        {
+            Fixture fixture;
+            fixture.bem.components[0].skeleton_palettes.push_back({fixture.adapter.world_resource, {"Root/Bone"}, {{}}});
+            palette_poses = Make("world poses");
+            Check(fixture.Run() && prepared_world == fixture.world && mesh_donor == fixture.world_renderer->mesh &&
+                    fixture.bindings[0].custom_mesh != ui_sources[0].custom_mesh &&
+                    fixture.bindings[0].custom_bones == fixture.world_renderer->bones, "world palette reused the UI mesh or bones");
+            for (bool* stage : {&skeleton_ready, &palette_ready, &build_ready}) {
+                *stage = false;
+                Check(!fixture.Run() && fixture.bindings.empty(), "incomplete world palette produced bindings");
+                *stage = true;
+            }
+            palette_poses = nullptr;
         }
         for (bool hot_switch:{false,true}) {
             Fixture fixture; g_hot_switch_runtime=hot_switch;

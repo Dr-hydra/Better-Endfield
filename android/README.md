@@ -232,7 +232,7 @@ the bone-pose directory from the configuration), and the v11 AssetBundle trace
 file. The desktop build of all three modules was rebuilt and is unaffected.
 
 `DesktopModule` (`modules/desktop/desktop_module.*`) is the shared
-`BE_HostApiV1` adapter all three use, so the login-model adapter's boilerplate
+`BE_HostApiV2` adapter all three use, so the login-model adapter's boilerplate
 is not copied per module.
 
 ### What is wired where
@@ -520,21 +520,22 @@ manually — enable the desired character rules in the module app, force-stop th
 game, and launch it again. Scoping the module to unrelated apps is harmless but
 pointless: they fail the Unity check and are left alone.
 
-The native library writes a bounded diagnostic log to
-`/data/user/0/<game package>/cache/betterendfieldnext-diagnostics.log` and a
-short resource-update record to `betterendfieldnext-resources.log` beside it.
+Open **About → Logs and diagnostics** to set the default level (Info) or
+override a module under **Advanced**. The game receives the same preference
+through the framework. The Java manager and game write separate application
+logs in their own caches. Native output uses `betterendfieldnext-diagnostics.log`.
+Each writer rotates at 4 MiB and keeps three backups. Clearing logs leaves
+exports and Android's system log untouched. A stopped game clears its older
+records on its next launch.
+
 The native library is linked with 16 KiB ELF LOAD-segment alignment and the APK
 is also zip-aligned for Android 16 page-size compatibility.
 
-The About page exports these logs for troubleshooting. `导出日志` collects the
-module's own status record, every package in the current framework scope, and
-`logcat -s BetterEndfieldNext`, then writes one UTF-8 report to the module cache
-and opens the system share sheet. Reading the game-side files needs superuser
-access; without it the report still carries the module state and records why the
-rest is missing. On ROMs that hide other packages under `/data/user/0` inside an
-application mount namespace, the export reads through `/proc/1/root` so the
-injected files stay reachable. Each rotating log contributes its newest 1 MiB,
-and the report is capped at 4 MiB.
+Export logs creates a redacted UTF-8 report of up to 4 MiB and opens the
+system share sheet. The report uses recent application and runtime entries
+and the application logcat tag. Reading game-side files requires root access.
+If access is unavailable the report still contains local diagnostics.
+Review the contents before sending the file.
 
 ## LSPosed scope troubleshooting
 

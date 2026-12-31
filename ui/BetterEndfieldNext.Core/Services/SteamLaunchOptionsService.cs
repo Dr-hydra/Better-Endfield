@@ -95,24 +95,37 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
     public void Restore()
     {
         using var operation = AcquireLock();
-        var receipt = ReadReceipt();
-        // Check every managed account before restoring any account.
-        var targets = receipt.Entries.Select(entry =>
+        var receipt = ReadReceipt(validateLocations: false);
+        Exception? firstFailure = null;
+        int restored = 0;
+        // A removed account or a manually edited option does not own any
+        // other account. Keep only unresolved entries for a later repair.
+        foreach (var entry in receipt.Entries.ToArray())
         {
-            string path = LocalConfig(entry.SteamRoot, entry.AccountId);
-            var snapshot = Snapshot.Read(path);
-            string? current = snapshot.Document.Read(OptionPath);
-            if (current != entry.Original && !OwnedValue(entry, current))
-                throw new SteamIntegrationException("launch_options_changed");
-            return (Entry: entry, Path: path, Snapshot: snapshot, Current: current);
-        }).ToArray();
-        foreach (var target in targets)
-        {
-            if (target.Current != target.Entry.Original)
-                WriteConfig(target.Path, target.Snapshot, target.Snapshot.Document.Set(OptionPath, target.Entry.Original));
-            receipt.Entries.Remove(target.Entry);
+            try
+            {
+                var root = ValidateSteamRoot(Path.Combine(entry.SteamRoot, "steam.exe"));
+                string path = LocalConfig(root, entry.AccountId);
+                var snapshot = Snapshot.Read(path);
+                string? current = snapshot.Document.Read(OptionPath);
+                if (current != entry.Original)
+                {
+                    if (!OwnedValue(entry, current)) throw new SteamIntegrationException("launch_options_changed");
+                    WriteConfig(path, snapshot, snapshot.Document.Set(OptionPath, entry.Original));
+                }
+            }
+            catch (Exception error) when (error is SteamIntegrationException or IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                firstFailure ??= error;
+                continue;
+            }
+            receipt.Entries.Remove(entry);
             SaveReceipt(receipt);
+            restored++;
         }
+        if (firstFailure is null) return;
+        if (restored == 0) throw firstFailure;
+        throw new SteamIntegrationException("launch_options_partial", $"{restored}/{restored + receipt.Entries.Count}");
     }
 
     private static bool OwnedValue(SteamLaunchOptionsEntry entry, string? current) =>
@@ -213,7 +226,7 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
             throw new SteamIntegrationException("invalid_launch_arguments");
     }
 
-    private SteamLaunchOptionsReceipt ReadReceipt()
+    private SteamLaunchOptionsReceipt ReadReceipt(bool validateLocations = true)
     {
         RequireNoReparsePoint(ReceiptPath);
         if (!File.Exists(ReceiptPath)) return new();
@@ -229,8 +242,12 @@ internal sealed class SteamLaunchOptionsService(string stateDirectory, Func<bool
                 if (entry is null || entry.AccountId == 0 || string.IsNullOrWhiteSpace(entry.SteamRoot) || !Path.IsPathFullyQualified(entry.SteamRoot) ||
                     string.IsNullOrEmpty(entry.Written) || entry.Written.Length > 32768 || entry.Original?.Length > 32768 || entry.PreviousWritten?.Length > 32768)
                     throw new SteamIntegrationException("invalid_receipt");
-                entry.SteamRoot = ValidateSteamRoot(Path.Combine(entry.SteamRoot, "steam.exe"));
-                LocalConfig(entry.SteamRoot, entry.AccountId);
+                entry.SteamRoot = Path.GetFullPath(entry.SteamRoot);
+                if (validateLocations)
+                {
+                    entry.SteamRoot = ValidateSteamRoot(Path.Combine(entry.SteamRoot, "steam.exe"));
+                    LocalConfig(entry.SteamRoot, entry.AccountId);
+                }
                 if (!seen.Add(entry.SteamRoot.TrimEnd('\\', '/') + "|" + entry.AccountId.ToString(CultureInfo.InvariantCulture)))
                     throw new SteamIntegrationException("invalid_receipt");
             }

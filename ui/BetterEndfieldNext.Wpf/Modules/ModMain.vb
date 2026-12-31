@@ -479,63 +479,7 @@ EndHint:
 
 #End Region
 
-#Region "任务缓存"
-
-    Private IsTaskTempCleared As Boolean = False
-    Private IsTaskTempClearing As Boolean = False
-
-    ''' <summary>
-    ''' 尝试清理任务缓存文件夹。
-    ''' 在整次运行中只会实际清理一次。
-    ''' </summary>
-    Public Sub TryClearTaskTemp()
-        If Not IsTaskTempCleared Then
-            IsTaskTempCleared = True
-            IsTaskTempClearing = True
-            Try
-                Logger.Info("开始清理任务缓存文件夹")
-                DirectoryUtils.Delete($"{OsDrive}ProgramData\BetterEndfieldNext\TaskTemp\")
-                DirectoryUtils.Delete($"{PathTemp}TaskTemp\")
-                Logger.Info("已清理任务缓存文件夹")
-            Catch ex As Exception
-                Logger.Warn(ex, "清理任务缓存文件夹失败")
-            Finally
-                IsTaskTempClearing = False
-            End Try
-        ElseIf IsTaskTempClearing Then
-            '等待另一个清理步骤完成
-            Do While IsTaskTempClearing
-                Thread.Sleep(1)
-            Loop
-        End If
-    End Sub
-
-    ''' <summary>
-    ''' 申请一个可用于任务缓存的临时文件夹，以 \ 结尾。这些文件夹无需进行后续清理。
-    ''' 若所有缓存位置均没有权限，会抛出异常。
-    ''' </summary>
-    ''' <param name="RequireNonSpace">是否要求路径不包含空格。</param>
-    Public Function RequestTaskTempFolder(Optional RequireNonSpace As Boolean = False) As String
-        TryClearTaskTemp()
-        Dim ResultFolder As String
-        Try
-            ResultFolder = $"{PathTemp}TaskTemp\{GetUuid()}-{RandomInteger(0, 1000000)}\"
-            If RequireNonSpace AndAlso ResultFolder.Contains(" ") Then Exit Try '带空格
-            DirectoryUtils.Create(ResultFolder)
-            CheckPermissionWithException(ResultFolder)
-            Return ResultFolder
-        Catch
-        End Try
-        '使用备用路径
-        ResultFolder = $"{OsDrive}ProgramData\BetterEndfieldNext\TaskTemp\{GetUuid()}-{RandomInteger(0, 1000000)}\"
-        DirectoryUtils.Create(ResultFolder)
-        CheckPermission(ResultFolder)
-        Return ResultFolder
-    End Function
-
-#End Region
-
-#Region "反馈与遥测"
+#Region "反馈"
 
     '反馈
     Public Sub Feedback(Optional ShowMsgbox As Boolean = True, Optional ForceOpenLog As Boolean = False)
@@ -558,26 +502,6 @@ EndHint:
             "剩余内存：" & Int(SystemInfo.AvailablePhysicalMemory / 1024 / 1024) & " M / " & Int(SystemInfo.TotalPhysicalMemory / 1024 / 1024) & " M" & vbCrLf &
             "DPI：" & DPI & "（" & Math.Round(DPI / 96, 2) * 100 & "%）" & vbCrLf &
             "文件位置：" & PathExeFolder)
-    End Sub
-
-    '遥测
-    Public Sub Telemetry([Event] As String, ParamArray Datas As String())
-        If BuildType = BuildTypes.Debug Then Return '开发版不上传遥测
-        If Not Settings.Get(Of Boolean)("SystemSystemTelemetry") Then Return '用户关闭了遥测
-        If Not ClsBaseUrl.StartsWithF("http") Then Return '开源版没有设置遥测地址
-        RunInNewThread(
-        Sub()
-            Try
-                Logger.Info($"匿名数据上报：{[Event]}")
-                Dim Url As String = $"{ClsBaseUrl}&Event={EscapeUtils.UrlEscape([Event])}"
-                For i = 0 To Datas.Length - 1 Step 2
-                    Url &= "&" & EscapeUtils.UrlEscape(Datas(i)) & "=" & EscapeUtils.UrlEscape(Datas(i + 1).ReplaceLineEndings(vbLf, mergeMultiple:=True))
-                Next
-                NetRequestByClient(Url, MakeLog:=False)
-            Catch ex As Exception
-                Logger.Warn(ex, "匿名数据上报失败")
-            End Try
-        End Sub, "Telemetry", ThreadPriority.Lowest)
     End Sub
 
 #End Region

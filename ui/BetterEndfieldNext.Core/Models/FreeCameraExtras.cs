@@ -85,6 +85,10 @@ public sealed class FreeCameraExtras
     public double MmdSeekSeconds { get; set; } = 5.0;
     public double MmdMusicGain { get; set; } = 1.0;
     public string MmdWork { get; set; } = string.Empty;
+
+    // Manual playback has no manager controls. Keep the original strings,
+    // including offsets written with higher precision than the UI supports.
+    private readonly Dictionary<string, string> manualMmd = new();
     public string MmdPlayHotkey { get; set; } = "NUMPAD_ENTER";
     public string MmdStopHotkey { get; set; } = "ADD";
     public string MmdSeekBackHotkey { get; set; } = "NUMPAD4";
@@ -128,10 +132,8 @@ public sealed class FreeCameraExtras
         Line("keyframe_load_hotkey", KeyframeLoadHotkey);
         Line("vmd_motion_file", Clean(VmdMotionFile));
         Line("vmd_body_enabled", Boolean(VmdBodyEnabled));
-        Line("vmd_eyes_enabled", Boolean(VmdEyesEnabled));
         Line("vmd_face_enabled", Boolean(VmdFaceEnabled));
         Line("vmd_motion_loop", Boolean(VmdMotionLoop));
-        Line("vmd_motion_weight", Number(VmdMotionWeight));
         Line("vmd_terrain_enabled", Boolean(VmdTerrainEnabled));
         Line("vmd_per_actor_anchor", Boolean(VmdPerActorAnchor));
         Line("vmd_squad_follow", Boolean(VmdSquadFollow));
@@ -173,6 +175,7 @@ public sealed class FreeCameraExtras
         Line("mmd_seek_seconds", Number(MmdSeekSeconds));
         Line("mmd_music_gain", Number(MmdMusicGain));
         Line("mmd_work", Clean(MmdWork));
+        foreach (var (key, value) in manualMmd) Line(key, value);
         Line("mmd_play_hotkey", MmdPlayHotkey);
         Line("mmd_stop_hotkey", MmdStopHotkey);
         Line("mmd_seek_back_hotkey", MmdSeekBackHotkey);
@@ -200,9 +203,18 @@ public sealed class FreeCameraExtras
             values.TryGetValue(key, out string? value)
                 ? value.Trim().ToLowerInvariant() is "true" or "1" or "yes" or "on"
                 : fallback;
-        // Layout 1 numpad bindings collide with the MMD layout; keep the new defaults.
         bool currentLayout = Number("hotkey_layout", 1) >= CurrentHotkeyLayout;
-        string Hotkey(string key, string fallback) => currentLayout ? Text(key, fallback) : fallback;
+        string Hotkey(string key, string fallback)
+        {
+            if (!Services.HotkeyService.TryNormalize(Text(key, fallback), out string binding)) return fallback;
+            // Exactly the old bare numeric keypad slots conflict with layout 2.
+            // Explicit NONE, other user bindings and MMD's own controls survive.
+            if (!currentLayout && !key.StartsWith("mmd_", StringComparison.Ordinal) &&
+                ((binding.StartsWith("NUMPAD", StringComparison.Ordinal) && binding.Length == 7 && char.IsAsciiDigit(binding[^1])) ||
+                 binding is "ADD" or "SUBTRACT" or "DECIMAL" or "MULTIPLY" or "DIVIDE"))
+                return fallback;
+            return binding;
+        }
 
         extras.MouseLook = Boolean("free_camera_mouse_look", extras.MouseLook);
         extras.MouseInvertY = Boolean("mouse_invert_y", extras.MouseInvertY);
@@ -275,6 +287,8 @@ public sealed class FreeCameraExtras
         extras.MmdSeekSeconds = System.Math.Clamp(Number("mmd_seek_seconds", extras.MmdSeekSeconds), 0.5, 60);
         extras.MmdMusicGain = System.Math.Clamp(Number("mmd_music_gain", extras.MmdMusicGain), 0, 2);
         extras.MmdWork = Text("mmd_work", string.Empty);
+        foreach (string key in new[] { "mmd_face_file", "mmd_music_file", "mmd_audio_offset" })
+            if (values.TryGetValue(key, out var value)) extras.manualMmd[key] = value;
         extras.MmdPlayHotkey = Hotkey("mmd_play_hotkey", extras.MmdPlayHotkey);
         extras.MmdStopHotkey = Hotkey("mmd_stop_hotkey", extras.MmdStopHotkey);
         extras.MmdSeekBackHotkey = Hotkey("mmd_seek_back_hotkey", extras.MmdSeekBackHotkey);

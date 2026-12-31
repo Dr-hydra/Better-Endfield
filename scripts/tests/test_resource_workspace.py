@@ -27,9 +27,8 @@ from workspace_config import load_workspace, producer_key, write_if_changed
 
 class ResourceWorkspaceTests(unittest.TestCase):
     def setUp(self):
-        temp = ROOT / "temp"
-        temp.mkdir(exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix="resource-test-", dir=temp)
+        temp = load_workspace().ensure("paths.temp")
+        self.temporary = tempfile.TemporaryDirectory(prefix=self._testMethodName[:34] + "-", dir=temp)
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.config = self.root / "workspace.json"
@@ -285,7 +284,7 @@ class ResourceWorkspaceTests(unittest.TestCase):
         registry = self.root / "id-registry.json"
         write_if_changed(registry, '{"version":1,"ids":["manual_keep"]}')
         write_if_changed(output, '{"manualOverrides":{"manual_keep":{"name":"Manual"}}}')
-        argv = ["combat", "--workspace-config", str(self.config), "--no-refresh-tables",
+        argv = ["combat", "--workspace-config", str(self.config), "--verify", "--no-refresh-tables",
                 "--no-refresh-json-data", "--table-dir", str(tables), "--json-data-dir", str(json_root),
                 "--output", str(output), "--min-output", str(self.root / "web/dict.min.json"),
                 "--buff-source-output", str(self.root / "combat/buff-sources.bemap"),
@@ -300,6 +299,26 @@ class ResourceWorkspaceTests(unittest.TestCase):
             self.assertEqual(before, [(p.read_bytes(), p.stat().st_mtime_ns) for p in files])
         self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["manualOverrides"], {"manual_keep": {"name": "Manual"}})
         self.assertIn("manual_keep", json.loads(registry.read_text(encoding="utf-8"))["ids"])
+
+    def test_dictionary_validation_follows_snapshot_and_rejects_missing_ids(self):
+        tables = self.root / "tables"
+        write_if_changed(tables / "I18nTextTable_CN.json", '{"1":"Name"}')
+        write_if_changed(tables / "CharacterTable.json", '{"chr":{"name":1},"internal":{"name":0}}')
+        reader = combat.GameTableReader(tables)
+        chars = combat.extract_characters(reader)
+        combat.verify_dictionary(reader, chars, {}, {})
+        with self.assertRaisesRegex(ValueError, "WeaponBasicTable"):
+            combat.verify_dictionary(reader, chars, {}, {}, full=True)
+        write_if_changed(tables / "WeaponBasicTable.json", '{"wpn":{}}')
+        write_if_changed(tables / "DungeonTable.json", '{"stage":{}}')
+        weapons = combat.extract_weapons(reader)
+        stages, _ = combat.extract_dungeons_and_series(reader)
+        previous = {"metadata": {"counts": {"characters": 45}}}
+        with self.quiet() as log:
+            combat.verify_dictionary(reader, chars, weapons, stages, full=True, previous=previous)
+        self.assertIn("45 -> 1", log.getvalue())
+        with self.assertRaisesRegex(ValueError, "missing=.*stage"):
+            combat.verify_dictionary(reader, chars, weapons, {}, full=True)
 
     def test_input_refresh_cache_and_conversion_failure_keep_valid_snapshot(self):
         game = self.root / "fake-game"

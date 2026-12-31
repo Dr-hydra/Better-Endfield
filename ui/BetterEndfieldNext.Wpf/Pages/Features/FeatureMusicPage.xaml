@@ -50,7 +50,6 @@
                 </UniformGrid>
                 <UniformGrid Columns="2" Margin="0,0,-10,0">
                     <local:MyCheckBox x:Name="FallbackToggle" Text="故障时恢复原游戏音乐" Margin="0,0,10,0"/>
-                    <local:MyCheckBox x:Name="DiagnosticsToggle" Text="详细诊断日志" Margin="0,0,10,0"/>
                 </UniformGrid>
             </StackPanel>
         </local:MyCard>

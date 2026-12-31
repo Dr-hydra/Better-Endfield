@@ -15,11 +15,11 @@ public final class OverlayModelCatalogStateTest {
     public static void main(String[] args) throws Exception {
         OverlayModelCatalogState state = new OverlayModelCatalogState();
         check(!state.hasCatalog() && !state.hasError() && !state.canWrite(), "initial placeholder became an authoritative catalog");
-        check(state.revision().isEmpty() && state.message().contains("正在读取"), "initial state did not show loading");
+        check(state.revision().isEmpty() && !state.hasError() && !state.hasCatalog() && !state.message().isBlank(), "initial state did not show loading");
         state.beginRead(1);
         check(state.fail(1, "设置桥不可用"), "current read failure was not accepted");
         check(!state.hasCatalog() && state.hasError() && !state.canWrite(), "failed initial read was reported as an empty catalog");
-        check(state.message().contains("读取失败") && state.message().contains("设置桥不可用"), "bridge error was hidden");
+        check(state.hasError() && state.message().contains("设置桥不可用"), "bridge error was hidden");
         int failedVersion = state.version();
         state.beginRead(2);state.fail(2, "设置桥不可用");
         check(state.version() == failedVersion, "identical polling failures forced a view rebuild");
@@ -63,7 +63,7 @@ public final class OverlayModelCatalogStateTest {
 
         state.beginRead(9);state.succeed(9, "{}", "revision-invalid");
         check(state.hasError() && !state.canWrite() && state.index().equals(catalog), "invalid payload replaced the saved list or became editable");
-        check(state.message().contains("格式不可用"), "malformed array did not expose its read failure");
+        check(state.hasError() && state.message().contains(Text.of("模型列表格式不可用")), "malformed array did not expose its read failure");
         state.beginRead(10);state.succeed(10, "[]", "");
         check(state.hasError() && !state.canWrite() && state.index().equals(catalog), "missing revision enabled writes or erased the saved list");
         state.beginRead(11);state.succeed(11, null, "revision-eleven");
@@ -71,7 +71,7 @@ public final class OverlayModelCatalogStateTest {
         state.beginRead(12);state.succeed(12, " ".repeat(200_001), "revision-large");
         check(state.hasError() && !state.canWrite() && state.index().equals(catalog), "oversized payload bypassed catalog boundary");
         state.beginRead(13);state.fail(13, " ");
-        check(state.message().contains("设置桥不可用"), "blank error lost the visible failure state");
+        check(state.message().contains(Text.of("设置桥不可用")), "blank error lost the visible failure state");
         state.beginRead(14);state.fail(14, "x".repeat(1000));
         check(state.message().length() < 200, "error display was not bounded");
         state.beginRead(15);state.succeed(15, catalog, "revision-final");
@@ -95,7 +95,8 @@ public final class OverlayModelCatalogStateTest {
                 if (original.getJSONObject(i).optBoolean("enabled", true)) ++originalEnabled;
             }
             check(enabled == originalEnabled, "saved catalog enable state changed during recovery");
-        }
+            System.out.println("PASS supplied installed catalog entries=" + installed.length());
+        } else System.out.println("SKIP installed catalog sample: no input supplied");
         System.out.println("PASS Overlay model catalog state: " + checks + " active checks; initial/read errors, real empty result, preserved list, disabled stale revision, retries and stale callbacks");
     }
 
@@ -115,7 +116,7 @@ public final class OverlayModelCatalogStateTest {
             state.beginRead(request);state.succeed(request++, value, "invalid-row");
             check(state.hasCatalog() && state.index().equals(catalog), "unrenderable row discarded the last good catalog: " + value);
             check(state.hasError() && !state.canWrite() && state.revision().isEmpty(), "unrenderable row left a writable revision");
-            check(state.message().contains("格式不可用"), "unrenderable row did not expose a format error");
+            check(state.hasError() && state.message().contains(Text.of("模型列表格式不可用")), "unrenderable row did not expose a format error");
         }
         JSONObject legacy = entry(24, "character", "chr_0004_pelica", "normal", true);
         legacy.put("bem_minor", 3).put("character_id", "chr_0004_pelica");

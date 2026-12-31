@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "../../shared/config_bool.h"
 
 #include <array>
 #include <cstring>
@@ -92,10 +93,7 @@ bool ShouldLoadHost() {
     std::array<wchar_t, 16> value{};
     GetPrivateProfileStringW(L"Loader", L"load_host", L"true", value.data(),
         static_cast<DWORD>(value.size()), settings.c_str());
-    return _wcsicmp(value.data(), L"true") == 0 ||
-        _wcsicmp(value.data(), L"1") == 0 ||
-        _wcsicmp(value.data(), L"yes") == 0 ||
-        _wcsicmp(value.data(), L"on") == 0;
+    return BetterEndfieldNext::Config::Boolean(std::wstring_view(value.data())).value_or(false);
 }
 
 DWORD WINAPI ProxyWorker(void* module) {

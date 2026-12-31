@@ -42,7 +42,7 @@ constexpr std::array<uint32_t, 10> kMusicStateGroups{
     0xA4C62908u, 0x75C98B29u, 0x6401EC38u, 0x654423EEu, 0xC52AA6BCu,
 };
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::atomic<uint64_t> g_sequence{0};
 std::array<std::atomic<uint32_t>, 64> g_tracked_playing_ids{};
 std::atomic<uint32_t> g_tracked_cursor{0};
@@ -93,7 +93,7 @@ struct MusicSnapshot {
 
 void Log(const std::string& message) {
     if (g_host && g_host->log) {
-        g_host->log(g_host->context, kModuleId, message.c_str());
+        g_host->log(g_host->context, kModuleId, BE_Log_Info, message.c_str());
     }
 }
 
@@ -1909,8 +1909,8 @@ bool InstallHooks() {
     return true;
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->log || !host->resolve_method || !host->resolve_field ||
         !host->create_hook || !host->release_module_hooks ||
         !host->copy_managed_string || !host->resolve_class ||
@@ -2023,9 +2023,9 @@ void BE_CALL Shutdown() {
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
+const BE_ModuleApiV2 kApi{
     {kModuleId, "Better Endfield Next Music Probe", "0.7.8",
-        BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+        BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown,
@@ -2033,6 +2033,6 @@ const BE_ModuleApiV1 kApi{
 
 } // namespace
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1(void) {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2(void) {
     return &kApi;
 }

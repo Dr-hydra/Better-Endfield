@@ -43,12 +43,33 @@ public static class DesktopStartup
                 argument.Equals("--uninstall-game-files-silent", StringComparison.OrdinalIgnoreCase) ||
                 argument.Equals("--uninstall-xinput-silent", StringComparison.OrdinalIgnoreCase)))
         {
-            Task.Run(async () =>
+            var removed = Task.Run(async () =>
             {
-                await XInputDeploymentService.TryUninstallSavedAsync();
-                await OptiScalerDeploymentService.TryUninstallSavedAsync();
+                var settings = await ConfigurationService.LoadAppSettingsAsync();
+                try { _ = SettingsFile.Original(settings, ConfigurationService.SettingsPath); }
+                catch (IOException) { return (XInput: false, Display: false); }
+                // Both deployment receipts must refer to the same saved game
+                // path, even when another manager edits the profile concurrently.
+                string path = settings.GameExecutablePath;
+                if (string.IsNullOrWhiteSpace(path)) return (XInput: true, Display: true);
+                async Task<bool> TryRemoveAsync(Func<string, string, Task> remove)
+                {
+                    try
+                    {
+                        await remove(path, RuntimePathDiscoveryService.BundledInjectorPath);
+                        return true;
+                    }
+                    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                        or InvalidOperationException or ArgumentException or JsonException)
+                    {
+                        return false;
+                    }
+                }
+                return (XInput: await TryRemoveAsync(XInputDeploymentService.UninstallAsync),
+                    Display: await TryRemoveAsync(OptiScalerDeploymentService.UninstallAsync));
             }).GetAwaiter().GetResult();
-            Environment.Exit(0);
+            bool ok = removed.XInput && removed.Display;
+            ExitCommand(ok ? 0 : 4, new { ok, removed.XInput, removed.Display });
         }
     }
 

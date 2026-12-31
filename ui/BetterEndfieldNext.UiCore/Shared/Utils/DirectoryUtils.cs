@@ -115,7 +115,7 @@ public static class DirectoryUtils {
 
     /// <summary>
     /// 删除文件夹。
-    /// <para/>若指定了 <paramref name="toRecycleBin"/>，则会尝试删除到回收站，但如果失败则会回退到永久删除。
+    /// <para/>若指定了 <paramref name="toRecycleBin"/>，则只尝试移入回收站，失败时保留原文件并抛出异常。
     /// </summary>
     /// <returns>
     /// 如果文件夹不存在，返回 <see langword="null"/>。
@@ -128,12 +128,8 @@ public static class DirectoryUtils {
         SafetyCheck(folder);
         // 删除到回收站
         if (toRecycleBin) {
-            try {
-                FileUtils.DeleteToRecycleBin(folder);
-                return true;
-            } catch (Exception ex) {
-                Logger.Warn(ex, $"无法将文件夹删除到回收站，回退到永久删除：{folder}");
-            }
+            FileUtils.DeleteToRecycleBin(folder);
+            return true;
         }
         // 永久删除
         DeleteInternal(folder);

@@ -30,6 +30,13 @@ Partial Public Class CombatSessionRow
         Total.Text = TrFormat("Combat.Total", FormatNumber(entry.TotalDamage))
         Total.ToolTip = entry.TotalDamage.ToString("N0")
         Rate.Text = If(entry.UsesRdps, "rDPS  ", "DPS  ") & FormatNumber(entry.Dps)
+        If entry.Completeness IsNot Nothing Then
+            If entry.Completeness.PartialTotals Then
+                DateLine.Text &= " · " & Tr("Combat.PartialTotals")
+            ElseIf entry.Completeness.PartialDetails Then
+                DateLine.Text &= " · " & Tr("Combat.PartialDetails")
+            End If
+        End If
         FileLabel.Text = entry.Id
         FileLabel.ToolTip = entry.Path
         Automation.AutomationProperties.SetName(Header, Caption.Text & " " & DateLine.Text)

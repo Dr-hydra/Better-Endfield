@@ -36,7 +36,7 @@ bool ResolveRendererMaterialCacheApi() {
     if (!api.set || !api.set_object || !api.method || !g_object_class || !g_host->resolve_field || !g_host->field_get_value_object ||
         !helper || !helper->resolved || !apply || !apply->resolved ||
         !info_ready) {
-        Log("[MaterialCacheSync] Required cache synchronization contracts unavailable; binding refused"
+        BE_LOG(Error, "[MaterialCacheSync] Required cache synchronization contracts unavailable; binding refused"
             " scalarSetter="+std::to_string(api.set!=nullptr)+" objectSetter="+std::to_string(api.set_object!=nullptr)+
             " classMethod="+std::to_string(api.method!=nullptr)+" objectClass="+std::to_string(g_object_class!=nullptr)+
             " fieldResolver="+std::to_string(g_host->resolve_field!=nullptr)+" fieldReader="+std::to_string(g_host->field_get_value_object!=nullptr)+
@@ -47,7 +47,7 @@ bool ResolveRendererMaterialCacheApi() {
             const char* value_type,BE_ResolvedFieldV1& result) {
         const BE_FieldDescriptorV1 descriptor{assembly,space,type,name,value_type};
         const bool ok=g_host->resolve_field(g_host->context,&descriptor,&result)==BE_Result_Ok && result.field_info;
-        if (!ok) Log(std::string("[MaterialCacheSync] Field unavailable: ")+type+"."+name);
+        if (!ok) BE_LOG(Warn, std::string("[MaterialCacheSync] Field unavailable: ")+type+"."+name);
         return ok;
     };
     constexpr auto rendering="Rendering.Beyond.dll";
@@ -129,7 +129,7 @@ bool PrepareRendererMaterialCache(const PreparedBinding& binding,bool inspect_on
     const bool force=g_force_apply_runtime.load();
     const auto refuse=[&](const char* reason) {
         if (!force) return false;
-        Log(std::string("[ForceApply] Material cache preparation bypassed reason=")+reason+
+        BE_LOG(Debug, std::string("[ForceApply] Material cache preparation bypassed reason=")+reason+
             " receiver="+DescribeBindingObject(binding.renderer));
         return true;
     };
@@ -164,7 +164,7 @@ bool PrepareRendererMaterialCache(const PreparedBinding& binding,bool inspect_on
         void* renderer=ReadMaterialCacheField(info,api.renderer);int32_t id=0;
         if (!renderer || !IsNativeObjectAlive(renderer) ||
             !InvokeValue(Contract("object.instance_id"),renderer,nullptr,id) || id!=target_id) continue;
-        if (matched && matched!=info) {Log("[MaterialCacheSync] Ambiguous renderer cache; binding refused");return refuse("ambiguous-renderer-cache");}
+        if (matched && matched!=info) {BE_LOG(Warn, "[MaterialCacheSync] Ambiguous renderer cache; binding refused");return refuse("ambiguous-renderer-cache");}
         matched=info;
     }
     if (!matched) return true; // This helper does not manage the receiver.
@@ -240,10 +240,10 @@ bool ApplyRendererMaterialCache(const PreparedBinding& binding) {
         InvokeValue(Contract("mesh.get_sub_mesh_count"),binding.custom_mesh,nullptr,count) && count>=0 && count<4096;
     if (!valid) {
         if (!force) {
-            Log("[MaterialCacheSync] Cache state changed or invalid before commit; binding refused renderer="+
+            BE_LOG(Warn, "[MaterialCacheSync] Cache state changed or invalid before commit; binding refused renderer="+
                 DescribeBindingObject(binding.renderer));return false;
         }
-        Log("[ForceApply] Material cache state check bypassed renderer="+DescribeBindingObject(binding.renderer));
+        BE_LOG(Debug, "[ForceApply] Material cache state check bypassed renderer="+DescribeBindingObject(binding.renderer));
         if (!InvokeValue(Contract("mesh.get_sub_mesh_count"),binding.custom_mesh,nullptr,count) || count<0 || count>=4096)
             count=ArrayLength(binding.custom_materials);
     }
@@ -262,10 +262,10 @@ bool ApplyRendererMaterialCache(const PreparedBinding& binding) {
     }
     if (!source_ok || !submeshes_ok || !replacement_ok || !recompose_ok || !prefix_ok) {
         if (!force) {
-            Log("[MaterialCacheSync] Cache commit verification failed; transaction rollback required renderer="+
+            BE_LOG(Error, "[MaterialCacheSync] Cache commit verification failed; transaction rollback required renderer="+
                 DescribeBindingObject(binding.renderer));return false;
         }
-        Log(std::string("[ForceApply] Material cache commit verification bypassed renderer=")+
+        BE_LOG(Debug, std::string("[ForceApply] Material cache commit verification bypassed renderer=")+
             DescribeBindingObject(binding.renderer)+" source="+(source_ok?"ok":"fail")+
             " submeshes="+(submeshes_ok?"ok":"fail")+" replacement="+(replacement_ok?"ok":"fail")+
             " recompose="+(recompose_ok?"ok":"fail")+" prefix="+(prefix_ok?"ok":"fail"));
@@ -287,6 +287,6 @@ bool RestoreRendererMaterialCache(const PreparedBinding& binding) {
     const bool restored=source_ok && count_ok && replacement_ok && compose_ok;
     if (restored || force) snapshot.touched=false;
     if (!restored && force)
-        Log("[ForceApply] Material cache restore failure ignored renderer="+DescribeBindingObject(binding.renderer));
+        BE_LOG(Error, "[ForceApply] Material cache restore failure ignored renderer="+DescribeBindingObject(binding.renderer));
     return restored || force;
 }

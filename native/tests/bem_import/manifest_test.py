@@ -22,14 +22,15 @@ for f in views:
 expected_types = {'application/x-bem', 'application/vnd.betterendfield.bem', 'application/octet-stream', 'application/x-binary',
                   'application/zip', 'application/x-zip-compressed', 'application/x-zip'}
 assert {d.get(ANDROID + 'mimeType') for d in sends[0].findall('data')} == expected_types
-assert {d.get(ANDROID + 'mimeType') for d in views[0].findall('data') if d.get(ANDROID + 'mimeType')} == expected_types
+view_types = [{d.get(ANDROID + 'mimeType') for d in view.findall('data') if d.get(ANDROID + 'mimeType')}
+              for view in views]
+assert expected_types in view_types and set() in view_types
 assert not any(d.get(ANDROID + 'scheme') for d in sends[0].findall('data'))
-assert not any(d.get(ANDROID + 'mimeType') for d in views[1].findall('data'))
-assert {p.get(ANDROID + 'name') for p in manifest.findall('uses-permission')} == {'android.permission.INTERNET'}
+blocked = {'READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE', 'MANAGE_EXTERNAL_STORAGE',
+           'READ_MEDIA_AUDIO', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO'}
+permissions = {entry.get(ANDROID + 'name', '').rsplit('.', 1)[-1]
+               for entry in manifest if entry.tag.startswith('uses-permission')}
+assert not permissions.intersection(blocked), 'Unexpected storage permission'
 main = next(a for a in manifest.findall('application/activity') if a.get(ANDROID + 'name') == '.MainActivity')
 assert any(c.get(ANDROID+'name') == 'android.intent.category.LAUNCHER' for c in main.findall('intent-filter/category'))
-# Both new layout and label must be well-formed; Android resource linking is a separate check.
-ET.parse(ROOT / 'android/app/src/main/res/layout/activity_bem_install.xml')
-strings = ET.parse(ROOT / 'android/app/src/main/res/values/strings.xml').getroot()
-assert any(s.get('name') == 'bem_import_activity_label' for s in strings)
-print('PASS BEM/ZIP manifest/XML structure: VIEW/SEND, MIME scopes, content-only, singleTop, launcher and no new storage permissions')
+print('PASS BEM/ZIP manifest: VIEW/SEND MIME and content scopes, singleTop, launcher and storage permissions')

@@ -4,6 +4,7 @@
 #include "core/hook_broker.h"
 #include "core/runtime.h"
 #include "modules/module.h"
+#include "voice_policy.h"
 
 #include <atomic>
 #include <array>
@@ -28,11 +29,6 @@ private:
     struct Catalog {
         std::string file_name;
         std::vector<std::byte> blob;
-    };
-
-    struct VoiceRule {
-        std::string speaker;
-        int language = -1;
     };
 
     struct Route {
@@ -136,10 +132,6 @@ private:
 
     bool ApplyRoutes();
     bool EnsureLanguagePackage(int language);
-    int SelectLanguage(
-        std::string_view value,
-        bool allow_token_match = true,
-        std::string* speaker = nullptr) const;
     std::string ReadManagedGetter(
         const MethodInfo* getter, void* instance) const;
     std::string SpeakerFromContext(void* voice_context) const;
@@ -148,7 +140,7 @@ private:
 
     std::vector<Catalog> catalogs_;
     std::vector<Route> routes_;
-    std::vector<VoiceRule> rules_;
+    std::vector<voice::Rule> rules_;
     std::shared_ptr<BetterEndfieldNext::Voice::CustomVoiceCatalog> custom_catalog_;
     void* profile_stubs_[6]{};
     void* duration_leaf_stub_ = nullptr;
@@ -158,7 +150,7 @@ private:
     Il2CppRuntime* runtime_ = nullptr;
     HookBroker hook_broker_;
     std::mutex route_mutex_;
-    bool routes_applied_ = false;
+    voice::Registration registration_;
     void* play_voice_original_ = nullptr;
     void* set_media_original_ = nullptr;
     void* unset_media_original_ = nullptr;

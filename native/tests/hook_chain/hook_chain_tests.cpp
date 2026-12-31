@@ -140,7 +140,7 @@ void CoreTests() {
 void ProductionTests() {
     const auto log_root=std::filesystem::temp_directory_path()/"be_hook_chain_tests";
     std::filesystem::remove_all(log_root);
-    BetterEndfieldNext::Host::Logger logger;logger.Initialize(log_root);BetterEndfieldNext::Host::HookBroker broker(logger);
+    BetterEndfieldNext::Host::Logger logger;logger.Configure("level=trace");logger.Initialize(log_root);BetterEndfieldNext::Host::HookBroker broker(logger);
     Check(broker.Initialize(),"MinHook init");auto* api=broker.ChainApi();
     uint64_t ha=0,hb=0;void* ignored=nullptr;
     Check(api->create(api->context,"a",reinterpret_cast<void*>(&Original),reinterpret_cast<void*>(&A),reinterpret_cast<void**>(&next_a),&ha)==BE_Result_Ok,"real A");
@@ -192,6 +192,7 @@ void ProductionTests() {
     Check(api->disable_module(api->context,"joined")==BE_Result_Ok,"third-party release");
     Check(std::abs(fp_call(.125,2,.25f,3.5,4,5.75,.5f,6)-fp_base)<1e-8,"released target is not a pass-through");
     broker.Shutdown();Check(call(1,2,3,4,5,6)==91,"real shutdown original");
+    logger.Flush();
     std::ifstream log_file(log_root/"BetterEndfieldNext.log");std::stringstream log;log<<log_file.rdbuf();
     const std::string text=log.str();
     Check(text.find("Hook installed for exclusive: Test.Fp::Original(...) at ")!=std::string::npos,"install line missing");

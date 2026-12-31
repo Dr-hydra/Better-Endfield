@@ -1,4 +1,8 @@
 #include "BetterEndfieldNext/ModuleApi.h"
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
+#include "../../shared/config_bool.h"
 #include "BetterEndfieldNext/ExternalVoicePlayback.h"
 
 #include <Windows.h>
@@ -47,7 +51,6 @@ struct VoiceConfiguration {
     bool enabled = false;
     bool custom_replacements = false;
     bool routing_enabled = false;
-    bool diagnostics = true;
     bool replace_narrative = true;
     std::string language_rules;
     std::vector<VoiceRule> rules;
@@ -95,11 +98,10 @@ struct MethodContract {
     bool resolved = false;
 };
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::atomic<ModuleState> g_state{ModuleState::Created};
 VoiceConfiguration g_configuration;
 std::mutex g_configuration_mutex;
-std::atomic_bool g_diagnostics_enabled{true};
 std::atomic_bool g_replace_narrative{true};
 std::atomic<uint64_t> g_configuration_generation{1};
 
@@ -111,7 +113,6 @@ std::atomic<uint64_t> g_narrative_hits{0};
 std::atomic<uint64_t> g_duration_hits{0};
 std::atomic<uint64_t> g_duration_by_id_hits{0};
 std::atomic<uint64_t> g_vo_duration_hits{0};
-std::atomic<uint64_t> g_native_custom_path_hits{0};
 std::atomic<uint64_t> g_language_override_hits{0};
 std::atomic<uint64_t> g_lip_dialog_hits{0};
 std::atomic<uint64_t> g_lip_load_hits{0};
@@ -160,14 +161,6 @@ using ExternalEventByIdFn = uint32_t(__fastcall*)(
     void* cookie, uint32_t codec, void* method);
 using TryLoadLanguagePackageFn = bool(__fastcall*)(void* language, void* method);
 using GetLanguageNameFn = void*(__fastcall*)(int language, void* method);
-using SetSpeakerCustomLangFn = void(__fastcall*)(
-    void* speaker, int language, void* method);
-using TryGetSpeakerCustomLangFn = bool(__fastcall*)(
-    void* speaker, void** language, void* method);
-using GetVoicePathFn = void(__fastcall*)(
-    void* path, void** voice_path, int dev_stage, void* method);
-using GetCustomLanguageVoicePathFn = void(__fastcall*)(
-    void* path, void** voice_path, int dev_stage, void* language, void* method);
 using LoadFilePackageFn = int(__fastcall*)(
     void* package_path, uint32_t* package_id, void* method);
 using UnloadFilePackageFn = int(__fastcall*)(uint32_t package_id, void* method);
@@ -194,7 +187,6 @@ NarrativeFn g_original_narrative = nullptr;
 DurationFn g_original_duration = nullptr;
 DurationByIdFn g_original_duration_by_id = nullptr;
 VoDurationFn g_original_vo_duration = nullptr;
-GetVoicePathFn g_original_get_voice_path = nullptr;
 GetCurrentLanguageFn g_original_voice_language = nullptr;
 LipDialogFn g_original_lip_dialog = nullptr;
 LipLoadFn g_original_lip_load = nullptr;
@@ -210,15 +202,15 @@ NativeUnloadFilePackageFn g_original_native_unload_file_package = nullptr;
 UnloadPcksFn g_original_unload_pcks = nullptr;
 std::vector<ResidentCatalog> g_resident_catalogs;
 std::vector<NativeAkSourceSettings> g_catalog_routes;
-std::vector<NativeAkSourceSettings> g_catalog_unset_routes;
-std::unordered_set<uint32_t> g_catalog_missing_routes;
+// These IDs are the only routes which may still own resident media pointers.
+std::unordered_set<uint32_t> g_registered_media;
+bool g_catalog_retiring = false;
+std::atomic_bool g_package_routes_enabled{false};
 std::unordered_map<std::string, float> g_duration_by_identity;
 bool g_catalog_loaded = false;
 bool g_catalog_applied = false;
 std::mutex g_catalog_mutex;
 std::mutex g_package_mutex;
-std::mutex g_native_language_mutex;
-std::unordered_map<std::string, int> g_native_speaker_languages;
 std::array<bool, 4> g_language_package_ready{};
 std::array<uint64_t, 4> g_language_package_retry_at{};
 std::atomic<uint32_t> g_auxiliary_mount_depth{0};
@@ -232,7 +224,6 @@ void* g_native_unload_method_info = nullptr;
 std::mutex g_native_unload_mutex;
 bool g_native_unload_deferred_logged = false;
 thread_local int g_lip_language_override = -1;
-thread_local bool g_custom_path_building = false;
 thread_local VoiceRequestRoute g_voice_request_route{};
 thread_local PendingLipRoute g_pending_lip_route{};
 BE_ResolvedFieldV1 g_voice_context_voice_data{};
@@ -361,32 +352,6 @@ MethodContract g_external_event_internal{
         "System.UInt32|System.UInt64|System.String|System.UInt32|Beyond.Audio.AudioCallbackType|Beyond.Audio.AudioEventCallback|System.Object|Beyond.Audio.AudioCodec",
         "System.UInt32", 8},
     false};
-MethodContract g_set_speaker_custom_language{
-    "voice.native-custom-language.set",
-    {"Gameplay.Beyond.dll", "Beyond.Gameplay.Audio", "VoiceI18n",
-        "SetSpeakerCustomLang", "System.String|Beyond.I18n.AudioLang",
-        "System.Void", 2},
-    false};
-MethodContract g_try_get_speaker_custom_language{
-    "voice.native-custom-language.get",
-    {"Gameplay.Beyond.dll", "Beyond.Gameplay.Audio", "VoiceI18n",
-        "TryGetSpeakerCustomLang", "System.String|System.String&",
-        "System.Boolean", 2},
-    false};
-MethodContract g_get_custom_voice_path{
-    "voice.native-custom-path.build",
-    {"Gameplay.Beyond.dll", "Beyond.Gameplay.Audio", "VoiceI18n",
-        "GetCustomLanguageVoicePath",
-        "System.String|System.String&|Beyond.GEnums.EVoiceDevStage|System.String",
-        "System.Void", 4},
-    false};
-MethodContract g_get_voice_path{
-    "voice.native-custom-path.entry",
-    {"Gameplay.Beyond.dll", "Beyond.Gameplay.Audio", "VoiceI18n",
-        "GetVoicePath",
-        "System.String|System.String&|Beyond.GEnums.EVoiceDevStage",
-        "System.Void", 3},
-    false};
 MethodContract g_load_file_package{
     "wwise.package.load",
     {"AK.Wwise.Unity.API.dll", "", "AkSoundEngine", "LoadFilePackage",
@@ -456,31 +421,21 @@ std::string_view Trim(std::string_view value) {
 }
 
 bool ParseBool(std::string_view value, bool& result) {
-    value = Trim(value);
-    std::string lower(value);
-    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    if (lower == "true" || lower == "1" || lower == "yes" || lower == "on") {
-        result = true;
-        return true;
-    }
-    if (lower == "false" || lower == "0" || lower == "no" || lower == "off") {
-        result = false;
-        return true;
-    }
-    return false;
+    const auto parsed = Config::Boolean(value);
+    if (!parsed) return false;
+    result = *parsed;
+    return true;
 }
 
 int ParseLanguage(std::string_view value) {
     std::string normalized(Trim(value));
     std::transform(normalized.begin(), normalized.end(), normalized.begin(),
         [](unsigned char item) { return static_cast<char>(std::tolower(item)); });
-    if (normalized == "chinese") return 0;
-    if (normalized == "english") return 1;
-    if (normalized == "japanese") return 2;
-    if (normalized == "korean") return 3;
-    if (normalized == "followglobal") return -1;
+    if (normalized == "chinese" || normalized == "zh" || normalized == "cn") return 0;
+    if (normalized == "english" || normalized == "en") return 1;
+    if (normalized == "japanese" || normalized == "ja" || normalized == "jp") return 2;
+    if (normalized == "korean" || normalized == "ko" || normalized == "kr") return 3;
+    if (normalized == "followglobal" || normalized == "global" || normalized == "default") return -1;
     return -2;
 }
 
@@ -511,20 +466,18 @@ const char* ResultName(BE_Result result) {
     return "unknown";
 }
 
-void Log(const std::string& message) {
-    if (g_host && g_host->log) {
-        g_host->log(g_host->context, kModuleId, message.c_str());
-    }
-}
 
 void LogState(ModuleState state, const char* reason) {
+    const bool failed = state == ModuleState::ContractMismatch || state == ModuleState::Failed;
+    if (!failed && !BE_LOG_ENABLED(Info)) return;
     std::string message = "[voice-state] state=";
     message += StateName(state);
     if (reason && *reason) {
         message += " reason=";
         message += reason;
     }
-    Log(message);
+    if (failed) BE_LOG(Error, message);
+    else BE_LOG(Info, message);
 }
 
 void ResetContract(MethodContract& contract) {
@@ -536,7 +489,7 @@ void ResetContract(MethodContract& contract) {
 bool ResolveContract(MethodContract& contract) {
     ResetContract(contract);
     if (!g_host || !g_host->resolve_method) {
-        Log(std::string("[voice-contract] resolver unavailable key=") + contract.key);
+        BE_LOG(Warn, std::string("[voice-contract] resolver unavailable key=") + contract.key);
         return false;
     }
 
@@ -547,6 +500,7 @@ bool ResolveContract(MethodContract& contract) {
         contract.pointer = result.method_pointer;
         contract.method_info = result.method_info;
         contract.resolved = true;
+        if (!BE_LOG_ENABLED(Debug)) return true;
         std::string message = "[voice-contract] resolved key=";
         message += contract.key;
         message += " assembly=";
@@ -559,10 +513,11 @@ bool ResolveContract(MethodContract& contract) {
         message += contract.descriptor.class_name;
         message += " method=";
         message += contract.descriptor.method_name;
-        Log(message);
+        BE_LOG(Debug, message);
         return true;
     }
 
+    if (!contract.required && !BE_LOG_ENABLED(Debug)) return false;
     std::string message = "[voice-contract] missing key=";
     message += contract.key;
     message += " assembly=";
@@ -581,7 +536,8 @@ bool ResolveContract(MethodContract& contract) {
     message += ResultName(status);
     message += " required=";
     message += contract.required ? "true" : "false";
-    Log(message);
+    if (contract.required) BE_LOG(Error, message);
+    else BE_LOG(Debug, message);
     return false;
 }
 
@@ -589,26 +545,10 @@ bool ResolveRuntimeContract() {
     g_state.store(ModuleState::Resolving, std::memory_order_release);
     LogState(ModuleState::Resolving, "dynamic metadata lookup started");
 
-    size_t required_missing = 0;
-    MethodContract* required[] = {
-        &g_play_voice,
-        &g_set_media,
-        &g_unset_media,
-        &g_external_event,
-        &g_try_load_language_package,
-        &g_get_language_name,
-        &g_voice_language,
-        &g_load_file_package,
-        &g_unload_file_package,
-        &g_pinvoke_unload_file_package,
-    };
-    for (MethodContract* contract : required) {
-        if (!ResolveContract(*contract)) {
-            ++required_missing;
-        }
-    }
-
     MethodContract* optional[] = {
+        &g_play_voice, &g_set_media, &g_unset_media, &g_external_event,
+        &g_try_load_language_package, &g_get_language_name, &g_voice_language,
+        &g_load_file_package, &g_unload_file_package, &g_pinvoke_unload_file_package,
         &g_internal_play_voice,
         &g_channel_play,
         &g_play_event,
@@ -631,6 +571,7 @@ bool ResolveRuntimeContract() {
         &g_lip_trunk,
     };
     for (MethodContract* contract : optional) {
+        contract->required = false;
         ResolveContract(*contract);
     }
 
@@ -645,32 +586,29 @@ bool ResolveRuntimeContract() {
     const BE_Result speaker_status = g_host->resolve_field(
         g_host->context, &speaker_channel_field,
         &g_runtime_voice_data_speaker_channel);
-    Log(std::string("[voice-contract] field voiceData=") +
+    BE_LOG(Info, std::string("[voice-contract] field voiceData=") +
         ResultName(voice_data_status) +
         " RuntimeVoiceData.speakerChannel=" + ResultName(speaker_status));
     if (voice_data_status != BE_Result_Ok || speaker_status != BE_Result_Ok) {
-        ++required_missing;
+        g_voice_context_voice_data = {};
+        g_runtime_voice_data_speaker_channel = {};
     }
-
-    if (required_missing != 0) {
-        char reason[128]{};
-        std::snprintf(reason, sizeof(reason),
-            "required dynamic voice/Wwise contracts missing=%zu", required_missing);
+    if (!g_play_voice.resolved && !g_internal_play_voice.resolved && !g_channel_play.resolved &&
+        !g_external_event.resolved && !g_external_event_by_id.resolved && !g_external_event_internal.resolved) {
         g_state.store(ModuleState::ContractMismatch, std::memory_order_release);
-        LogState(ModuleState::ContractMismatch, reason);
-        Log("[voice-contract] module will not install a partial hook set");
+        LogState(ModuleState::ContractMismatch, "no usable voice request interface");
         return false;
     }
 
     g_state.store(ModuleState::Ready, std::memory_order_release);
     LogState(ModuleState::Ready,
-        "dynamic VoicePlayer and Wwise media contracts accepted");
+        "voice request interfaces checked");
     return true;
 }
 
 bool ShouldLog(uint64_t count) {
-    return count <= 64 || (g_diagnostics_enabled.load(std::memory_order_relaxed) &&
-        count % 256 == 0);
+    return BE_LOG_ENABLED(Debug) &&
+        (count <= 64 || count % 256 == 0 || BE_LOG_ENABLED(Trace));
 }
 
 std::string HexString(uint32_t value) {
@@ -707,15 +645,6 @@ std::string_view SpeakerCodename(std::string_view speaker) {
     return separator == std::string_view::npos || separator + 1 >= speaker.size()
         ? speaker
         : speaker.substr(separator + 1);
-}
-
-bool SpeakerMatches(std::string_view rule, std::string_view runtime) {
-    if (_stricmp(std::string(rule).c_str(), std::string(runtime).c_str()) == 0) {
-        return true;
-    }
-    const std::string rule_codename(SpeakerCodename(rule));
-    const std::string runtime_codename(SpeakerCodename(runtime));
-    return _stricmp(rule_codename.c_str(), runtime_codename.c_str()) == 0;
 }
 
 std::string Normalize(std::string value) {
@@ -781,28 +710,30 @@ bool ContainsIdentityToken(std::string_view source, std::string_view identity) {
 
 bool SelectRule(std::string_view identity, bool allow_token_match,
     VoiceRule& selected) {
-    std::vector<VoiceRule> rules;
-    {
-        std::lock_guard lock(g_configuration_mutex);
-        rules = g_configuration.rules;
-    }
+    const auto normalized = Normalize(std::string(identity));
+    std::lock_guard lock(g_configuration_mutex);
     const VoiceRule* wildcard = nullptr;
-    for (const VoiceRule& rule : rules) {
-        if (rule.speaker == "*") {
-            wildcard = &rule;
-            continue;
-        }
-        if ((!identity.empty() && SpeakerMatches(rule.speaker, identity)) ||
-            (allow_token_match && ContainsIdentityToken(identity, rule.speaker))) {
-            selected = rule;
-            return true;
-        }
+    const VoiceRule* best = nullptr;
+    int rank = 0;
+    bool ambiguous = false;
+    for (const auto& rule : g_configuration.rules) {
+        if (rule.speaker == "*") { wildcard = &rule; continue; }
+        if (rule.speaker == normalized) { selected = rule; return true; }
+        const bool exact_token = allow_token_match && ContainsIdentityToken(normalized,rule.speaker);
+        // A full ID can match a unique shorthand but never another full ID
+        // with the same suffix. Prefer explicit tokens in event paths.
+        const bool short_name = !normalized.empty() &&
+            !(rule.speaker.starts_with("chr_") && normalized.starts_with("chr_")) &&
+            SpeakerCodename(rule.speaker) == SpeakerCodename(normalized);
+        const int score = exact_token ? (rule.speaker.starts_with("chr_") ? 3 : 2) : short_name ? 1 : 0;
+        if (score > rank) { best = &rule; rank = score; ambiguous = false; }
+        else if (score && score == rank) ambiguous = true;
     }
-    if (wildcard) {
-        selected = *wildcard;
-        return true;
-    }
-    return false;
+    if (ambiguous) return false;
+    if (!best) best = wildcard;
+    if (!best) return false;
+    selected = *best;
+    return true;
 }
 
 class ScopedVoiceRequestRoute {
@@ -960,7 +891,8 @@ bool TryLoadLanguagePackageRaw(int language, void*& managed_language) {
 }
 
 bool EnsureLanguagePackageReady(int language) {
-    if (language < 0 || language > 3 || !g_try_load_language_package.pointer ||
+    if (!g_package_routes_enabled.load(std::memory_order_acquire) ||
+        language < 0 || language > 3 || !g_try_load_language_package.pointer ||
         !g_get_language_name.pointer || !g_original_load_file_package ||
         !g_original_unload_file_package) {
         return false;
@@ -983,7 +915,7 @@ bool EnsureLanguagePackageReady(int language) {
         // one through the raw P/Invoke slot. Never mount while that path is
         // unprotected; the next voice request retries.
         g_language_package_retry_at[language] = now + 5000;
-        Log("[voice-pck] language=" + std::to_string(language) +
+        BE_LOG(Info, "[voice-pck] language=" + std::to_string(language) +
             " mount refused; native unload protection is not active");
         return false;
     }
@@ -992,122 +924,10 @@ bool EnsureLanguagePackageReady(int language) {
     const bool loaded = TryLoadLanguagePackageRaw(language, managed_language);
     g_language_package_ready[language] = loaded;
     g_language_package_retry_at[language] = loaded ? 0 : now + 5000;
-    Log("[voice-pck] language=" + std::to_string(language) +
+    BE_LOG(Info, "[voice-pck] language=" + std::to_string(language) +
         " name=" + ManagedString(managed_language, 64) +
         " result=" + (loaded ? "success" : "failed"));
     return loaded;
-}
-
-bool TrySetNativeSpeakerLanguageRaw(void* speaker, int language,
-    void*& observed_language) {
-    observed_language = nullptr;
-    if (!speaker || !g_set_speaker_custom_language.pointer) {
-        return false;
-    }
-    __try {
-        reinterpret_cast<SetSpeakerCustomLangFn>(
-            g_set_speaker_custom_language.pointer)(speaker, language, nullptr);
-        if (!g_try_get_speaker_custom_language.pointer) {
-            return true;
-        }
-        return reinterpret_cast<TryGetSpeakerCustomLangFn>(
-            g_try_get_speaker_custom_language.pointer)(
-                speaker, &observed_language, nullptr);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
-        observed_language = nullptr;
-        return false;
-    }
-}
-
-bool EnsureNativeSpeakerLanguage(const std::string& speaker, int language) {
-    if (speaker.empty() || language < 0 || language > 3 || !g_host ||
-        !g_host->string_new || !g_set_speaker_custom_language.pointer) {
-        return false;
-    }
-    std::lock_guard lock(g_native_language_mutex);
-    const auto found = g_native_speaker_languages.find(speaker);
-    if (found != g_native_speaker_languages.end() && found->second == language) {
-        return true;
-    }
-    void* managed_speaker = g_host->string_new(g_host->context, speaker.c_str());
-    void* observed_language = nullptr;
-    const bool applied = TrySetNativeSpeakerLanguageRaw(
-        managed_speaker, language, observed_language);
-    Log("[voice-native-language] speaker=" + speaker +
-        " target=" + std::to_string(language) +
-        " applied=" + (applied ? "true" : "false") +
-        " observed=" + (observed_language
-            ? ManagedString(observed_language, 64) : "<unavailable>"));
-    if (applied) {
-        g_native_speaker_languages[speaker] = language;
-    }
-    return applied;
-}
-
-bool TryBuildNativeCustomVoicePath(void* path, void** voice_path,
-    int dev_stage, int language) {
-    if (!path || !voice_path || language < 0 || language > 3 ||
-        !g_get_language_name.pointer || !g_get_custom_voice_path.pointer) {
-        return false;
-    }
-    __try {
-        void* language_name = reinterpret_cast<GetLanguageNameFn>(
-            g_get_language_name.pointer)(language, nullptr);
-        if (!language_name) {
-            return false;
-        }
-        g_custom_path_building = true;
-        reinterpret_cast<GetCustomLanguageVoicePathFn>(
-            g_get_custom_voice_path.pointer)(
-                path, voice_path, dev_stage, language_name, nullptr);
-        g_custom_path_building = false;
-        return *voice_path != nullptr;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
-        g_custom_path_building = false;
-        return false;
-    }
-}
-
-void __fastcall HookGetVoicePath(void* path, void** voice_path,
-    int dev_stage, void* method) {
-    if (g_custom_path_building) {
-        if (g_original_get_voice_path) {
-            g_original_get_voice_path(path, voice_path, dev_stage, method);
-        }
-        return;
-    }
-    const uint64_t hit = g_native_custom_path_hits.fetch_add(
-        1, std::memory_order_relaxed) + 1;
-    const std::string source = Normalize(ManagedString(path));
-    VoiceRule rule;
-    bool matched = false;
-    if (g_voice_request_route.active &&
-        g_voice_request_route.language >= 0 &&
-        g_voice_request_route.language <= 3) {
-        rule.speaker = g_voice_request_route.speaker;
-        rule.language = g_voice_request_route.language;
-        matched = true;
-    } else {
-        matched = SelectRule(source, true, rule) && rule.language >= 0;
-    }
-    const bool package_ready = matched &&
-        EnsureLanguagePackageReady(rule.language);
-    const bool routed = package_ready && TryBuildNativeCustomVoicePath(
-        path, voice_path, dev_stage, rule.language);
-    if (!routed && g_original_get_voice_path) {
-        g_original_get_voice_path(path, voice_path, dev_stage, method);
-    }
-    if (hit <= 32 || ShouldLog(hit)) {
-        Log("[voice-native-path] hit=" + std::to_string(hit) +
-            " matched=" + (matched ? "true" : "false") +
-            " packageReady=" + (package_ready ? "true" : "false") +
-            " routed=" + (routed ? "true" : "false") +
-            " source=" + (source.empty() ? "<empty>" : source) +
-            " result=" + (voice_path && *voice_path
-                ? ManagedString(*voice_path) : "<empty>"));
-    }
 }
 
 int __fastcall HookGetCurrentLanguage(void* method) {
@@ -1118,7 +938,7 @@ int __fastcall HookGetCurrentLanguage(void* method) {
         const uint64_t hit = g_language_override_hits.fetch_add(
             1, std::memory_order_relaxed) + 1;
         if (ShouldLog(hit)) {
-            Log("[voice-language] thread-local override=" +
+            BE_LOG(Debug, "[voice-language] thread-local override=" +
                 std::to_string(override));
         }
         return override;
@@ -1141,47 +961,8 @@ bool EnsureCatalogForSpeaker(const std::string& speaker) {
         return true;
     }
     std::lock_guard lock(g_catalog_mutex);
-    if (!g_catalog_loaded) {
-        return false;
-    }
-    if (!g_catalog_applied) {
-        if (!g_catalog_unset_routes.empty()) {
-            Log("[voice-catalog] deferred activation blocked by an incomplete "
-                "registration cleanup");
-            return false;
-        }
-        if (!ApplyCatalog()) {
-            Log("[voice-catalog] deferred activation was not accepted; "
-                "the next configured voice will retry");
-            return false;
-        }
-        Log("[voice-catalog] deferred resident routes activated at the first "
-            "configured voice");
-    }
-    if (g_catalog_loaded && g_catalog_applied &&
-        !g_catalog_missing_routes.empty() && g_original_set_media) {
-        std::unordered_set<uint32_t> still_missing;
-        for (const NativeAkSourceSettings& route : g_catalog_routes) {
-            if (!g_catalog_missing_routes.contains(route.source_id)) {
-                continue;
-            }
-            NativeAkSourceSettings request = route;
-            const int result = g_original_set_media(&request, 1, nullptr);
-            if (result != kAkSuccess) {
-                still_missing.insert(route.source_id);
-            }
-        }
-        if (still_missing.size() != g_catalog_missing_routes.size()) {
-            Log("[voice-catalog] repaired routes=" +
-                std::to_string(g_catalog_missing_routes.size() -
-                    still_missing.size()) + " remaining=" +
-                std::to_string(still_missing.size()));
-        }
-        g_catalog_missing_routes = std::move(still_missing);
-    }
-    return g_catalog_loaded && g_catalog_applied &&
-        g_catalog_unset_routes.size() == g_catalog_routes.size() &&
-        g_catalog_missing_routes.empty();
+    if (!g_catalog_loaded || g_catalog_retiring) return false;
+    return g_catalog_applied || ApplyCatalog();
 }
 
 void __fastcall HookPlayVoice(void* voice_context, void* method) {
@@ -1191,7 +972,7 @@ void __fastcall HookPlayVoice(void* voice_context, void* method) {
     const bool matched = SelectRule(speaker, false, rule) && rule.language >= 0;
     const bool catalog_ready = EnsureCatalogForSpeaker(speaker);
     if (ShouldLog(hit)) {
-        Log("[voice-hook] VoicePlayer.PlayVoice hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-hook] VoicePlayer.PlayVoice hit=" + std::to_string(hit) +
             " speaker=" + (speaker.empty() ? "<unknown>" : speaker) +
             " target=" + (matched ? std::to_string(rule.language) : "global") +
             " catalogReady=" + (catalog_ready ? "true" : "false") +
@@ -1229,7 +1010,7 @@ uint32_t __fastcall HookInternalPlayVoice(void* voice_context_reference,
     const bool matched = SelectRule(speaker, false, rule) && rule.language >= 0;
     const bool catalog_ready = EnsureCatalogForSpeaker(speaker);
     if (ShouldLog(hit)) {
-        Log("[voice-hook] VoicePlayer._PlayVoice(ref) hit=" +
+        BE_LOG(Debug, "[voice-hook] VoicePlayer._PlayVoice(ref) hit=" +
             std::to_string(hit) + " speaker=" +
             (speaker.empty() ? "<unknown>" : speaker) + " target=" +
             (matched ? std::to_string(rule.language) : "global") +
@@ -1249,7 +1030,7 @@ void __fastcall HookChannelPlay(void* instance, void* voice_context, void* metho
     const bool matched = SelectRule(speaker, false, rule) && rule.language >= 0;
     const bool catalog_ready = EnsureCatalogForSpeaker(speaker);
     if (ShouldLog(hit)) {
-        Log("[voice-hook] VoiceSpeakChannelProcessor._PlayVoice hit=" +
+        BE_LOG(Debug, "[voice-hook] VoiceSpeakChannelProcessor._PlayVoice hit=" +
             std::to_string(hit) + " speaker=" +
             (speaker.empty() ? "<unknown>" : speaker) +
             " target=" + (matched ? std::to_string(rule.language) : "global") +
@@ -1269,10 +1050,9 @@ uint32_t __fastcall HookPlayEvent(void* event_name, uint64_t audio_object_id,
         bool catalog_ready = false;
         {
             std::lock_guard lock(g_catalog_mutex);
-            catalog_ready = g_catalog_loaded && g_catalog_applied &&
-                g_catalog_missing_routes.empty();
+            catalog_ready = g_catalog_loaded && g_catalog_applied;
         }
-        Log("[voice-hook] VoicePlayer._PlayEvent hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-hook] VoicePlayer._PlayEvent hit=" + std::to_string(hit) +
             " audioObject=" + std::to_string(audio_object_id) +
             " handle=" + std::to_string(handle_id) +
             " requestScope=" + (g_voice_request_route.active ? "active" : "none") +
@@ -1306,7 +1086,7 @@ uint32_t __fastcall HookNarrative(void* instance, void* voice_id,
         ArmPendingLipRoute(rule.language, rule.speaker, identity);
     }
     if (ShouldLog(hit)) {
-        Log("[voice-hook] VoiceManager._SpeakNarrative hit=" +
+        BE_LOG(Debug, "[voice-hook] VoiceManager._SpeakNarrative hit=" +
             std::to_string(hit) + " identity=" +
             (identity.empty() ? "<unknown>" : identity) +
             " replacement=" + (narrative_enabled ? "enabled" : "disabled") +
@@ -1453,7 +1233,7 @@ float __fastcall HookVoDuration(int32_t voice_id, void* voice_data,
         }
     }
     if (ShouldLog(hit)) {
-        Log("[voice-duration-leaf] hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-duration-leaf] hit=" + std::to_string(hit) +
             " voId=" + std::to_string(voice_id) +
             " line=" + (line.empty() ? "<unknown>" : line) +
             " speaker=" + (speaker.empty() ? "<unknown>" : speaker) +
@@ -1485,7 +1265,7 @@ bool __fastcall HookDuration(void* voice_id, float* duration, void* method) {
     if (ShouldLog(hit)) {
         float value = -1.0f;
         TryReadFloat(duration, value);
-        Log("[voice-duration] identity=" +
+        BE_LOG(Debug, "[voice-duration] identity=" +
             (identity.empty() ? "<unknown>" : identity) +
             " duration=" + std::to_string(value) +
             " result=" + (result ? "true" : "false"));
@@ -1507,7 +1287,7 @@ bool __fastcall HookDurationById(int32_t voice_id, float* duration, void* method
     if (ShouldLog(hit)) {
         float value = -1.0f;
         TryReadFloat(duration, value);
-        Log("[voice-duration] identity=" + std::to_string(voice_id) +
+        BE_LOG(Debug, "[voice-duration] identity=" + std::to_string(voice_id) +
             " overload=int duration=" + std::to_string(value) +
             " result=" + (result ? "true" : "false"));
     }
@@ -1548,7 +1328,7 @@ void __fastcall HookLipDialog(void* instance, void* action_data,
         g_lip_language_override = rule.language;
     }
     if (ShouldLog(hit)) {
-        Log("[lip-route] dialog hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[lip-route] dialog hit=" + std::to_string(hit) +
             " actor=" + (actor.empty() ? "<unknown>" : actor) +
             " trunk=" + (trunk.empty() ? "<unknown>" : trunk) +
             " target=" + (matched ? std::to_string(rule.language) : "global"));
@@ -1611,7 +1391,7 @@ bool __fastcall HookLipLoad(void* line_id, void** track, void* method) {
     if (ShouldLog(hit)) {
         const char* pending_state = pending_matches ? "matched"
             : (pending_stale ? "stale" : (pending.armed ? "mismatch" : "none"));
-        Log("[lip-route] load hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[lip-route] load hit=" + std::to_string(hit) +
             " line=" + (line.empty() ? "<empty>" : line) +
             " routed=" + (routed ? "true" : "false") +
             " routedBy=" + routed_by +
@@ -1653,15 +1433,22 @@ void* RouteExternalSource(void* event_name, uint32_t event_id,
         matched = rule.language >= 0 && rule.language <= 3;
         matched_by = matched ? "pending-line" : "none";
     }
-    if (!narrative_blocked && !matched && SelectRule(source, true, rule) &&
-        rule.language >= 0) {
-        matched = true;
-        matched_by = "source";
-    }
-    if (!narrative_blocked && !matched && SelectRule(event, true, rule) &&
-        rule.language >= 0) {
-        matched = true;
-        matched_by = "event";
+    if (!narrative_blocked && !matched) {
+        const bool source_rule = SelectRule(source, true, rule);
+        if (!source_rule || rule.speaker == "*") {
+            VoiceRule event_rule;
+            if (SelectRule(event, true, event_rule) && (!source_rule || event_rule.speaker != "*")) {
+                rule = std::move(event_rule);
+                matched_by = "event";
+                matched = rule.language >= 0;
+            } else if (source_rule) {
+                matched_by = "source";
+                matched = rule.language >= 0;
+            }
+        } else {
+            matched_by = "source";
+            matched = rule.language >= 0;
+        }
     }
     const bool package_ready = matched &&
         EnsureLanguagePackageReady(rule.language);
@@ -1686,7 +1473,7 @@ void* RouteExternalSource(void* event_name, uint32_t event_id,
         }
     }
     if (ShouldLog(hit)) {
-        Log("[voice-external] hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-external] hit=" + std::to_string(hit) +
             " entry=" + entry_point +
             " matched=" + (matched ? rule.speaker : "<none>") +
             " matchedBy=" + matched_by +
@@ -1733,7 +1520,7 @@ int __fastcall HookLoadFilePackage(void* package_path, uint32_t* package_id,
         const uint64_t hit =
             g_package_load_hits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (ShouldLog(hit)) {
-            Log("[voice-pck] auxiliary-load hit=" + std::to_string(hit) +
+            BE_LOG(Debug, "[voice-pck] auxiliary-load hit=" + std::to_string(hit) +
                 " result=" + std::to_string(result) +
                 " packageId=" + std::to_string(package_id ? *package_id : 0) +
                 " path=" + ManagedString(package_path));
@@ -1751,7 +1538,7 @@ int __fastcall HookNativeUnloadFilePackage(uint32_t package_id) {
         g_pinvoke_unload_hits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (AuxiliaryMountActive()) {
         if (ShouldLog(hit)) {
-            Log("[voice-pck] preserved(native) packageId=" +
+            BE_LOG(Debug, "[voice-pck] preserved(native) packageId=" +
                 std::to_string(package_id) +
                 " while mounting auxiliary language");
         }
@@ -1761,7 +1548,7 @@ int __fastcall HookNativeUnloadFilePackage(uint32_t package_id) {
         ? g_original_native_unload_file_package(package_id)
         : 0;
     if (ShouldLog(hit)) {
-        Log("[voice-pck] native-unload hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-pck] native-unload hit=" + std::to_string(hit) +
             " packageId=" + std::to_string(package_id) +
             " result=" + std::to_string(result));
     }
@@ -1917,7 +1704,7 @@ bool TryReadNativeUnloadTarget(void*& target, DWORD& seh_code) {
             if (IsExecutableAddress(proc)) {
                 *g_native_unload_slot = proc;
                 target = proc;
-                Log("[voice-pck] native unload target pre-resolved via export: " +
+                BE_LOG(Info, "[voice-pck] native unload target pre-resolved via export: " +
                     std::string(g_native_unload_export_name));
                 return true;
             }
@@ -1929,7 +1716,7 @@ bool TryReadNativeUnloadTarget(void*& target, DWORD& seh_code) {
         if (IsExecutableAddress(proc)) {
             *g_native_unload_slot = proc;
             target = proc;
-            Log("[voice-pck] native unload target pre-resolved via IL2CPP resolver");
+            BE_LOG(Info, "[voice-pck] native unload target pre-resolved via IL2CPP resolver");
             return true;
         }
     }
@@ -1954,11 +1741,11 @@ bool EnsureNativeUnloadHook() {
     DWORD seh_code = 0;
     if (!TryReadNativeUnloadTarget(target, seh_code)) {
         if (seh_code != 0) {
-            Log("[voice-pck] native unload slot read failed code=0x" +
+            BE_LOG(Error, "[voice-pck] native unload slot read failed code=0x" +
                 HexString(seh_code));
         } else if (!g_native_unload_deferred_logged) {
             g_native_unload_deferred_logged = true;
-            Log("[voice-pck] native unload protection deferred; P/Invoke "
+            BE_LOG(Info, "[voice-pck] native unload protection deferred; P/Invoke "
                 "target is not resolved yet");
         }
         return false;
@@ -1969,11 +1756,11 @@ bool EnsureNativeUnloadHook() {
         reinterpret_cast<void**>(&g_original_native_unload_file_package));
     if (status != BE_Result_Ok) {
         g_original_native_unload_file_package = nullptr;
-        Log("[voice-pck] native unload hook failed result=" +
+        BE_LOG(Error, "[voice-pck] native unload hook failed result=" +
             std::string(ResultName(status)));
         return false;
     }
-    Log("[voice-pck] native unload protection installed");
+    BE_LOG(Warn, "[voice-pck] native unload protection installed");
     return true;
 }
 
@@ -1983,14 +1770,14 @@ bool EnsureNativeUnloadHook() {
 bool PrepareNativeUnloadHook() {
     if (!g_pinvoke_unload_file_package.resolved ||
         !g_pinvoke_unload_file_package.pointer) {
-        Log("[voice-pck] native unload protection unavailable; P/Invoke stub "
+        BE_LOG(Warn, "[voice-pck] native unload protection unavailable; P/Invoke stub "
             "contract was not resolved");
         return false;
     }
     void** slot = nullptr;
     DWORD seh_code = 0;
     if (!TryLocateNativeUnloadSlot(slot, seh_code)) {
-        Log("[voice-pck] native unload slot was not found in the P/Invoke "
+        BE_LOG(Warn, "[voice-pck] native unload slot was not found in the P/Invoke "
             "stub code=0x" + HexString(seh_code));
         return false;
     }
@@ -2008,7 +1795,7 @@ int __fastcall HookUnloadFilePackage(uint32_t package_id, void* method) {
         const uint64_t hit =
             g_package_unload_hits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (ShouldLog(hit)) {
-            Log("[voice-pck] preserved packageId=" + std::to_string(package_id) +
+            BE_LOG(Debug, "[voice-pck] preserved packageId=" + std::to_string(package_id) +
                 " while mounting auxiliary language");
         }
         return kAkSuccess;
@@ -2023,7 +1810,7 @@ int __fastcall HookPinvokeUnloadFilePackage(uint32_t package_id, void* method) {
         g_pinvoke_unload_hits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (AuxiliaryMountActive()) {
         if (ShouldLog(hit)) {
-            Log("[voice-pck] preserved(pinvoke) packageId=" +
+            BE_LOG(Debug, "[voice-pck] preserved(pinvoke) packageId=" +
                 std::to_string(package_id) +
                 " while mounting auxiliary language");
         }
@@ -2033,12 +1820,12 @@ int __fastcall HookPinvokeUnloadFilePackage(uint32_t package_id, void* method) {
         ? g_original_pinvoke_unload_file_package(package_id, method)
         : 0;
     if (g_external_hits.load(std::memory_order_relaxed) <= 64 ||
-        g_diagnostics_enabled.load(std::memory_order_relaxed)) {
-        Log("[voice-external-result] entry=name result=" +
+        BE_LOG_ENABLED(Debug)) {
+        BE_LOG(Debug, "[voice-external-result] entry=name result=" +
             std::to_string(result));
     }
     if (ShouldLog(hit)) {
-        Log("[voice-pck] pinvoke-unload hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-pck] pinvoke-unload hit=" + std::to_string(hit) +
             " packageId=" + std::to_string(package_id) +
             " result=" + std::to_string(result));
     }
@@ -2059,8 +1846,8 @@ uint32_t __fastcall HookExternalEventById(uint32_t event_id,
             external_cookie, callback_type, callback, cookie, codec, method)
         : 0;
     if (g_external_hits.load(std::memory_order_relaxed) <= 64 ||
-        g_diagnostics_enabled.load(std::memory_order_relaxed)) {
-        Log("[voice-external-result] entry=id result=" +
+        BE_LOG_ENABLED(Debug)) {
+        BE_LOG(Debug, "[voice-external-result] entry=id result=" +
             std::to_string(result));
     }
     if (lip_armed && result == 0) {
@@ -2083,8 +1870,8 @@ uint32_t __fastcall HookExternalEventInternal(uint32_t event_id,
             external_cookie, callback_type, callback, cookie, codec, method)
         : 0;
     if (g_external_hits.load(std::memory_order_relaxed) <= 64 ||
-        g_diagnostics_enabled.load(std::memory_order_relaxed)) {
-        Log("[voice-external-result] entry=internal result=" +
+        BE_LOG_ENABLED(Debug)) {
+        BE_LOG(Debug, "[voice-external-result] entry=internal result=" +
             std::to_string(result));
     }
     if (lip_armed && result == 0) {
@@ -2098,7 +1885,7 @@ void __fastcall HookUnloadPcks(void* loaded_info, void* method) {
         1, std::memory_order_relaxed) + 1;
     if (AuxiliaryMountActive()) {
         if (ShouldLog(hit)) {
-            Log("[voice-pck] preserved AudioVFSLoader._UnloadPcks hit=" +
+            BE_LOG(Debug, "[voice-pck] preserved AudioVFSLoader._UnloadPcks hit=" +
                 std::to_string(hit) + " while mounting auxiliary language");
         }
         return;
@@ -2130,7 +1917,7 @@ void ReassertCatalogRoutes(void* settings, uint32_t count, const char* source) {
     }
     std::vector<uint32_t> media_ids(count);
     if (!TryReadMediaIds(settings, count, media_ids.data())) {
-        Log(std::string("[voice-catalog] unable to inspect game ") + source +
+        BE_LOG(Warn, std::string("[voice-catalog] unable to inspect game ") + source +
             " request");
         return;
     }
@@ -2139,40 +1926,40 @@ void ReassertCatalogRoutes(void* settings, uint32_t count, const char* source) {
     touched.insert(media_ids.begin(), media_ids.end());
 
     std::lock_guard lock(g_catalog_mutex);
-    if (!g_catalog_applied || g_catalog_routes.empty()) {
+    if (g_catalog_retiring || g_registered_media.empty()) {
         return;
     }
     size_t restored = 0;
     bool failed = false;
     for (const NativeAkSourceSettings& route : g_catalog_routes) {
-        if (!touched.contains(route.source_id)) {
+        if (!touched.contains(route.source_id) || !g_registered_media.contains(route.source_id)) {
             continue;
         }
         NativeAkSourceSettings request = route;
         const int result = g_original_set_media(&request, 1, nullptr);
         if (result == kAkSuccess) {
             ++restored;
-            g_catalog_missing_routes.erase(route.source_id);
         } else {
             failed = true;
-            g_catalog_missing_routes.insert(route.source_id);
-            Log("[voice-catalog] reassert failed source=" +
+            g_registered_media.erase(route.source_id);
+            g_catalog_applied = false;
+            BE_LOG(Error, "[voice-catalog] reassert failed source=" +
                 std::to_string(route.source_id) + " result=" +
                 std::to_string(result));
         }
     }
-    if (restored != 0 || failed) {
-        Log(std::string("[voice-catalog] game ") + source +
+    if ((restored != 0 && BE_LOG_ENABLED(Debug)) || failed) {
+        BE_LOG(Debug, std::string("[voice-catalog] game ") + source +
             " touched active routes restored=" + std::to_string(restored) +
             " failed=" + (failed ? "true" : "false") +
-            " missing=" + std::to_string(g_catalog_missing_routes.size()));
+            " missing=" + std::to_string(g_catalog_routes.size() - g_registered_media.size()));
     }
 }
 
 int __fastcall HookSetMedia(void* settings, uint32_t count, void* method) {
     const uint64_t hit = g_set_media_hits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (ShouldLog(hit)) {
-        Log("[voice-wwise] CSharp_SetMedia hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-wwise] CSharp_SetMedia hit=" + std::to_string(hit) +
             " count=" + std::to_string(count) +
             " catalog-routing=guarded pass-through=true");
     }
@@ -2187,7 +1974,7 @@ int __fastcall HookSetMedia(void* settings, uint32_t count, void* method) {
 int __fastcall HookUnsetMedia(void* settings, uint32_t count, void* method) {
     const uint64_t hit = g_unset_media_hits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (ShouldLog(hit)) {
-        Log("[voice-wwise] CSharp_UnsetMedia hit=" + std::to_string(hit) +
+        BE_LOG(Debug, "[voice-wwise] CSharp_UnsetMedia hit=" + std::to_string(hit) +
             " count=" + std::to_string(count) +
             " catalog-routing=guarded pass-through=true");
     }
@@ -2201,9 +1988,10 @@ int __fastcall HookUnsetMedia(void* settings, uint32_t count, void* method) {
 
 bool InstallHook(const char* key, MethodContract& contract, void* detour,
     void** original, bool required) {
+    if (*original) return true;
     if (!contract.resolved || !contract.pointer) {
         if (required) {
-            Log(std::string("[voice-hook] required target unavailable key=") + key);
+            BE_LOG(Error, std::string("[voice-hook] required target unavailable key=") + key);
             return false;
         }
         return true;
@@ -2211,11 +1999,11 @@ bool InstallHook(const char* key, MethodContract& contract, void* detour,
     const BE_Result status = g_host->create_hook(
         g_host->context, kModuleId, contract.pointer, detour, original);
     if (status != BE_Result_Ok) {
-        Log(std::string("[voice-hook] failed key=") + key +
+        BE_LOG(Error, std::string("[voice-hook] failed key=") + key +
             " result=" + ResultName(status));
         return !required;
     }
-    Log(std::string("[voice-hook] installed key=") + key + " dynamic=true");
+    BE_LOG(Warn, std::string("[voice-hook] installed key=") + key + " dynamic=true");
     return true;
 }
 
@@ -2227,18 +2015,25 @@ std::filesystem::path ResolveCatalogPath(const std::filesystem::path& root,
     const std::string prefix = std::string("voice.") + languages[language];
     std::filesystem::path path = root /
         (prefix + (speaker.empty() ? "" : "." + speaker) + ".becat");
-    if (!speaker.empty() && !std::filesystem::is_regular_file(path)) {
+    std::error_code error;
+    if (!speaker.empty() && !std::filesystem::is_regular_file(path,error) && !speaker.starts_with("chr_")) {
+        if (error && error != std::errc::no_such_file_or_directory) return {};
+        error.clear();
         const std::string suffix = "_" + speaker + ".becat";
-        std::error_code error;
-        for (const auto& entry : std::filesystem::directory_iterator(root, error)) {
-            const std::string name = entry.path().filename().string();
-            if (!error && entry.is_regular_file(error) &&
-                name.starts_with(prefix + ".chr_") &&
-                name.ends_with(suffix)) {
-                path = entry.path();
-                break;
+        std::filesystem::path candidate;
+        for (std::filesystem::directory_iterator it(root,error), end; !error && it != end; it.increment(error)) {
+            const auto utf8 = it->path().filename().u8string();
+            const auto name = Normalize(std::string(utf8.begin(),utf8.end()));
+            if (!name.starts_with(prefix + ".chr_") || !name.ends_with(suffix)) continue;
+            if (!it->is_regular_file(error)) { if (error) return {}; continue; }
+            if (!candidate.empty()) {
+                BE_LOG(Info, "[voice-catalog] ambiguous speaker shorthand; specify the complete character id");
+                return {};
             }
+            candidate = it->path();
         }
+        if (error) return {};
+        if (!candidate.empty()) return candidate;
     }
     return path;
 }
@@ -2249,14 +2044,15 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
         ? std::string{} : rule.speaker;
     const std::filesystem::path path = ResolveCatalogPath(
         root, rule.language, speaker);
+    if (path.empty()) return false;
     std::ifstream stream(path, std::ios::binary | std::ios::ate);
     if (!stream) {
-        Log("[voice-catalog] catalog file is missing: " + path.string());
+        BE_LOG(Warn, "[voice-catalog] catalog file is missing: " + path.string());
         return false;
     }
     const std::streamsize size = stream.tellg();
     if (size < static_cast<std::streamsize>(sizeof(VoiceCatalogHeaderV1))) {
-        Log("[voice-catalog] catalog file is truncated");
+        BE_LOG(Warn, "[voice-catalog] catalog file is truncated");
         return false;
     }
     stream.seekg(0, std::ios::beg);
@@ -2267,7 +2063,7 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
     catalog.blob.resize(static_cast<size_t>(size));
     if (!stream.read(reinterpret_cast<char*>(catalog.blob.data()), size)) {
         catalog.blob.clear();
-        Log("[voice-catalog] catalog file could not be read");
+        BE_LOG(Warn, "[voice-catalog] catalog file could not be read");
         return false;
     }
 
@@ -2284,7 +2080,7 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
         !entries_in_bounds || header->data_offset > blob_size ||
         media_limit < header->data_offset || media_limit > blob_size) {
         catalog = {};
-        Log("[voice-catalog] catalog header validation failed");
+        BE_LOG(Error, "[voice-catalog] catalog header validation failed");
         return false;
     }
 
@@ -2300,7 +2096,7 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
             entry.data_size == 0 ||
             entry.reserved > 3) {
             catalog = {};
-            Log("[voice-catalog] catalog media bounds validation failed");
+            BE_LOG(Error, "[voice-catalog] catalog media bounds validation failed");
             return false;
         }
         catalog.entries.push_back({
@@ -2323,7 +2119,7 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
         uint32_t count = 0;
         if (!read_u32(count) || count > 100000) {
             catalog = {};
-            Log("[voice-catalog] duration table header validation failed");
+            BE_LOG(Error, "[voice-catalog] duration table header validation failed");
             return false;
         }
         for (uint32_t index = 0; index < count; ++index) {
@@ -2332,7 +2128,7 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
                 position > catalog.blob.size() ||
                 catalog.blob.size() - position < length + sizeof(float)) {
                 catalog = {};
-                Log("[voice-catalog] duration table entry validation failed");
+                BE_LOG(Error, "[voice-catalog] duration table entry validation failed");
                 return false;
             }
             std::string identity(reinterpret_cast<const char*>(
@@ -2343,18 +2139,22 @@ bool LoadCatalogFile(const std::filesystem::path& root, const VoiceRule& rule,
             position += sizeof(seconds);
             if (!std::isfinite(seconds) || seconds <= 0.0f || seconds > 3600.0f) {
                 catalog = {};
-                Log("[voice-catalog] duration value validation failed");
+                BE_LOG(Error, "[voice-catalog] duration value validation failed");
                 return false;
             }
-            catalog.duration_by_identity.emplace(Normalize(std::move(identity)), seconds);
+            const auto [found, added] = catalog.duration_by_identity.emplace(Normalize(std::move(identity)), seconds);
+            if (!added && found->second != seconds) {
+                BE_LOG(Info, "[voice-catalog] conflicting duration identity");
+                return false;
+            }
         }
         if (position != catalog.blob.size()) {
             catalog = {};
-            Log("[voice-catalog] duration table trailing data validation failed");
+            BE_LOG(Error, "[voice-catalog] duration table trailing data validation failed");
             return false;
         }
     }
-    Log("[voice-catalog] staged entries=" +
+    BE_LOG(Info, "[voice-catalog] staged entries=" +
         std::to_string(catalog.entries.size()) + " bytes=" +
         std::to_string(catalog.blob.size()) +
         " durations=" + std::to_string(catalog.duration_by_identity.size()) +
@@ -2371,7 +2171,7 @@ void ConnectExternalPlayback() {
     const BE_FieldDescriptorV1 cookie_field{"Audio.Beyond.dll", "Beyond.Audio", "AudioConstants",
         "AU_HASH_EXTERNAL_SOURCE_COOKIE", "System.UInt32"};
     BE_ResolvedFieldV1 cookie_info{};
-    if (g_host->object_unbox &&
+    if (g_host->object_unbox && g_host->field_get_value_object &&
         g_host->resolve_field(g_host->context, &cookie_field, &cookie_info) == BE_Result_Ok) {
         void* boxed = g_host->field_get_value_object(g_host->context, cookie_info.field_info, nullptr);
         if (void* value = boxed ? g_host->object_unbox(g_host->context, boxed) : nullptr)
@@ -2388,14 +2188,14 @@ void ConnectExternalPlayback() {
             if (target && g_host->create_hook(g_host->context, kModuleId, target,
                     detour, original) != BE_Result_Ok) *original = nullptr;
         }, source_cookie);
-    Log(profile_ready ? "[voice-profile] external memory sources ready"
+    BE_LOG(Info, profile_ready ? "[voice-profile] external memory sources ready"
                       : "[voice-profile] unavailable; preserving game audio");
 }
 
 bool LoadCustomCatalogFile(const std::filesystem::path& root, ResidentCatalog& catalog) {
     auto custom = std::make_shared<CustomVoiceCatalog>();
     if (!custom->Load(root / "voice.custom.becat")) {
-        Log("[voice-catalog] custom catalog missing or invalid");
+        BE_LOG(Warn, "[voice-catalog] custom catalog missing or invalid");
         return false;
     }
     catalog.custom = true;
@@ -2404,22 +2204,49 @@ bool LoadCustomCatalogFile(const std::filesystem::path& root, ResidentCatalog& c
         catalog.entries.push_back({entry.source_media_id, entry.target_media_id,
             entry.data_offset, entry.data_size, static_cast<int>(entry.reserved)});
     }
-    Log("[voice-catalog] custom catalog media=" + std::to_string(custom->media.size()) +
+    BE_LOG(Info, "[voice-catalog] custom catalog media=" + std::to_string(custom->media.size()) +
         " profiles=" + std::to_string(custom->profiles.size()) +
         " shared events=" + std::to_string(custom->events.size()));
     catalog.custom_catalog = std::move(custom);
     return true;
 }
 
+bool EnsureMediaBindings() {
+    if (!g_original_play_voice && !g_original_internal_play_voice && !g_original_channel_play &&
+        !g_original_narrative) return false;
+    if (!g_set_media.resolved || !g_unset_media.resolved) return false;
+    return InstallHook("wwise.media.set",g_set_media,reinterpret_cast<void*>(&HookSetMedia),
+            reinterpret_cast<void**>(&g_original_set_media),true) &&
+        InstallHook("wwise.media.unset",g_unset_media,reinterpret_cast<void*>(&HookUnsetMedia),
+            reinterpret_cast<void**>(&g_original_unset_media),true);
+}
+
+bool EnsurePackageBindings() {
+    if (g_package_routes_enabled.load()) return true;
+    if ((!g_original_external_event && !g_original_external_event_by_id && !g_original_external_event_internal) ||
+        !g_try_load_language_package.resolved || !g_get_language_name.resolved ||
+        !g_voice_language.resolved || !g_load_file_package.resolved || !g_unload_file_package.resolved ||
+        !g_pinvoke_unload_file_package.resolved) return false;
+    const bool ready = InstallHook("wwise.package.load",g_load_file_package,
+            reinterpret_cast<void*>(&HookLoadFilePackage),
+            reinterpret_cast<void**>(&g_original_load_file_package),true) &&
+        InstallHook("wwise.package.unload",g_unload_file_package,
+            reinterpret_cast<void*>(&HookUnloadFilePackage),
+            reinterpret_cast<void**>(&g_original_unload_file_package),true) &&
+        PrepareNativeUnloadHook();
+    g_package_routes_enabled.store(ready, std::memory_order_release);
+    return ready;
+}
+
 bool LoadConfiguredCatalogs(
     const std::vector<VoiceRule>& rules,
     bool custom_replacements) {
     if (!g_host || !g_host->copy_catalog_root) {
-        Log("[voice-catalog] Host did not provide catalog access");
+        BE_LOG(Info, "[voice-catalog] Host did not provide catalog access");
         return false;
     }
-    if (!g_catalog_unset_routes.empty() || g_catalog_applied) {
-        Log("[voice-catalog] refusing to replace resident storage while Wwise "
+    if (!g_registered_media.empty() || g_catalog_applied) {
+        BE_LOG(Warn, "[voice-catalog] refusing to replace resident storage while Wwise "
             "routes are registered");
         return false;
     }
@@ -2427,7 +2254,7 @@ bool LoadConfiguredCatalogs(
     char root_buffer[4096]{};
     if (g_host->copy_catalog_root(g_host->context, root_buffer,
             sizeof(root_buffer)) <= 0) {
-        Log("[voice-catalog] Host did not provide a catalog root");
+        BE_LOG(Info, "[voice-catalog] Host did not provide a catalog root");
         return false;
     }
 
@@ -2449,27 +2276,40 @@ bool LoadConfiguredCatalogs(
     uint64_t resident_bytes = 0;
     for (const VoiceRule& rule : active_rules) {
         ResidentCatalog catalog;
-        if (!LoadCatalogFile(root, rule, catalog)) {
-            return false;
+        try {
+            if (!LoadCatalogFile(root, rule, catalog)) continue;
+        } catch (const std::exception&) {
+            BE_LOG(Warn, "[voice-catalog] unreadable language catalog skipped");
+            continue;
         }
         resident_bytes += catalog.blob.size();
         staged.push_back(std::move(catalog));
     }
     if (custom_replacements) {
         ResidentCatalog catalog;
-        if (!LoadCustomCatalogFile(root, catalog)) {
-            return false;
+        try {
+            if (LoadCustomCatalogFile(root, catalog)) staged.push_back(std::move(catalog));
+        } catch (const std::exception&) {
+            BE_LOG(Warn, "[voice-catalog] unreadable custom catalog skipped");
         }
-        staged.push_back(std::move(catalog));
     }
 
-    auto custom = custom_replacements ? staged.back().custom_catalog : nullptr;
+    auto custom = !staged.empty() && staged.back().custom ? staged.back().custom_catalog : nullptr;
+    const bool language_ready = !active_rules.empty() && EnsurePackageBindings();
+    if (!active_rules.empty() && !language_ready)
+        BE_LOG(Warn, "[voice-catalog] language package switching unavailable; preserving native sources");
     const bool has_external = custom && custom->HasExternal();
     int source_language = -1;
-    if ((!active_rules.empty() || (custom && !custom->media.empty())) &&
-        (!TryGetCurrentLanguage(source_language) || source_language < 0 || source_language > 3)) {
-        Log("[voice-catalog] current source language is unavailable");
-        return false;
+    const bool needs_media = std::any_of(staged.begin(),staged.end(),
+        [](const auto& catalog){return !catalog.entries.empty();});
+    const bool media_ready = needs_media && TryGetCurrentLanguage(source_language) &&
+        source_language >= 0 && source_language <= 3 && EnsureMediaBindings();
+    if (needs_media && !media_ready) {
+        BE_LOG(Warn, "[voice-catalog] short media unavailable; retaining independent external voices");
+        for (auto& catalog : staged) {
+            catalog.entries.clear();
+            catalog.duration_by_identity.clear();
+        }
     }
 
     struct Selection {
@@ -2519,7 +2359,7 @@ bool LoadConfiguredCatalogs(
                 continue;
             }
             if (previous_entry.target_media_id != entry.target_media_id) {
-                Log("[voice-catalog] conflicting Media route source=" +
+                BE_LOG(Info, "[voice-catalog] conflicting Media route source=" +
                     std::to_string(entry.source_media_id) + " speakers=" +
                     (staged[previous.catalog_index].speaker.empty()
                         ? std::string("*")
@@ -2538,17 +2378,25 @@ bool LoadConfiguredCatalogs(
     }
     std::sort(source_ids.begin(), source_ids.end());
 
+    // Catalogs are staged in wildcard -> specific order. An identity must
+    // inherit duration from the same priority as its audio, not the first row.
     std::unordered_map<std::string, float> staged_durations;
-    for (const ResidentCatalog& catalog : staged) {
+    std::unordered_map<std::string, int> priorities;
+    for (const auto& catalog : staged) {
+        const int priority = catalog.wildcard ? 1 : 2;
         for (const auto& [identity, seconds] : catalog.duration_by_identity) {
-            staged_durations.try_emplace(identity, seconds);
+            auto& previous = priorities[identity];
+            if (previous < priority) staged_durations[identity] = seconds;
+            else if (previous == priority && staged_durations.contains(identity) &&
+                staged_durations.at(identity) != seconds) staged_durations.erase(identity);
+            previous = priority;
         }
     }
     g_resident_catalogs = std::move(staged);
     g_duration_by_identity = std::move(staged_durations);
     g_catalog_routes.clear();
-    g_catalog_unset_routes.clear();
-    g_catalog_missing_routes.clear();
+    g_registered_media.clear();
+    g_catalog_retiring = false;
     g_catalog_routes.reserve(source_ids.size());
     for (uint32_t source_id : source_ids) {
         const Selection& selection = selected.at(source_id);
@@ -2562,93 +2410,80 @@ bool LoadConfiguredCatalogs(
         });
     }
     if (has_external) ConnectExternalPlayback();
+    const bool external_ready = has_external && ExternalVoicePlayback::Ready();
+    if (!media_ready && custom && !custom->media.empty()) {
+        // Leave external entries alone; do not advertise unavailable short durations.
+        std::erase_if(custom->durations, [&](const auto& entry) {
+            return !custom->external_keys.contains(entry.first);
+        });
+    }
     ExternalVoicePlayback::Publish(custom);
-    g_catalog_loaded = !g_catalog_routes.empty() || has_external;
+    g_catalog_loaded = !g_catalog_routes.empty() || external_ready || language_ready;
     g_catalog_applied = false;
-    Log("[voice-catalog] resident set ready catalogs=" +
+    BE_LOG(Info, "[voice-catalog] resident set ready catalogs=" +
         std::to_string(g_resident_catalogs.size()) + " entries=" +
         std::to_string(g_catalog_routes.size()) + " bytes=" +
         std::to_string(resident_bytes) + " durations=" +
         std::to_string(g_duration_by_identity.size()) + " sourceLanguage=" +
         std::to_string(source_language));
+    return g_catalog_loaded;
+}
+
+bool UnregisterRoute(uint32_t id) {
+    if (!g_original_unset_media) return false;
+    NativeAkSourceSettings request{id,0,nullptr,0,0};
+    const auto result = g_original_unset_media(&request,1,nullptr);
+    if (result != kAkSuccess) {
+        BE_LOG(Warn, "[voice-catalog] cannot release source=" + std::to_string(id) +
+            " result=" + std::to_string(result));
+        return false;
+    }
     return true;
 }
 
 bool ApplyCatalog() {
-    if (g_catalog_routes.empty()) {
-        // An archive-only pack does not use SetMedia.
-        g_catalog_applied = g_catalog_loaded;
-        return true;
-    }
-    if (!g_catalog_loaded || !g_original_set_media) {
-        Log("[voice-catalog] no resident media routes are available");
-        return false;
-    }
-    if (g_catalog_applied &&
-        g_catalog_unset_routes.size() == g_catalog_routes.size()) {
-        return true;
-    }
-    if (!g_catalog_unset_routes.empty()) {
-        Log("[voice-catalog] refusing SetMedia while an incomplete registration "
-            "is still tracked");
-        return false;
-    }
-
-    g_catalog_unset_routes.reserve(g_catalog_routes.size());
-    g_catalog_missing_routes.clear();
-    for (const NativeAkSourceSettings& route : g_catalog_routes) {
-        const int result = g_original_set_media(
-            const_cast<NativeAkSourceSettings*>(&route), 1, nullptr);
+    if (!g_catalog_loaded || g_catalog_retiring) return false;
+    if (g_catalog_applied) return true;
+    if (g_catalog_routes.empty()) { g_catalog_applied = true; return true; }
+    if (!g_original_set_media || !g_original_unset_media) return false;
+    std::vector<uint32_t> added;
+    added.reserve(g_catalog_routes.size() - g_registered_media.size());
+    g_registered_media.reserve(g_catalog_routes.size());
+    for (const auto& route : g_catalog_routes) {
+        if (!g_registered_media.insert(route.source_id).second) continue;
+        NativeAkSourceSettings request = route;
+        const int result = g_original_set_media(&request,1,nullptr);
         if (result != kAkSuccess) {
-            Log("[voice-catalog] CSharp_SetMedia rejected source=" +
-                std::to_string(route.source_id) + " result=" +
-                std::to_string(result) + " expected=1 applied=" +
-                std::to_string(g_catalog_unset_routes.size()));
-            g_catalog_applied = false;
+            g_registered_media.erase(route.source_id);
+            // Roll back only registrations from this attempt. A failed unset
+            // retains both its owner and its buffer. Retry only missing IDs.
+            for (auto it = added.rbegin(); it != added.rend(); ++it)
+                if (UnregisterRoute(*it)) g_registered_media.erase(*it);
+            BE_LOG(Warn, "[voice-catalog] media activation incomplete source=" + std::to_string(route.source_id) +
+                " resident=" + std::to_string(g_registered_media.size()));
             return false;
         }
-        g_catalog_unset_routes.push_back(
-            {route.source_id, 0, nullptr, 0, 0});
+        added.push_back(route.source_id);
     }
     g_catalog_applied = true;
-    Log("[voice-catalog] native media routes applied entries=" +
-        std::to_string(g_catalog_routes.size()));
+    BE_LOG(Info, "[voice-catalog] applied entries=" + std::to_string(g_registered_media.size()));
     return true;
 }
 
 bool UnapplyCatalog() {
-    if (!g_catalog_unset_routes.empty()) {
-        if (!g_original_unset_media) {
-            Log("[voice-catalog] CSharp_UnsetMedia is unavailable; resident "
-                "catalog memory was retained");
-            return false;
-        }
-        std::vector<NativeAkSourceSettings> failed;
-        failed.reserve(g_catalog_unset_routes.size());
-        for (const NativeAkSourceSettings& route : g_catalog_unset_routes) {
-            NativeAkSourceSettings request = route;
-            const int result = g_original_unset_media(&request, 1, nullptr);
-            if (result != kAkSuccess) {
-                failed.push_back(route);
-                Log("[voice-catalog] CSharp_UnsetMedia rejected source=" +
-                    std::to_string(route.source_id) + " result=" +
-                    std::to_string(result) + " expected=1");
-            }
-        }
-        g_catalog_unset_routes = std::move(failed);
-        g_catalog_applied = false;
-        if (!g_catalog_unset_routes.empty()) {
-            Log("[voice-catalog] unload incomplete; registered=" +
-                std::to_string(g_catalog_unset_routes.size()) +
-                " catalog memory remains resident");
-            return false;
-        }
+    g_catalog_retiring = true;
+    g_catalog_applied = false;
+    std::erase_if(g_registered_media, [](uint32_t id){ return UnregisterRoute(id); });
+    if (!g_registered_media.empty()) {
+        BE_LOG(Info, "[voice-catalog] waiting for release; retaining resident media for " +
+            std::to_string(g_registered_media.size()) + " registrations");
+        return false;
     }
     g_catalog_loaded = false;
     g_catalog_applied = false;
     g_catalog_routes.clear();
-    g_catalog_unset_routes.clear();
-    g_catalog_missing_routes.clear();
+    g_registered_media.clear();
+    g_catalog_retiring = false;
     g_duration_by_identity.clear();
     ExternalVoicePlayback::Publish(nullptr);
     g_resident_catalogs.clear();
@@ -2656,6 +2491,7 @@ bool UnapplyCatalog() {
 }
 
 void ClearOriginals() {
+    g_package_routes_enabled.store(false, std::memory_order_release);
     g_external_connection_attempted = false;
     ExternalVoicePlayback::Disconnect();
     g_original_play_voice = nullptr;
@@ -2666,7 +2502,6 @@ void ClearOriginals() {
     g_original_duration = nullptr;
     g_original_duration_by_id = nullptr;
     g_original_vo_duration = nullptr;
-    g_original_get_voice_path = nullptr;
     g_original_voice_language = nullptr;
     g_original_lip_dialog = nullptr;
     g_original_lip_load = nullptr;
@@ -2699,39 +2534,14 @@ bool InstallHooks() {
         return false;
     }
 
-    const bool required =
-        InstallHook("voice.player.play", g_play_voice,
-            reinterpret_cast<void*>(&HookPlayVoice),
-            reinterpret_cast<void**>(&g_original_play_voice), true) &&
-        InstallHook("wwise.media.set", g_set_media,
-            reinterpret_cast<void*>(&HookSetMedia),
-            reinterpret_cast<void**>(&g_original_set_media), true) &&
-        InstallHook("wwise.media.unset", g_unset_media,
-            reinterpret_cast<void*>(&HookUnsetMedia),
-            reinterpret_cast<void**>(&g_original_unset_media), true) &&
-        InstallHook("audio.external-event", g_external_event,
-            reinterpret_cast<void*>(&HookExternalEvent),
-            reinterpret_cast<void**>(&g_original_external_event), true) &&
-        InstallHook("wwise.package.load", g_load_file_package,
-            reinterpret_cast<void*>(&HookLoadFilePackage),
-            reinterpret_cast<void**>(&g_original_load_file_package), true) &&
-        InstallHook("wwise.package.unload", g_unload_file_package,
-            reinterpret_cast<void*>(&HookUnloadFilePackage),
-            reinterpret_cast<void**>(&g_original_unload_file_package), true) &&
-        PrepareNativeUnloadHook();
-    if (!required) {
-        if (g_host->release_module_hooks) {
-            g_host->release_module_hooks(g_host->context, kModuleId);
-        }
-        ClearOriginals();
-        g_state.store(ModuleState::Failed, std::memory_order_release);
-        LogState(ModuleState::Failed, "required dynamic voice hooks could not be installed");
-        return false;
-    }
-
-    // These routes are optional because different client builds may omit or
-    // rename auxiliary voice paths. The core external-source route remains
-    // active when an auxiliary contract is unavailable.
+    // Observe available request paths. Language packages and short-media
+    // registration are installed separately, only if their data is present.
+    InstallHook("voice.player.play", g_play_voice,
+        reinterpret_cast<void*>(&HookPlayVoice),
+        reinterpret_cast<void**>(&g_original_play_voice), false);
+    InstallHook("audio.external-event", g_external_event,
+        reinterpret_cast<void*>(&HookExternalEvent),
+        reinterpret_cast<void**>(&g_original_external_event), false);
     InstallHook("voice.player.play-internal", g_internal_play_voice,
         reinterpret_cast<void*>(&HookInternalPlayVoice),
         reinterpret_cast<void**>(&g_original_internal_play_voice), false);
@@ -2755,7 +2565,7 @@ bool InstallHooks() {
             reinterpret_cast<void*>(&HookVoDuration),
             reinterpret_cast<void**>(&g_original_vo_duration), false);
     } else {
-        Log("[voice-duration-leaf] VoiceData getters unavailable; leaf hook skipped");
+        BE_LOG(Warn, "[voice-duration-leaf] VoiceData getters unavailable; leaf hook skipped");
     }
     InstallHook("audio.external-event-by-id", g_external_event_by_id,
         reinterpret_cast<void*>(&HookExternalEventById),
@@ -2819,15 +2629,16 @@ bool InstallHooks() {
         if (hooks_released) {
             ClearOriginals();
         }
-        g_state.store(ModuleState::Failed, std::memory_order_release);
-        LogState(ModuleState::Failed, cleanup_ready && hooks_released
+        g_state.store(cleanup_ready && hooks_released ? ModuleState::Disabled : ModuleState::Failed,
+            std::memory_order_release);
+        LogState(g_state.load(), cleanup_ready && hooks_released
             ? "configured voice catalogs could not be staged"
             : "catalog staging cleanup failed; process teardown is required");
         return false;
     }
 
     g_state.store(ModuleState::Active, std::memory_order_release);
-    Log("[voice-route] voice routing active, short media registration deferred until playback");
+    BE_LOG(Info, "[voice-route] voice routing active, short media registration deferred until playback");
     return true;
 }
 
@@ -2835,7 +2646,7 @@ bool StopHooks() {
     {
         std::lock_guard lock(g_catalog_mutex);
         if (!UnapplyCatalog()) {
-            Log("[voice-catalog] hooks were retained because Wwise still owns "
+            BE_LOG(Info, "[voice-catalog] hooks were retained because Wwise still owns "
                 "one or more pointers into catalog memory");
             return false;
         }
@@ -2844,7 +2655,7 @@ bool StopHooks() {
         const BE_Result result = g_host->release_module_hooks(
             g_host->context, kModuleId);
         if (result != BE_Result_Ok) {
-            Log("[voice-hook] release failed result=" +
+            BE_LOG(Error, "[voice-hook] release failed result=" +
                 std::string(ResultName(result)));
             return false;
         }
@@ -2895,12 +2706,6 @@ bool ParseConfiguration(const char* text, VoiceConfiguration& output,
                 return false;
             }
             output.custom_replacements = parsed;
-        } else if (key == "voice_diagnostics") {
-            if (!ParseBool(value, parsed)) {
-                error = "voice_diagnostics must be a boolean";
-                return false;
-            }
-            output.diagnostics = parsed;
         } else if (key == "replace_narrative_voice") {
             if (!ParseBool(value, parsed)) {
                 error = "replace_narrative_voice must be a boolean";
@@ -2913,7 +2718,7 @@ bool ParseConfiguration(const char* text, VoiceConfiguration& output,
     }
     // Saved language preferences remain in the INI while their switch is off.
     // A custom-only pack must not activate them or require their PCK catalogs.
-    std::string rules = output.routing_enabled ? output.language_rules : std::string{};
+    std::string rules = output.enabled && output.routing_enabled ? output.language_rules : std::string{};
     while (!rules.empty()) {
         const size_t separator = rules.find_first_of(",;");
         const std::string item = std::string(Trim(rules.substr(0, separator)));
@@ -2935,6 +2740,11 @@ bool ParseConfiguration(const char* text, VoiceConfiguration& output,
         std::string speaker(Trim(item.substr(0, pair_separator)));
         std::transform(speaker.begin(), speaker.end(), speaker.begin(),
             [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+        if (speaker.empty() || speaker == "." || speaker == ".." ||
+            speaker.find_first_of("/\\:") != speaker.npos) {
+            error = "invalid speaker identity";
+            return false;
+        }
         const int language = ParseLanguage(item.substr(pair_separator + 1));
         if (language < -1) {
             error = "voice_language_rules contains an unsupported language";
@@ -2950,8 +2760,12 @@ bool ParseConfiguration(const char* text, VoiceConfiguration& output,
         if (separator == std::string::npos) break;
         rules.erase(0, separator + 1);
     }
-    output.enabled = output.enabled &&
-        (output.routing_enabled || output.custom_replacements);
+    std::sort(output.rules.begin(), output.rules.end(),
+        [](const auto& a, const auto& b) { return a.speaker < b.speaker; });
+    output.routing_enabled = std::any_of(output.rules.begin(), output.rules.end(),
+        [](const auto& rule) { return rule.language >= 0; });
+    if (!output.routing_enabled) output.rules.clear();
+    output.enabled = output.enabled && (output.routing_enabled || output.custom_replacements);
     return true;
 }
 
@@ -2971,28 +2785,29 @@ bool SameRoutingRules(const std::vector<VoiceRule>& left,
 
 void CommitConfiguration(VoiceConfiguration configuration) {
     const bool enabled = configuration.enabled;
-    const bool diagnostics = configuration.diagnostics;
     const bool replace_narrative = configuration.replace_narrative;
     const bool has_rules = !configuration.rules.empty();
     {
         std::lock_guard lock(g_configuration_mutex);
+        const bool changed = g_configuration.enabled != enabled ||
+            g_configuration.custom_replacements != configuration.custom_replacements ||
+            g_configuration.replace_narrative != replace_narrative ||
+            !SameRoutingRules(g_configuration.rules,configuration.rules);
         g_configuration = std::move(configuration);
+        if (changed) g_configuration_generation.fetch_add(1, std::memory_order_acq_rel);
     }
-    g_configuration_generation.fetch_add(1, std::memory_order_acq_rel);
-    g_diagnostics_enabled.store(diagnostics, std::memory_order_release);
     g_replace_narrative.store(replace_narrative, std::memory_order_release);
-    Log("[voice-config] enabled=" + std::string(enabled ? "true" : "false") +
-        " diagnostics=" + (diagnostics ? "true" : "false") +
+    BE_LOG(Info, "[voice-config] enabled=" + std::string(enabled ? "true" : "false") +
         " narrative=" + (replace_narrative ? "true" : "false") +
         " rules=" + (has_rules ? "configured" : "none"));
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->resolve_method || !host->create_hook ||
         !host->release_module_hooks || !host->resolve_field ||
         !host->copy_catalog_root || !host->copy_managed_string || !host->string_new ||
-        !host->runtime_invoke || !host->field_get_value_object || !host->log) {
+        !host->runtime_invoke || !host->log) {
         return BE_Result_ContractMismatch;
     }
     g_host = host;
@@ -3006,7 +2821,6 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     g_duration_hits.store(0, std::memory_order_release);
     g_duration_by_id_hits.store(0, std::memory_order_release);
     g_vo_duration_hits.store(0, std::memory_order_release);
-    g_native_custom_path_hits.store(0, std::memory_order_release);
     g_language_override_hits.store(0, std::memory_order_release);
     g_lip_dialog_hits.store(0, std::memory_order_release);
     g_lip_load_hits.store(0, std::memory_order_release);
@@ -3019,10 +2833,6 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     g_unload_pcks_hits.store(0, std::memory_order_release);
     g_auxiliary_mount_depth.store(0, std::memory_order_release);
     {
-        std::lock_guard lock(g_native_language_mutex);
-        g_native_speaker_languages.clear();
-    }
-    {
         std::lock_guard lock(g_package_mutex);
         g_language_package_ready.fill(false);
         g_language_package_retry_at.fill(0);
@@ -3030,7 +2840,7 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     if (!ResolveRuntimeContract()) {
         return BE_Result_ContractMismatch;
     }
-    Log("[voice-config] waiting for BetterEndfieldNext module configuration");
+    BE_LOG(Info, "[voice-config] waiting for BetterEndfieldNext module configuration");
     return BE_Result_Ok;
 }
 
@@ -3042,11 +2852,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
     VoiceConfiguration next;
     std::string error;
     if (!ParseConfiguration(configuration, next, error)) {
-        Log("[voice-config] rejected configuration: " + error);
-        return BE_Result_InvalidArgument;
-    }
-    if (next.enabled && next.rules.empty() && !next.custom_replacements) {
-        Log("[voice-config] enabled voice routing requires at least one language rule");
+        BE_LOG(Warn, "[voice-config] rejected configuration: " + error);
         return BE_Result_InvalidArgument;
     }
     const ModuleState state = g_state.load(std::memory_order_acquire);
@@ -3063,8 +2869,8 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
     if (!next.enabled) {
         if (state == ModuleState::Active && !StopHooks()) {
             LogState(ModuleState::Active,
-                "disable refused because catalog cleanup was incomplete");
-            return BE_Result_Failed;
+                "disable pending while catalog cleanup completes");
+            return BE_Result_NotReady;
         }
         CommitConfiguration(std::move(next));
         g_state.store(ModuleState::Disabled, std::memory_order_release);
@@ -3073,10 +2879,16 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
     }
     if (state == ModuleState::Ready || state == ModuleState::Disabled) {
         CommitConfiguration(std::move(next));
-        return InstallHooks() ? BE_Result_Ok : BE_Result_Failed;
+        if (InstallHooks()) return BE_Result_Ok;
+        return g_state.load() == ModuleState::Disabled ? BE_Result_InvalidArgument : BE_Result_Failed;
     }
     if (state == ModuleState::Active) {
-        if (SameRoutingRules(previous.rules, next.rules) &&
+        bool resident;
+        {
+            std::lock_guard lock(g_catalog_mutex);
+            resident = g_catalog_loaded && !g_catalog_retiring;
+        }
+        if (resident && SameRoutingRules(previous.rules, next.rules) &&
             previous.custom_replacements == next.custom_replacements) {
             CommitConfiguration(std::move(next));
             return BE_Result_Ok;
@@ -3088,9 +2900,8 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
         {
             std::lock_guard lock(g_catalog_mutex);
             if (!UnapplyCatalog()) {
-                Log("[voice-config] hot update refused because previous catalog "
-                    "routes remain registered");
-                return BE_Result_Failed;
+                BE_LOG(Info, "[voice-config] hot update pending while previous routes remain registered");
+                return BE_Result_NotReady;
             }
             staged = LoadConfiguredCatalogs(
                 next.rules, next.custom_replacements);
@@ -3105,18 +2916,18 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
         }
         if (staged) {
             CommitConfiguration(std::move(next));
-            Log("[voice-config] merged resident routes updated; Wwise activation "
+            BE_LOG(Info, "[voice-config] merged resident routes updated; Wwise activation "
                 "will occur at the next configured voice");
             return BE_Result_Ok;
         }
         if (old_routes_restored) {
-            Log("[voice-config] catalog update failed; previous resident routes "
+            BE_LOG(Error, "[voice-config] catalog update failed; previous resident routes "
                 "restaged for deferred activation");
         } else if (!cleanup_ready) {
-            Log("[voice-config] catalog update cleanup is incomplete; resident "
+            BE_LOG(Warn, "[voice-config] catalog update cleanup is incomplete; resident "
                 "storage and hooks were retained");
         } else {
-            Log("[voice-config] catalog update and previous-route restore both failed");
+            BE_LOG(Error, "[voice-config] catalog update and previous-route restore both failed");
         }
         return BE_Result_Failed;
     }
@@ -3130,14 +2941,13 @@ void BE_CALL Shutdown() {
         g_original_external_event_internal || g_original_load_file_package ||
         g_original_unload_file_package || g_original_pinvoke_unload_file_package ||
         g_original_native_unload_file_package ||
-        g_original_unload_pcks || g_original_duration_by_id ||
-        g_original_vo_duration || g_original_get_voice_path ||
+        g_original_unload_pcks || g_original_duration_by_id || g_original_vo_duration ||
         g_original_channel_play ||
         g_original_play_event || g_original_narrative || g_original_duration ||
         g_original_voice_language || g_original_lip_dialog ||
         g_original_lip_load) {
         if (!StopHooks()) {
-            Log("[voice-state] shutdown cleanup incomplete; catalog storage "
+            BE_LOG(Warn, "[voice-state] shutdown cleanup incomplete; catalog storage "
                 "remains resident until process teardown");
         }
     }
@@ -3146,8 +2956,8 @@ void BE_CALL Shutdown() {
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
-    {kModuleId, "Voice Language", "3.1.1", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{
+    {kModuleId, "Voice Language", "3.1.1", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown};
@@ -3155,6 +2965,9 @@ const BE_ModuleApiV1 kApi{
 } // namespace
 } // namespace BetterEndfieldNext::Voice
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &BetterEndfieldNext::Voice::kApi;
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

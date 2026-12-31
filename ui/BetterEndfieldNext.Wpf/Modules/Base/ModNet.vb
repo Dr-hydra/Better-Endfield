@@ -3,194 +3,7 @@ Imports System.Threading.Tasks
 
 Public Module ModNet
 
-#Region "网络请求"
-
-    ''' <summary>
-    ''' 发送一次网络请求并获取返回内容。
-    ''' </summary>
-    Public Function NetRequestByClient(Url As String, Optional Method As HttpMethod = Nothing,
-            Optional Content As Object = Nothing, Optional ContentType As String = Nothing, Optional Accept As String = "*/*",
-            Optional Timeout As Integer = 25000, Optional Headers As String(,) = Nothing, Optional RequireJson As Boolean = False,
-            Optional Encoding As Encoding = Nothing, Optional SimulateBrowserHeaders As Boolean = False, Optional MakeLog As Boolean = True) As String
-        If Method Is Nothing Then Method = HttpMethod.Get
-        If MakeLog Then Logger.Info($"发起网络请求（{Method.Method}，{Url}），最大超时 {Timeout}")
-        Try
-            Dim HeaderDictionary = If(Headers, {}).ToDictionary
-            If ContentType IsNot Nothing Then HeaderDictionary("Content-Type") = ContentType
-            If Accept IsNot Nothing Then HeaderDictionary("Accept") = Accept
-            Dim Result = SendRequest(Url, Method, Content, HeaderDictionary, Timeout:=Timeout, Encoding:=Encoding, SimulateBrowserHeaders:=SimulateBrowserHeaders).GetString(Encoding)
-            '检查结果是否为完整 JSON（在 #6683 中可能返回空，在被 GFW 截断时可能不完整）
-            '在此处检查并报错，可以让 NetRequestByClientRetry 等方法进行重试
-            If RequireJson Then
-                Result = Result.Trim((vbCrLf & " ").ToCharArray) 'Authlib-Injector 的结果会在末尾附带一个空行
-                If Not (Result.StartsWithF("{") AndAlso Result.EndsWithF("}")) AndAlso
-                   Not (Result.StartsWithF("[") AndAlso Result.EndsWithF("]")) Then
-                    Throw New FormatException("返回结果并非 JSON 格式：" &
-                    If(Result.Length > 2000, Result.Substring(0, 1000) & "..." & Result.Substring(Result.Length - 1000), Result))
-                End If
-            End If
-            Return Result
-        Catch ex As FormatException
-            Throw
-        Catch ex As ThreadInterruptedException
-            Throw
-        Catch ex As Exception
-            If MakeLog Then Logger.Warn(ex, "网络请求失败")
-            Throw
-        End Try
-    End Function
-    ''' <summary>
-    ''' 发送网络请求并获取返回内容。
-    ''' 会进行至多 45 秒 3 次的尝试，允许最长 30s 的超时。
-    ''' </summary>
-    ''' <param name="BackupUrl">如果第一次尝试失败，换用的备用 URL。</param>
-    Public Function NetRequestByClientRetry(Url As String, Optional Method As HttpMethod = Nothing, Optional BackupUrl As String = Nothing,
-            Optional Content As Object = Nothing, Optional ContentType As String = Nothing, Optional Accept As String = "*/*",
-            Optional Headers As String(,) = Nothing, Optional RequireJson As Boolean = False,
-            Optional Encoding As Encoding = Nothing, Optional SimulateBrowserHeaders As Boolean = False) As String
-        Dim RetryCount As Integer = 0
-        Dim RetryException As Exception = Nothing
-        Dim StartTime As Long = GetTimeMs()
-        Try
-Retry:
-            Select Case RetryCount
-                Case 0 '正常尝试
-                    Return NetRequestByClient(Url, Method, Content, ContentType, Accept, 10000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
-                Case 1 '慢速重试
-                    Thread.Sleep(500)
-                    Return NetRequestByClient(Url, Method, Content, ContentType, Accept, 30000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
-                Case Else '快速重试
-                    If GetTimeMs() - StartTime > 5500 Then
-                        '若前两次加载耗费 5 秒以上，才进行重试
-                        Thread.Sleep(500)
-                        Return NetRequestByClient(Url, Method, Content, ContentType, Accept, 4000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
-                    Else
-                        Throw RetryException
-                    End If
-            End Select
-        Catch ex As ThreadInterruptedException
-            Throw
-        Catch ex As Exception
-            If TypeOf ex Is HttpRequestCodeException Then
-                If CType(ex, HttpRequestCodeException).StatusCode = HttpStatusCode.Forbidden Then Throw
-                If CType(ex, HttpRequestCodeException).StatusCode = HttpStatusCode.NotFound Then Throw
-                If CType(ex, HttpRequestCodeException).StatusCode = 429 Then Thread.Sleep(10000) 'Too Many Requests
-            End If
-            '重试
-            Select Case RetryCount
-                Case 0
-                    RetryException = ex
-                    RetryCount += 1
-                    GoTo Retry
-                Case 1
-                    RetryCount += 1
-                    GoTo Retry
-                Case Else
-                    Throw
-            End Select
-        End Try
-    End Function
-    ''' <summary>
-    ''' 生成数个线程，同时发送网络请求并获取返回内容。
-    ''' 每个线程开始之前会略有延迟。
-    ''' </summary>
-    Public Function NetRequestByClientMultiple(Url As String, Optional Method As HttpMethod = Nothing, Optional ThreadCount As Integer = 3,
-            Optional Content As Object = Nothing, Optional ContentType As String = Nothing, Optional Accept As String = "*/*",
-            Optional Headers As String(,) = Nothing, Optional RequireJson As Boolean = False, Optional Timeout As Integer = 25000,
-            Optional Encoding As Encoding = Nothing, Optional SimulateBrowserHeaders As Boolean = False) As String
-        Dim Threads As New List(Of Thread)
-        Dim RequestResult = Nothing
-        Dim RequestEx As Exception = Nothing
-        Dim FailCount As Integer = 0
-        For i = 1 To ThreadCount
-            Dim th As New Thread(
-            Sub()
-                Try
-                    RequestResult = NetRequestByClient(Url, Method, Content, ContentType, Accept, Timeout, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
-                Catch ex As Exception
-                    FailCount += 1
-                    RequestEx = ex
-                End Try
-            End Sub)
-            th.Start()
-            Threads.Add(th)
-            Thread.Sleep(i * 250)
-            If RequestResult IsNot Nothing Then GoTo RequestFinished
-        Next
-        Do While True
-            If RequestResult IsNot Nothing Then
-RequestFinished:
-                Try
-                    For Each th In Threads
-                        If th.IsAlive Then th.Interrupt()
-                    Next
-                Catch
-                End Try
-                Return RequestResult
-            ElseIf FailCount = ThreadCount Then
-                Try
-                    For Each th In Threads
-                        If th.IsAlive Then th.Interrupt()
-                    Next
-                Catch
-                End Try
-                Throw RequestEx
-            End If
-            Thread.Sleep(20)
-        Loop
-        Return Nothing
-    End Function
-
-    ''' <summary>
-    ''' 以多线程下载网页文件的方式获取内容。
-    ''' 不支持缓存协商；若需缓存协商，需要换用 NetRequestByClient。
-    ''' </summary>
-    Public Function NetRequestByLoader(Url As String, Optional Timeout As Integer = 45000, Optional IsJson As Boolean = False, Optional SimulateBrowserHeaders As Boolean = False) As String
-        Return NetRequestByLoader({Url}, Timeout, IsJson, SimulateBrowserHeaders)
-    End Function
-    ''' <summary>
-    ''' 以多线程下载网页文件的方式获取内容。
-    ''' 不支持缓存协商；若需缓存协商，需要换用 NetRequestByClient。
-    ''' </summary>
-    Public Function NetRequestByLoader(Urls As IEnumerable(Of String), Optional Timeout As Integer = 45000, Optional IsJson As Boolean = False, Optional SimulateBrowserHeaders As Boolean = False) As String
-        Dim Temp As String = RequestTaskTempFolder() & "download.txt"
-        Dim NewTask As New LoaderDownload("源码获取 " & GetUuid() & "#", New List(Of NetFile) From {New NetFile(Urls, Temp, New FileChecker With {.IsJson = IsJson}, SimulateBrowserHeaders)})
-        Try
-            NewTask.WaitForExitTime(Timeout, TimeoutMessage:="连接服务器超时（第一下载源：" & Urls.First & "）")
-            Dim Result = FileUtils.ReadAsString(Temp)
-            FileUtils.Delete(Temp)
-            Return Result
-        Finally
-            NewTask.Interrupt()
-        End Try
-    End Function
-
-#End Region
-
 #Region "文件下载"
-
-    ''' <summary>
-    ''' 通过网络请求直接下载小文件，若文件已存在将被覆盖。
-    ''' 不建议用于下载大文件。
-    ''' </summary>
-    Public Sub NetDownloadByClient(Url As String, LocalPath As String, Optional SimulateBrowserHeaders As Boolean = False)
-        Logger.Info($"通过网络请求直接下载小文件：{Url} → {LocalPath}")
-        Dim RetryCount As Integer = 0
-Retry:
-        Try
-            FileUtils.Write(LocalPath, SendRequest(Url, HttpMethod.Get, SimulateBrowserHeaders:=SimulateBrowserHeaders))
-        Catch ex As ThreadInterruptedException
-            FileUtils.Delete(LocalPath)
-            Throw
-        Catch ex As Exception
-            FileUtils.Delete(LocalPath)
-            If RetryCount < 2 Then
-                RetryCount += 1
-                GoTo Retry
-            End If
-            Throw New HttpRequestException($"通过网络请求直接下载小文件失败（{LocalPath}）", ex)
-        End Try
-    End Sub
 
     ''' <summary>
     ''' 通过多线程下载引擎下载文件。
@@ -218,103 +31,12 @@ Retry:
 
 #Region "基础请求引擎"
 
-    '基础请求函数
-    Private Function SendRequest(Url As String, Method As HttpMethod,
-            Optional Content As Object = Nothing, Optional Headers As Dictionary(Of String, String) = Nothing,
-            Optional SimulateBrowserHeaders As Boolean = False, Optional Timeout As Integer = 25000, Optional Encoding As Encoding = Nothing) As Byte()
-        If RunInUi() AndAlso Not Url.Contains("//127.") Then Throw New Exception("在 UI 线程执行了网络请求")
-        Dim Request As HttpRequestMessage = Nothing, CancelToken As CancellationTokenSource = Nothing,
-            Response As HttpResponseMessage = Nothing, HostIp As String = Nothing
-        Try
-            Url = SecretCdnSign(Url)
-            Request = New HttpRequestMessage(Method, Url)
-            '写入 Content
-            If Content IsNot Nothing AndAlso Request.Method <> HttpMethod.Get AndAlso Request.Method <> HttpMethod.Head Then
-                If TypeOf Content Is HttpContent Then
-                    Request.Content = DirectCast(Content, HttpContent)
-                ElseIf TypeOf Content Is Byte() Then
-                    Request.Content = New ByteArrayContent(DirectCast(Content, Byte()))
-                ElseIf Content IsNot Nothing Then
-                    Request.Content = New ByteArrayContent(If(Encoding, Encoding.UTF8).GetBytes(Content.ToString()))
-                End If
-            End If
-            '写入 Headers
-            For Each Header In If(Headers, New Dictionary(Of String, String))
-                If Header.Key.Lower = "content-type" Then
-                    Request.Content?.Headers.TryAddWithoutValidation(Header.Key, Header.Value)
-                Else
-                    Request.Headers.TryAddWithoutValidation(Header.Key, Header.Value)
-                End If
-            Next
-            SecretHeadersSign(Url, Request, SimulateBrowserHeaders)
-            'DNS 解析
-            CancelToken = New CancellationTokenSource(Timeout)
-            HostIp = DNSLookup(Request, CancelToken.Token)
-            If HostIp IsNot Nothing Then IPReliability.GetOrAdd(HostIp, -0.01) '预先降低一点，这样快速的重复请求会使用不同的 IP 以提高成功率
-            '发送请求
-            SyncLock RequestClientLock
-                If RequestClient Is Nothing Then
-                    '刻意不引入 HTTP 响应缓存：软件更新检查必须拿到最新响应，缓存只会读到旧版本。
-                    RequestClient = New HttpClient(New HttpClientHandler With {
-                        .AutomaticDecompression = DecompressionMethods.Deflate Or DecompressionMethods.GZip,
-                        .UseCookies = False '不设为 False 就不能从 Header 手动传入 Cookies
-                    })
-                End If
-            End SyncLock
-            ResilientUtils.RetryOn(Of FileNotFoundException, IOException)(
-            Sub()
-                CancelToken.Dispose() : CancelToken = New CancellationTokenSource(Timeout)
-                Response = RequestClient.SendAsync(Request, HttpCompletionOption.ResponseHeadersRead, CancelToken.Token).GetResultWithTimeout(CancelToken, Timeout)
-            End Sub)
-            Dim ResponseBytes As Byte()
-            CancelToken.Dispose() : CancelToken = New CancellationTokenSource(Timeout)
-            Using ResponseStream = Response.Content.ReadAsStreamAsync().GetResultWithTimeout(CancelToken, Timeout)
-                Using Stream As New MemoryStream
-                    ResponseStream.CopyToAsync(Stream, 81920, CancelToken.Token).GetResultWithTimeout(CancelToken, Timeout)
-                    ResponseBytes = Stream.ToArray()
-                End Using
-            End Using
-            '输出
-            If Response.IsSuccessStatusCode Then
-                RecordIPReliability(HostIp, 0.5)
-                Return ResponseBytes
-            Else
-                RecordIPReliability(HostIp, -0.7)
-                Dim ResponseMessage = ResponseBytes.GetString(Encoding)
-                Throw New HttpRequestCodeException(
-                    $"错误码 {Response.StatusCode} ({CInt(Response.StatusCode)})，{Method}，{Url}，{HostIp}" &
-                    If(String.IsNullOrEmpty(ResponseMessage), "", vbCrLf & ResponseMessage), Response.StatusCode, ResponseMessage)
-            End If
-        Catch ex As ThreadInterruptedException
-            Throw
-        Catch ex As HttpRequestException
-            Throw
-        Catch ex As Exception
-            RecordIPReliability(HostIp, -1)
-            If TypeOf ex Is OperationCanceledException OrElse TypeOf ex Is TimeoutException Then 'CancellationToken 超时
-                Throw New WebException($"连接服务器超时，请稍后再试，或使用 VPN 改善网络环境（{Method}, {Url}，IP：{HostIp}）", WebExceptionStatus.Timeout)
-            ElseIf ex.IsBadNetwork Then
-                Throw New WebException($"网络请求失败，请稍后再试，或使用 VPN 改善网络环境（{Method}, {Url}，IP：{HostIp}）", WebExceptionStatus.Timeout)
-            Else
-                Throw New Exception($"网络请求出现意外异常（{Method}, {Url}，{HostIp}）", ex)
-            End If
-        Finally
-            Request?.Dispose()
-            CancelToken?.Dispose()
-            Response?.Dispose()
-        End Try
-    End Function
-    Private RequestClient As HttpClient = Nothing
-    Private RequestClientLock As New Object
-
     ''' <summary>
     ''' 进行 DNS 解析。它仅在选择的 IP 与系统默认的不一致时才对 URL 中的 Host 进行替换。
     ''' 返回请求时应使用的 IP。若解析失败，则返回 Nothing。
     ''' </summary>
     Private Function DNSLookup(Request As HttpRequestMessage, CancelToken As CancellationToken) As String
         Dim Host = Request.RequestUri.Host
-        '不对部分有严格 SNI 限制的域名进行 DNS 解析（#8295）
-        If {"mojang.com", "minecraft.net", "minecraftservices.com"}.Any(Function(h) Host.ContainsIgnoreCase(h)) Then Return Nothing
         '若一分钟内已失败过，则不再重复尝试解析，以减少断网时的 Exception 数量
         Dim LastFailureTime As Date
         If DNSFailureRecord.TryGetValue(Host, LastFailureTime) Then
@@ -346,7 +68,6 @@ Retry:
         If IPv4Targets.Any AndAlso IPv6Targets.Any Then
             Dim IPv4Reliability = IPv4Targets.Max(Function(i) Reliabilities(i))
             Dim IPv6Reliability = IPv6Targets.Max(Function(i) Reliabilities(i))
-            If Host = "api.modrinth.com" Then IPv6Reliability -= 0.1 '让 Modrinth 优先使用 IPv4 地址（#6887）
             Logger.Trace(Function() $"DNS IPv4/IPv6 选择（{Host}），IPv4 {IPv4Reliability:0.000}，IPv6 {IPv6Reliability:0.000}")
             Candidates = If(IPv4Reliability >= IPv6Reliability, IPv4Targets, IPv6Targets)
         End If
@@ -925,9 +646,7 @@ StartSingleThreadDownload:
                     '是否禁用多线程，以及规定碎片大小
                     Dim Source As NetSource = GetSource()
                     If Source Is Nothing Then Return Nothing
-                    Dim TargetUrl As String = Source.Url
-                    If TargetUrl.Contains("pcl2-server") OrElse TargetUrl.Contains("meloong.com") OrElse TargetUrl.Contains("bmclapi") OrElse TargetUrl.Contains("github.com") OrElse
-                       TargetUrl.Contains("optifine.net") OrElse TargetUrl.Contains("momot.rs") Then Return Nothing
+                    If Source.Url.Contains("github.com") Then Return Nothing
                     '寻找最大碎片
                     'FUTURE: 下载引擎重做，计算下载源平均链接时间和线程下载速度，按最高时间节省来开启多线程
                     Dim FilePieceMax As NetThread = Threads
@@ -1159,7 +878,7 @@ SourceBreak:
             If IsMergeFailure OrElse IsRangeNotSupported OrElse
                ex.Message.Contains("(502)") OrElse ex.Message.Contains("(404)") OrElse
                ex.Message.Contains("未能解析") OrElse ex.Message.Contains("无返回数据") OrElse ex.Message.Contains("空间不足") OrElse
-               ((ex.Message.Contains("(403)") OrElse ex.Message.Contains("(429)")) AndAlso Not Th.Source.Url.Contains("bmclapi")) OrElse 'BMCLAPI 的部分源在高频率请求下会返回 403/429，所以不应因此禁用下载源
+               (ex.Message.Contains("(403)") OrElse ex.Message.Contains("(429)")) OrElse
                (Th.Source.FailCount >= NetTaskThreadLimit.Clamp(5, 30) AndAlso DownloadDone < 1) OrElse Th.Source.FailCount > NetTaskThreadLimit + 2 Then
                 '当一个下载源有多个线程在下载时，只选择其中一个线程进行后续处理
                 Dim IsThisFail As Boolean = False
@@ -1507,139 +1226,23 @@ FinishExCatch:
                     '接入下载管理器，获取新开始下载的文件列表
                     Dim NewFiles = NetManager.Start(Me)
 
-                    '====================================
-                    ' 已存在文件查找
-                    '====================================
-
-                    '整理允许进行查找的文件
-                    Dim FilesToCheck As New List(Of NetFile)
-                    For Each File In NewFiles
-                        If File.Check?.CanUseExistsFile Then
-                            FilesToCheck.Add(File)
-                        Else '不允许，直接开始下载
+                    For Each item As NetFile In NewFiles
+                        If item.State >= NetState.WaitingToDownload Then Continue For
+                        If item.Check IsNot Nothing AndAlso item.Check.CanUseExistsFile AndAlso item.Check.Check(item.LocalPath) Is Nothing Then
+                            item.IsCopy = True
+                            item.Finish(False)
+                        Else
                             SyncLock LockState
-                                File.State = NetState.WaitingToDownload
-                                File.IsCopy = False
+                                item.State = NetState.WaitingToDownload
+                                item.IsCopy = False
                             End SyncLock
                         End If
                     Next
-                    If Not FilesToCheck.Any Then Return
-                    '获取可复用文件查找目录。旧 Minecraft 实例列表已移除，仅保留官方默认目录兜底。
-                    Dim Folders As New List(Of String)
-                    Folders.Add(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) & "\.minecraft\") '总是添加官启文件夹，因为 HMCL 会把所有文件存在这里
-                    Folders = Folders.Distinct.Where(Function(f) DirectoryUtils.Exists(f)).ToList
-                    '平均分配到多个检查线程
-                    Dim ThreadCount As Integer = (FilesToCheck.Count \ 40).Clamp(1, 8) '每个线程至少 40 个文件，最多 8 线程
-                    If ThreadCount = 1 Then '只有一个线程，直接执行
-                        CheckExistingFiles(FilesToCheck, Folders)
-                    Else
-                        Dim BaseSize = FilesToCheck.Count \ ThreadCount
-                        Dim Remainder = FilesToCheck.Count Mod ThreadCount
-                        Dim Index = 0
-                        For i = 0 To ThreadCount - 1
-                            Dim Size = BaseSize + If(i < Remainder, 1, 0)
-                            Dim ThreadFiles = FilesToCheck.GetRange(Index, Size)
-                            Index += Size
-                            RunInNewThread(Sub() CheckExistingFiles(ThreadFiles, Folders), $"下载 文件复制 {Uuid}/{GetUuid()}")
-                        Next
-                    End If
                 Catch ex As Exception
                     OnFail(New List(Of Exception) From {New Exception("下载初始化失败", ex)})
                 End Try
             End Sub, "L/下载 " & Uuid)
         End Sub
-        Private Sub CheckExistingFiles(Files As List(Of NetFile), FolderList As List(Of String))
-            Try
-                Logger.Trace(Function() $"文件检查开始，本线程负责 {Files.Count} 个文件，首个文件为 {Files.FirstOrDefault?.LocalName}")
-                '列出 MC 文件夹中的各个版本文件夹
-                Dim VersionFolders As New List(Of String)
-                For Each McFolder In FolderList
-                    For Each VersionFolder In DirectoryUtils.GetDirectories(McFolder & "versions\", True)
-                        VersionFolders.Add(PathUtils.AddSlashSuffix(VersionFolder))
-                    Next
-                Next
-                '处理每个文件
-                For Each File As NetFile In Files
-                    Dim Target As String = CheckExistingFile(FolderList, VersionFolders, File)
-                    Logger.Trace(Function() $"本地文件匹配：{File.LocalName} → {If(Target, "无匹配")}，当前状态 {File.State}")
-                    If File.State >= NetState.WaitingToDownload Then Continue For '中断
-                    '已找到相同文件
-                    If Target IsNot Nothing Then
-                        File.IsCopy = True
-                        Try
-                            FileUtils.Copy(Target, File.LocalPath)
-                            File.Finish(False)
-                            Continue For
-                        Catch
-                        End Try
-                    End If
-                    '回退到下载
-                    SyncLock LockState
-                        File.State = NetState.WaitingToDownload
-                        File.IsCopy = False
-                    End SyncLock
-                Next
-            Catch ex As Exception
-                OnFail(New List(Of Exception) From {New Exception("下载已存在文件查找失败", ex)})
-            End Try
-        End Sub
-        Private Function CheckExistingFile(FolderList As List(Of String), VersionFolders As List(Of String), File As NetFile) As String
-            '目标文件已存在
-            If File.Check.Check(File.LocalPath) Is Nothing Then Return File.LocalPath
-            '在设置中禁用了复制
-            If Settings.Get(Of Boolean)("SystemDebugSkipCopy") Then Return Nothing
-            '没有可用的检查规则，只能开始下载
-            If File.Check.Hash Is Nothing AndAlso File.Check.ActualSize < 0 Then Return Nothing
-            '大致判断文件类别
-            Dim TypeIndexes =
-                {"\assets\", "\libraries\", "\versions\", "\mods\", "\coremods\", "\lib\", "\resourcepacks\", "\texturepacks\", "\shaderpacks\"}.
-                Select(Function(FolderName) (FolderName, File.LocalPath.IndexOfF(FolderName, True))).
-                Where(Function(kv) kv.Item2 >= 0).ToList
-            If Not TypeIndexes.Any Then
-                If File.LocalName.EndsWithF(".jar") Then
-                    TypeIndexes.Add(("\versions\", 1)) '总是对 jar 进行版本文件检查，以包括另存为 jar 的情况
-                Else
-                    Return Nothing
-                End If
-            End If
-            Dim Type = BetterEndfieldNext.UiCore.Extensions.EnumerableExtensions.MaxBy(TypeIndexes, Function(kv) kv.Item2).FolderName.TrimStart("\"c)
-            '根据类别进行查找
-            Static Sizes As New ConcurrentDictionary(Of String, Long)
-            Static CheckCandidate As Func(Of String, FileChecker, Boolean) =
-            Function(Candidate, Checker)
-                '快速进行大小校验
-                Dim Length = Sizes.GetOrAdd(Candidate, Function(c) If(FileUtils.Exists(c), FileUtils.GetInfo(c).Length, -1))
-                If Checker.ActualSize <> Length Then Return False
-                '进一步进行 Hash 校验
-                Return Checker.Check(Candidate) Is Nothing
-            End Function
-            Select Case Type
-                Case "assets\", "libraries\"
-                    'assets/libraries：查找 MC 文件夹下的相同路径
-                    For Each Folder In FolderList
-                        Dim Candidate = Folder & Type & File.LocalPath.AfterFirst(Type)
-                        If CheckCandidate(Candidate, File.Check) Then Return Candidate
-                    Next
-                    Return Nothing
-                Case "versions\"
-                    '版本 jar 或 json：查找 MC 文件夹下的各个版本文件夹
-                    For Each VersionFolder In VersionFolders
-                        For Each Candidate In DirectoryUtils.GetFiles(VersionFolder, True, "*." & PathUtils.GetLastPart(File.LocalPath).AfterLast(".").Lower)
-                            If CheckCandidate(Candidate, File.Check) Then Return Candidate
-                        Next
-                    Next
-                Case Else
-                    '社区资源
-                    If File.Check.ActualSize < 0 OrElse File.Check.Hash Is Nothing Then Return Nothing '必须要求指定了文件大小和 Hash
-                    For Each Folder In FolderList.Concat(VersionFolders)
-                        For Each Candidate In DirectoryUtils.GetFiles(Folder & Type, True)
-                            If CheckCandidate(Candidate, File.Check) Then Return Candidate
-                        Next
-                    Next
-            End Select
-            Return Nothing
-        End Function
-
         Public Sub OnFileFinish(File As NetFile)
             '要求全部文件完成
             SyncLock FileRemainLock
@@ -1679,10 +1282,6 @@ FinishExCatch:
                     Dim Detail As String = File.Sources.Select(Function(s) $"{If(s.Ex Is Nothing, "无错误信息。", s.Ex.GetDisplay(False))}（{s.Url}）").Join(vbCrLf)
                     [Error] = New Exception("文件下载失败：" & File.LocalPath & vbCrLf &
                                             "各下载源的错误如下：" & vbCrLf & Detail, [Error])
-                    '上报
-                    Telemetry("文件下载失败",
-                              "FileName", File.LocalName,
-                              "Exception", Detail)
                     Exit For
                 Next
                 '在设置 Error 对象后再更改为失败，避免 WaitForExit 无法捕获错误
@@ -1817,8 +1416,7 @@ FinishExCatch:
                         '为等待中的文件开始线程
                         For Each File As NetFile In WaitingFiles
                             If NetTaskThreadCount >= NetTaskThreadLimit Then Continue While '最大线程数检查
-                            Dim NewThread = File.TryBeginThread()
-                            If NewThread IsNot Nothing AndAlso NewThread.Source.Url.Contains("bmclapi") Then Thread.Sleep(100) '减少 BMCLAPI 请求频率
+                            File.TryBeginThread()
                         Next
                         '为进行中的文件追加线程
                         If Speed >= NetTaskSpeedLimitLow Then Continue While '下载速度足够，无需新增
@@ -1837,8 +1435,7 @@ FinishExCatch:
                             End If
                             '新增线程
                             If PreparingCount > DownloadingCount Then Continue For '准备中的线程已多于下载中的线程，不再新增
-                            Dim NewThread = File.TryBeginThread()
-                            If NewThread IsNot Nothing AndAlso NewThread.Source.Url.Contains("bmclapi") Then Thread.Sleep(100) '减少 BMCLAPI 请求频率
+                            File.TryBeginThread()
                         Next
                     End While
                 Catch ex As Exception
@@ -1916,75 +1513,6 @@ FinishExCatch:
 
     End Class
 
-    ''' <summary>
-    ''' 是否有正在进行中、需要在下载管理页面显示的下载任务？
-    ''' </summary>
-    Public Function HasDownloadingTask(Optional IgnoreCustomDownload As Boolean = False) As Boolean
-        Return LoaderTaskbar.Any(
-        Function(Task) Task.Show AndAlso Task.State = LoadState.Loading AndAlso
-                       (Not IgnoreCustomDownload OrElse Not Task.Name.ToString.Contains("自定义下载")))
-    End Function
-
 #End Region
-
-#Region "端口"
-
-    ''' <summary>
-    ''' 随机获取单个可用的端口。
-    ''' </summary>
-    Public Function FindFreePort() As Integer
-        Dim Listener As New TcpListener(IPAddress.Loopback, 0)
-        Listener.Start()
-        Dim port As Integer = CType(Listener.LocalEndpoint, IPEndPoint).Port
-        Listener.Stop()
-        Return port
-    End Function
-
-    ''' <summary>
-    ''' 获取当前已被占用的端口列表。
-    ''' </summary>
-    Public Function GetUsedPorts() As List(Of Integer)
-        Dim IPProperties = NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
-        Dim UsedPorts As New List(Of Integer)
-        UsedPorts.AddRange(IPProperties.GetActiveTcpListeners().Select(Function(ep) ep.Port))
-        UsedPorts.AddRange(IPProperties.GetActiveUdpListeners().Select(Function(ep) ep.Port))
-        UsedPorts.AddRange(IPProperties.GetActiveTcpConnections().Select(Function(conn) conn.LocalEndPoint.Port))
-        Return UsedPorts.Distinct().ToList()
-    End Function
-
-    ''' <summary>
-    ''' 寻找数个连续编号的可用端口。
-    ''' </summary>
-    Public Function FindFreePorts(ConsecutiveCount As Integer, ParamArray ExtraBlackLists As Integer()) As List(Of Integer)
-        Dim UsedPorts = GetUsedPorts().Concat(ExtraBlackLists)
-        For port = 12000 + RandomInteger(0, 1000) To 65000 - ConsecutiveCount
-            Dim Range = Enumerable.Range(port, ConsecutiveCount)
-            If Not Range.Any(Function(p) UsedPorts.Contains(p)) Then Return Range.ToList
-        Next
-        Throw New Exception("未能找到可用的端口！")
-    End Function
-
-#End Region
-
-    ''' <summary>
-    ''' 测试 Ping。失败则返回 -1。
-    ''' </summary>
-    Public Function Ping(Ip As String, Optional Timeout As Integer = 10000, Optional MakeLog As Boolean = True) As Integer
-        Dim PingResult As NetworkInformation.PingReply
-        Try
-            PingResult = (New NetworkInformation.Ping).Send(Ip)
-        Catch ex As Exception
-            If MakeLog Then Logger.Info($"Ping {Ip} 失败：{ex.Message}")
-            Return -1
-        End Try
-        If PingResult.Status = NetworkInformation.IPStatus.Success Then
-            If MakeLog Then Logger.Info($"Ping {Ip} 结束：{PingResult.RoundtripTime}ms")
-            Return PingResult.RoundtripTime
-        Else
-            If MakeLog Then Logger.Info($"Ping {Ip} 失败")
-            Return -1
-        End If
-    End Function
-
 
 End Module

@@ -27,17 +27,25 @@ try
     Check(UpdateService.ReadRelease("v99.0.0", UpdateService.ReleasesUrl+"/tag/v99.0.0")?.IsUpdateAvailable==true, "newer stable software release");
     Check(UpdateService.ReadRelease("game-resources",UpdateService.ReleasesUrl+"/tag/game-resources") is null &&
           UpdateService.ReadRelease("99.0.0","https://example.org/") is null,"reject resource tag and unrelated download links");
-    using(var doc=JsonDocument.Parse(JsonSerializer.Serialize(new{resources=new object[]{
-        new{packageType="core",platform="windows",version="1.6.3.3",gameVersion="1.6.3",resourceApi=1},
-        new{packageType="core",platform="windows",version="1.7.2.2",gameVersion="1.7.2",resourceApi=1},
-        new{packageType="preview",platform="android",version="1.6.4.3",gameVersion="1.6.4",resourceApi=1},
-        new{packageType="preview",platform="windows",version="99.6.3.3",gameVersion="99.6.3",resourceApi=1}}})))
+    static object Candidate(string version, string type="core", string platform="windows", string? url=null)
     {
-        Check(DistributionService.SelectLatestCandidate(doc.RootElement)?.GetProperty("version").GetString()=="1.7.2.2","select latest Windows core even when the index still lists newer preview resources");
-        var snap=new GameResourceStore.Snapshot(temp,"1.6.3.3",doc.RootElement);
-        Check(DistributionService.IsUpToDate(snap,"1.6.3.3"),"installed core does not re-download");
-        Check(!DistributionService.IsUpToDate(snap,"1.7.2.1"),"newer core version triggers upgrade");
+        string asset = $"{type}-{version}-{platform}.zip";
+        return new { packageType=type, platform, version, gameVersion=Version.Parse(version).ToString(3), resourceApi=1,
+            asset, bytes=123, url=url ?? new Uri(new Uri(DistributionService.IndexUrl), asset).AbsoluteUri };
     }
+    static JsonElement Index(params object?[] resources) => JsonSerializer.SerializeToElement(new { resources });
+    var index = Index(Candidate("1.6.3.3"), Candidate("1.7.2.2"), Candidate("1.6.4.3","preview","android"), Candidate("99.6.3.3","preview"));
+    Check(DistributionService.SelectLatestCandidate(index)?.GetProperty("version").GetString()=="1.7.2.2","select latest Windows core even when the index still lists newer preview resources");
+    var snap=new GameResourceStore.Snapshot(temp,"1.6.3.3",index);
+    Check(DistributionService.IsUpToDate(snap,"1.6.3.3"),"installed core does not re-download");
+    Check(!DistributionService.IsUpToDate(snap,"1.7.2.1"),"newer core version triggers upgrade");
+    var mixed = Index(null, new {}, Candidate("1.2.3.4"),
+        new { packageType="core", platform="windows", version="2.2.3.4", resourceApi="bad" },
+        new { packageType="core", platform="windows", version="2.2.3.4", gameVersion="2.2.3", resourceApi=1 },
+        Candidate("2.2.3.4", url:"https://unrelated.invalid/test.zip"));
+    Check(DistributionService.SelectLatestCandidate(mixed)?.GetProperty("version").GetString() == "1.2.3.4",
+        "a missing download, malformed or untrusted candidate does not eclipse a compatible version");
+    Check(DistributionService.LocalStatus(null).Status == "missing", "fresh profile is distinct from a damaged pack");
     await Reject(Archive(traversal:true),"reject archive traversal");
     await Reject(Archive(platform:"android"),"reject wrong platform");
     await Reject(Archive(wrongLength:true),"reject truncated inventory");
@@ -95,6 +103,36 @@ try
     await DistributionService.SyncBundledCoreAsync(CancellationToken.None);
     Check(Directory.Exists(active) && GameResourceStore.Resolve("core")?.Version=="91.2.3.0" &&
         DistributionService.IsPinned("core"),"broken software bundle leaves previous selection usable");
+    string damaged = Path.Combine(active, "model/character-names.json");
+    File.Delete(damaged);
+    Check(GameResourceStore.Resolve("core") is null && DistributionService.LocalStatus(null).Status == "damaged",
+        "missing payload is not reported current");
+    await Reject(Archive("91.2.3.0"), "ordinary import is still immutable even for a damaged version");
+    File.WriteAllText(extra, "do not move");
+    try { await DistributionService.ImportAsync(Archive("91.2.3.0"), CancellationToken.None, repair: true); throw new Exception("foreign file moved"); }
+    catch (InvalidDataException) { Check(File.ReadAllText(extra) == "do not move", "explicit repair leaves foreign files intact"); }
+    File.Delete(extra);
+    await DistributionService.ImportAsync(Archive("91.2.3.0"), CancellationToken.None, repair: true);
+    Check(File.Exists(damaged) && GameResourceStore.Resolve("core")?.Version == "91.2.3.0" &&
+        Directory.EnumerateDirectories(windows,".repair-*").Any(), "verified same-version repair preserves the earlier tree");
+    string manifestPath = Path.Combine(active, "manifest.json");
+    string manifest = File.ReadAllText(manifestPath);
+    File.WriteAllText(manifestPath, """{"schemaVersion":2}""");
+    Check(GameResourceStore.Resolve("core") is null && DistributionService.LocalStatus(null) == ("91.2.3.0","incompatible"),
+        "a newer local resource format is distinct from a missing payload");
+    File.WriteAllText(manifestPath, manifest);
+    var pinnedState = File.ReadAllText(state);
+    File.WriteAllText(marker, "malformed\n");
+    Check(DistributionService.IsPinned("core") && GameResourceStore.Resolve("core")?.Version == "91.2.3.0",
+        "bad marker cannot clear a verified pin");
+    File.Delete(marker);
+    foreach (string malformed in new[] { "{", "[]", """{"core.windows":[],"auto.core.windows":""}""" })
+    {
+        File.WriteAllText(state, malformed);
+        Check(!DistributionService.IsPinned("core") && GameResourceStore.Resolve("core") is null &&
+            DistributionService.LocalStatus(null).Status == "damaged", "malformed state stays readable without a false pin");
+    }
+    File.WriteAllText(state, pinnedState);
     var staging=Path.Combine(root,"staging");Check(!Directory.Exists(staging)||Directory.GetDirectories(staging).Length==0,"failed imports clean staging");
     Console.WriteLine($"{checks} checks passed");
 }

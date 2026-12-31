@@ -19,7 +19,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -38,21 +37,20 @@ import dev.betterendfield.next.ui.BemToggle;
 public final class MediaScreenActivity extends ModuleActivity {
     private static final int PICK = 71;
     private static final int[][] RESOLUTIONS = {{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
-    private static final String[] SOURCE_TYPES = {"image", "slideshow", "video"};
     private static final String[] FIT_MODES = {"fit", "crop", "stretch"};
 
     private final BemSettingsState rows = new BemSettingsState();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final BemField intervalField = new BemField("10"), gainField = new BemField("1"),
-            targetField = new BemField("ReceptionRoomImagePoster"), toggleHotkeyField = new BemField("-"),
-            pauseHotkeyField = new BemField(""), widthField = new BemField("1920"),
+            targetField = new BemField("ReceptionRoomImagePoster"), widthField = new BemField("1920"),
             heightField = new BemField("1080");
     private SharedPreferences settings;
     private boolean enabled, audio, loop, wallScreen, deskScreen;
     private int sourceMode, fitMode, resolutionPreset;
     private int captureFps = 60;
     private boolean loading, busy;
-    private String selectedPath = "", selectedImages = "";
+    private MediaScreenFiles.Selection selection;
+    private volatile boolean cancelled;
     private String stateText = "";
     private final Runnable saveTask = this::save;
 
@@ -61,8 +59,7 @@ public final class MediaScreenActivity extends ModuleActivity {
         settings = FrameworkSettings.open(this);
         loading = true;
 
-        Map<String, String> values = values(settings.getString(ModuleSettings.MEDIA_SETTINGS,
-                settings.getString(ModuleSettings.MEDIA_CONFIGURATION, "")));
+        Map<String, String> values = MediaScreenSettings.values(MediaScreenSettings.current(settings));
         enabled = !values.isEmpty() && "true".equals(values.get("enabled"));
         wallScreen = !"false".equals(values.get("wall_screen_enabled")) && !"0".equals(values.get("wall_screen_enabled"));
         deskScreen = !"false".equals(values.get("desk_screen_enabled")) && !"0".equals(values.get("desk_screen_enabled"));
@@ -71,11 +68,8 @@ public final class MediaScreenActivity extends ModuleActivity {
         loop = !"false".equals(values.get("loop"));
         sourceMode = "video".equals(values.get("source")) ? 2 : "slideshow".equals(values.get("source")) ? 1 : 0;
         intervalField.setText(values.getOrDefault("slide_interval", "10"));
-        gainField.setText(values.getOrDefault("gain", "1"));
+        gainField.setText(Double.toString(MediaScreenSettings.number(values.getOrDefault("gain", "1"), 0, 1, false, null, 1)));
         targetField.setText(values.getOrDefault("target_object", "ReceptionRoomImagePoster"));
-        toggleHotkeyField.setText(values.getOrDefault("toggle_hotkey", "-"));
-        String pauseBinding = values.getOrDefault("pause_hotkey", "");
-        pauseHotkeyField.setText("NONE".equals(pauseBinding) ? "" : pauseBinding);
         widthField.setText(values.getOrDefault("width", "1920"));
         heightField.setText(values.getOrDefault("height", "1080"));
         try { captureFps = Math.max(1, Math.min(120, Integer.parseInt(values.getOrDefault("fps", "60")))); }
@@ -85,8 +79,7 @@ public final class MediaScreenActivity extends ModuleActivity {
             if (widthField.getText().equals(Integer.toString(RESOLUTIONS[i][0]))
                     && heightField.getText().equals(Integer.toString(RESOLUTIONS[i][1]))) resolutionPreset = i;
         }
-        selectedPath = values.getOrDefault("source_path", "");
-        selectedImages = values.getOrDefault("image_paths", "");
+        selection = MediaScreenFiles.Selection.from(values);
         loading = false;
 
         ComposeView view = new ComposeView(this);
@@ -107,8 +100,18 @@ public final class MediaScreenActivity extends ModuleActivity {
         ArrayList<BemRow> list = new ArrayList<>();
         list.add(new BemCaption("state_caption", Text.of("功能状态")));
         list.add(new BemToggle("enabled", Text.of("启用媒体屏"), enabled, usable, checked -> {
-            enabled = checked;
-            save();
+            if (checked) {
+                enabled = true;
+                if (!save()) { enabled = false; render(); }
+            } else {
+                handler.removeCallbacks(saveTask);
+                try {
+                    MediaScreenSettings.disable(settings);
+                    enabled = false;
+                    refresh();
+                } catch (IOException error) {stateText = error.getMessage();}
+                render();
+            }
         }));
 
         list.add(new BemCaption("source_caption", Text.of("媒体内容")));
@@ -134,7 +137,7 @@ public final class MediaScreenActivity extends ModuleActivity {
             save();
         }));
         list.add(input("interval", Text.of("轮播间隔（秒）"), intervalField, usable));
-        list.add(input("gain", Text.of("音量（0.0 - 2.0）"), gainField, usable));
+        list.add(input("gain", Text.of("音量（0.0 - 1.0）"), gainField, usable));
 
         list.add(new BemCaption("screen_caption", Text.of("投屏与适配")));
         list.add(new BemToggle("wall", Text.of("大屏投屏（墙面轮播屏）"), wallScreen, usable, checked -> {
@@ -178,9 +181,6 @@ public final class MediaScreenActivity extends ModuleActivity {
             list.add(input("width", Text.of("画布宽度"), widthField, usable));
             list.add(input("height", Text.of("画布高度"), heightField, usable));
         }
-        list.add(input("toggle_hotkey", Text.of("启停快捷键"), toggleHotkeyField, usable));
-        list.add(input("pause_hotkey", Text.of("暂停／继续快捷键"), pauseHotkeyField, usable));
-
         list.add(new BemAction("save", Text.of("保存设置"), true, () -> {
             if (save()) Toast.makeText(this, Text.of("媒体屏设置已保存，冷重启游戏后生效"), Toast.LENGTH_SHORT).show();
         }));
@@ -199,44 +199,33 @@ public final class MediaScreenActivity extends ModuleActivity {
     private void choose() {
         if (busy) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(sourceMode == 2 ? "video/mp4" : "image/*")
+                .setType("*/*")
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, sourceMode == 1);
         startActivityForResult(intent, PICK);
     }
 
-    static Map<String, String> values(String ini) {
-        Map<String, String> values = new HashMap<>();
-        if (ini == null) return values;
-        for (String line : ini.split("\\n")) {
-            int equal = line.indexOf('=');
-            if (equal > 0) values.put(line.substring(0, equal), line.substring(equal + 1).trim());
-        }
-        return values;
+    private MediaScreenSettings draft() {
+        Map<String, String> saved = MediaScreenSettings.values(MediaScreenSettings.current(settings));
+        double seconds = MediaScreenSettings.number(intervalField.getText(), 1, 3600, sourceMode == 1, saved.get("slide_interval"), 10);
+        double volume = MediaScreenSettings.number(gainField.getText(), 0, 1, sourceMode == 2 && audio, saved.get("gain"), 1);
+        int outputWidth = Integer.parseInt(widthField.getText()), outputHeight = Integer.parseInt(heightField.getText());
+        String destination = MediaScreenSettings.target(targetField.getText(), wallScreen, saved.get("target_object"));
+        if (outputWidth < 64 || outputHeight < 64 || outputWidth > 3840 || outputHeight > 3840 ||
+                (long) outputWidth * outputHeight > 3840L * 2160)
+            throw new IllegalArgumentException(Text.of("设置值无效"));
+        return new MediaScreenSettings(enabled, sourceMode, "wall_screen_enabled=" + wallScreen + "\ndesk_screen_enabled=" + deskScreen
+                + "\ndesk_fit_mode=" + FIT_MODES[fitMode]
+                + "\ntarget_object=" + destination + "\naudio_enabled=" + audio + "\nloop=" + loop
+                + "\nslide_interval=" + seconds + "\ngain=" + volume + "\nwidth=" + outputWidth
+                + "\nheight=" + outputHeight + "\nfps=" + captureFps + "\n",
+                saved.getOrDefault("toggle_hotkey", "-"), saved.getOrDefault("pause_hotkey", "NONE"));
     }
 
     private boolean save() {
         handler.removeCallbacks(saveTask);
         if (loading || busy) return false;
         try {
-            double seconds = Double.parseDouble(intervalField.getText()), volume = Double.parseDouble(gainField.getText());
-            int outputWidth = Integer.parseInt(widthField.getText()), outputHeight = Integer.parseInt(heightField.getText());
-            String destination = targetField.getText().trim();
-            if (!Double.isFinite(seconds) || seconds < 1 || seconds > 3600 || !Double.isFinite(volume) || volume < 0 || volume > 2 ||
-                    outputWidth < 64 || outputHeight < 64 || outputWidth > 3840 || outputHeight > 3840 || (long) outputWidth * outputHeight > 3840L * 2160 ||
-                    destination.isEmpty() || destination.contains("\n") || destination.contains("\r") || destination.indexOf('\0') >= 0)
-                throw new IllegalArgumentException(Text.of("设置值无效"));
-            String ini = "enabled=" + enabled + "\nsource=" + SOURCE_TYPES[sourceMode] + "\nsource_path=" + selectedPath
-                    + "\nimage_paths=" + selectedImages
-                    + "\nwall_screen_enabled=" + wallScreen + "\ndesk_screen_enabled=" + deskScreen
-                    + "\ndesk_fit_mode=" + FIT_MODES[fitMode]
-                    + "\ntarget_object=" + destination + "\naudio_enabled=" + audio + "\nloop=" + loop
-                    + "\nslide_interval=" + seconds + "\ngain=" + volume + "\nwidth=" + outputWidth
-                    + "\nheight=" + outputHeight + "\nfps=" + captureFps
-                    + "\ntoggle_hotkey=" + hotkey(toggleHotkeyField.getText())
-                    + "\npause_hotkey=" + hotkey(pauseHotkeyField.getText()) + "\n";
-            if (!settings.edit().putString(ModuleSettings.MEDIA_SETTINGS, ini)
-                    .putString(ModuleSettings.MEDIA_CONFIGURATION, enabled ? ini : "").commit())
-                throw new IOException(Text.of("设置保存失败"));
+            if (!FrameworkSettings.commit(settings, draft().changes(selection))) throw new IOException(Text.of("设置保存失败"));
             refresh();
             return true;
         } catch (Exception error) {
@@ -248,6 +237,7 @@ public final class MediaScreenActivity extends ModuleActivity {
     }
 
     private void refresh() {
+        String selectedPath = selection.path(sourceMode), selectedImages = selection.slides();
         if (sourceMode == 1) {
             int count = selectedImages.isEmpty() ? 0 : selectedImages.split("\\|").length;
             stateText = count > 0 ? Text.of("已选择 ") + count + Text.of(" 张轮播图片") : Text.of("未选择轮播图片");
@@ -257,16 +247,6 @@ public final class MediaScreenActivity extends ModuleActivity {
             String filename = selectedPath.startsWith("@") ? selectedPath.substring(1) : selectedPath;
             stateText = Text.of("已就绪：") + filename;
         }
-    }
-
-    private static String hotkey(String raw) {
-        String text = raw.trim().toUpperCase(Locale.ROOT).replace(" ", "");
-        if (text.isEmpty() || text.equals("OFF") || text.equals("DISABLED")) return "NONE";
-        if (text.equals("+")) text = "PLUS";
-        else if (text.endsWith("++")) text = text.substring(0, text.length() - 1) + "PLUS";
-        if (!text.matches("NONE|(?:(?:CTRL|ALT|SHIFT|WIN)\\+)*(?:[A-Z0-9]|-|=|PLUS|MINUS|OEM_MINUS|OEM_PLUS|ENTER|NUMPAD_ENTER|SPACE|TAB|ESC|ADD|SUBTRACT|MULTIPLY|DIVIDE|DECIMAL|UP|DOWN|LEFT|RIGHT|NUMPAD[0-9]|F(?:[1-9]|1[0-9]|2[0-4]))"))
-            throw new IllegalArgumentException(Text.of("快捷键无效"));
-        return text;
     }
 
     private void setBusy(boolean value) {
@@ -280,6 +260,7 @@ public final class MediaScreenActivity extends ModuleActivity {
     }
 
     @Override protected void onDestroy() {
+        cancelled = true;
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -289,62 +270,62 @@ public final class MediaScreenActivity extends ModuleActivity {
         if (request != PICK || result != RESULT_OK || data == null || busy) return;
         ArrayList<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
-            for (int i = 0; i < Math.min(256, data.getClipData().getItemCount()); ++i) {
-                uris.add(data.getClipData().getItemAt(i).getUri());
+            int count = data.getClipData().getItemCount();
+            if (count > (sourceMode == 1 ? MediaScreenFiles.LIMIT : 1)) {
+                stateText = Text.of("媒体文件数量已达上限");
+                render();
+                return;
             }
-        } else if (data.getData() != null) {
-            uris.add(data.getData());
-        }
+            for (int i = 0; i < count; ++i) uris.add(data.getClipData().getItemAt(i).getUri());
+        } else if (data.getData() != null) uris.add(data.getData());
         if (uris.isEmpty()) return;
-        int mode = sourceMode;
-        setBusy(true);
+        MediaScreenSettings draft;
+        try { draft = draft(); }
+        catch (IllegalArgumentException error) { stateText = error.getMessage(); render(); return; }
+        String previous = MediaScreenSettings.current(settings);
+        String oldIndex = settings.getString(MediaScreenFiles.INDEX, "[]");
+        MediaScreenFiles.Selection retained = selection.replace(sourceMode, "");
         stateText = Text.of("导入中...");
-        render();
+        setBusy(true);
         new Thread(() -> {
             ArrayList<String> tokens = new ArrayList<>();
             ArrayList<File> imported = new ArrayList<>();
             try {
-                FrameworkSettings.awaitConnection();
-                JSONArray manifest = new JSONArray(settings.getString(MediaScreenFiles.INDEX, "[]"));
-                if (manifest.length() + uris.size() > 256) throw new IOException(Text.of("媒体文件数量已达上限"));
+                var replacement = MediaScreenFiles.replacement(new JSONArray(oldIndex), retained, uris.size());
+                long connection = FrameworkSettings.awaitConnection(this::checkpoint);
                 File root = new File(getFilesDir(), "media-screen");
-                if (!root.isDirectory() && !root.mkdirs()) throw new IOException(Text.of("无法创建媒体目录"));
+                if (java.nio.file.Files.isSymbolicLink(root.toPath()) || (!root.isDirectory() && !root.mkdirs()))
+                    throw new IOException(Text.of("无法创建媒体目录"));
                 for (Uri uri : uris) {
-                    String mime = getContentResolver().getType(uri);
-                    String extension = "image/png".equals(mime) ? ".png" : "image/jpeg".equals(mime) ? ".jpg" : "video/mp4".equals(mime) ? ".mp4" : "";
-                    if (extension.isEmpty() || (mode == 2) != extension.equals(".mp4")) throw new IOException(Text.of("请选择 PNG、JPEG 或 MP4 文件"));
-                    String name = "media-" + UUID.randomUUID() + extension;
-                    File file = new File(root, name);
+                    checkpoint();
+                    File file = copyMedia(root, uri, draft.mode() == 2);
                     imported.add(file);
-                    try (InputStream input = getContentResolver().openInputStream(uri); FileOutputStream output = new FileOutputStream(file)) {
-                        if (input == null) throw new IOException(Text.of("无法读取所选文件"));
-                        byte[] buffer = new byte[65536];
-                        long total = 0;
-                        int count;
-                        long limit = mode == 2 ? 512L * 1024 * 1024 : 32L * 1024 * 1024;
-                        while ((count = input.read(buffer)) != -1) {
-                            total += count;
-                            if (total > limit) throw new IOException(Text.of("文件过大"));
-                            output.write(buffer, 0, count);
-                        }
-                        if (total == 0) throw new IOException(Text.of("文件为空"));
-                        output.getFD().sync();
-                    }
-                    FrameworkSettings.publishMedia(file, name);
-                    manifest.put(new JSONObject().put("remote", name).put("bytes", file.length()));
+                    String name = file.getName();
+                    FrameworkSettings.publishFile(file, name, connection, this::checkpoint);
+                    replacement.manifest().put(new JSONObject().put("remote", name).put("bytes", file.length()));
                     tokens.add("@" + name);
                 }
-                if (!settings.edit().putString(MediaScreenFiles.INDEX, manifest.toString()).commit())
-                    throw new IOException(Text.of("媒体索引保存失败"));
+                var next = retained.replace(draft.mode(), String.join("|", tokens));
+                var changes = new HashMap<>(draft.changes(next));
+                changes.put(MediaScreenFiles.INDEX, replacement.manifest().toString());
+                synchronized (FrameworkSettings.class) {
+                    checkpoint();
+                    if (!oldIndex.equals(settings.getString(MediaScreenFiles.INDEX, "[]")) ||
+                            !previous.equals(MediaScreenSettings.current(settings)))
+                        throw new IOException(Text.of("设置已变更，请重试"));
+                    FrameworkSettings.commitPublished(settings, changes, connection);
+                }
+                imported.clear();
+                for (String name : replacement.obsolete()) {
+                    FrameworkSettings.removeMedia(name);
+                    new File(root, name).delete();
+                }
                 runOnUiThread(() -> {
-                    if (mode == 1) selectedImages = String.join("|", tokens);
-                    else selectedPath = tokens.get(0);
-                    busy = false;
-                    if (save()) {
-                        stateText = Text.of("导入完成");
-                        Toast.makeText(this, Text.of("媒体导入完成并已自动保存"), Toast.LENGTH_SHORT).show();
-                        render();
-                    }
+                    if (cancelled) return;
+                    selection = next;
+                    stateText = Text.of("导入完成");
+                    setBusy(false);
+                    Toast.makeText(this, Text.of("媒体导入完成并已自动保存"), Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception error) {
                 for (File file : imported) {
@@ -352,11 +333,61 @@ public final class MediaScreenActivity extends ModuleActivity {
                     file.delete();
                 }
                 runOnUiThread(() -> {
-                    busy = false;
+                    if (cancelled) return;
                     stateText = Text.of("导入失败：") + error.getMessage();
-                    render();
+                    setBusy(false);
                 });
             }
         }, "BetterEndfieldNext-MediaImport").start();
+    }
+
+    private void checkpoint() throws IOException {
+        if (cancelled || Thread.currentThread().isInterrupted()) throw new IOException(Text.of("已取消"));
+    }
+
+    private File copyMedia(File root, Uri uri, boolean video) throws IOException {
+        File staged = File.createTempFile("media-", ".part", root);
+        try {
+            byte[] header = new byte[12];
+            int headerSize = 0;
+            try (InputStream input = getContentResolver().openInputStream(uri); FileOutputStream output = new FileOutputStream(staged)) {
+                if (input == null) throw new IOException(Text.of("无法读取所选文件"));
+                byte[] buffer = new byte[65536];
+                long total = 0, limit = video ? 512L * 1024 * 1024 : 32L * 1024 * 1024;
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    checkpoint();
+                    total += count;
+                    if (total > limit) throw new IOException(Text.of("文件过大"));
+                    int copy = Math.min(header.length - headerSize, count);
+                    System.arraycopy(buffer, 0, header, headerSize, copy);
+                    headerSize += copy;
+                    output.write(buffer, 0, count);
+                }
+                if (total == 0) throw new IOException(Text.of("文件为空"));
+                output.getFD().sync();
+            }
+            String extension = MediaScreenFiles.extension(header, headerSize, video);
+            if (video) {
+                android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+                try {
+                    extractor.setDataSource(staged.getAbsolutePath());
+                    boolean found = false;
+                    for (int i = 0; i < extractor.getTrackCount(); ++i) {
+                        String mime = extractor.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME);
+                        if (mime != null && mime.startsWith("video/")) {found = true; break;}
+                    }
+                    if (!found) throw new IOException(Text.of("请选择 PNG、JPEG 或 MP4 文件"));
+                } finally { extractor.release(); }
+            } else {
+                android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(staged.getPath(), bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException(Text.of("请选择 PNG、JPEG 或 MP4 文件"));
+            }
+            File file = new File(root, "media-" + UUID.randomUUID() + extension);
+            java.nio.file.Files.move(staged.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            return file;
+        } finally { staged.delete(); }
     }
 }

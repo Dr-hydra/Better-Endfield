@@ -7,7 +7,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Iterator;
 import java.util.Set;
-import java.util.UUID;
 
 /** Small, host-testable policy shared by the Binder boundary and installer. */
 final class OverlayWritePolicy {
@@ -57,8 +56,8 @@ final class OverlayWritePolicy {
                 if (!Double.isFinite(value) || value < 5 || value > 150) throw new IOException(Text.of("FOV 超出范围"));
             }
         } else {
-            String generation = patch.getString("generation");
-            if (!UUID.fromString(generation).toString().equals(generation) || patch.length() < 2)
+            String generation = patch.optString("generation", "");
+            if (!generation.matches("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}") || patch.length() < 2)
                 throw new IOException(Text.of("无效的模型包版本"));
         }
         return patch;

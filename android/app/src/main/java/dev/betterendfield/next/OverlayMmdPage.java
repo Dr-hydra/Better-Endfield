@@ -98,7 +98,7 @@ final class OverlayMmdPage extends OverlayUi {
         mmdKeys = title("");
         keys.addView(mmdKeys);
         keys.addView(strip(mmdButton(Text.of("记录"), 8, 0, 0, "", this::freeMmd),
-                mmdButton(Text.of("播放"), 9, 0, 0, "", () -> freeMmd() && mmd.optInt("keyframe_count") >= 2),
+                mmdButton(Text.of("播放"), 9, 0, 0, "", () -> freeMmd() && mmd.optInt("keyframe_count") > 0),
                 mmdButton(Text.of("清空"), 10, 0, 0, "", () -> freeMmd() && mmd.optInt("keyframe_count") > 0)), stacked(5));
         keys.addView(strip(mmdButton(Text.of("保存"), 11, 0, 0, "", () -> mmd.optInt("keyframe_count") > 0),
                 mmdButton(Text.of("读取"), 12, 0, 0, "", () -> true),
@@ -219,7 +219,8 @@ final class OverlayMmdPage extends OverlayUi {
     private String mmdMessage() {
         String[] messages = {"", Text.of("正在加载"), Text.of("开始播放"), Text.of("已暂停"), Text.of("已停止"), Text.of("播放完成"), Text.of("请先选择作品"), Text.of("作品配置无法读取"),
                 Text.of("没有可播放的内容，请检查动作 / 镜头 / 音乐开关"), Text.of("动作加载失败"), Text.of("镜头加载失败"), Text.of("音乐加载失败"),
-                Text.of("音乐模块未加载"), Text.of("自由镜头未启用"), Text.of("角色动作未启用"), Text.of("已切换镜头模式"), Text.of("已选择作品"), Text.of("已切换循环")};
+                Text.of("音乐模块未加载"), Text.of("自由镜头未启用"), Text.of("角色动作未启用"), Text.of("已切换镜头模式"), Text.of("已选择作品"), Text.of("已切换循环"),
+                Text.of("独立表情不可用，继续播放身体动作")};
         int code = mmd.optInt("message_code"); String detail = mmd.optString("message");
         String message = code >= 0 && code < messages.length ? messages[code] : "";
         return detail.isEmpty() ? message : message.isEmpty() ? detail : message + " · " + detail;

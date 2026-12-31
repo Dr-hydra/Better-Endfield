@@ -8,6 +8,13 @@
   <ItemGroup>
     <Compile Include="../../BetterEndfieldNext.Core/Services/XInputDeploymentService.cs" Link="XInputDeploymentService.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Services/VoiceCatalogService.cs" Link="VoiceCatalogService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/VoicePublication.cs" Link="VoicePublication.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Models/DisplayConfiguration.cs" Link="DisplayConfiguration.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/DisplayIni.cs" Link="DisplayIni.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/GpuDetectionService.cs" Link="GpuDetectionService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/OptiScalerDeploymentService.cs" Link="OptiScalerDeploymentService.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/OptiScalerConfigurationService.cs" Link="OptiScalerConfigurationService.cs" />
+    <EmbeddedResource Include="optiscaler.lock.json" LogicalName="BetterEndfieldNext.Core.Assets.shared.optiscaler.lock.json" />
     <EmbeddedResource Include="voice-index.json" LogicalName="BetterEndfieldNext.Core.Assets.voice.voice-catalog-index.json" />
   </ItemGroup>
 </Project>

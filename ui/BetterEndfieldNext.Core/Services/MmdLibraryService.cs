@@ -70,11 +70,13 @@ internal static class MmdLibraryService
         if (!Directory.Exists(root)) return works;
         foreach (string directory in Directory.EnumerateDirectories(root))
         {
-            string folder = Path.GetFileName(directory);
-            if (folder.EndsWith(".importing", StringComparison.OrdinalIgnoreCase)) continue;
             if (TryRead(directory, out MmdWork? work) && work is not null) works.Add(work);
         }
-        works.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCulture));
+        works.Sort((a, b) =>
+        {
+            int order = string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
+            return order != 0 ? order : StringComparer.OrdinalIgnoreCase.Compare(a.Folder, b.Folder);
+        });
         return works;
     }
 
@@ -91,6 +93,10 @@ internal static class MmdLibraryService
         if (camera.Length > 0) ValidateVmd(camera, zh ? "镜头" : "Camera");
         if (face.Length > 0) ValidateVmd(face, zh ? "表情" : "Face");
         if (music.Length > 0) ValidateMusic(music);
+        if (request.ExtraMotionPaths.Skip(MmdWork.ExtraDancers).Concat(request.ExtraFacePaths.Skip(MmdWork.ExtraDancers))
+                .Any(path => !string.IsNullOrWhiteSpace(path)))
+            throw new ArgumentException(zh ? "最多支持 4 名舞者，请移除第 5 人及以后的动作或表情。" :
+                "Only four dancers are supported. Remove motion or face files for dancer 5 and above.");
         string[] extraMotions = new string[MmdWork.ExtraDancers];
         string[] extraFaces = new string[MmdWork.ExtraDancers];
         for (int index = 0; index < MmdWork.ExtraDancers; index++)
@@ -105,20 +111,21 @@ internal static class MmdLibraryService
                 throw new InvalidOperationException(dancer + (zh ? "的表情 VMD 需要配动作 VMD。" : " face VMD needs that dancer's motion VMD."));
             if (extraFaces[index].Length > 0) ValidateVmd(extraFaces[index], dancer + (zh ? "表情" : " face"));
         }
-        if (!double.IsFinite(request.AudioOffset) || Math.Abs(request.AudioOffset) > 600)
-            throw new InvalidOperationException(zh ? "音乐偏移需在 ±600 秒以内。" : "The music offset must be within ±600 s.");
+        CheckOffset(request.AudioOffset);
 
         string name = request.Name.Trim();
         if (name.Length == 0)
             name = Path.GetFileNameWithoutExtension(motion.Length > 0 ? motion : camera);
         name = name.Replace('\r', ' ').Replace('\n', ' ');
-        if (name.Length > 120) name = name[..120];
+        name = Truncate(name.Replace('\0', ' '), 120);
 
         string root = LibraryRoot;
         Directory.CreateDirectory(root);
         string folder = UniqueFolder(root, SafeFolderName(name));
-        string staging = Path.Combine(root, folder + ".importing");
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        // The scanner reads only immediate children with set.ini. Staging one
+        // level deeper also permits user work names ending in ".importing".
+        string temporary = Path.Combine(root, ".be-import-" + Guid.NewGuid().ToString("N"));
+        string staging = Path.Combine(temporary, "work");
         Directory.CreateDirectory(staging);
         try
         {
@@ -152,10 +159,13 @@ internal static class MmdLibraryService
             Directory.Move(staging, destination);
             return work;
         }
-        catch
+        finally
         {
-            try { Directory.Delete(staging, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            throw;
+            try { Directory.Delete(temporary, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning("保留 MMD 暂存目录 {0}。", temporary);
+            }
         }
     }
 
@@ -165,10 +175,34 @@ internal static class MmdLibraryService
         if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
     }
 
-    public static void UpdateOffset(MmdWork work, double offset)
+    private static void CheckOffset(double offset)
     {
-        string directory = WorkDirectory(work.Folder);
-        WriteSet(directory, work, offset);
+        if (!double.IsFinite(offset) || Math.Abs(offset) > 600)
+            throw new ArgumentException(LocalizationService.Instance.IsChinese
+                ? "音乐偏移需在 ±600 秒以内。" : "The music offset must be within ±600 s.");
+    }
+
+    public static async Task UpdateOffsetAsync(MmdWork work, double offset)
+    {
+        CheckOffset(offset);
+        string path = Path.Combine(WorkDirectory(work.Folder), "set.ini");
+        string original = await SettingsFile.ReadAsync(path) ?? throw new FileNotFoundException("MMD set.ini", path);
+        string value = offset.ToString("R", CultureInfo.InvariantCulture);
+        string newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var lines = original.ReplaceLineEndings("\n").Split('\n');
+        bool found = false;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            int separator = lines[i].IndexOf('=');
+            if (separator < 1 || !lines[i][..separator].Trim().Equals("audio_offset", StringComparison.OrdinalIgnoreCase))
+                continue;
+            lines[i] = lines[i][..(separator + 1)] + value;
+            found = true;
+        }
+        string updated = string.Join(newline, lines);
+        if (!found) updated += (updated.EndsWith('\n') ? "" : newline) + "audio_offset=" + value + newline;
+        if (Encoding.UTF8.GetByteCount(updated) > 16 * 1024) throw new InvalidDataException("MMD set.ini 大小超限。");
+        await SettingsFile.CommitAsync(new SettingsFile.Edit(path, original, updated));
     }
 
     public static string WorkDirectory(string folder)
@@ -196,7 +230,7 @@ internal static class MmdLibraryService
             string Value(string key) => values.TryGetValue(key, out string? text) && IsPlainName(text) ? text : string.Empty;
             double offset = values.TryGetValue("audio_offset", out string? offsetText) &&
                 double.TryParse(offsetText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
-                double.IsFinite(parsed) ? parsed : 0.0;
+                double.IsFinite(parsed) ? Math.Clamp(parsed, -600, 600) : 0.0;
             string name = values.TryGetValue("name", out string? displayName) && displayName.Length > 0 ? displayName : folder;
             var extraMotions = new string[MmdWork.ExtraDancers];
             var extraFaces = new string[MmdWork.ExtraDancers];
@@ -205,7 +239,7 @@ internal static class MmdLibraryService
                 extraMotions[index] = Value($"motion{index + 2}");
                 extraFaces[index] = Value($"face{index + 2}");
             }
-            work = new MmdWork(folder, name, Value("motion"), Value("camera"), Value("face"), Value("music"), offset,
+            work = new MmdWork(folder, Truncate(name, 120), Value("motion"), Value("camera"), Value("face"), Value("music"), offset,
                 extraMotions, extraFaces);
             return work.Motion.Length > 0 || work.Camera.Length > 0;
         }
@@ -231,7 +265,7 @@ internal static class MmdLibraryService
             if (motion.Length > 0) text.Append($"motion{index + 2}=").Append(motion).Append("\r\n");
             if (face.Length > 0) text.Append($"face{index + 2}=").Append(face).Append("\r\n");
         }
-        text.Append("audio_offset=").Append(offset.ToString("0.###", CultureInfo.InvariantCulture)).Append("\r\n");
+        text.Append("audio_offset=").Append(offset.ToString("R", CultureInfo.InvariantCulture)).Append("\r\n");
         string path = Path.Combine(directory, "set.ini");
         string temporary = path + ".tmp";
         File.WriteAllText(temporary, text.ToString(), new UTF8Encoding(false));
@@ -267,8 +301,16 @@ internal static class MmdLibraryService
     }
 
     private static bool IsPlainName(string name) =>
-        name.Length > 0 && name.Length <= 200 && name is not "." and not ".." &&
+        name.Length > 0 && name.EnumerateRunes().Count() <= 200 && name is not "." and not ".." &&
         name.IndexOfAny(['/', '\\', ':']) < 0 && !name.Any(char.IsControl);
+
+    private static string Truncate(string value, int count)
+    {
+        if (value.Length <= count) return value;
+        int length = 0;
+        foreach (var rune in value.EnumerateRunes().Take(count)) length += rune.Utf16SequenceLength;
+        return value[..length];
+    }
 
     private static string SafeFolderName(string name)
     {
@@ -277,15 +319,15 @@ internal static class MmdLibraryService
         {
             builder.Append(Array.IndexOf(Path.GetInvalidFileNameChars(), character) >= 0 ? '_' : character);
         }
-        string result = builder.ToString().Trim().TrimEnd('.');
-        return result.Length == 0 ? "work" : result.Length > 60 ? result[..60] : result;
+        string result = Truncate(builder.ToString().Trim(), 60).TrimEnd(' ', '.');
+        return result.Length == 0 ? "work" : result;
     }
 
     private static string UniqueFolder(string root, string baseName)
     {
         string candidate = baseName;
         for (int index = 2; Directory.Exists(Path.Combine(root, candidate)) ||
-             Directory.Exists(Path.Combine(root, candidate + ".importing")); index++)
+             File.Exists(Path.Combine(root, candidate)); index++)
         {
             candidate = $"{baseName} ({index})";
         }

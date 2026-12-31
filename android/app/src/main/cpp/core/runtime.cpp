@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include "loaded_il2cpp.h"
+#include "startup_requirements.h"
 #include "log.h"
 #include "type_name_contract.h"
 
@@ -178,8 +179,10 @@ bool Il2CppRuntime::Connect() {
     const auto runtime_invoke = ResolveExport<decltype(runtime_invoke_)>(
         library, "il2cpp_runtime_invoke");
 
+    const auto enumerate = ResolveExport<decltype(domain_get_assemblies_)>(library, "il2cpp_domain_get_assemblies");
+    const auto image_name = ResolveExport<decltype(image_get_name_)>(library, "il2cpp_image_get_name");
     if (domain_get == nullptr || thread_attach == nullptr || thread_detach == nullptr ||
-        domain_assembly_open == nullptr || assembly_get_image == nullptr ||
+        !HasImageLookup(assembly_get_image, domain_assembly_open, enumerate, image_name) ||
         class_from_name == nullptr || class_get_method_from_name == nullptr ||
         class_get_methods == nullptr || method_get_name == nullptr ||
         method_get_parameter_count == nullptr || method_get_parameter == nullptr ||
@@ -191,24 +194,27 @@ bool Il2CppRuntime::Connect() {
         object_new == nullptr || object_unbox == nullptr ||
         gchandle_new == nullptr || gchandle_free == nullptr ||
         runtime_invoke == nullptr) {
+        missing_required_exports_ = true;
         dlclose(library);
         return false;
     }
 
-    domain_get_assemblies_ = ResolveExport<decltype(domain_get_assemblies_)>(library, "il2cpp_domain_get_assemblies");
-    image_get_name_ = ResolveExport<decltype(image_get_name_)>(library, "il2cpp_image_get_name");
+    domain_get_assemblies_ = enumerate;
+    image_get_name_ = image_name;
     thread_current_ = ResolveExport<decltype(thread_current_)>(library, "il2cpp_thread_current");
     field_get_flags_ = ResolveExport<decltype(field_get_flags_)>(library, "il2cpp_field_get_flags");
     field_get_parent_ = ResolveExport<decltype(field_get_parent_)>(library, "il2cpp_field_get_parent");
     field_get_name_ = ResolveExport<decltype(field_get_name_)>(library, "il2cpp_field_get_name");
     class_is_enum_ = ResolveExport<decltype(class_is_enum_)>(library, "il2cpp_class_is_enum");
     if (!thread_current_ || !field_get_flags_) {
+        missing_required_exports_ = true;
         dlclose(library);
         return false;
     }
     if (!domain_get_assemblies_ || !image_get_name_) {
         LogInfo("runtime.il2cpp", "IL2CPP assembly enumeration unavailable; using named domain_assembly_open fallback");
     }
+    missing_required_exports_ = false;
     library_ = library;
     domain_get_ = domain_get;
     thread_attach_ = thread_attach;

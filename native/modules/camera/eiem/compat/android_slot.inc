@@ -44,6 +44,8 @@ namespace BE_EIEM_NS {
 #include "vmd_parser.h"
 #include "direct_vmd_pose.h"
 #include "direct_vmd_source_sample.h"
+#include "android_morph_map.h"
+#include "playback_tracks.inc"
 
 namespace {
 using BetterEndfieldNext::EiemSlot::Api;
@@ -51,15 +53,14 @@ using BetterEndfieldNext::EiemBody::LoadState;
 using BetterEndfieldNext::EiemBody::Options;
 using Id = DirectVmdBoneId;
 constexpr size_t N = DIRECT_VMD_BONE_COUNT;
-const BE_HostApiV1* host = nullptr;
+const BE_HostApiV2* host = nullptr;
 std::thread::id mainThread;
-bool initialized = false;
 bool available = false;
 bool active = false;
 bool animatorWasEnabled = false;
 Options options;
-void Log(const std::string& message) {
-  if (host && host->log) host->log(host->context, "betterendfieldnext.camera",
+void Log(const std::string& message, BE_LogLevel level = BE_Log_Debug) {
+  if (host && host->log) host->log(host->context, "betterendfieldnext.camera", level,
       ("EIEM Android[" + std::to_string(BE_EIEM_SLOT + 1) + "]: " + message).c_str());
 }
 bool OnMainThread() { return std::this_thread::get_id() == mainThread; }
@@ -169,6 +170,7 @@ struct Clip {
   std::unique_ptr<VmdFile> face;
   eiem_source::Prepared source = eiem_source::Prepare(eiem_source::Config());
   eiem_source::ClipBinding binding;
+  PlaybackTracks tracks;
   uint64_t generation = 0;
 };
 std::mutex workerMutex;
@@ -177,6 +179,7 @@ std::thread worker;
 bool running = false;
 uint64_t requested = 0;
 std::string motionPath, facePath;
+bool sampleFace = false; // guarded by workerMutex
 std::shared_ptr<Clip> readyClip;
 DirectVmdSampleFrame latest{};
 std::atomic<LoadState> loadState{LoadState::Idle};
@@ -193,11 +196,16 @@ void Worker() {
   while (true) {
     uint64_t revision;
     std::string motion, face;
+    bool useFace = false;
     {
       std::unique_lock lock(workerMutex);
       if (!running) break;
       revision = requested;
-      if (revision != handled) { motion = motionPath; face = facePath; }
+      if (revision != handled) { motion = motionPath; face = facePath; useFace = sampleFace; }
+    }
+    if (revision != handled && motion.empty()) {
+      clip.reset();
+      handled = revision;
     }
     if (revision != handled) {
       std::shared_ptr<Clip> loaded;
@@ -208,10 +216,16 @@ void Worker() {
         if (!loaded->motion || !loaded->motion->loaded)
           throw std::runtime_error(loaded->motion ? loaded->motion->error : "VMD allocation failed");
         loaded->binding = eiem_source::BindClip(loaded->source, *loaded->motion);
-        if (!face.empty()) {
-          loaded->face.reset(LoadVmd(face.c_str()));
-          if (!loaded->face || !loaded->face->loaded) throw std::runtime_error("Face VMD load failed");
+        if (useFace && !face.empty()) {
+          try { loaded->face.reset(LoadVmd(face.c_str())); }
+          catch (const std::exception& e) { Log(std::string("optional face VMD: ") + e.what()); }
         }
+        loaded->tracks.Bind(*loaded->motion, loaded->source, loaded->binding, useFace, loaded->face.get());
+        if (useFace && !face.empty() && !loaded->tracks.usingOverride) {
+          Log("optional face VMD unavailable or unsupported; retaining the motion's own facial tracks");
+          loaded->face.reset();
+        }
+        if (loaded->tracks.dropped) Log("omitted mapped morphs: " + std::to_string(loaded->tracks.dropped));
         loaded->generation = revision;
       } catch (const std::exception& e) {
         Log(std::string("load rejected: ") + e.what()); loaded.reset();
@@ -221,7 +235,7 @@ void Worker() {
       if (requested == revision) {
         readyClip = clip = std::move(loaded);
         latest = {};
-        duration.store(clip ? double(clip->motion->totalFrames) / kVmdFramesPerSecond : 0);
+        duration.store(clip ? double(clip->tracks.durationFrames) / kVmdFramesPerSecond : 0);
         loadState.store(clip ? LoadState::Ready : LoadState::Failed, std::memory_order_release);
       }
     }
@@ -229,13 +243,13 @@ void Worker() {
       double seconds = clockSeconds.load(std::memory_order_acquire);
       const bool playing = clockPlaying.load(std::memory_order_acquire);
       if (playing) seconds += std::clamp(double(Now() - clockStamp.load()) / 1e9, 0.0, 0.1);
-      const double frame = std::clamp(seconds * kVmdFramesPerSecond, 0.0, double(clip->motion->totalFrames));
+      const double frame = std::clamp(seconds * kVmdFramesPerSecond, 0.0, double(clip->tracks.durationFrames));
       DirectVmdSampleFrame sample{};
       DirectVmdSampleClip(*clip->motion, frame, ++sequence, 0, clip->generation, 0,
-          playing ? DirectVmdPlaybackState::Playing : DirectVmdPlaybackState::Paused, &sample, false);
+          playing ? DirectVmdPlaybackState::Playing : DirectVmdPlaybackState::Paused, &sample, false, false);
       try {
         eiem_source::Sample(clip->source, clip->binding, *clip->motion, frame, &sample);
-        if (clip->face) DirectVmdSampleMorphChannels(*clip->face, frame, &sample);
+        clip->tracks.Sample(frame, sample);
         std::lock_guard lock(workerMutex);
         if (clip->generation == requested) latest = sample;
       } catch (const std::exception& e) {
@@ -459,7 +473,7 @@ void Apply() {
     if (!readyClip || !latest.valid || latest.clipGeneration != activeClipGeneration) return;
     frame = latest;
   }
-  const float multiplier = std::isfinite(options.motion_scale) ? std::clamp(options.motion_scale, 0.05f, 5.0f) : 1.0f;
+  const float multiplier = std::isfinite(options.motion_scale) ? std::clamp(options.motion_scale, 0.0f, 5.0f) : 1.0f;
   const float scale = baseScale * multiplier;
   for (size_t i = 0; i < N; ++i) {
     const int parent = kDirectVmdBoneSpecs[i].parent;
@@ -496,11 +510,11 @@ void Apply() {
   ApplyFace(frame);
 }
 
-bool Initialize(const BE_HostApiV1* value, const std::wstring&, BetterEndfieldNext::EiemSlot::HookTargets* targets) {
-  if (initialized) return available;
-  initialized = true; host = value; mainThread = std::this_thread::get_id();
+bool Initialize(const BE_HostApiV2* value, BetterEndfieldNext::EiemSlot::HookTargets* targets) {
+  if (available) return true;
+  host = value; mainThread = std::this_thread::get_id();
   if (targets) *targets = {};
-  if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 || !host->resolve_method ||
+  if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 || !host->resolve_method ||
       !host->runtime_invoke || !host->object_unbox || !host->gchandle_new || !host->gchandle_free) {
     Log("required managed host contract unavailable"); return false;
   }
@@ -546,7 +560,10 @@ void SetOriginals(const BetterEndfieldNext::EiemSlot::Originals&) {}
 void SetOptions(const Options& value) {
   if (!OnMainThread()) return;
   if (value.terrain != options.terrain) ResetTerrain();
-  if (value.terrain && !options.terrain) PrepareTerrain();
+  if (value.terrain && !options.terrain && movement) {
+    if (!terrain.available) terrain.resolved = false;
+    PrepareTerrain();
+  }
   if (active && options.cloth != value.cloth) {
     if (!ClothRestore()) { Log("cloth mode change rejected: restoration pending"); return; }
     options = value; auto nodes = Tree(); CaptureCloth(nodes);
@@ -571,8 +588,9 @@ void Load(const std::string& motion, const std::string& face) {
   if (!available || !OnMainThread()) return;
   Stop("load");
   std::lock_guard lock(workerMutex);
-  motionPath = motion; facePath = face; ++requested; readyClip.reset(); latest = {};
-  duration.store(0); loadState.store(LoadState::Loading, std::memory_order_release); wake.notify_one();
+  sampleFace = options.face;
+  motionPath = motion; facePath = sampleFace ? face : std::string(); ++requested; readyClip.reset(); latest = {};
+  duration.store(0); loadState.store(motion.empty() ? LoadState::Failed : LoadState::Loading, std::memory_order_release); wake.notify_one();
 }
 LoadState LoadStatus() { return loadState.load(std::memory_order_acquire); }
 double Duration() { return duration.load(std::memory_order_acquire); }
@@ -583,21 +601,32 @@ void SetTarget(void* owner, void* anim, void* move) {
   entity = Pin(owner); animator = Pin(anim); movement=Pin(move);
   terrain.result.Reset();terrain.resolved=false;terrain.available=false;
   terrain.reason="terrain metadata not prepared";
+  if (!owner) {
+    std::lock_guard lock(workerMutex);
+    motionPath.clear(); facePath.clear(); ++requested; readyClip.reset(); latest = {};
+    duration.store(0); loadState.store(LoadState::Idle); wake.notify_one();
+  }
 }
 bool Start(const char*) {
   if (!available || !OnMainThread() || LoadStatus() != LoadState::Ready) return false;
   if (active) return true;
   if (!FaceRestore() || !ClothRestore()) { Log("start rejected: managed restoration pending"); return false; }
+  uint32_t totalFrames, bodyFrames;
   {
     std::lock_guard lock(workerMutex);
     if (!readyClip) return false;
     activeClipGeneration = readyClip->generation;
+    totalFrames = readyClip->tracks.durationFrames;
+    bodyFrames = readyClip->tracks.bodyFrames;
   }
   if (!Capture()) { ReleaseBones(); Log("DirectVmd start rejected: avatar/managed lifetime contract"); return false; }
   bool enabled = false;
   if (!Set(SetEnabled, animator.object, &enabled)) { ReleaseBones(); return false; }
+  duration.store(double(face.ready && options.face ? totalFrames : bodyFrames) / kVmdFramesPerSecond);
   active = true; placementReady = false; wake.notify_one();
   ResetTerrain();
+  // Keep errors cached while playing; a new scene/session is the retry boundary.
+  if (!terrain.available) { terrain.resolved = false; terrain.result.Reset(); }
   if (options.terrain && (!movement || !PrepareTerrain())) Log("terrain unavailable for actor: "+
       (movement?terrain.reason:std::string("MovementComponent target missing")));
   return true;
@@ -650,22 +679,28 @@ bool CameraReference(BetterEndfieldNext::EiemBody::CameraReference* out) {
   out->position[0] = reference.position.x; out->position[1] = reference.position.y; out->position[2] = reference.position.z;
   out->rotation[0] = reference.rotation.x; out->rotation[1] = reference.rotation.y;
   out->rotation[2] = reference.rotation.z; out->rotation[3] = reference.rotation.w;
-  out->motion_scale = baseScale * (std::isfinite(options.motion_scale) ? std::clamp(options.motion_scale, 0.05f, 5.0f) : 1.0f);
+  out->motion_scale = baseScale * (std::isfinite(options.motion_scale) ? std::clamp(options.motion_scale, 0.0f, 5.0f) : 1.0f);
   out->natural_height = naturalHeight; out->offset[0] = out->offset[2] = 0; out->offset[1]=terrain.rootOffset;
   return true;
 }
 bool ClothPrepare(void*, uintptr_t, float, float*) { return false; }
 void ClothReadback(void*, uintptr_t, float, float) {}
-bool TerrainAvailable() { return OnMainThread() && PrepareTerrain() && bool(movement); }
+bool FaceFallback() {
+  std::lock_guard lock(workerMutex);
+  return !facePath.empty() && readyClip && (!readyClip->tracks.usingOverride || (active && !face.ready));
+}
+bool TerrainAvailable() { return OnMainThread() && movement && options.terrain && PrepareTerrain(); }
 const char* TerrainReason() {
+  if (!movement) return "MovementComponent target missing";
+  if (!options.terrain) return "terrain not requested";
   if (OnMainThread()) PrepareTerrain();
-  return terrain.available && !movement?"MovementComponent target missing":terrain.reason.c_str();
+  return terrain.reason.c_str();
 }
 const Api kApi{Initialize, PrepareFace, SetOriginals, SetOptions, SetSharedAnchor,
   Load, LoadStatus, Duration, SetTarget, Start, Stop, Active, Busy, PublishClock, Shutdown,
   SolverManagerLateUpdate, BeforeFinalIk, SuppressFinalIk, AfterFinalIk, BeforeLeg, AfterLeg,
   GrounderActive, GrounderUpdate, GrounderUpdate, OwnsSmc, OwnsSmc, SmcUpdate, Job, Job,
-  CameraReference, ClothPrepare, ClothReadback,TerrainAvailable,TerrainReason};
+  CameraReference, ClothPrepare, ClothReadback,TerrainAvailable,TerrainReason,FaceFallback};
 } // namespace
 } // namespace BE_EIEM_NS
 const BetterEndfieldNext::EiemSlot::Api* BetterEndfieldNext::EiemSlot::BE_EIEM_API() {

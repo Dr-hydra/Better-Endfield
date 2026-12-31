@@ -105,17 +105,17 @@ public final class MmdLibraryActivity extends ModuleActivity {
     }
 
     private void render() {
-        boolean usable = available();
+        boolean usable = !MmdInstaller.busy;
         List<BemRow> list = new ArrayList<>();
 
         list.add(new BemCaption("mmd_caption", "MMD · CAMERA"));
-        list.add(new BemToggle("enabled", getString(R.string.mmd_enable), enabled, usable, checked -> {
-            enabled = checked;
-            ModuleSettings.setMmdEnabled(this, checked);
+        list.add(new BemToggle("enabled", getString(R.string.mmd_enable), enabled, enabled || available(), checked -> {
+            if (ModuleSettings.setMmdEnabled(this, checked)) enabled = checked;
+            else toast(Text.of("设置保存失败"));
             render();
         }));
         list.add(new BemChoice("work", getString(R.string.mmd_active_work), workLabel(), () -> {
-            if (!usable || folders.size() < 2) return;
+            if (!available() || folders.size() < 2) return;
             String[] names = new String[folders.size()];
             int selected = 0;
             for (int i = 0; i < names.length; i++) {
@@ -204,12 +204,14 @@ public final class MmdLibraryActivity extends ModuleActivity {
 
         list.add(new BemCaption("library_caption", "LIBRARY"));
         list.add(new BemAction("import", getString(R.string.mmd_import), true, () -> {
+            if (!available()) return;
             flushEdits();
             startActivity(new Intent(this, MmdImportActivity.class));
         }));
         String message = indexError == null ? MmdInstaller.status : indexError;
         if (MmdInstaller.busy || indexError != null || MmdInstaller.failed)
             list.add(new BemText("status", message));
+        if (indexError != null) { rows.submit(list); return; }
         if (workNames.isEmpty()) {
             list.add(new BemText("empty", Text.of("暂无作品")));
         } else {
@@ -260,7 +262,7 @@ public final class MmdLibraryActivity extends ModuleActivity {
         ModuleSettings.CameraExtras previous = ModuleSettings.getCameraExtras(this);
         ModuleSettings.CameraExtras extras = new ModuleSettings.CameraExtras(
                 body, face, terrain,
-                valid("motion_scale", motionScaleField, 0.05, 5, ModuleSettings.number(previous.motionScale()), 1),
+                valid("motion_scale", motionScaleField, 0, 5, ModuleSettings.number(previous.motionScale()), 1),
                 selectedClothMode, selectedPreset,
                 valid("smoothing", smoothingField, 0, 0.95, ModuleSettings.number(previous.smoothing()), 0.3),
                 valid("motion_speed", motionSpeedField, -20, 20, ModuleSettings.number(previous.motionSpeed()), 1),
@@ -269,7 +271,7 @@ public final class MmdLibraryActivity extends ModuleActivity {
                 valid("target_height", targetHeightField, -5, 5, ModuleSettings.number(previous.targetHeight()), 1.2),
                 valid("segment", segmentSecondsField, 0.2, 60, ModuleSettings.number(previous.segmentSeconds()), 3),
                 keyframeLoop);
-        ModuleSettings.setMmdSettings(this, selectedFolder, loop, music,
+        ModuleSettings.setMmdSettings(this, indexError == null ? selectedFolder : ModuleSettings.getMmdWork(this), loop, music,
                 valid("seek", seekField, 0.5, 60, ModuleSettings.getMmdSeekSeconds(this), 5),
                 valid("gain", gainField, 0, 1, ModuleSettings.getMmdMusicGain(this), 1),
                 valid("offset", offsetField, -600, 600, ModuleSettings.getMmdAudioOffset(this), 0), extras);
@@ -292,20 +294,23 @@ public final class MmdLibraryActivity extends ModuleActivity {
         try {
             JSONArray entries = MmdInstaller.index(this);
             String serialized = entries.toString();
-            if (serialized.equals(renderedIndex)) return;
-            folders.clear();
-            workNames.clear();
-            workGenerations.clear();
-            folders.add("");
+            if (indexError == null && serialized.equals(renderedIndex)) return;
+            List<String> nextFolders = new ArrayList<>(), nextNames = new ArrayList<>(), nextGenerations = new ArrayList<>();
+            nextFolders.add("");
             String configured = ModuleSettings.getMmdWork(this);
-            selectedFolder = "";
             for (int i = 0; i < entries.length(); i++) {
                 JSONObject entry = entries.getJSONObject(i);
-                folders.add(entry.getString("folder"));
-                workNames.add(entry.getString("name"));
-                workGenerations.add(entry.getString("generation"));
-                if (entry.getString("folder").equals(configured)) selectedFolder = entry.getString("folder");
+                String folder = entry.getString("folder");
+                if (!folder.equals(entry.getString("generation")) || !folder.matches("[a-f0-9-]{36}") || nextFolders.contains(folder))
+                    throw new IllegalArgumentException(Text.of("无效的作品目录编号"));
+                nextFolders.add(folder);
+                nextNames.add(entry.getString("name"));
+                nextGenerations.add(folder);
             }
+            folders.clear(); folders.addAll(nextFolders);
+            workNames.clear(); workNames.addAll(nextNames);
+            workGenerations.clear(); workGenerations.addAll(nextGenerations);
+            selectedFolder = folders.contains(configured) ? configured : "";
             renderedIndex = serialized;
             indexError = null;
         } catch (Exception error) {

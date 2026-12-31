@@ -4,14 +4,15 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.util.Locale;
+import java.util.Map;
+import java.util.HashMap;
 
 final class ModuleSettings {
-    private static final String VOICE_CATALOGS = "voice_catalogs";
     static final String VOICE_RULES = "voice_language_rules";
     private static final String VOICE_PACK_ORDER = "voice_pack_order";
-    private static final String VOICE_REPLACEMENT_PACKS = "voice_replacement_packs";
+    static final String VOICE_CATALOG_REVISION = "voice_catalog_revision";
+    static final String VOICE_REPLACEMENT_PACKS = "voice_replacement_packs";
     private static final String MODEL_ENABLED = "model_replacement_enabled";
-    private static final String MODEL_RUNTIME_ENABLED = "model_runtime_enabled";
     private static final String ORIGINAL_TITLE_GENDER = "original_title_gender";
     private static final String MODEL_CHARACTER = "model_character";
     private static final String MODEL_ACTION = "model_action";
@@ -53,7 +54,7 @@ final class ModuleSettings {
             double orbitSpeed, double duration, double targetHeight,
             double segmentSeconds, boolean keyframeLoop) {
         CameraExtras {
-            motionScale = bounded(motionScale, 0.05, 5, 1);
+            motionScale = bounded(motionScale, 0, 5, 1);
             clothMode = clothMode >= 0 && clothMode < CLOTH_MODES.length ? clothMode : 1;
             preset = MOTION_PRESETS[choice(MOTION_PRESETS, preset, 0)];
             smoothing = bounded(smoothing, 0, 0.95, 0.3);
@@ -90,17 +91,9 @@ final class ModuleSettings {
     static final String APPEARANCE_MODE_UNMASKED = "unmasked";
     static final String APPEARANCE_MODE_DEFAULT = "default";
 
-    // Superseded by UI_HIDE_UID and CAMERA_DITHER. Version 3.2.2 and earlier
-    // implemented those two switches in a separate Android-only enhancement
-    // module; they now run through the shared desktop sources. The old keys are
-    // still read once so an upgrade keeps the user's choice.
-    private static final String LEGACY_HIDE_UID = "enhancement_hide_uid";
-    private static final String LEGACY_DISABLE_DITHER = "enhancement_disable_dither";
-
     static final String OVERLAY_ENABLED = "overlay_enabled";
     private static final String OVERLAY_TRANSPARENCY = "overlay_transparency";
     private static final String OVERLAY_AUTO_SNAP = "overlay_auto_snap";
-    private static final String COMMAND_GENERATION = "command_generation";
 
     static final float OVERLAY_TRANSPARENCY_MAXIMUM = 80f;
     static final float SPEED_MINIMUM = 0.2f;
@@ -115,7 +108,7 @@ final class ModuleSettings {
     }
 
     static void setOverlayEnabled(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(OVERLAY_ENABLED, enabled).commit();
+        save(context, Map.of(OVERLAY_ENABLED, enabled));
     }
 
     record OverlayAppearance(float transparency, boolean autoSnap) {
@@ -142,27 +135,17 @@ final class ModuleSettings {
 
     static void setOverlayTransparency(Context context, float transparency) {
         float bounded = new OverlayAppearance(transparency, false).transparency();
-        preferences(context).edit().putFloat(OVERLAY_TRANSPARENCY, bounded).commit();
+        save(context, Map.of(OVERLAY_TRANSPARENCY, bounded));
     }
 
     static void setOverlayAutoSnap(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(OVERLAY_AUTO_SNAP, enabled).commit();
-    }
-
-    static long nextCommandGeneration(Context context) {
-        SharedPreferences settings = preferences(context);
-        long next = settings.getLong(COMMAND_GENERATION, 0L) + 1L;
-        settings.edit().putLong(COMMAND_GENERATION, next).commit();
-        return next;
+        save(context, Map.of(OVERLAY_AUTO_SNAP, enabled));
     }
 
     // ---------------------------------------------------------------- interface
 
     static boolean isHideUidEnabled(Context context) {
-        SharedPreferences settings = preferences(context);
-        return settings.contains(UI_HIDE_UID)
-                ? settings.getBoolean(UI_HIDE_UID, false)
-                : settings.getBoolean(LEGACY_HIDE_UID, false);
+        return preferences(context).getBoolean(UI_HIDE_UID, false);
     }
 
     static boolean isHideHudEnabled(Context context) {
@@ -174,40 +157,34 @@ final class ModuleSettings {
     }
 
     static void setPcUiEnabled(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(PC_UI_ENABLED, enabled).commit();
-        setInterfaceSettings(context, isHideUidEnabled(context), isHideHudEnabled(context));
+        setInterfaceSettings(context, isHideUidEnabled(context), isHideHudEnabled(context), enabled);
     }
 
     static void setInterfaceSettings(Context context, boolean hideUid, boolean hideHud) {
+        setInterfaceSettings(context, hideUid, hideHud, isPcUiEnabled(context));
+    }
+
+    private static boolean setInterfaceSettings(Context context, boolean hideUid, boolean hideHud, boolean pc) {
         // An empty configuration is what keeps the module out of the game process,
         // so it has to be empty exactly when nothing is selected.
-        String configuration = hideUid || hideHud || isPcUiEnabled(context)
+        String configuration = hideUid || hideHud || pc
                 ? "schema_version=1\n"
                         + "enabled=true\n"
-                        + "diagnostics=true\n"
                         + "hide_uid_enabled=" + hideUid + "\n"
                         + "hide_hud_enabled=" + hideHud + "\n"
-                        + "pc_ui_enabled=" + isPcUiEnabled(context) + "\n"
+                        + "pc_ui_enabled=" + pc + "\n"
                         + "hide_hud_hotkey=" + Hotkeys.HIDE_HUD_NAME + "\n"
                 // PC UI changes only input type; it never spoofs the platform.
                         + "mobile_ui_enabled=false\n"
                         + "platform_spoof_enabled=false\n"
                 : "";
-        preferences(context)
-                .edit()
-                .putBoolean(UI_HIDE_UID, hideUid)
-                .putBoolean(UI_HIDE_HUD, hideHud)
-                .putString(UI_CONFIGURATION, configuration)
-                .commit();
+        return save(context, Map.of(UI_HIDE_UID, hideUid, UI_HIDE_HUD, hideHud, PC_UI_ENABLED, pc, UI_CONFIGURATION, configuration));
     }
 
     // ------------------------------------------------------------------- camera
 
     static boolean isDisableDitherEnabled(Context context) {
-        SharedPreferences settings = preferences(context);
-        return settings.contains(CAMERA_DITHER)
-                ? settings.getBoolean(CAMERA_DITHER, false)
-                : settings.getBoolean(LEGACY_DISABLE_DITHER, false);
+        return preferences(context).getBoolean(CAMERA_DITHER, false);
     }
 
     static boolean isFreeCameraEnabled(Context context) {
@@ -217,12 +194,6 @@ final class ModuleSettings {
     static boolean isWorldPauseEnabled(Context context) {
         return preferences(context).getBoolean(CAMERA_PAUSE, false);
     }
-
-
-
-
-
-
 
     static String getCameraSpeed(Context context) {
         return preferences(context).getString(CAMERA_SPEED, "5");
@@ -256,47 +227,22 @@ final class ModuleSettings {
     }
 
     static synchronized void saveGlobalFov(Context context, Boolean enabled, Double value) throws java.io.IOException {
-        SharedPreferences prefs = preferences(context);
         boolean nextEnabled = enabled == null ? isGlobalFovEnabled(context) : enabled;
         String nextValue = value == null ? getGlobalFieldOfView(context) : number(value);
-        String config = cameraConfiguration(context, isDisableDitherEnabled(context), isFreeCameraEnabled(context),
-                isWorldPauseEnabled(context), parse(getCameraSpeed(context), 5), parse(getCameraFieldOfView(context), 60),
-                nextEnabled, nextValue);
-        java.util.Map<String, ?> before = prefs.getAll();
-        boolean committed = prefs.edit().putBoolean(CAMERA_GLOBAL_FOV_ENABLED, nextEnabled)
-                .putString(CAMERA_GLOBAL_FOV, nextValue).putString(CAMERA_CONFIGURATION, config).commit();
-        if (!committed || prefs.getBoolean(CAMERA_GLOBAL_FOV_ENABLED, false) != nextEnabled
-                || !nextValue.equals(prefs.getString(CAMERA_GLOBAL_FOV, "60"))
-                || !config.equals(prefs.getString(CAMERA_CONFIGURATION, ""))) {
-            SharedPreferences.Editor rollback = prefs.edit();
-            for (String key : new String[]{CAMERA_GLOBAL_FOV_ENABLED, CAMERA_GLOBAL_FOV, CAMERA_CONFIGURATION}) {
-                Object old = before.get(key);
-                if (old == null) rollback.remove(key);
-                else if (old instanceof Boolean) rollback.putBoolean(key, (Boolean) old);
-                else rollback.putString(key, (String) old);
-            }
-            rollback.commit(); throw new java.io.IOException(Text.of("FOV 保存失败"));
-        }
+        if (!saveCamera(context, Map.of(CAMERA_GLOBAL_FOV_ENABLED, nextEnabled, CAMERA_GLOBAL_FOV, nextValue), null))
+            throw new java.io.IOException(Text.of("FOV 保存失败"));
     }
 
     static void setCameraFollowCharacter(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(CAMERA_FOLLOW_CHARACTER, enabled).commit();
-        republishCameraConfiguration(context);
+        saveCamera(context, Map.of(CAMERA_FOLLOW_CHARACTER, enabled), null);
     }
-
-
-
-
-
-
 
     static boolean isMmdEnabled(Context context) {
         return preferences(context).getBoolean(MMD_ENABLED, false);
     }
 
-    static void setMmdEnabled(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(MMD_ENABLED, enabled).commit();
-        republishCameraConfiguration(context);
+    static boolean setMmdEnabled(Context context, boolean enabled) {
+        return saveCamera(context, Map.of(MMD_ENABLED, enabled), null);
     }
 
     static boolean isMmdLoop(Context context) {
@@ -350,25 +296,23 @@ final class ModuleSettings {
         return Double.isFinite(value) ? Math.max(minimum, Math.min(maximum, value)) : fallback;
     }
 
-    private static void writeCameraExtras(SharedPreferences.Editor edit, CameraExtras extras) {
-        edit.putBoolean("vmd_body_enabled", extras.body())
-                .putBoolean("vmd_face_enabled", extras.face())
-                .putBoolean("vmd_terrain_enabled", extras.terrain())
-                .putString("vmd_motion_scale", number(extras.motionScale()))
-                .putString("vmd_cloth_mode", CLOTH_MODES[extras.clothMode()])
-                .putString("motion_preset", extras.preset())
-                .putString("free_camera_smoothing", number(extras.smoothing()))
-                .putString("motion_speed", number(extras.motionSpeed()))
-                .putString("orbit_speed", number(extras.orbitSpeed()))
-                .putString("motion_duration", number(extras.duration()))
-                .putString("motion_target_height", number(extras.targetHeight()))
-                .putString("keyframe_segment_seconds", number(extras.segmentSeconds()))
-                .putBoolean("keyframe_loop", extras.keyframeLoop());
+    private static void writeCameraExtras(Map<String, Object> changes, CameraExtras extras) {
+        changes.put("vmd_body_enabled", extras.body());
+        changes.put("vmd_face_enabled", extras.face());
+        changes.put("vmd_terrain_enabled", extras.terrain());
+        changes.put("vmd_motion_scale", number(extras.motionScale()));
+        changes.put("vmd_cloth_mode", CLOTH_MODES[extras.clothMode()]);
+        changes.put("motion_preset", extras.preset());
+        changes.put("free_camera_smoothing", number(extras.smoothing()));
+        changes.put("motion_speed", number(extras.motionSpeed()));
+        changes.put("orbit_speed", number(extras.orbitSpeed()));
+        changes.put("motion_duration", number(extras.duration()));
+        changes.put("motion_target_height", number(extras.targetHeight()));
+        changes.put("keyframe_segment_seconds", number(extras.segmentSeconds()));
+        changes.put("keyframe_loop", extras.keyframeLoop());
     }
 
-    private static String cameraExtrasConfiguration(Context context) {
-        CameraExtras extras = getCameraExtras(context);
-        boolean mmd = isMmdEnabled(context);
+    private static String cameraExtrasConfiguration(CameraExtras extras, boolean mmd, boolean loop) {
         return "vmd_body_enabled=" + (mmd && extras.body()) + "\n"
                 + "vmd_face_enabled=" + (mmd && extras.face()) + "\n"
                 + "vmd_terrain_enabled=" + (mmd && extras.terrain()) + "\n"
@@ -376,8 +320,8 @@ final class ModuleSettings {
                 + "vmd_motion_weight=1\n"
                 // Native parses names; its internal enum values are 0/1/2.
                 + "vmd_cloth_mode=" + CLOTH_MODES[extras.clothMode()] + "\n"
-                + "vmd_motion_loop=" + isMmdLoop(context) + "\n"
-                + "vmd_camera_loop=" + isMmdLoop(context) + "\n"
+                + "vmd_motion_loop=" + loop + "\n"
+                + "vmd_camera_loop=" + loop + "\n"
                 + "free_camera_smoothing=" + number(extras.smoothing()) + "\n"
                 + "motion_preset=" + extras.preset() + "\n"
                 + "motion_speed=" + number(extras.motionSpeed()) + "\n"
@@ -399,58 +343,62 @@ final class ModuleSettings {
             double seek, double gain, double offset, CameraExtras extras) {
         if (!work.isEmpty() && !work.matches("[a-f0-9-]{36}"))
             throw new IllegalArgumentException(Text.of("无效的作品编号"));
-        SharedPreferences.Editor edit = preferences(context).edit().putString(MMD_WORK, work)
-                .putBoolean("mmd_loop", loop).putBoolean("mmd_music_enabled", music)
-                .putString("mmd_seek_seconds", number(Math.max(0.5, Math.min(60, seek))))
-                .putString("mmd_music_gain", number(Math.max(0, Math.min(1, gain))))
-                .putString("mmd_audio_offset", number(Math.max(-600, Math.min(600, offset))));
-        if (extras != null) writeCameraExtras(edit, extras);
-        edit.commit();
-        republishCameraConfiguration(context);
+        saveCamera(context, Map.of(MMD_WORK, work, "mmd_loop", loop, "mmd_music_enabled", music,
+                "mmd_seek_seconds", number(bounded(seek, 0.5, 60, 5)),
+                "mmd_music_gain", number(bounded(gain, 0, 1, 1)),
+                "mmd_audio_offset", number(bounded(offset, -600, 600, 0))), extras);
     }
 
-    static synchronized void setCameraSettings(Context context, boolean disableDither, boolean freeCamera,
+    static synchronized boolean removeMmdWork(Context context, String folder, String nextIndex) {
+        if (!folder.equals(getMmdWork(context))) return save(context, Map.of(MmdInstaller.INDEX, nextIndex));
+        return saveCamera(context, Map.of(MmdInstaller.INDEX, nextIndex, MMD_WORK, ""), null);
+    }
+
+    static void setCameraSettings(Context context, boolean disableDither, boolean freeCamera,
             boolean worldPause, double movementSpeed, double fieldOfView) {
-        String configuration = cameraConfiguration(context, disableDither, freeCamera, worldPause,
-                movementSpeed, fieldOfView, isGlobalFovEnabled(context), getGlobalFieldOfView(context));
-        preferences(context).edit()
-                .putBoolean(CAMERA_DITHER, disableDither).putBoolean(CAMERA_FREE, freeCamera)
-                .putBoolean(CAMERA_PAUSE, worldPause)
-                .putString(CAMERA_SPEED, number(movementSpeed)).putString(CAMERA_FOV, number(fieldOfView))
-                .putString(CAMERA_CONFIGURATION, configuration).commit();
+        saveCamera(context, Map.of(CAMERA_DITHER, disableDither, CAMERA_FREE, freeCamera,
+                CAMERA_PAUSE, worldPause, CAMERA_SPEED, number(movementSpeed), CAMERA_FOV, number(fieldOfView)), null);
     }
 
-    private static String cameraConfiguration(Context context, boolean disableDither, boolean freeCamera,
-            boolean worldPause, double movementSpeed, double fieldOfView, boolean globalFovEnabled, String globalFov) {
-        boolean pause = worldPause;
-        boolean any = disableDither || freeCamera || worldPause
-                || isMmdEnabled(context) || globalFovEnabled;
+    private static synchronized boolean saveCamera(Context context, Map<String, ?> patch, CameraExtras extras) {
+        Map<String, Object> changes = new HashMap<>(patch);
+        if (extras != null) writeCameraExtras(changes, extras);
+        else extras = getCameraExtras(context);
+        Map<String, Object> values = new HashMap<>(preferences(context).getAll());
+        values.putAll(changes);
+        boolean disableDither = Boolean.TRUE.equals(values.get(CAMERA_DITHER));
+        boolean freeCamera = Boolean.TRUE.equals(values.get(CAMERA_FREE));
+        boolean pause = Boolean.TRUE.equals(values.get(CAMERA_PAUSE));
+        boolean globalFovEnabled = Boolean.TRUE.equals(values.get(CAMERA_GLOBAL_FOV_ENABLED));
+        boolean mmd = Boolean.TRUE.equals(values.get(MMD_ENABLED));
+        boolean loop = Boolean.TRUE.equals(values.get("mmd_loop"));
+        boolean any = disableDither || freeCamera || pause || mmd || globalFovEnabled;
         String configuration = any
                 ? "schema_version=2\n"
                         + "enabled=true\n"
-                        + "diagnostics=true\n"
                         + "disable_dither_enabled=" + disableDither + "\n"
                         + "free_camera_enabled=" + freeCamera + "\n"
                         + "pause_enabled=" + pause + "\n"
-                        + "movement_speed=" + number(movementSpeed) + "\n"
-                        + "field_of_view=" + number(fieldOfView) + "\n"
+                        + "movement_speed=" + values.getOrDefault(CAMERA_SPEED, "5") + "\n"
+                        + "field_of_view=" + values.getOrDefault(CAMERA_FOV, "60") + "\n"
                         + "global_fov_enabled=" + globalFovEnabled + "\n"
-                        + "global_fov=" + globalFov + "\n"
-                        + "free_camera_follow_character=" + isCameraFollowCharacter(context) + "\n"
+                        + "global_fov=" + values.getOrDefault(CAMERA_GLOBAL_FOV, "60") + "\n"
+                        + "free_camera_follow_character=" + Boolean.TRUE.equals(values.get(CAMERA_FOLLOW_CHARACTER)) + "\n"
                         + "hotkey_layout=2\n"
-                        + "mmd_enabled=" + isMmdEnabled(context) + "\n"
+                        + "mmd_enabled=" + mmd + "\n"
                         + "mmd_overlay_enabled=false\n"
-                        + "mmd_work=" + getMmdWork(context) + "\n"
-                        + "mmd_loop=" + isMmdLoop(context) + "\n"
-                        + "mmd_music_enabled=" + isMmdMusicEnabled(context) + "\n"
-                        + "mmd_seek_seconds=" + getMmdSeekSeconds(context) + "\n"
-                        + "mmd_music_gain=" + getMmdMusicGain(context) + "\n"
-                        + "mmd_audio_offset=" + getMmdAudioOffset(context) + "\n"
-                        + cameraExtrasConfiguration(context)
+                        + "mmd_work=" + values.getOrDefault(MMD_WORK, "") + "\n"
+                        + "mmd_loop=" + loop + "\n"
+                        + "mmd_music_enabled=" + !Boolean.FALSE.equals(values.get("mmd_music_enabled")) + "\n"
+                        + "mmd_seek_seconds=" + values.getOrDefault("mmd_seek_seconds", "5") + "\n"
+                        + "mmd_music_gain=" + values.getOrDefault("mmd_music_gain", "1") + "\n"
+                        + "mmd_audio_offset=" + values.getOrDefault("mmd_audio_offset", "0") + "\n"
+                        + cameraExtrasConfiguration(extras, mmd, loop)
                         + "toggle_hotkey=" + Hotkeys.FREE_CAMERA_NAME + "\n"
                         + "pause_hotkey=" + Hotkeys.WORLD_PAUSE_NAME + "\n"
                 : "";
-        return configuration;
+        changes.put(CAMERA_CONFIGURATION, configuration);
+        return save(context, changes);
     }
 
     // ----------------------------------------------------------- sustained dash
@@ -478,7 +426,7 @@ final class ModuleSettings {
                 "liino".equals(codename) ? DASH_LIINO : DASH_AGLINA, true);
     }
 
-    static void setSustainedDashSettings(
+    static boolean setSustainedDashSettings(
             Context context,
             boolean enabled,
             boolean liinoClean,
@@ -502,7 +450,6 @@ final class ModuleSettings {
         String configuration = active
                 ? "schema_version=3\n"
                         + "enabled=true\n"
-                        + "diagnostics=true\n"
                 // The bone-pose overlay is not optional on Android: the banks ship
                 // in the APK and are materialized before the module starts, so the
                 // looping segment always runs from them rather than the native-only hold.
@@ -511,16 +458,15 @@ final class ModuleSettings {
                         + "jsspsi_quality=" + jsspsiQuality + "\n"
                         + "characters=" + characters + "\n"
                 : "";
-        preferences(context)
-                .edit()
-                .putBoolean(DASH_ENABLED, enabled)
-                .putBoolean(DASH_LIINO_CLEAN, liinoClean)
-                .putBoolean(DASH_AGLINA, aglina)
-                .putBoolean(DASH_LIINO, liino)
-                .putBoolean(DASH_JSSPSI, jsspsi)
-                .putBoolean(DASH_JSSPSI_QUALITY, jsspsiQuality)
-                .putString(ACTIONS_CONFIGURATION, configuration)
-                .commit();
+        Map<String, Object> changes = new HashMap<>();
+        changes.put(DASH_ENABLED, enabled);
+        changes.put(DASH_LIINO_CLEAN, liinoClean);
+        changes.put(DASH_AGLINA, aglina);
+        changes.put(DASH_LIINO, liino);
+        changes.put(DASH_JSSPSI, jsspsi);
+        changes.put(DASH_JSSPSI_QUALITY, jsspsiQuality);
+        changes.put(ACTIONS_CONFIGURATION, configuration);
+        return save(context, changes);
     }
 
     // -------------------------------------------------------------- appearance
@@ -536,7 +482,7 @@ final class ModuleSettings {
     /** "ink" (the story ink & glow) or "default" (the vanilla Hongyuan look). */
     static String getAppearanceWeaponMode(Context context) {
         String mode = preferences(context).getString(APPEARANCE_WEAPON_MODE, APPEARANCE_MODE_INK);
-        return APPEARANCE_MODE_DEFAULT.equals(mode) ? APPEARANCE_MODE_DEFAULT : APPEARANCE_MODE_INK;
+        return mode;
     }
 
     static boolean isAppearanceReplaceCharacter(Context context) {
@@ -546,9 +492,7 @@ final class ModuleSettings {
     /** "ink", "unmasked" or "default" (keep the vanilla character form). */
     static String getAppearanceMode(Context context) {
         String mode = preferences(context).getString(APPEARANCE_CHARACTER_MODE, APPEARANCE_MODE_INK);
-        if (APPEARANCE_MODE_UNMASKED.equals(mode)) return APPEARANCE_MODE_UNMASKED;
-        if (APPEARANCE_MODE_DEFAULT.equals(mode)) return APPEARANCE_MODE_DEFAULT;
-        return APPEARANCE_MODE_INK;
+        return mode;
     }
 
     static boolean isAppearanceReplaceEffects(Context context) {
@@ -560,48 +504,41 @@ final class ModuleSettings {
      * desktop WeaponAppearanceConfiguration.ToIni() layout. An empty
      * configuration keeps the module out of the game process.
      */
-    static void setAppearanceSettings(Context context, boolean enabled,
+    static boolean setAppearanceSettings(Context context, boolean enabled,
             boolean replaceWeapon, String weaponMode,
             boolean replaceCharacter, String characterMode,
             boolean replaceEffects) {
-        String weapon = APPEARANCE_MODE_DEFAULT.equals(weaponMode)
-                ? APPEARANCE_MODE_DEFAULT : APPEARANCE_MODE_INK;
-        String character;
-        if (APPEARANCE_MODE_UNMASKED.equals(characterMode)) character = APPEARANCE_MODE_UNMASKED;
-        else if (APPEARANCE_MODE_DEFAULT.equals(characterMode)) character = APPEARANCE_MODE_DEFAULT;
-        else character = APPEARANCE_MODE_INK;
-        String configuration = enabled
+        boolean weapon = replaceWeapon && (APPEARANCE_MODE_INK.equals(weaponMode) || APPEARANCE_MODE_DEFAULT.equals(weaponMode));
+        boolean character = replaceCharacter && (APPEARANCE_MODE_INK.equals(characterMode) ||
+                APPEARANCE_MODE_UNMASKED.equals(characterMode) || APPEARANCE_MODE_DEFAULT.equals(characterMode));
+        String configuration = enabled && (weapon || character || replaceEffects)
                 ? "schema_version=1\n"
                         + "enabled=true\n"
-                        + "replace_weapon=" + replaceWeapon + "\n"
-                        + "weapon_mode=" + weapon + "\n"
-                        + "replace_character=" + replaceCharacter + "\n"
-                        + "character_mode=" + character + "\n"
+                        + "replace_weapon=" + weapon + "\n"
+                        + "weapon_mode=" + (weapon ? weaponMode : APPEARANCE_MODE_DEFAULT) + "\n"
+                        + "replace_character=" + character + "\n"
+                        + "character_mode=" + (character ? characterMode : APPEARANCE_MODE_DEFAULT) + "\n"
                         + "replace_effects=" + replaceEffects + "\n"
                         + "effects_mode=" + (replaceEffects ? APPEARANCE_MODE_INK : APPEARANCE_MODE_DEFAULT) + "\n"
                 : "";
-        preferences(context)
-                .edit()
-                .putBoolean(APPEARANCE_ENABLED, enabled)
-                .putBoolean(APPEARANCE_REPLACE_WEAPON, replaceWeapon)
-                .putString(APPEARANCE_WEAPON_MODE, weapon)
-                .putBoolean(APPEARANCE_REPLACE_CHARACTER, replaceCharacter)
-                .putString(APPEARANCE_CHARACTER_MODE, character)
-                .putBoolean(APPEARANCE_REPLACE_EFFECTS, replaceEffects)
-                .putString(APPEARANCE_CONFIGURATION, configuration)
-                .commit();
+        Map<String, Object> changes = new HashMap<>();
+        changes.put(APPEARANCE_ENABLED, enabled);
+        changes.put(APPEARANCE_REPLACE_WEAPON, replaceWeapon);
+        changes.put(APPEARANCE_WEAPON_MODE, weaponMode);
+        changes.put(APPEARANCE_REPLACE_CHARACTER, replaceCharacter);
+        changes.put(APPEARANCE_CHARACTER_MODE, characterMode);
+        changes.put(APPEARANCE_REPLACE_EFFECTS, replaceEffects);
+        changes.put(APPEARANCE_CONFIGURATION, configuration);
+        return save(context, changes);
     }
 
-    /**
-     * Rewrites every configuration string from the stored switches. Used once per
-     * launch of the settings screen so an upgrade that introduced a new key, or a
-     * carried-over pre-3.3 enhancement choice, reaches the game without the user
-     * having to touch each page.
-     */
-    static void republishConfigurations(Context context) {
-        setInterfaceSettings(context, isHideUidEnabled(context), isHideHudEnabled(context));
-        republishCameraConfiguration(context);
-        setSustainedDashSettings(
+    // Run before registering the framework listener. The first connection
+    // publishes one coherent snapshot even when several formats changed.
+    static void migrateConfigurations(Context context) {
+        if (preferences(context).getInt("configuration_revision", 0) >= 1) return;
+        boolean ok = setInterfaceSettings(context, isHideUidEnabled(context), isHideHudEnabled(context), isPcUiEnabled(context));
+        ok &= saveCamera(context, Map.of(), null);
+        ok &= setSustainedDashSettings(
                 context,
                 isSustainedDashEnabled(context),
                 isLiinoCleanDashEnabled(context),
@@ -609,27 +546,23 @@ final class ModuleSettings {
                 isDashCharacterEnabled(context, "liino"),
                 isDashCharacterEnabled(context, "jsspsi"),
                 isJsspsiQualityEnabled(context));
-        setAppearanceSettings(context,
+        ok &= setAppearanceSettings(context,
                 isAppearanceEnabled(context),
                 isAppearanceReplaceWeapon(context),
                 getAppearanceWeaponMode(context),
                 isAppearanceReplaceCharacter(context),
                 getAppearanceMode(context),
                 isAppearanceReplaceEffects(context));
-        // The display size can change between launches (rotation, external
-        // display), and the stored value may be a scale rather than pixels, so
-        // the resolved configuration is rebuilt rather than copied.
-        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context));
-    }
-
-    static synchronized void republishCameraConfiguration(Context context) {
-        setCameraSettings(
-                context,
-                isDisableDitherEnabled(context),
-                isFreeCameraEnabled(context),
-                isWorldPauseEnabled(context),
-                parse(getCameraSpeed(context), 5.0),
-                parse(getCameraFieldOfView(context), 60.0));
+        ok &= setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context),
+                getDisplayOrientation(context), isDisplayEnabled(context));
+        SharedPreferences prefs = preferences(context);
+        String old = prefs.getString(MODEL_CONFIGURATION, "");
+        String scale = Double.toString(LoginModelValues.savedScale(getModelScale(context)));
+        if (prefs.contains(MODEL_SCALE) && ModuleSettings.parse(getModelScale(context), -1) != Double.parseDouble(scale)) {
+            ok &= save(context, Map.of(MODEL_SCALE, scale, MODEL_CONFIGURATION,
+                    old.replaceFirst("(?m)^scale=[^\\r\\n]*", "scale=" + scale)));
+        }
+        if (ok) save(context, Map.of("configuration_revision", 1));
     }
 
     // ------------------------------------------------------------------ display
@@ -663,8 +596,7 @@ final class ModuleSettings {
     }
 
     static void setDisplayEnabled(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(DISPLAY_ENABLED, enabled).commit();
-        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context));
+        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context), getDisplayOrientation(context), enabled);
     }
 
     static String getDisplayOrientation(Context context) {
@@ -745,6 +677,11 @@ final class ModuleSettings {
 
     static void setDisplaySettings(Context context, String resolution, String frameRate,
             String orientation) {
+        setDisplaySettings(context, resolution, frameRate, orientation, isDisplayEnabled(context));
+    }
+
+    private static boolean setDisplaySettings(Context context, String resolution, String frameRate,
+            String orientation, boolean enabled) {
         String resolutionValue = resolution == null || resolution.trim().isEmpty()
                 ? DISPLAY_OFF : resolution.trim();
         String frameRateValue = frameRate == null || frameRate.trim().isEmpty()
@@ -780,7 +717,7 @@ final class ModuleSettings {
         String scaleText = scale > 0 ? number(scale) : "0";
         // The master switch off means "keep this module out of the game process",
         // which is the same empty string the other modules use for unselected.
-        boolean active = isDisplayEnabled(context) && ((width > 0 && height > 0) || scale > 0
+        boolean active = enabled && ((width > 0 && height > 0) || scale > 0
                 || frameRateLimit >= 0 || !DISPLAY_OFF.equals(orientationValue) || displayProbe());
         String configuration = active
                 ? "schema_version=1\n"
@@ -791,13 +728,13 @@ final class ModuleSettings {
                         + "frame_rate=" + frameRateLimit + "\n"
                         + "orientation=" + orientationValue + "\n"
                 : "";
-        preferences(context)
-                .edit()
-                .putString(DISPLAY_RESOLUTION, resolutionValue)
-                .putString(DISPLAY_FRAME_RATE, frameRateValue)
-                .putString(DISPLAY_ORIENTATION, orientationValue)
-                .putString(DISPLAY_CONFIGURATION, configuration)
-                .commit();
+        Map<String, Object> changes = new HashMap<>();
+        changes.put(DISPLAY_ENABLED, enabled);
+        changes.put(DISPLAY_RESOLUTION, resolutionValue);
+        changes.put(DISPLAY_FRAME_RATE, frameRateValue);
+        changes.put(DISPLAY_ORIENTATION, orientationValue);
+        changes.put(DISPLAY_CONFIGURATION, configuration);
+        return save(context, changes);
     }
 
     /** Observation-only mode for a device run; set with setprop, never by the UI. */
@@ -828,50 +765,12 @@ final class ModuleSettings {
 
     // -------------------------------------------------------------------- voice
 
-    static String getVoiceCatalogs(Context context) {
-        return preferences(context).getString(VOICE_CATALOGS, "");
-    }
-
-    static void setVoiceCatalogs(Context context, String catalogs) {
-        preferences(context)
-                .edit()
-                .putString(VOICE_CATALOGS, catalogs)
-                .remove("voice_language")
-                .commit();
-    }
-
     static String getVoiceRules(Context context) {
-        SharedPreferences preferences = preferences(context);
-        String rules = preferences.getString(VOICE_RULES, "");
-        if (rules != null && !rules.isEmpty()) {
-            return rules;
-        }
-        String legacy = preferences.getString(VOICE_CATALOGS, "");
-        if (legacy == null || legacy.isEmpty()) {
-            return "";
-        }
-        StringBuilder migrated = new StringBuilder();
-        for (String item : legacy.split(",")) {
-            String speaker = switch (item) {
-                case "aglina" -> "chr_0013_aglina";
-                case "liino" -> "chr_0035_liino";
-                default -> "";
-            };
-            if (!speaker.isEmpty()) {
-                if (migrated.length() > 0) migrated.append(';');
-                migrated.append(speaker).append(":Japanese");
-            }
-        }
-        return migrated.toString();
+        return preferences(context).getString(VOICE_RULES, "");
     }
 
     static void setVoiceRules(Context context, String rules) {
-        preferences(context)
-                .edit()
-                .putString(VOICE_RULES, rules == null ? "" : rules)
-                .remove(VOICE_CATALOGS)
-                .remove("voice_language")
-                .commit();
+        save(context, Map.of(VOICE_RULES, rules == null ? "" : rules));
     }
 
     // The original preference stays the active list, including for older readers.
@@ -894,29 +793,13 @@ final class ModuleSettings {
     }
 
     static void saveVoicePacks(Context context, java.util.List<String> order,
-            java.util.List<String> active) throws java.io.IOException {
-        if (!preferences(context).edit()
-                .putString(VOICE_PACK_ORDER, String.join(";", order))
-                .putString(VOICE_REPLACEMENT_PACKS, String.join(";", active))
-                .commit()) throw new java.io.IOException(Text.of("无法保存语音包设置"));
+            java.util.List<String> active, String revision) throws java.io.IOException {
+        if (!save(context, Map.of(VOICE_PACK_ORDER, String.join(";", order),
+                VOICE_REPLACEMENT_PACKS, String.join(";", active), VOICE_CATALOG_REVISION, revision)))
+            throw new java.io.IOException(Text.of("无法保存语音包设置"));
     }
 
     // -------------------------------------------------------------- login model
-
-    static void setModelEnabled(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(MODEL_ENABLED, enabled).commit();
-    }
-
-    static boolean isModelRuntimeEnabled(Context context) {
-        SharedPreferences settings = preferences(context);
-        return settings.contains(MODEL_RUNTIME_ENABLED)
-                ? settings.getBoolean(MODEL_RUNTIME_ENABLED, false)
-                : settings.getBoolean(MODEL_ENABLED, false);
-    }
-
-    static void setModelRuntimeEnabled(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean(MODEL_RUNTIME_ENABLED, enabled).commit();
-    }
 
     static boolean isModelEnabled(Context context) {
         return preferences(context).getBoolean(MODEL_ENABLED, false);
@@ -926,14 +809,13 @@ final class ModuleSettings {
         return preferences(context).getInt(ORIGINAL_TITLE_GENDER, TitleScreenPreference.CUSTOM);
     }
 
-    static int activeTitleGender(SharedPreferences settings) {
-        return settings.getBoolean(MODEL_ENABLED, false)
-                ? settings.getInt(ORIGINAL_TITLE_GENDER, TitleScreenPreference.CUSTOM)
-                : TitleScreenPreference.CUSTOM;
+    static int activeTitleGender(Map<String, ?> settings) {
+        return Boolean.TRUE.equals(settings.get(MODEL_ENABLED)) && settings.get(ORIGINAL_TITLE_GENDER) instanceof Integer gender
+                ? gender : TitleScreenPreference.CUSTOM;
     }
 
     static String getModelCharacter(Context context) {
-        return preferences(context).getString(MODEL_CHARACTER, "chr_0013_aglina");
+        return preferences(context).getString(MODEL_CHARACTER, "");
     }
 
     static String getModelAction(Context context) {
@@ -976,7 +858,7 @@ final class ModuleSettings {
         return preferences(context).getString(LOGO_COLOR, "#FFC928");
     }
 
-    static void setModelSettings(
+    static boolean setModelSettings(
             Context context,
             boolean enabled,
             int originalGender,
@@ -992,24 +874,26 @@ final class ModuleSettings {
             boolean logoEnabled,
             String logoColor,
             String configuration) {
-        preferences(context)
-                .edit()
-                .putBoolean(MODEL_ENABLED, enabled)
-                .putBoolean(MODEL_RUNTIME_ENABLED, enabled && originalGender == TitleScreenPreference.CUSTOM)
-                .putInt(ORIGINAL_TITLE_GENDER, originalGender)
-                .putString(MODEL_CHARACTER, character)
-                .putString(MODEL_ACTION, action)
-                .putBoolean(MODEL_FINAL_LOOP, finalLoop)
-                .putBoolean(MODEL_FORCE_LOOP, forceLoop)
-                .putBoolean(MODEL_CROSSFADE, crossfade)
-                .putString(MODEL_LOOP_START, loopStart)
-                .putString(MODEL_LOOP_END, loopEnd)
-                .putString(MODEL_CROSSFADE_DURATION, crossfadeDuration)
-                .putString(MODEL_SCALE, scale)
-                .putBoolean(LOGO_ENABLED, logoEnabled)
-                .putString(LOGO_COLOR, logoColor)
-                .putString(MODEL_CONFIGURATION, configuration)
-                .commit();
+        Map<String, Object> changes = new HashMap<>();
+        changes.put(MODEL_ENABLED, enabled);
+        changes.put(ORIGINAL_TITLE_GENDER, originalGender);
+        changes.put(MODEL_CHARACTER, character);
+        changes.put(MODEL_ACTION, action);
+        changes.put(MODEL_FINAL_LOOP, finalLoop);
+        changes.put(MODEL_FORCE_LOOP, forceLoop);
+        changes.put(MODEL_CROSSFADE, crossfade);
+        changes.put(MODEL_LOOP_START, loopStart);
+        changes.put(MODEL_LOOP_END, loopEnd);
+        changes.put(MODEL_CROSSFADE_DURATION, crossfadeDuration);
+        changes.put(MODEL_SCALE, scale);
+        changes.put(LOGO_ENABLED, logoEnabled);
+        changes.put(LOGO_COLOR, logoColor);
+        changes.put(MODEL_CONFIGURATION, configuration);
+        return save(context, changes);
+    }
+
+    private static boolean save(Context context, Map<String, ?> changes) {
+        return FrameworkSettings.commit(preferences(context), changes);
     }
 
     private static SharedPreferences preferences(Context context) {

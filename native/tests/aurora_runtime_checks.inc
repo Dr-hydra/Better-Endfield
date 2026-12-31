@@ -2,7 +2,7 @@
 // The fixture has no graphics device, package file, or real game objects.
 void AuroraRuntimeTests() {
     namespace A = AuroraLegacy;
-    BE_HostApiV1 host{};
+    BE_HostApiV2 host{};
     host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;g_host=&host;
     g_weak_new=TrackedWeak;

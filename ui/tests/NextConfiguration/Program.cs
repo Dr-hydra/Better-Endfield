@@ -2,9 +2,11 @@ using BetterEndfieldNext.Core.Models;
 
 static class Program
 {
+    static int checks;
     static void Require(bool value, string message)
     {
         if (!value) throw new InvalidOperationException(message);
+        checks++;
     }
     static string Camera(ModConfiguration configuration)
     {
@@ -19,6 +21,7 @@ static class Program
             Require(BetterEndfieldNext.Core.Services.HotkeyService.TryNormalize(key, out var normalizedKey) && normalizedKey=="BACKSLASH", "Outline key alias was rejected.");
         Require(BetterEndfieldNext.Core.Services.HotkeyService.TryNormalize("CTRL+、", out var chord) && chord=="CTRL+BACKSLASH", "Outline hotkey modifiers were lost.");
         var outline = FreeCameraExtras.FromValues(new Dictionary<string, string> {
+            ["vmd_outline"]="true", ["vmd_outline_width"]="7.5", ["vmd_eyes_enabled"]="true", ["vmd_motion_weight"]="0.5",
             ["character_outline_enabled"]="true", ["character_outline_hotkey"]="CTRL+BACKSLASH",
             ["character_outline_slot2_enabled"]="false", ["character_outline_slot3_color"]="#12A0ff",
             ["character_outline_slot3_width"]="0.12", ["character_outline_slot4_width"]="NaN",
@@ -30,7 +33,9 @@ static class Program
             outline.CharacterOutlineSlots[3].Intensity==100 && outline.CharacterOutlineSlots[3].Opacity==0, "Outline numeric validation failed.");
         string outlineIni=outline.ToIniLines();
         Require(outlineIni.Contains("character_outline_slot3_color=12A0FF") && outlineIni.Contains("character_outline_slot2_enabled=false") &&
-            !outlineIni.Contains("vmd_outline="), "Independent outline serialization or retired setting removal failed.");
+            !outlineIni.Contains("vmd_outline=") && !outlineIni.Contains("vmd_outline_width=") &&
+            !outlineIni.Contains("vmd_eyes_enabled=") && !outlineIni.Contains("vmd_motion_weight=") &&
+            outline.VmdOutline && outline.VmdOutlineWidth == 7.5 && outline.CharacterOutlineSlots[0].Width == 0.06, "Independent outline serialization or retired setting removal failed.");
         var configuration = new ModConfiguration();
         Require(Camera(configuration).Contains("\nenabled=false\n", StringComparison.Ordinal), "All disabled camera controls must leave the module disabled.");
         configuration.PauseGameInFreeCamera = true;
@@ -94,10 +99,6 @@ static class Program
         bool rejected = false;
         try { configuration.MediaScreen.ToIni(); } catch (InvalidDataException) { rejected = true; }
         Require(rejected, "Media paths must not inject configuration lines.");
-        Console.WriteLine("Next camera configuration: 5 standalone-freeze/MMD/retired-setting checks passed.");
-        Console.WriteLine("Independent outline configuration, per-slot styles, standalone activation and hotkey aliases passed.");
-        Console.WriteLine("Next media configuration: 6 audio-gating/path/decimal/injection checks passed.");
-        Console.WriteLine("Next media hotkeys: default minus, legacy migration and custom chord serialization passed.");
         var defaultAppearance = new WeaponAppearanceConfiguration();
         Require(!defaultAppearance.Enabled, "Weapon appearance must be disabled by default.");
         Require(defaultAppearance.ToIni().Contains("enabled=false"), "Weapon appearance default INI must serialize enabled=false.");
@@ -105,6 +106,31 @@ static class Program
         Require(!parsedAppearance.Enabled, "Weapon appearance fallback must be disabled.");
         var enabledAppearance = WeaponAppearanceConfiguration.FromValues(new Dictionary<string, string> { ["enabled"] = "true" });
         Require(enabledAppearance.Enabled && enabledAppearance.ToIni().Contains("enabled=true"), "Weapon appearance must allow explicit enable.");
-        Console.WriteLine("Next weapon appearance: default disabled and round-trip checks passed.");
+        Require(BetterEndfieldNext.Core.Services.HotkeyService.TryNormalize("shift+ctrl+alt+ctrl+OEM_MINUS", out string canonical)
+            && canonical == "CTRL+ALT+SHIFT+-", "Modifier aliases, ordering and deduplication failed.");
+        Require(BetterEndfieldNext.Core.Services.HotkeyService.TryNormalize("CTRL+NUMPAD_MINUS", out string numpad)
+            && numpad == "CTRL+SUBTRACT", "Numeric keypad must remain distinct from the main keyboard.");
+        Require(ModConfiguration.NormalizeVoiceRules("*=JP,A=EN,a=global") == "*:Japanese,A:FollowGlobal", "Voice rule canonicalization diverged.");
+        var legacy = FreeCameraExtras.FromValues(new Dictionary<string, string> {
+            ["hotkey_layout"] = "1", ["roll_left_hotkey"] = "NUMPAD4", ["roll_right_hotkey"] = "CTRL+NUMPAD0",
+            ["keyframe_add_hotkey"] = "NONE", ["mmd_stop_hotkey"] = "NUMPAD5",
+            ["fov_narrow_hotkey"] = "MENU+CONTROL+K", ["vmd_motion_hotkey"] = "NUMPADENTER"
+        });
+        Require(legacy.RollLeftHotkey == "NUMPAD7" && legacy.RollRightHotkey == "CTRL+NUMPAD0" &&
+            legacy.KeyframeAddHotkey == "NONE" && legacy.MmdStopHotkey == "NUMPAD5" &&
+            legacy.FovNarrowHotkey == "CTRL+ALT+K" && legacy.VmdMotionHotkey == "NUMPAD_ENTER",
+            "Legacy migration must only replace bare layout-1 keypad slots.");
+        var modes = WeaponAppearanceConfiguration.FromValues(new Dictionary<string, string> {
+            ["enabled"] = "TRUE", ["weapon_mode"] = "", ["character_mode"] = "UNMASKED", ["effects_mode"] = "future"
+        });
+        Require(modes.Enabled && modes.WeaponMode == "default" && modes.CharacterMode == "unmask" && modes.EffectsMode == "default",
+            "Explicit empty and unknown modes must retain stock visuals.");
+        Require(parsedAppearance.WeaponMode == "ink" && WeaponAppearanceConfiguration.Mode("1") == "ink" &&
+            WeaponAppearanceConfiguration.Mode("2") == "default", "Missing defaults and character-only aliases diverged.");
+        var stock = new ModConfiguration { ModelReplacementEnabled = true, OriginalTitleGender = 0 };
+        Require(!stock.RequiresInjection(), "Stock preference alone must not imply injection.");
+        stock.HideDamageNumbers = true;
+        Require(stock.RequiresInjection(), "The standalone damage-number preference must be included in the non-injection warning.");
+        Console.WriteLine($"Next configuration passed {checks} assertions.");
     }
 }

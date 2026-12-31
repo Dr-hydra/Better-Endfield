@@ -3,7 +3,6 @@ package dev.betterendfield.next;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Environment;
-import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -29,7 +28,6 @@ import java.util.zip.ZipInputStream;
  */
 final class NativePreviewExtractor {
     private static final String TAG = "BetterEndfieldNext.Preview";
-    private static final String GLOBAL_PACKAGE = "com.gryphline.endfield.gp";
     private static final Pattern CHARACTER = Pattern.compile("chr_[0-9]{4}_[a-z0-9_]+");
     private static final long TIMEOUT_SECONDS = 240;
 
@@ -51,7 +49,6 @@ final class NativePreviewExtractor {
             File models = new File(root, "models");
             if (!models.isDirectory() && !models.mkdirs()) throw new IOException("Cannot create native preview cache");
             File temporary = new File(models, character + ".glb.tmp");
-            File log = new File(root, "extract.log");
             try { if (temporary.exists()) temporary.delete(); } catch (SecurityException ignored) {}
             String library = context.getApplicationInfo().nativeLibraryDir;
             String launcher = new File(library, "libbenativepreview.so").getAbsolutePath();
@@ -68,24 +65,24 @@ final class NativePreviewExtractor {
                         quote(launcher) + " " + quote(new File(payload, "BetterEndfield.NativePreview.dll").getAbsolutePath()) +
                         " --export-glb " + quote(character) + " --output-glb " + quote(temporary.getAbsolutePath()) +
                         " --game " + quote(vfs) + " --apk " + quote(sourceDir) +
-                        " > " + quote(log.getAbsolutePath()) + " 2>&1; rc=$?; " +
+                        " 2>&1; rc=$?; " +
                         "if [ $rc -eq 0 ] && [ -s " + quote(temporary.getAbsolutePath()) + " ]; then " +
                         "mv -f " + quote(temporary.getAbsolutePath()) + " " + quote(model.getAbsolutePath()) + "; " +
                         "chown " + android.os.Process.myUid() + ":" + android.os.Process.myUid() + " " + quote(model.getAbsolutePath()) + "; " +
                         "chmod 644 " + quote(model.getAbsolutePath()) + "; fi; " +
-                        "chown " + android.os.Process.myUid() + ":" + android.os.Process.myUid() + " " + quote(log.getAbsolutePath()) + " 2>/dev/null; " +
                         "exit $rc";
                 String output = runRoot(command);
+                if (!output.isBlank()) AppLog.d("custom_model", output);
                 if (model.isFile() && model.length() > 24) {
-                    Log.i(TAG, "Native preview model ready: " + character + " (" + model.length() + " bytes) from " + gamePackage);
+                    AppLog.i(TAG, "Native preview model ready: " + character + " (" + model.length() + " bytes) from " + gamePackage);
                     return root.getAbsolutePath();
                 }
                 failures.add(gamePackage + ": " + output.trim());
             }
-            Log.w(TAG, "Native preview extraction unavailable: " + failures);
+            AppLog.w(TAG, "Native preview extraction unavailable: " + failures);
             return "";
         } catch (Exception error) {
-            Log.w(TAG, "Native preview extraction unavailable", error);
+            AppLog.w(TAG, "Native preview extraction unavailable", error);
             return "";
         }
     }
@@ -96,7 +93,7 @@ final class NativePreviewExtractor {
             if (name != null && !name.equals(self) && name.matches("[a-zA-Z][a-zA-Z0-9_]*(?:[.][a-zA-Z][a-zA-Z0-9_]*)+"))
                 packages.add(name);
         }
-        return packages.isEmpty() ? List.of(DiagnosticsExport.GAME_PACKAGE, GLOBAL_PACKAGE) : new ArrayList<>(packages);
+        return packages.isEmpty() ? List.of(DiagnosticsExport.GAME_PACKAGE, DiagnosticsExport.GLOBAL_PACKAGE) : new ArrayList<>(packages);
     }
 
     private static String gameApk(Context context, String name) {
@@ -105,7 +102,7 @@ final class NativePreviewExtractor {
         } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
             // Only the two default packages are declared in <queries>. A channel
             // added to the framework scope may be invisible to this app.
-            if (DiagnosticsExport.GAME_PACKAGE.equals(name) || GLOBAL_PACKAGE.equals(name)) return "";
+            if (DiagnosticsExport.GAME_PACKAGE.equals(name) || DiagnosticsExport.GLOBAL_PACKAGE.equals(name)) return "";
             return baseApk(runRoot("pm path --user current " + quote(name)));
         }
     }
@@ -131,7 +128,8 @@ final class NativePreviewExtractor {
                         new java.io.InputStreamReader(stream, StandardCharsets.UTF_8))) {
                     String line;
                     int total = 0;
-                    while ((line = input.readLine()) != null && total < 8192) {
+                    while ((line = input.readLine()) != null) {
+                        if (total >= 8192) continue;
                         synchronized (output) { output.append(line).append('\n'); }
                         total += line.length() + 1;
                     }

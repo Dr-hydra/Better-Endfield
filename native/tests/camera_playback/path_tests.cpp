@@ -55,8 +55,7 @@ int main() {
     worker.Stop();CHECK(!worker.Submit(save));worker.Start();
     CHECK(worker.Submit({CameraFiles::Kind::LoadPath,name,23,{}}));read=Wait(worker);CHECK(read.generation==23);
     worker.Stop();worker.Stop();
-    // A minimal complete morph-only VMD exercises the actual body file path,
-    // which must not require a camera section or strip bone/morph data.
+    // Only an absent camera track can be silently ignored on a shared motion file.
     std::vector<uint8_t> vmd(50,0);
     const char magic[]="Vocaloid Motion Data 0002";
     std::copy(magic,magic+sizeof(magic)-1,vmd.begin());
@@ -64,11 +63,22 @@ int main() {
     u32(0);u32(1);for(int i=0;i<15;++i)vmd.push_back(i==0?'A':0);
     u32(30);u32(std::bit_cast<uint32_t>(.5f));
     const auto motionFile=dir/"motion.vmd";
-    {std::ofstream out(motionFile,std::ios::binary);out.write(reinterpret_cast<const char*>(vmd.data()),std::streamsize(vmd.size()));}
     auto motionU8=motionFile.u8string();const std::string motionName(motionU8.begin(),motionU8.end());
-    auto motionResult=CameraFiles::Process({CameraFiles::Kind::LoadMotion,motionName,42,{}});
-    CHECK(motionResult.error.empty());CHECK(motionResult.motion.morphs.size()==1);CHECK(motionResult.motion.cameras.empty());
-    CHECK(!CameraFiles::Process({CameraFiles::Kind::LoadVmd,motionName,42,{}}).error.empty());
+    auto loadCamera=[&](){
+        std::ofstream out(motionFile,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(vmd.data()),std::streamsize(vmd.size()));
+        out.close();CHECK(out.good());
+        return CameraFiles::Process({CameraFiles::Kind::LoadVmd,motionName,42,{}});
+    };
+    auto resultVmd=loadCamera();
+    CHECK(!resultVmd.error.empty() && resultVmd.no_camera_track);
+    u32(1);u32(30);vmd.resize(vmd.size()+7*4+24);u32(60);
+    resultVmd=loadCamera();
+    CHECK(!resultVmd.error.empty() && !resultVmd.no_camera_track); // missing projection
+    vmd.push_back(1);resultVmd=loadCamera();
+    CHECK(resultVmd.error.find("orthographic")!=std::string::npos && !resultVmd.no_camera_track);
+    vmd.back()=0;resultVmd=loadCamera();
+    CHECK(resultVmd.error.empty() && !resultVmd.no_camera_track && resultVmd.cameras.size()==1);
     std::error_code ec;std::filesystem::remove_all(dir,ec);CHECK(!ec);
     std::cout<<"PASS camera path/atomic files/owned worker: "<<checks<<" checks\n";
 }

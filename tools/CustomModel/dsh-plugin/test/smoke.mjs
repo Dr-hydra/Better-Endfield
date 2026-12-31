@@ -9,8 +9,8 @@
  *   node test/smoke.mjs
  */
 import assert from 'node:assert/strict'
-import { existsSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { stagePlugin } from './stage.mjs'
@@ -45,7 +45,7 @@ try {
   const skill = registered[0]
 
   assert.equal(skill.name, 'bem-creator')
-  assert.ok(skill.description.length > 100, 'the routing description must survive the frontmatter parse')
+  assert.match(skill.description, /bem/i, 'the routing description must identify BEM')
   // The harness truncates catalog descriptions at `catalogDescriptionMaxLength`,
   // which defaults to 500. A longer description is cut mid-sentence in the catalog
   // the model routes from, so the ceiling is enforced here instead.
@@ -56,17 +56,21 @@ try {
   assert.equal(skill.source, 'bundled')
   assert.equal(skill.provider, 'bem-creator')
   assert.deepEqual(skill.invocation, { modelInvocable: true, userInvocable: true })
-  assert.ok(skill.path.endsWith('SKILL.md'), 'the instruction path must be absolute')
+  assert.ok(isAbsolute(skill.path) && skill.path.endsWith('SKILL.md'), 'the instruction path must be absolute')
 
   // The body must arrive without its frontmatter, and it must be the real body.
-  assert.ok(!skill.content.includes('\nname: bem-creator'), 'frontmatter leaked into the body')
-  assert.ok(skill.content.trimStart().startsWith('##'), 'body should start at the first heading')
-  assert.ok(skill.content.length > 30000, 'body looks truncated')
+  const document = readFileSync(skill.path, 'utf8')
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n/.exec(document)
+  assert.ok(frontmatter, 'bundled instructions must declare their metadata')
+  assert.ok(frontmatter[1].includes(skill.description), 'the description comes from the frontmatter')
+  assert.equal(skill.content, document.slice(frontmatter[0].length), 'the complete body must survive registration')
 
   // resourceBase is what makes the skill's own relative references work after
   // installation. Check the two kinds the body relies on.
   assert.equal(skill.resourceBase.kind, 'directory')
   for (const relative of ['references/BEM_SOURCE_CONVERSION_PLAYBOOK.md', 'scripts/bem_repair.py', 'scripts/bem_triage.py']) {
+    const reference = relative.split('/').pop().replace(/\.md$/, '')
+    assert.ok(skill.content.includes(reference), `instructions must identify ${reference}`)
     assert.ok(existsSync(join(skill.resourceBase.path, relative)), `resourceBase does not resolve ${relative}`)
   }
 
@@ -83,7 +87,6 @@ try {
   console.log(`checked ${mentioned.size} relative references, ${unresolved.length} do not resolve to a file`)
   if (unresolved.length) console.log(`  unresolved: ${unresolved.join(', ')}`)
 
-  assert.equal(typeof skill.content, 'string')
   console.log(`ok: ${skill.name} registers with a ${skill.content.length}-byte body from ${skill.resourceBase.path}`)
 } finally {
   if (temporary) rmSync(temporary, { recursive: true, force: true })

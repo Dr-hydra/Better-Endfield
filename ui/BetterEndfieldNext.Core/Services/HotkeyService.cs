@@ -40,25 +40,44 @@ public static class HotkeyService
 
     public static bool TryNormalize(string? value, out string normalized)
     {
-        normalized = (value ?? string.Empty).Trim().Replace(" ", string.Empty).ToUpperInvariant();
-        if (normalized == "+") normalized = "PLUS";
-        else if (normalized.EndsWith("++", StringComparison.Ordinal)) normalized = normalized[..^1] + "PLUS";
+        normalized = (value ?? "").Trim().Replace(" ", string.Empty).ToUpperInvariant();
         if (normalized is "NONE" or "OFF" or "DISABLED") { normalized = "NONE"; return true; }
-        string[] parts = normalized.Split('+', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0) return false;
-        foreach (string modifier in parts[..^1])
-            if (modifier is not ("CTRL" or "ALT" or "SHIFT" or "WIN")) return false;
-        string key = parts[^1];
-        if (key is "\\" or "、" or "OEM_5") { parts[^1] = "BACKSLASH"; key = "BACKSLASH"; }
-        if (key is "MINUS" or "OEM_MINUS") { parts[^1] = "-"; key = "-"; }
-        else if (key is "OEMPLUS" or "OEM_PLUS" or "=") { parts[^1] = "PLUS"; key = "PLUS"; }
-        else if (key is "NUMPAD_MINUS" or "NUMPADSUBTRACT") { parts[^1] = "SUBTRACT"; key = "SUBTRACT"; }
-        else if (key is "NUMPAD_PLUS" or "NUMPADADD") { parts[^1] = "ADD"; key = "ADD"; }
-        normalized = string.Join('+', parts);
-        if (key.Length == 1 && (char.IsAsciiLetterOrDigit(key[0]) || key == "-")) return true;
-        if (key is "ENTER" or "NUMPAD_ENTER" or "SPACE" or "TAB" or "ESC" or
-            "BACKSLASH" or "PLUS" or "ADD" or "SUBTRACT" or "MULTIPLY" or "DIVIDE" or "DECIMAL" or "UP" or "DOWN" or "LEFT" or "RIGHT") return true;
-        if (key.StartsWith("NUMPAD", StringComparison.Ordinal) && key.Length == 7 && key[^1] is >= '0' and <= '9') return true;
-        return key.StartsWith('F') && int.TryParse(key[1..], out int number) && number is >= 1 and <= 24;
+        if (normalized is "NUMPAD+" || normalized.EndsWith("+NUMPAD+", StringComparison.Ordinal))
+            normalized = normalized[..^7] + "ADD";
+        else if (normalized == "+") normalized = "PLUS";
+        else if (normalized.EndsWith("++", StringComparison.Ordinal)) normalized = normalized[..^1] + "PLUS";
+        string[] parts = normalized.Split('+');
+        var modifiers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string part in parts[..^1])
+        {
+            string modifier = part switch
+            {
+                "CTRL" or "CONTROL" => "CTRL", "ALT" or "MENU" => "ALT", "SHIFT" => "SHIFT",
+                "WIN" or "WINDOWS" => "WIN", _ => ""
+            };
+            if (modifier.Length == 0) return false;
+            modifiers.Add(modifier);
+        }
+        string key = parts[^1] switch
+        {
+            "\\" or "、" or "OEM_5" => "BACKSLASH",
+            "MINUS" or "OEM_MINUS" => "-",
+            "OEMPLUS" or "OEM_PLUS" or "=" => "PLUS",
+            "NUMPAD_MINUS" or "NUMPADSUBTRACT" or "NUMPAD-" => "SUBTRACT",
+            "NUMPAD_PLUS" or "NUMPADADD" => "ADD",
+            "NUMPAD." => "DECIMAL", "NUMPAD*" => "MULTIPLY", "NUMPAD/" => "DIVIDE",
+            "NUMPADENTER" or "NUMPAD_RETURN" => "NUMPAD_ENTER", "RETURN" => "ENTER", "ESCAPE" => "ESC",
+            _ => parts[^1]
+        };
+        if (key.StartsWith('F') && key.Length > 1 && int.TryParse(key[1..], out int index) && index is >= 1 and <= 24)
+            key = "F" + index;
+        else if (!(key.Length == 1 && (char.IsAsciiLetterOrDigit(key[0]) || key == "-")) &&
+            !(key.StartsWith("NUMPAD", StringComparison.Ordinal) && key.Length == 7 && key[^1] is >= '0' and <= '9') &&
+            key is not ("ENTER" or "NUMPAD_ENTER" or "SPACE" or "TAB" or "ESC" or "BACKSLASH" or "PLUS" or
+                "ADD" or "SUBTRACT" or "MULTIPLY" or "DIVIDE" or "DECIMAL" or "UP" or "DOWN" or "LEFT" or "RIGHT"))
+            return false;
+        string[] order = ["CTRL", "ALT", "SHIFT", "WIN"];
+        normalized = string.Join('+', order.Where(modifiers.Contains).Append(key));
+        return true;
     }
 }

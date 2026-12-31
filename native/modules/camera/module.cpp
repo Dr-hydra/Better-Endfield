@@ -1,8 +1,10 @@
 #include "BetterEndfieldNext/ModuleApi.h"
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
 #include "camera_follow.h"
 #include "BetterEndfieldNext/PoseLease.h"
 #include "../../shared/motion/character_pose.h"
-#include "../../shared/motion/character_mapping.h"
 #include "../../shared/input/hotkey.h"
 #include "camera_file_worker.h"
 #include "BetterEndfieldNext/LocalMusic.h"
@@ -30,6 +32,7 @@
 #include <filesystem>
 #include <deque>
 #include <sstream>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -71,7 +74,6 @@ struct CameraConfiguration {
     bool global_fov_enabled = false;
     float global_fov = 60.0f;
     bool free_camera_follow_character = false;
-    bool diagnostics = true;
     float movement_speed = 5.0f;
     float field_of_view = 60.0f;
     int toggle_key = '9';
@@ -93,23 +95,20 @@ struct CameraConfiguration {
     int keyframe_load_key = 0;
     std::string vmd_camera_file;
     std::string vmd_motion_file;
-    bool vmd_body_enabled=false, vmd_eyes_enabled=false, vmd_face_enabled=false, vmd_motion_loop=false;
+    bool vmd_body_enabled=false, vmd_face_enabled=false, vmd_motion_loop=false;
     bool vmd_terrain_enabled=false; // EIEM grounder terrain follow
     bool vmd_per_actor_anchor=false; // each dancer keeps its own spot instead of the leader's
     bool vmd_squad_follow=false;     // a single-dancer work also drives the squad
-    bool vmd_outline=false;          // white character outline on every dancer
-    float vmd_outline_width=3.0f;    // multiplier on the material's own outline width
     bool character_outline_enabled=false;
     int character_outline_key=0xDC; // 、 / backslash on a standard Chinese keyboard
     CharacterOutlineStyle character_outline_slots[4];
     int vmd_cloth_mode=1;           // EiemBody::ClothMode: 0 game, 1 stable, 2 freeze
     float vmd_motion_scale=1;       // EIEM displacement multiplier on top of leg-length scaling
-    float vmd_motion_weight=1;
     int vmd_motion_key=0, vmd_motion_pause_key=0, vmd_motion_stop_key=0;
     float vmd_camera_scale = 0.07f;
     float vmd_camera_fov_bias = 5.0f;
     bool vmd_camera_loop = false;
-    // MMD numpad layout (hotkey_layout=2). Layout 1 numpad keys are ignored.
+    // Layout 2 uses the keypad for MMD. Migrate conflicting bare keys only.
     int hotkey_layout = 1;
     int roll_left_key = VK_NUMPAD7;
     int roll_right_key = VK_NUMPAD9;
@@ -133,7 +132,7 @@ struct CameraConfiguration {
     std::string mmd_work;
     std::string mmd_music_file;
     std::string mmd_face_file;
-    int mmd_play_key = 0x100 | VK_RETURN; // numpad Enter
+    int mmd_play_key = Input::kNumpadEnter | VK_RETURN; // numpad Enter
     int mmd_stop_key = VK_ADD;
     int mmd_seek_back_key = VK_NUMPAD4;
     int mmd_seek_forward_key = VK_NUMPAD6;
@@ -180,7 +179,7 @@ struct FieldContract {
     bool ready = false;
 };
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::atomic<ModuleState> g_state{ModuleState::Created};
 std::atomic_bool g_free_camera_enabled{false};
 std::atomic_bool g_disable_dither_enabled{false};
@@ -188,7 +187,6 @@ std::atomic_bool g_pause_enabled{false};
 std::atomic_bool g_global_fov_enabled{false};
 std::atomic<float> g_global_fov{60.0f};
 std::atomic_bool g_free_camera_follow_character{false};
-std::atomic_bool g_diagnostics_enabled{true};
 std::atomic<float> g_movement_speed{5.0f};
 std::atomic<float> g_field_of_view{60.0f};
 #if defined(__ANDROID__)
@@ -213,7 +211,7 @@ std::atomic_bool g_vmd_camera_loop{false};
 std::mutex g_vmd_path_mutex;
 std::string g_vmd_camera_file;
 std::string g_keyframe_file; // guarded by g_vmd_path_mutex
-std::atomic_uint64_t g_asset_config_generation{0};
+std::atomic_uint64_t g_keyframe_config_generation{0}, g_vmd_camera_config_generation{0};
 std::atomic_int g_keyframe_save_key{0};
 std::atomic_int g_keyframe_load_key{0};
 std::atomic_bool g_keyframe_save_request{false};
@@ -247,7 +245,7 @@ std::string g_mmd_work;       // guarded by g_vmd_path_mutex
 std::string g_mmd_music_file; // guarded by g_vmd_path_mutex
 std::string g_mmd_face_file;  // guarded by g_vmd_path_mutex
 std::string g_vmd_motion_file; // guarded by g_vmd_path_mutex
-std::atomic_uint64_t g_mmd_work_generation{0};
+std::atomic_uint64_t g_mmd_work_generation{0}, g_mmd_loose_generation{0};
 std::atomic_uint32_t g_mmd_requests{0};
 std::atomic_int g_mmd_seek_steps{0};
 std::atomic_bool g_mmd_overlay_toggle_request{false};
@@ -280,6 +278,8 @@ bool g_free_camera_contract_ready = false;
 bool g_dither_contract_ready = false;
 bool g_time_heartbeat_contract_ready = false;
 bool g_pause_contract_ready = false;
+bool g_global_fov_contract_ready = false;
+bool g_actor_update_candidate = false;
 #if defined(__ANDROID__)
 std::atomic_bool g_android_global_fov_ready{false};
 uint64_t g_android_pump_generation = 0; // Unity thread only
@@ -328,7 +328,7 @@ constexpr size_t kMaxFieldOffset = 0x400;
 // carries an object header in front of the inline data. The header size is
 // probed through UnityEngine.Vector3.x (the first field of a 12 byte struct)
 // instead of being hardcoded, so the geometry below survives Unity upgrades.
-int32_t g_value_type_header = 0;
+int32_t g_value_type_header = -1; // unresolved, distinct from a verified offset of zero
 
 struct CameraStateLayout {
     int32_t raw_position = -1;              // CameraState body relative
@@ -337,7 +337,7 @@ struct CameraStateLayout {
     int32_t orientation_correction = -1;
     int32_t lens = -1;                      // CameraState.Lens, body relative
     int32_t lens_field_of_view = -1;        // LensSettings body relative
-    int32_t lens_near_clip = -1;
+    bool fov_ready = false;
     int32_t lens_dutch = -1;
     bool ready = false;
 };
@@ -410,12 +410,6 @@ MethodContract g_contracts[]{
     {"unity.transform.forward",
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_forward",
             nullptr, "UnityEngine.Vector3", 0}},
-    {"unity.transform.right",
-        {"UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_right",
-            nullptr, "UnityEngine.Vector3", 0}},
-    {"unity.transform.up",
-        {"UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_up",
-            nullptr, "UnityEngine.Vector3", 0}},
     {"unity.time.scale.get",
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Time", "get_timeScale",
             nullptr, "System.Single", 0}},
@@ -449,9 +443,6 @@ FieldContract g_fields[]{
     {"cinemachine.lens.field_of_view",
         {"Cinemachine.dll", "Cinemachine", "LensSettings", "FieldOfView",
             "System.Single"}},
-    {"cinemachine.lens.near_clip",
-        {"Cinemachine.dll", "Cinemachine", "LensSettings", "NearClipPlane",
-            "System.Single"}},
     {"cinemachine.lens.dutch",
         {"Cinemachine.dll", "Cinemachine", "LensSettings", "Dutch",
             "System.Single"}},
@@ -475,11 +466,6 @@ FieldContract* Field(std::string_view key) {
     return nullptr;
 }
 
-void Log(const std::string& message) {
-    if (g_host && g_host->log) {
-        g_host->log(g_host->context, kModuleId, message.c_str());
-    }
-}
 
 void* Invoke(const MethodContract* method, void* instance, void** parameters) {
     if (!method || !method->method_info || !g_host || !g_host->runtime_invoke) {
@@ -618,9 +604,7 @@ bool IsObjectAlive(void* object) {
     bool destroyed = false;
     if (!Unbox(Invoke(Contract("unity.object.op_equality"), nullptr, parameters),
             destroyed)) {
-        // Without the contract the object cannot be verified; keeping the anchor
-        // is safer than dropping it every frame.
-        return true;
+        return false;
     }
     return !destroyed;
 }
@@ -635,6 +619,7 @@ constexpr int kPadVirtualKeys[]{VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3,
 constexpr int kNavVirtualKeys[]{VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_PRIOR, VK_NEXT};
 std::atomic_uint32_t g_pad_down{0};
 std::atomic_uint32_t g_nav_down{0};
+std::atomic_bool g_outline_key_enabled{false};
 std::atomic_bool g_keyboard_hook_active{false};
 std::atomic_bool g_raw_keyboard_seen{false};
 
@@ -645,6 +630,8 @@ int IndexOf(const int* keys, size_t count, int key) {
     return -1;
 }
 
+#if defined(_WIN32)
+std::atomic_bool g_main_enter_down{false};
 int PadIndexFromScan(DWORD scan, bool extended) {
     if (extended) return scan == 0x35 ? 14 : (scan == 0x1C ? 15 : -1);
     switch (scan) {
@@ -679,7 +666,6 @@ int NavIndexFromScan(DWORD scan, bool extended) {
     }
 }
 
-#if defined(_WIN32)
 void ApplyKeyboardScan(DWORD scan, bool extended, bool down) {
     const auto apply = [down](std::atomic_uint32_t& bits, int index) {
         if (index < 0) return;
@@ -687,6 +673,7 @@ void ApplyKeyboardScan(DWORD scan, bool extended, bool down) {
         if (down) bits.fetch_or(mask, std::memory_order_acq_rel);
         else bits.fetch_and(~mask, std::memory_order_acq_rel);
     };
+    if (scan == 0x1C && !extended) g_main_enter_down.store(down, std::memory_order_release);
     apply(g_pad_down, PadIndexFromScan(scan, extended));
     apply(g_nav_down, NavIndexFromScan(scan, extended));
 }
@@ -775,7 +762,7 @@ void InstallRawCameraInputHooks() {
         void* target = user32 ? reinterpret_cast<void*>(GetProcAddress(user32, name)) : nullptr;
         const bool ready = target && g_host->create_hook(g_host->context, kModuleId,
             target, detour, original) == BE_Result_Ok;
-        Log(std::string("Camera input: ") + name + (ready ? " hook ready." : " hook unavailable."));
+        BE_LOG(Warn, std::string("Camera input: ") + name + (ready ? " hook ready." : " hook unavailable."));
     };
     install("GetRawInputData", reinterpret_cast<void*>(&DetourRawInputData),
         reinterpret_cast<void**>(&g_original_raw_input_data));
@@ -813,6 +800,10 @@ bool KeyDown(int key) {
         return hooked && ((g_pad_down.load(std::memory_order_acquire) >> 15) & 1u) != 0;
 #endif
     }
+#if defined(_WIN32)
+    if (base_key == VK_RETURN && hooked)
+        return g_main_enter_down.load(std::memory_order_acquire);
+#endif
     const int pad = IndexOf(kPadVirtualKeys, std::size(kPadVirtualKeys), base_key);
     if (pad >= 0) {
         if (hooked) return ((g_pad_down.load(std::memory_order_acquire) >> pad) & 1u) != 0;
@@ -838,10 +829,34 @@ bool GameWindowHasFocus() {
 void PumpMmdOverlayHost(bool mmd_enabled); // input thread, mmd_director_runtime.inc
 bool MmdDirectorCameraActive();             // game thread, mmd_director_runtime.inc
 
+// Edge detection follows the physical key, so releasing Ctrl before the
+// base key cannot retrigger a bare shortcut. A key held through focus changes
+// must be released first. Android sends one-shot pulses instead of key states.
+struct Shortcut {
+    int previous = 0;
+    bool held = false;
+
+    bool Update(int binding, bool enabled, bool down, bool modifiers) {
+        const bool pressed = enabled && binding && previous == binding && !held && down && modifiers;
+        previous = enabled ? binding : 0;
+        held = down;
+        return pressed;
+    }
+    bool Pressed(int binding, bool enabled) {
+#if defined(__ANDROID__)
+        return enabled && KeyDown(binding);
+#else
+        const int physical = Input::BaseKey(binding) | (binding & Input::kNumpadEnter);
+        const bool down = enabled && KeyDown(physical);
+        return Update(binding, enabled, down, down && Input::ExactModifiers(binding));
+#endif
+    }
+};
+
 struct HotkeyRequest {
     std::atomic_int* key;
     std::atomic_bool* request;
-    bool was_down = false;
+    Shortcut edge{};
 };
 
 void InputThreadMain() {
@@ -867,9 +882,7 @@ void InputThreadMain() {
     DWORD keyboard_error = 0;
     uint64_t keyboard_retry_at = 0;
 #endif
-    bool toggle_was_down = false;
-    bool pause_was_down = false;
-    bool character_keys[3]{};
+    Shortcut toggle, pause, character_keys[3];
     bool character_focused=false;
     while (!g_input_thread_stop.load(std::memory_order_acquire)) {
         const bool free_enabled = g_free_camera_enabled.load(std::memory_order_acquire) &&
@@ -879,7 +892,7 @@ void InputThreadMain() {
         const bool body_enabled=g_character_preview_enabled.load(std::memory_order_acquire);
         const bool mmd_enabled=g_mmd_enabled.load(std::memory_order_acquire);
         const bool pause_enabled = g_pause_enabled.load(std::memory_order_acquire);
-        const bool focused = (free_enabled || body_enabled || mmd_enabled || pause_enabled) &&
+        const bool focused = (free_enabled || body_enabled || mmd_enabled || pause_enabled || g_outline_key_enabled.load()) &&
             GameWindowHasFocus();
         g_input_focused.store(focused, std::memory_order_release);
         // The keyboard hook exists while the game is focused, so numpad and
@@ -892,12 +905,12 @@ void InputThreadMain() {
             if (!keyboard_hook) {
                 const DWORD error = GetLastError();
                 if (!keyboard_error || keyboard_error != error) {
-                    Log("Camera keyboard hook failed: error=" + std::to_string(error));
+                    BE_LOG(Error, "Camera keyboard hook failed: error=" + std::to_string(error));
                 }
                 keyboard_error = error;
                 keyboard_retry_at = GetTickCount64() + 1000;
             } else {
-                Log("Camera keyboard scan-code hook ready.");
+                BE_LOG(Info, "Camera keyboard scan-code hook ready.");
                 keyboard_error = 0;
                 keyboard_retry_at = 0;
             }
@@ -907,11 +920,13 @@ void InputThreadMain() {
             g_keyboard_hook_active.store(false, std::memory_order_release);
             g_pad_down.store(0, std::memory_order_release);
             g_nav_down.store(0, std::memory_order_release);
+            g_main_enter_down.store(false, std::memory_order_release);
         }
         if (!focused) {
             g_raw_keyboard_seen.store(false, std::memory_order_release);
             g_pad_down.store(0, std::memory_order_release);
             g_nav_down.store(0, std::memory_order_release);
+            g_main_enter_down.store(false, std::memory_order_release);
         }
 #endif
         const int body_keys[]{g_character_play_key.load(),g_character_pause_key.load(),g_character_stop_key.load()};
@@ -920,44 +935,23 @@ void InputThreadMain() {
         if(character_focused && !body_enabled)RequestCharacterMotion(4);
         character_focused=focused&&body_enabled;
         for(int i=0;i<3;++i) {
-            const bool down=character_focused&&KeyDown(body_keys[i]);
-            if(down&&!character_keys[i])RequestCharacterMotion(1u<<i);
-            character_keys[i]=down;
+            if(character_keys[i].Pressed(body_keys[i],character_focused))RequestCharacterMotion(1u<<i);
         }
-
+        const auto request = [](Shortcut& key, int binding, bool enabled, std::atomic_bool& pending) {
 #if defined(__ANDROID__)
-        const bool toggle_down = focused && free_enabled &&
-            (g_toggle_request.load(std::memory_order_acquire) ? toggle_was_down : KeyDown(toggle_key));
-        const bool pause_down = focused && pause_enabled &&
-            (g_pause_request.load(std::memory_order_acquire) ? pause_was_down : KeyDown(pause_key));
-#else
-        const bool toggle_down = focused && free_enabled && KeyDown(toggle_key);
-        const bool pause_down = focused && pause_enabled && KeyDown(pause_key);
+            if (pending.load(std::memory_order_acquire)) return; // do not consume another pulse yet
 #endif
-
-        if (toggle_down && !toggle_was_down) {
-            g_toggle_request.store(true, std::memory_order_release);
-        }
-        if (pause_down && !pause_was_down) {
-            g_pause_request.store(true, std::memory_order_release);
-        }
-
-        toggle_was_down = toggle_down;
-        pause_was_down = pause_down;
+            if (key.Pressed(binding, enabled)) pending.store(true, std::memory_order_release);
+        };
+        request(toggle, toggle_key, focused && free_enabled, g_toggle_request);
+        request(pause, pause_key, focused && pause_enabled, g_pause_request);
         for (HotkeyRequest& binding : playback_keys) {
-            const bool down = focused && free_enabled &&
-                (binding.request->load(std::memory_order_acquire) ? binding.was_down :
-                    KeyDown(binding.key->load(std::memory_order_relaxed)));
-            if (down && !binding.was_down) {
-                binding.request->store(true, std::memory_order_release);
-            }
-            binding.was_down = down;
+            request(binding.edge, binding.key->load(std::memory_order_relaxed),
+                focused && free_enabled, *binding.request);
         }
         for (size_t index = 0; index < std::size(mmd_keys); ++index) {
             HotkeyRequest& binding = mmd_keys[index];
-            const bool down = focused && mmd_enabled &&
-                KeyDown(binding.key->load(std::memory_order_relaxed));
-            if (down && !binding.was_down) {
+            if (binding.edge.Pressed(binding.key->load(std::memory_order_relaxed), focused && mmd_enabled)) {
                 switch (index) {
                 case 0: g_mmd_requests.fetch_or(MmdRequestPlayPause, std::memory_order_acq_rel); break;
                 case 1: g_mmd_requests.fetch_or(MmdRequestStop, std::memory_order_acq_rel); break;
@@ -967,7 +961,6 @@ void InputThreadMain() {
                 default: g_mmd_overlay_toggle_request.store(true, std::memory_order_release); break;
                 }
             }
-            binding.was_down = down;
         }
         PumpMmdOverlayHost(mmd_enabled);
 
@@ -997,6 +990,7 @@ void InputThreadMain() {
     g_raw_keyboard_seen.store(false, std::memory_order_release);
     g_pad_down.store(0, std::memory_order_release);
     g_nav_down.store(0, std::memory_order_release);
+    g_main_enter_down.store(false, std::memory_order_release);
 #endif
 }
 
@@ -1017,7 +1011,7 @@ void RestoreWorldPause(const char* reason) {
     const bool restored = SetValue(Contract("unity.time.scale.set"), nullptr,
         g_original_time_scale);
     if (restored) g_changed_time_scale = false;
-    Log(std::string("World time restored: ") + reason +
+    BE_LOG(Info, std::string("World time restored: ") + reason +
         (restored ? " (ok)" : " (failed)"));
 }
 
@@ -1045,7 +1039,7 @@ void PumpFreeCameraControl() {
         else if (GetValue(Contract("unity.time.scale.get"), nullptr, g_original_time_scale) &&
                  SetValue(Contract("unity.time.scale.set"), nullptr, 0.0f)) {
             g_changed_time_scale = true;
-            Log("World time paused independently of camera mode.");
+            BE_LOG(Info, "World time paused independently of camera mode.");
         }
     }
     const bool allowed = g_free_camera_enabled.load(std::memory_order_acquire) &&
@@ -1089,7 +1083,7 @@ void PumpFreeCamera() {
 }
 
 bool ReadBytes(const void* base, int32_t offset, void* destination, size_t size) {
-    if (!base || offset < 0 || static_cast<size_t>(offset) > kMaxFieldOffset) {
+    if (!base || offset < 0 || size > kMaxFieldOffset || static_cast<size_t>(offset) > kMaxFieldOffset - size) {
         return false;
     }
     std::memcpy(destination, static_cast<const uint8_t*>(base) + offset, size);
@@ -1097,7 +1091,7 @@ bool ReadBytes(const void* base, int32_t offset, void* destination, size_t size)
 }
 
 bool WriteBytes(void* base, int32_t offset, const void* source, size_t size) {
-    if (!base || offset < 0 || static_cast<size_t>(offset) > kMaxFieldOffset) {
+    if (!base || offset < 0 || size > kMaxFieldOffset || static_cast<size_t>(offset) > kMaxFieldOffset - size) {
         return false;
     }
     std::memcpy(static_cast<uint8_t*>(base) + offset, source, size);
@@ -1110,11 +1104,11 @@ bool WriteBytes(void* base, int32_t offset, const void* source, size_t size) {
 // LensSettings.FieldOfView needs another.
 bool StructFieldOffset(std::string_view key, int32_t& offset) {
     const FieldContract* field = Field(key);
-    if (!field || !field->ready || field->resolved.offset <= 0) {
+    if (g_value_type_header < 0 || !field || !field->ready || field->resolved.offset < g_value_type_header) {
         return false;
     }
     const int32_t normalized = field->resolved.offset - g_value_type_header;
-    if (normalized < 0 || static_cast<size_t>(normalized) > kMaxFieldOffset) {
+    if (normalized % alignof(float) || static_cast<size_t>(normalized) > kMaxFieldOffset - sizeof(float)) {
         return false;
     }
     offset = normalized;
@@ -1123,35 +1117,44 @@ bool StructFieldOffset(std::string_view key, int32_t& offset) {
 
 bool BuildCameraStateLayout() {
     CameraStateLayout layout;
-    const bool complete =
+    const auto* probe = Field("unity.vector3.x");
+    g_value_type_header = probe && probe->ready && probe->resolved.offset >= 0 &&
+        probe->resolved.offset <= 0x20 && probe->resolved.offset % alignof(float) == 0
+        ? probe->resolved.offset : -1;
+    layout.fov_ready = StructFieldOffset("cinemachine.state.lens", layout.lens) &&
+        StructFieldOffset("cinemachine.lens.field_of_view", layout.lens_field_of_view) &&
+        static_cast<size_t>(layout.lens + layout.lens_field_of_view) <= kMaxFieldOffset - sizeof(float);
+    layout.ready = layout.fov_ready &&
         StructFieldOffset("cinemachine.state.raw_position", layout.raw_position) &&
         StructFieldOffset("cinemachine.state.raw_orientation", layout.raw_orientation) &&
         StructFieldOffset("cinemachine.state.position_correction", layout.position_correction) &&
         StructFieldOffset("cinemachine.state.orientation_correction", layout.orientation_correction) &&
-        StructFieldOffset("cinemachine.state.lens", layout.lens) &&
-        StructFieldOffset("cinemachine.lens.field_of_view", layout.lens_field_of_view) &&
-        StructFieldOffset("cinemachine.lens.near_clip", layout.lens_near_clip) &&
-        StructFieldOffset("cinemachine.lens.dutch", layout.lens_dutch);
-    if (!complete) {
-        Log("Camera: CameraState layout could not be resolved on this build.");
+        StructFieldOffset("cinemachine.lens.dutch", layout.lens_dutch) &&
+        static_cast<size_t>(layout.lens + layout.lens_dutch) <= kMaxFieldOffset - sizeof(float) &&
+        static_cast<size_t>(std::max(layout.raw_position, layout.position_correction)) <= kMaxFieldOffset - sizeof(Vector3) &&
+        static_cast<size_t>(std::max(layout.raw_orientation, layout.orientation_correction)) <= kMaxFieldOffset - sizeof(Quaternion);
+    g_state_layout = layout;
+    if (!layout.ready) {
+        BE_LOG(Info, layout.fov_ready ? "Camera: only the FOV layout is available."
+            : "Camera: unverified CameraState layout; state writes are disabled.");
         return false;
     }
-    layout.ready = true;
-    g_state_layout = layout;
     char buffer[256];
     std::snprintf(buffer, sizeof(buffer),
         "Camera: CameraState layout resolved (header=0x%X rawPos=0x%X rawRot=0x%X "
-        "lens=0x%X fov=0x%X nearClip=0x%X dutch=0x%X)",
+        "lens=0x%X fov=0x%X dutch=0x%X)",
         g_value_type_header, layout.raw_position, layout.raw_orientation,
-        layout.lens, layout.lens_field_of_view, layout.lens_near_clip,
-        layout.lens_dutch);
-    Log(buffer);
+        layout.lens, layout.lens_field_of_view, layout.lens_dutch);
+    BE_LOG(Info, buffer);
     return true;
 }
 
-
-
-
+bool CameraControlPumpAvailable() {
+#if defined(__ANDROID__)
+    if (betterendfieldnext::HasAndroidFrameBridge()) return true;
+#endif
+    return g_original_tail_late_tick || g_original_camera_tick;
+}
 
 bool OnCameraUnityThread(bool allow_capture) {
     const DWORD thread = GetCurrentThreadId();
@@ -1194,6 +1197,14 @@ void* FindModelTransform() {
         : nullptr;
 }
 
+// NDK libc++ still uses the free shared_ptr atomic operations. On platforms
+// with C++20 atomic<shared_ptr>, the same load/store calls use its specialization.
+#if defined(__cpp_lib_atomic_shared_ptr)
+template<class T> using PublishedSettings = std::atomic<std::shared_ptr<const T>>;
+#else
+template<class T> using PublishedSettings = std::shared_ptr<const T>;
+#endif
+
 #include "free_camera_runtime.inc"
 #include "character_motion_runtime.inc"
 #include "character_outline_runtime.inc"
@@ -1211,10 +1222,10 @@ float __fastcall DetourTimeUnscaledDelta(void* method) {
 #if defined(__ANDROID__)
     if (!AndroidCameraReady()) return result;
 #endif
-    if (g_time_heartbeat_contract_ready && !t_in_heartbeat) {
+    if (g_time_heartbeat_contract_ready && !t_in_heartbeat && OnCameraUnityThread(false)) {
         t_in_heartbeat = true;
         PumpMmdDirector(false);
-        PumpCharacterMotion(false); // only the thread previously observed at TailLateTick
+        PumpCharacterMotion(false); // only the thread previously observed by a game update
         CharacterOutline::Pump(false);
         PumpFreeCameraControl();
         if (g_free_camera_active) {
@@ -1232,9 +1243,12 @@ void __fastcall DetourPushState(void* instance, void* state, void* method) {
         return;
     }
 #endif
+    if (!OnCameraUnityThread(true)) {
+        if (g_original_push_state) g_original_push_state(instance, state, method);
+        return;
+    }
     g_push_state_calls.fetch_add(1, std::memory_order_relaxed);
     ScopedGlobalFovState global_fov_scope(instance,state);
-    OnCameraUnityThread(true);
     if (state && g_free_camera_active && g_state_layout.ready &&
         BrainDrivesActiveCamera(instance)) {
         ApplyFreeCameraState(state);
@@ -1251,7 +1265,7 @@ void __fastcall DetourTailLateTick(void* instance, float deltaTime, void* method
 #if defined(__ANDROID__)
     if (!AndroidCameraReady()) return;
 #endif
-    (void)instance;
+    if (!OnCameraUnityThread(true)) return;
     PumpMmdDirector();
     PumpCharacterMotion();
     CharacterOutline::Pump();
@@ -1268,6 +1282,7 @@ void __fastcall DetourCameraTick(void* instance, void* method) {
 #if defined(__ANDROID__)
     if (!AndroidCameraReady()) return;
 #endif
+    if (!OnCameraUnityThread(true)) return;
     if (g_disable_dither_enabled.load(std::memory_order_acquire) &&
         g_dither_contract_ready) {
         InvokeVoid(Contract("camera.force_clear_dither"), instance, nullptr);
@@ -1283,7 +1298,7 @@ void __fastcall DetourCameraTick(void* instance, void* method) {
 
 #if defined(__ANDROID__)
 void AndroidCameraFrame(bool suspend) {
-    if (!AndroidCameraReady()) return;
+    if (!AndroidCameraReady() || !OnCameraUnityThread(true)) return;
     static uint64_t previous_generation = 0;
     if (suspend) {
         g_toggle_request.store(false);
@@ -1304,6 +1319,7 @@ void AndroidCameraFrame(bool suspend) {
         // Unity's thread even when gameplay ticks stop at timeScale == 0.
         PumpMmdDirector();
         PumpCharacterMotion();
+        CharacterOutline::Pump();
         PumpFreeCameraControl();
         if (g_free_camera_active) ApplyFreeCameraHeartbeat();
       }
@@ -1407,7 +1423,6 @@ CameraConfiguration ParseConfiguration(const char* raw_configuration) {
         else if (key == "global_fov_enabled") config.global_fov_enabled = ParseBoolean(value, config.global_fov_enabled);
         else if (key == "global_fov") config.global_fov = ParseFloat(value, config.global_fov);
         else if (key == "free_camera_follow_character") config.free_camera_follow_character = ParseBoolean(value, config.free_camera_follow_character);
-        else if (key == "diagnostics") config.diagnostics = ParseBoolean(value, config.diagnostics);
         else if (key == "movement_speed") config.movement_speed = ParseFloat(value, config.movement_speed);
         else if (key == "field_of_view") config.field_of_view = ParseFloat(value, config.field_of_view);
         else if (key == "toggle_hotkey") config.toggle_key = ParseVirtualKey(value, config.toggle_key);
@@ -1428,7 +1443,6 @@ CameraConfiguration ParseConfiguration(const char* raw_configuration) {
         else if (key == "keyframe_load_hotkey") config.keyframe_load_key = ParseVirtualKey(value, config.keyframe_load_key);
         else if (key == "vmd_motion_file") config.vmd_motion_file = Unquote(value);
         else if (key == "vmd_body_enabled") config.vmd_body_enabled = ParseBoolean(value);
-        else if (key == "vmd_eyes_enabled") config.vmd_eyes_enabled = ParseBoolean(value);
         else if (key == "vmd_face_enabled") config.vmd_face_enabled = ParseBoolean(value);
         else if (key == "vmd_motion_loop") config.vmd_motion_loop = ParseBoolean(value);
         else if (key == "vmd_terrain_enabled") config.vmd_terrain_enabled = ParseBoolean(value);
@@ -1449,14 +1463,11 @@ CameraConfiguration ParseConfiguration(const char* raw_configuration) {
             else if(field=="intensity")slot.intensity=ParseFloat(value,8.3f);
             else if(field=="opacity")slot.opacity=ParseFloat(value,1.0f);
         }
-        else if (key == "vmd_outline") config.vmd_outline = ParseBoolean(value);
-        else if (key == "vmd_outline_width") config.vmd_outline_width = ParseFloat(value,3);
         else if (key == "vmd_cloth_mode") {
             const std::string mode = LowerAscii(Unquote(value));
             config.vmd_cloth_mode = mode == "game" ? 0 : mode == "freeze" ? 2 : 1;
         }
         else if (key == "vmd_motion_scale") config.vmd_motion_scale = ParseFloat(value,1);
-        else if (key == "vmd_motion_weight") config.vmd_motion_weight = ParseFloat(value,1);
         else if (key == "vmd_motion_hotkey") config.vmd_motion_key = ParseVirtualKey(value,config.vmd_motion_key);
         else if (key == "vmd_motion_pause_hotkey") config.vmd_motion_pause_key = ParseVirtualKey(value,config.vmd_motion_pause_key);
         else if (key == "vmd_motion_stop_hotkey") config.vmd_motion_stop_key = ParseVirtualKey(value,config.vmd_motion_stop_key);
@@ -1494,31 +1505,24 @@ CameraConfiguration ParseConfiguration(const char* raw_configuration) {
         else if (key == "mmd_overlay_hotkey") config.mmd_overlay_key = ParseVirtualKey(value, config.mmd_overlay_key);
     }
     if (config.hotkey_layout < 2) {
-        // Layout 1 put different actions on the numpad; its saved keys would
-        // collide with the MMD layout, so the defaults win until re-saved.
+        // Preserve explicit NONE, function keys and modified combinations.
+        // The mmd_* entries already belong to the new set of actions.
         const CameraConfiguration defaults;
-        config.roll_left_key = defaults.roll_left_key;
-        config.roll_right_key = defaults.roll_right_key;
-        config.fov_wide_key = defaults.fov_wide_key;
-        config.fov_narrow_key = defaults.fov_narrow_key;
-        config.view_reset_key = defaults.view_reset_key;
-        config.motion_key = defaults.motion_key;
-        config.keyframe_add_key = defaults.keyframe_add_key;
-        config.keyframe_play_key = defaults.keyframe_play_key;
-        config.keyframe_clear_key = defaults.keyframe_clear_key;
-        config.keyframe_save_key = defaults.keyframe_save_key;
-        config.keyframe_load_key = defaults.keyframe_load_key;
-        config.vmd_play_key = defaults.vmd_play_key;
-        config.vmd_motion_key = defaults.vmd_motion_key;
-        config.vmd_motion_pause_key = defaults.vmd_motion_pause_key;
-        config.vmd_motion_stop_key = defaults.vmd_motion_stop_key;
+        using C = CameraConfiguration;
+        for (const auto member : {&C::roll_left_key, &C::roll_right_key,
+             &C::fov_wide_key, &C::fov_narrow_key, &C::view_reset_key, &C::motion_key,
+             &C::keyframe_add_key, &C::keyframe_play_key, &C::keyframe_clear_key,
+             &C::keyframe_save_key, &C::keyframe_load_key, &C::vmd_play_key,
+             &C::vmd_motion_key, &C::vmd_motion_pause_key, &C::vmd_motion_stop_key}) {
+            int& binding = config.*member;
+            if (binding >= VK_NUMPAD0 && binding <= VK_DIVIDE)
+                binding = defaults.*member;
+        }
     }
     config.mmd_seek_seconds = std::clamp(config.mmd_seek_seconds, 0.5f, 60.0f);
     config.mmd_music_gain = std::clamp(config.mmd_music_gain, 0.0f, 2.0f);
     config.mmd_audio_offset = std::clamp(config.mmd_audio_offset, -600.0f, 600.0f);
-    config.vmd_motion_weight = std::clamp(config.vmd_motion_weight,0.0f,1.0f);
     config.vmd_motion_scale = std::isfinite(config.vmd_motion_scale) ? std::clamp(config.vmd_motion_scale,0.0f,5.0f) : 1.0f;
-    config.vmd_outline_width = std::isfinite(config.vmd_outline_width) ? std::clamp(config.vmd_outline_width,0.5f,8.0f) : 3.0f;
     for(auto& slot:config.character_outline_slots) {
         slot.width=std::isfinite(slot.width)?std::clamp(slot.width,0.0f,1.0f):0.06f;
         slot.intensity=std::isfinite(slot.intensity)?std::clamp(slot.intensity,1.0f,100.0f):8.3f;
@@ -1549,6 +1553,9 @@ bool ResolveContracts() {
         return false;
     }
     for (auto& contract : g_contracts) {
+        contract.resolved = false;
+        contract.method_info = nullptr;
+        contract.pointer = nullptr;
         BE_ResolvedMethodV1 resolved{};
         BE_Result status = g_host->resolve_method(g_host->context,
             &contract.descriptor, &resolved);
@@ -1564,41 +1571,30 @@ bool ResolveContracts() {
             contract.pointer = resolved.method_pointer;
             contract.method_info = resolved.method_info;
             contract.resolved = true;
-            Log(std::string("Resolved method contract: ") + contract.key);
+            BE_LOG(Debug, std::string("Resolved method contract: ") + contract.key);
         } else {
-            Log(std::string("Method contract not found: ") + contract.key);
+            BE_LOG(Warn, std::string("Method contract not found: ") + contract.key);
         }
     }
 
+    for (auto& field : g_fields) field.ready = false;
     if (g_host->resolve_field) {
         for (auto& field : g_fields) {
             BE_ResolvedFieldV1 resolved{};
             if (g_host->resolve_field(g_host->context, &field.descriptor, &resolved) ==
-                    BE_Result_Ok && resolved.offset > 0) {
+                    BE_Result_Ok && resolved.field_info && resolved.offset >= 0) {
                 field.resolved = resolved;
                 field.ready = true;
-                Log(std::string("Resolved field contract: ") + field.key +
+                BE_LOG(Info, std::string("Resolved field contract: ") + field.key +
                     " (offset=0x" + [] (int32_t offset) {
                         char text[16];
                         std::snprintf(text, sizeof(text), "%X", offset);
                         return std::string(text);
                     }(resolved.offset) + ")");
             } else {
-                Log(std::string("Field contract not found: ") + field.key);
+                BE_LOG(Warn, std::string("Field contract not found: ") + field.key);
             }
         }
-    }
-
-    // The metadata offset of the first field of a value type is exactly the size
-    // of the boxed object header, which is what the CameraState arithmetic needs.
-    const FieldContract* probe = Field("unity.vector3.x");
-    if (probe && probe->ready && probe->resolved.offset > 0 &&
-        probe->resolved.offset <= 0x20) {
-        g_value_type_header = probe->resolved.offset;
-    } else {
-        g_value_type_header = 0;
-        Log("Camera: the value type header probe failed; assuming metadata "
-            "offsets are struct relative.");
     }
 
     BuildCameraStateLayout();
@@ -1614,33 +1610,37 @@ bool ResolveContracts() {
         ready("unity.camera.fov.set") && ready("unity.component.transform") &&
         ready("unity.transform.position.get") &&
         ready("unity.transform.position.set") &&
-        ready("unity.transform.forward") && ready("unity.transform.right") &&
-        ready("unity.transform.up") && ready("unity.transform.rotation.set") &&
-        ready("unity.time.scale.get") &&
-        ready("unity.time.scale.set");
+        ready("unity.transform.rotation.get") && ready("unity.transform.rotation.set");
+    g_global_fov_contract_ready = g_state_layout.fov_ready && ready("unity.camera.main") &&
+        ready("unity.camera.orthographic.get") && ready("unity.component.game_object") &&
+        ready("unity.object.op_equality");
+    // Outlines and EIEM resolve their own optional contracts on the game thread.
+    g_actor_update_candidate = ready("entity.get_model_com") && g_host->resolve_class &&
+        g_host->gchandle_new && g_host->gchandle_free;
     g_time_heartbeat_contract_ready = ready("unity.time.unscaled_delta.get");
     g_pause_contract_ready = ready("unity.time.scale.get") && ready("unity.time.scale.set");
-    Log(std::string("Camera feature contracts: free_camera=") +
+    BE_LOG(Info, std::string("Camera feature contracts: free_camera=") +
         (g_free_camera_contract_ready ? "ready" : "unavailable") +
         ", anti_dither=" + (g_dither_contract_ready ? "ready" : "unavailable") +
         ", time_heartbeat=" +
         (g_time_heartbeat_contract_ready ? "ready" : "unavailable"));
-    return g_free_camera_contract_ready || g_dither_contract_ready ||
-        g_pause_contract_ready;
+    return g_free_camera_contract_ready || g_dither_contract_ready || g_pause_contract_ready ||
+        g_global_fov_contract_ready || g_actor_update_candidate;
 }
 
-#if defined(__ANDROID__)
 bool InstallHook() {
     if (!g_host || !g_host->create_hook) return false;
     auto install = [](const char* key, void* detour, void** original) {
         auto* contract = Contract(key);
+        *original = nullptr;
         if (!contract || !contract->resolved) return false;
         const bool installed = g_host->create_hook(g_host->context, kModuleId,
-            contract->pointer, detour, original) == BE_Result_Ok;
-        Log(std::string(installed ? "Installed camera hook: " : "Camera hook unavailable: ") + key);
+            contract->pointer, detour, original) == BE_Result_Ok && *original;
+        if (!installed) *original = nullptr;
+        BE_LOG(Warn, std::string(installed ? "Installed camera hook: " : "Camera hook unavailable: ") + key);
         return installed;
     };
-    const bool late = install("camera_manager.tail_late_tick",
+    install("camera_manager.tail_late_tick",
         reinterpret_cast<void*>(&DetourTailLateTick), reinterpret_cast<void**>(&g_original_tail_late_tick));
     const bool push = install("cinemachine.push_state",
         reinterpret_cast<void*>(&DetourPushState), reinterpret_cast<void**>(&g_original_push_state));
@@ -1648,83 +1648,39 @@ bool InstallHook() {
         reinterpret_cast<void*>(&DetourTimeUnscaledDelta), reinterpret_cast<void**>(&g_original_time_unscaled_delta));
     const bool dither = install("camera.process_dither",
         reinterpret_cast<void*>(&DetourCameraTick), reinterpret_cast<void**>(&g_original_camera_tick));
-    bool control_pump = late || dither;
-#if defined(__ANDROID__)
-    // The Java nativeRender hook has already called our explicitly registered
-    // bridge. This is a real control entry, not a scheduled-but-uninstalled hook.
-    control_pump = control_pump || betterendfieldnext::HasAndroidFrameBridge();
-#endif
+    const bool control_pump = CameraControlPumpAvailable();
     g_push_state_hook_ready = push;
+    g_global_fov_contract_ready = g_global_fov_contract_ready && push;
     g_dither_contract_ready = g_dither_contract_ready && dither;
     g_time_heartbeat_contract_ready = g_time_heartbeat_contract_ready && heartbeat;
-    g_free_camera_contract_ready = g_free_camera_contract_ready && push && g_state_layout.ready && (control_pump || heartbeat);
-    g_pause_contract_ready = g_pause_contract_ready && (control_pump || heartbeat);
-    return g_free_camera_contract_ready || g_dither_contract_ready || g_pause_contract_ready;
-}
-
-#else
-bool InstallHook() {
-    MethodContract* tick = Contract("camera.process_dither");
-    if (!tick || !tick->resolved || !g_host || !g_host->create_hook) {
-        return false;
-    }
-    if (g_host->create_hook(g_host->context, kModuleId, tick->pointer,
-        reinterpret_cast<void*>(&DetourCameraTick),
-        reinterpret_cast<void**>(&g_original_camera_tick)) != BE_Result_Ok) {
-        return false;
-    }
-
-    MethodContract* tail_tick = Contract("camera_manager.tail_late_tick");
-    if (tail_tick && tail_tick->resolved) {
-        if (g_host->create_hook(g_host->context, kModuleId, tail_tick->pointer,
-            reinterpret_cast<void*>(&DetourTailLateTick),
-            reinterpret_cast<void**>(&g_original_tail_late_tick)) == BE_Result_Ok) {
-            Log("Successfully installed CameraManager::TailLateTick hook.");
-        } else {
-            Log("Warning: Failed to install CameraManager::TailLateTick hook; using CameraMono tick fallback.");
-        }
-    }
-
-    MethodContract* push_state = Contract("cinemachine.push_state");
-    if (push_state && push_state->resolved) {
-        if (g_host->create_hook(g_host->context, kModuleId, push_state->pointer,
-            reinterpret_cast<void*>(&DetourPushState),
-            reinterpret_cast<void**>(&g_original_push_state)) == BE_Result_Ok) {
-            g_push_state_hook_ready = true;
-            Log("Successfully installed CinemachineBrain::PushStateToUnityCamera hook.");
-        } else {
-            Log("Failed to install the Cinemachine CameraState hook; camera state overrides stay unavailable.");
-        }
-    }
-
-    MethodContract* heartbeat = Contract("unity.time.unscaled_delta.get");
-    if (heartbeat && heartbeat->resolved) {
-        if (g_host->create_hook(g_host->context, kModuleId, heartbeat->pointer,
-            reinterpret_cast<void*>(&DetourTimeUnscaledDelta),
-            reinterpret_cast<void**>(&g_original_time_unscaled_delta)) != BE_Result_Ok) {
-            Log("Failed to install unscaled time heartbeat hook; camera hook fallback remains active.");
-        }
-    }
-    return true;
-}
-
+    // Heartbeats can run on foreign threads. Only a verified game callback
+    // (or the Android render bridge) can establish ownership and restore state.
+    g_free_camera_contract_ready = g_free_camera_contract_ready && control_pump;
+#if defined(__ANDROID__)
+    g_free_camera_contract_ready = g_free_camera_contract_ready && push && g_state_layout.ready;
 #endif
+    g_pause_contract_ready = g_pause_contract_ready && control_pump;
+    return g_free_camera_contract_ready || g_dither_contract_ready || g_pause_contract_ready ||
+        g_global_fov_contract_ready || (control_pump && g_actor_update_candidate);
+}
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->resolve_method || !host->create_hook || !host->runtime_invoke ||
         !host->object_unbox || !host->log) {
         return BE_Result_InvalidArgument;
     }
     g_host = host;
+    g_camera_unity_thread_id.store(0);
     g_state.store(ModuleState::Resolving, std::memory_order_release);
     if (!ResolveContracts()) {
         g_state.store(ModuleState::ContractMismatch, std::memory_order_release);
         return BE_Result_ContractMismatch;
     }
     if (!InstallHook()) {
+        if (g_host->release_module_hooks) g_host->release_module_hooks(g_host->context,kModuleId);
         g_state.store(ModuleState::Failed, std::memory_order_release);
-        Log("Failed to install camera update hook.");
+        BE_LOG(Error, "Failed to install camera update hook.");
         return BE_Result_Failed;
     }
 #if defined(_WIN32)
@@ -1734,7 +1690,7 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
         g_camera_files.Start();
     } catch (const std::exception& e) {
         // Free/manual camera remains usable when optional file I/O is unavailable.
-        Log(std::string("Camera file worker unavailable: ") + e.what());
+        BE_LOG(Warn, std::string("Camera file worker unavailable: ") + e.what());
     }
     StartCharacterMotion();
     StartMmd();
@@ -1745,19 +1701,16 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
         g_camera_files.Stop();
         g_state.store(ModuleState::Failed,std::memory_order_release);
         if (g_host->release_module_hooks) g_host->release_module_hooks(g_host->context,kModuleId);
-        Log(std::string("Camera input thread failed to start: ") + error.what());
+        BE_LOG(Error, std::string("Camera input thread failed to start: ") + error.what());
         return BE_Result_Failed;
     }
     g_state.store(ModuleState::Ready, std::memory_order_release);
 #if defined(__ANDROID__)
     // Publish only contracts backed by installed hooks; Java never installs hooks dynamically.
-    const auto global_ready = [](const char* key) { const auto* c = Contract(key); return c && c->resolved; };
-    g_android_global_fov_ready.store(g_push_state_hook_ready && g_state_layout.ready &&
-        global_ready("unity.camera.main") && global_ready("unity.camera.orthographic.get") &&
-        global_ready("unity.component.game_object") && global_ready("unity.object.op_equality"), std::memory_order_release);
+    g_android_global_fov_ready.store(g_global_fov_contract_ready, std::memory_order_release);
     betterendfieldnext::SetAndroidFrameClient(betterendfieldnext::FrameClient::Camera, &AndroidCameraFrame);
 #endif
-    Log("BetterEndfieldNext.Camera module initialized successfully.");
+    BE_LOG(Info, "BetterEndfieldNext.Camera module initialized successfully.");
     return BE_Result_Ok;
 }
 
@@ -1765,6 +1718,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
     const CameraConfiguration config = ParseConfiguration(raw_configuration);
     PublishCharacterConfiguration(config);
     CharacterOutline::Publish(config);
+    g_outline_key_enabled.store(config.enabled && config.character_outline_enabled && config.character_outline_key);
     g_character_play_key=config.vmd_motion_key;
     g_character_pause_key=config.vmd_motion_pause_key;
     g_character_stop_key=config.vmd_motion_stop_key;
@@ -1775,12 +1729,11 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
     g_free_camera_enabled.store(free_camera, std::memory_order_release);
     g_disable_dither_enabled.store(anti_dither, std::memory_order_release);
     g_pause_enabled.store(config.enabled && config.pause_enabled && g_pause_contract_ready, std::memory_order_release);
-    g_global_fov_enabled.store(config.enabled&&config.global_fov_enabled,
+    g_global_fov_enabled.store(config.enabled&&config.global_fov_enabled&&g_global_fov_contract_ready,
         std::memory_order_release);
     g_global_fov.store(config.global_fov,std::memory_order_release);
     g_free_camera_follow_character.store(config.free_camera_follow_character,
         std::memory_order_release);
-    g_diagnostics_enabled.store(config.diagnostics, std::memory_order_release);
     g_movement_speed.store(config.movement_speed, std::memory_order_release);
     g_field_of_view.store(config.field_of_view, std::memory_order_release);
     g_toggle_key.store(config.toggle_key, std::memory_order_release);
@@ -1804,14 +1757,22 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
     g_vmd_camera_loop.store(config.vmd_camera_loop, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_vmd_path_mutex);
-        g_vmd_camera_file = config.vmd_camera_file;
-        g_keyframe_file = config.keyframe_file;
+        std::string keyframe_file = config.keyframe_file;
 #if defined(__ANDROID__)
-        if (g_keyframe_file.empty()) {
+        if (keyframe_file.empty()) {
             const char* root = std::getenv("BETTER_ENDFIELD_NEXT_MMD_ROOT");
-            if (root && *root) g_keyframe_file = MmdLibrary::ToUtf8(MmdLibrary::FromUtf8(root).parent_path() / "camera-path.becam");
+            if (root && *root) keyframe_file = MmdLibrary::ToUtf8(MmdLibrary::FromUtf8(root).parent_path() / "camera-path.becam");
         }
 #endif
+        const bool disabled = was_free && !free_camera;
+        const bool camera_changed = g_vmd_camera_file != config.vmd_camera_file;
+        if (disabled || camera_changed) ++g_vmd_camera_config_generation;
+        if (disabled || g_keyframe_file != keyframe_file) ++g_keyframe_config_generation;
+        if (camera_changed || g_vmd_motion_file != config.vmd_motion_file ||
+            g_mmd_face_file != config.mmd_face_file || g_mmd_music_file != config.mmd_music_file)
+            ++g_mmd_loose_generation;
+        g_vmd_camera_file = config.vmd_camera_file;
+        g_keyframe_file = std::move(keyframe_file);
         g_vmd_motion_file = config.vmd_motion_file;
         g_mmd_music_file = config.mmd_music_file;
         g_mmd_face_file = config.mmd_face_file;
@@ -1819,7 +1780,6 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
             g_mmd_work = config.mmd_work;
             g_mmd_work_generation.fetch_add(1, std::memory_order_acq_rel);
         }
-        g_asset_config_generation.fetch_add(1,std::memory_order_acq_rel);
     }
     g_mmd_enabled.store(config.enabled && config.mmd_enabled, std::memory_order_release);
     g_mmd_overlay_enabled.store(config.mmd_overlay_enabled, std::memory_order_release);
@@ -1850,7 +1810,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
         g_force_exit_request.store(true, std::memory_order_release);
     }
     g_state.store(free_camera || anti_dither || g_pause_enabled.load() || g_global_fov_enabled.load() || g_character_preview_enabled.load() ||
-            g_mmd_enabled.load() || config.enabled&&config.character_outline_enabled
+            g_mmd_enabled.load() || (config.enabled && config.character_outline_enabled)
         ? ModuleState::Active
         : ModuleState::Disabled, std::memory_order_release);
 
@@ -1859,7 +1819,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
         "Camera configuration applied: enabled=%s, free_camera=%s, anti_dither=%s, pause_enabled=%s",
         config.enabled ? "true" : "false", free_camera ? "true" : "false",
         anti_dither ? "true" : "false", config.pause_enabled ? "true" : "false");
-    Log(buffer);
+    BE_LOG(Info, buffer);
     std::snprintf(buffer, sizeof(buffer),
         "Free camera extras: mouse_look=%s, sensitivity=%.2f, smoothing=%.2f, "
         "motion_preset=%d, motion_speed=%.2f, orbit_speed=%.1f, keyframe_segment=%.1f, "
@@ -1868,7 +1828,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
         config.smoothing, config.motion_preset, config.motion_speed,
         config.orbit_speed, config.keyframe_segment_seconds,
         config.vmd_camera_file.empty() ? "<none>" : "set", config.vmd_camera_scale);
-    Log(buffer);
+    BE_LOG(Info, buffer);
     return BE_Result_Ok;
 }
 
@@ -1911,8 +1871,8 @@ void BE_CALL Shutdown() {
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
-    {kModuleId, "Camera Enhancements", "1.9.0-preview", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{
+    {kModuleId, "Camera Enhancements", "1.9.0-preview", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown};
@@ -1920,7 +1880,7 @@ const BE_ModuleApiV1 kApi{
 } // namespace
 } // namespace BetterEndfieldNext::CameraModule
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &BetterEndfieldNext::CameraModule::kApi;
 }
 
@@ -1977,3 +1937,6 @@ std::string AndroidCameraValuesStatus() {
 }
 }
 #endif
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

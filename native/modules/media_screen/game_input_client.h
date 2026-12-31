@@ -1,4 +1,5 @@
 #pragma once
+#include "../../shared/host/companion_logging.h"
 #include "game_input_protocol.h"
 #include "window_capture.h"
 #include <TlHelp32.h>
@@ -18,13 +19,13 @@ class GameInputClient {
     POINT last_{};
     bool has_point_=false;
     static void Log(const char* action,const GameInput::Shared& state){
-        wchar_t base[32768]{};if(!GetEnvironmentVariableW(L"LOCALAPPDATA",base,32768))return;
-        auto directory=std::filesystem::path(base)/L"BetterEndfieldNext";CreateDirectoryW(directory.c_str(),nullptr);directory/=L"logs";CreateDirectoryW(directory.c_str(),nullptr);
-        HANDLE file=CreateFileW((directory/L"MediaInputBridge.log").c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file==INVALID_HANDLE_VALUE)return;
-        SYSTEMTIME now{};GetSystemTime(&now);char line[768]{};
-        int size=std::snprintf(line,sizeof(line),"%04u-%02u-%02uT%02u:%02u:%02uZ %s source_pid=%u hooks=%u events=%llu raw_reads=%llu key_reads=%llu cursor_reads=%llu focus_reads=%llu raw_targets=%u/%u\r\n",now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond,action,state.source_pid,state.hooks,state.processed,state.raw_reads,state.key_reads,state.cursor_reads,state.focus_reads,state.raw_keyboard_targets,state.raw_mouse_targets);
-        if(size>0&&size<int(sizeof(line))){DWORD written=0;WriteFile(file,line,DWORD(size),&written,nullptr);}CloseHandle(file);
+        static Host::CompanionLog logger("media_screen.input", L"MediaInputBridge.log");
+        if (!logger.Enabled(BE_Log_Debug)) return;
+        char line[512]{};
+        std::snprintf(line, sizeof(line), "%s source_pid=%u hooks=%u events=%llu raw_reads=%llu key_reads=%llu cursor_reads=%llu focus_reads=%llu raw_targets=%u/%u",
+            action,state.source_pid,state.hooks,state.processed,state.raw_reads,state.key_reads,
+            state.cursor_reads,state.focus_reads,state.raw_keyboard_targets,state.raw_mouse_targets);
+        logger.Write(BE_Log_Debug, line);
     }
     static uintptr_t Module(DWORD pid,const wchar_t* name) {
         HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,pid);

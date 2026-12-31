@@ -11,6 +11,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
     private static readonly Dictionary<string, Dictionary<string, string>> Locales = new(
         StringComparer.OrdinalIgnoreCase);
 
+    private static readonly string SystemLanguage = CultureInfo.CurrentUICulture.Name;
     public static LocalizationService Instance { get; } = new();
 
     private string _configuredLanguage = "System";
@@ -67,25 +68,18 @@ public sealed class LocalizationService : INotifyPropertyChanged
         }
     }
 
+    public static string ResolveLanguage(string? preference)
+    {
+        string language = string.IsNullOrWhiteSpace(preference) || preference.Equals("System", StringComparison.OrdinalIgnoreCase)
+            ? SystemLanguage : preference;
+        return language.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-CN" : "en-US";
+    }
+
     public void ApplyLanguage(string languagePreference)
     {
         _configuredLanguage = string.IsNullOrWhiteSpace(languagePreference) ? "System" : languagePreference;
 
-        string effective;
-        if (_configuredLanguage.Equals("System", StringComparison.OrdinalIgnoreCase))
-        {
-            CultureInfo uiCulture = CultureInfo.CurrentUICulture;
-            effective = uiCulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-CN" : "en-US";
-        }
-        else if (_configuredLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
-        {
-            effective = "zh-CN";
-        }
-        else
-        {
-            effective = "en-US";
-        }
-
+        string effective = ResolveLanguage(_configuredLanguage);
         _effectiveLanguage = effective;
 
         try

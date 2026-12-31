@@ -2,21 +2,24 @@
 """Execute actual BEM state code on the host; adapters cover Android storage APIs.
 
 This is not an Android UI, native codec or APK execution test. Requires JDK 17+
-and org.json (--json-jar, otherwise downloaded into the temporary build folder).
+and local dependencies. Pass --download to fetch missing jars into a temporary folder.
 """
 import argparse
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-import urllib.request
+import sys
 
-from check_java import archive_classpath
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'android/tools'))
+from host_classpath import classpath
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--json-jar', type=Path)
+    parser.add_argument('--dependency-directory', type=Path)
+    parser.add_argument('--download', action='store_true', help='Fetch missing dependencies into the temporary build folder')
     parser.add_argument('--bem-fixture', type=Path, help='Optional real BEM 1.3 to verify exact payload materialization')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
@@ -85,7 +88,8 @@ static boolean failBemPublish;static String failBemRemote;
 static void publishBem(java.io.File file,String name)throws java.io.IOException{
     if(failBemPublish || name.equals(failBemRemote)){failBemPublish=false;failBemRemote=null;throw new java.io.IOException("fixture publication failed");}
     publishedBem.put(name,java.nio.file.Files.readAllBytes(file.toPath()));}
-static boolean isConnected(){return true;}static void awaitConnection(){}
+static boolean isConnected(){return true;}
+static long awaitConnection(FrameworkServiceWait.Checkpoint checkpoint) throws java.io.IOException {checkpoint.check();return 1L;}
 static java.io.InputStream openBem(String name)throws java.io.IOException{throw new java.io.IOException("Remote payload is outside host test scope");}
 static String[] listBem(){return new String[0];}
 static long bemSize(String name){return -1;}
@@ -109,31 +113,25 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
     }
     with tempfile.TemporaryDirectory(prefix='bem-state-build-') as directory:
         build = Path(directory)
-        jar = args.json_jar
-        if jar is None:
-            jar = build / 'json.jar'
-            urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)
-        if not jar.is_file():
-            parser.error('org.json jar does not exist')
-        sources = [java / f'{name}.java' for name in ('BemInstaller', 'BemPackageAssets', 'BemWebModel', 'BemComposeSession', 'BemOptions', 'BemParameters', 'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate', 'OverlayWritePolicy')]
-        sources.append(Path(__file__).with_name('BemImportArchiveTest.java'))
-        sources.append(Path(__file__).with_name('BemPackageStateTest.java'))
-        sources.append(root / 'android/app/src/test/java/dev/betterendfield/next/BemHotSwitchUpdateTest.java')
-        sources.append(root / 'android/app/src/test/java/dev/betterendfield/next/OverlayWritePolicyTest.java')
+        deps = classpath(archive=True, json=True, json_jar=args.json_jar,
+                         directory=args.dependency_directory, download=build if args.download else None)
+        sources = [java / f'{name}.java' for name in (
+            'BemInstaller', 'BemPackageAssets', 'BemWebModel', 'BemOptions', 'BemParameters',
+            'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate',
+            'OverlayWritePolicy', 'FrameworkServiceWait')]
+        tests = ('BemImportStreamTest', 'BemImportArchiveTest', 'BemPackageStateTest')
+        sources.extend(Path(__file__).with_name(name + '.java') for name in tests)
         for name, text in stubs.items():
             file = build / 'stubs' / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(text, encoding='utf-8')
             sources.append(file)
         classes = build / 'classes'
-        deps = os.pathsep.join((str(jar.resolve()), archive_classpath(build)))
         runtime = os.pathsep.join((str(classes), deps))
         subprocess.run(['javac', '--release', '17', '-encoding', 'UTF-8', '-cp', deps, '-d', str(classes), *map(str, sources)], check=True)
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemImportArchiveTest'], check=True)
-        fixture_args = [] if args.bem_fixture is None else [str(args.bem_fixture.resolve())]
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemPackageStateTest', *fixture_args], check=True)
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.BemHotSwitchUpdateTest'], check=True)
-        subprocess.run(['java', '-cp', runtime, 'dev.betterendfield.next.OverlayWritePolicyTest'], check=True)
+        for test in tests:
+            fixture_args = [str(args.bem_fixture.resolve())] if test == 'BemPackageStateTest' and args.bem_fixture else []
+            subprocess.run(['java', '-ea', '-cp', runtime, 'dev.betterendfield.next.' + test, *fixture_args], check=True)
 
 
 if __name__ == '__main__':

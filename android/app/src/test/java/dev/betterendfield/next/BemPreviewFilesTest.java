@@ -62,7 +62,7 @@ public final class BemPreviewFilesTest {
                 deny(files,"game-0.bin");
                 System.out.println("Replaced parent symlink rejected");
             } catch (UnsupportedOperationException | java.nio.file.FileSystemException unavailable) {
-                System.out.println("Symlink fixture unavailable on this host");
+                System.out.println("SKIP symlink fixture unavailable on this host");
             }
         } finally {
             try (var walk=Files.walk(temp)) {

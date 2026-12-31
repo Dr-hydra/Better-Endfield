@@ -25,7 +25,7 @@ static float Axis(const char* name) {
     return DetourAndroidPcGetAxis(&manager, const_cast<char*>(name), nullptr);
 }
 int main() {
-    BE_HostApiV1 host{};
+    BE_HostApiV2 host{};
     host.copy_managed_string = [](void*, const void* text, char* output, size_t capacity) -> int {
         const auto length = std::strlen(static_cast<const char*>(text));
         std::snprintf(output, capacity, "%s", static_cast<const char*>(text));

@@ -9,11 +9,16 @@ public final class ModuleApplication extends Application {
 
     @Override public void onCreate() {
         super.onCreate();
+        AndroidLogging.start(this, FrameworkSettings.open(this), false);
         try { GameResourceStore.ensureBundledCore(this); }
         catch (Exception failure) {
-            android.util.Log.e("BetterEndfieldNext.Resources", "Offline core resource installation failed", failure);
+            AppLog.e("BetterEndfieldNext.Resources", "Offline core resource installation failed", failure);
         }
         OverlaySettingsDiagnostics.record(this, "owner=start");
+        try { ModuleSettings.migrateConfigurations(this); }
+        catch (RuntimeException invalid) {
+            AppLog.e("BetterEndfieldNext.Settings", "Configuration migration deferred", invalid);
+        }
         FrameworkSettings.initialize(this);
     }
 }

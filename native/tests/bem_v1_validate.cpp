@@ -32,33 +32,68 @@ bool SamePayload(const BemPocData& a,const BemPocData& b) {
     }
     return true;
 }
+
+// Single-selection diagnostics formerly in the engine binding harness.
+// Loading with an empty selection lets the production reader pick its default,
+// including a non-first appearance in legacy packages.
+int CheckDefault(const std::filesystem::path& path, bool compare) {
+    BemPocData plain, optimized;
+    std::string error, optimizedError;
+    const bool loaded = LoadBem(path, plain, error);
+    if (compare) {
+        const bool optimizedLoaded = LoadBem(path, optimized, optimizedError, {}, nullptr, false, true);
+        if (!loaded || !optimizedLoaded) {
+            std::cout << "LOADFAIL plain=" << loaded << " opt=" << optimizedLoaded
+                      << " " << error << " | " << optimizedError << '\n';
+            return 2;
+        }
+        const bool same = SamePayload(plain, optimized);
+        std::cout << (same ? "SAME" : "DIFF") << '\n';
+        return same ? 0 : 1;
+    }
+    if (!loaded) { std::cerr << error; return 1; }
+    if (plain.header.version != 1) { std::cerr << "expected BEMv1 package"; return 1; }
+    for (const auto& c : plain.components)
+        std::cout << "C" << c.info.component_id << " vertices=" << c.info.vertex_count
+                  << " indices=" << c.info.index_count << " palette=" << c.bones.size()
+                  << " draws=" << c.draws.size() << '\n';
+    std::cout << "PASS: production parser accepted BEMv1 package; textures=" << plain.textures.size() << '\n';
+    return 0;
+}
 }
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv) {
 #else
 int main(int argc,char** argv) {
 #endif
-    if(argc<2) return 2;
+    if(argc<2) {
+        std::cerr<<"BemValidate <package> [--default-only] [--compare-loading] "
+                   "[--options selection] [--parameters ticks] [--loading-optimization] [--skip-validation] [rewrite-output]\n";
+        return 2;
+    }
     std::vector<std::string> explicitSelections;
     int rewriteArg=0;
     bool skipValidation=false;
-    bool loadingOptimization=false,compareLoading=false;
+    bool loadingOptimization=false,compareLoading=false,defaultOnly=false;
     std::string explicitParameters;
     bool hasParameters=false;
     for(int i=2;i<argc;++i) {
 #ifdef _WIN32
+        const bool isDefault=std::wstring_view(argv[i])==L"--default-only";
         const bool isOption=std::wstring_view(argv[i])==L"--options";
         const bool isSkip=std::wstring_view(argv[i])==L"--skip-validation";
         const bool isLoading=std::wstring_view(argv[i])==L"--loading-optimization";
         const bool isCompare=std::wstring_view(argv[i])==L"--compare-loading";
         const bool isParameters=std::wstring_view(argv[i])==L"--parameters";
 #else
+        const bool isDefault=std::string_view(argv[i])=="--default-only";
         const bool isOption=std::string_view(argv[i])=="--options";
         const bool isSkip=std::string_view(argv[i])=="--skip-validation";
         const bool isLoading=std::string_view(argv[i])=="--loading-optimization";
         const bool isCompare=std::string_view(argv[i])=="--compare-loading";
         const bool isParameters=std::string_view(argv[i])=="--parameters";
 #endif
+        if(isDefault) {defaultOnly=true;continue;}
         if(isSkip) {skipValidation=true;continue;}
         if(isLoading) {loadingOptimization=true;continue;}
         if(isCompare) {compareLoading=true;continue;}
@@ -90,6 +125,13 @@ int main(int argc,char** argv) {
 #endif
         } else if(!rewriteArg) rewriteArg=i;
         else {std::cerr<<"Unexpected argument";return 2;}
+    }
+    if(defaultOnly) {
+        if(rewriteArg || skipValidation || loadingOptimization || hasParameters || !explicitSelections.empty()) {
+            std::cerr<<"Usage: BemValidate <package> --default-only [--compare-loading]";
+            return 2;
+        }
+        return CheckDefault(argv[1], compareLoading);
     }
     std::string error; BemPackageInfo info;
     if(!ReadBemPackageInfo(argv[1],info,error,skipValidation)) {std::cerr<<error;return 1;}
@@ -189,23 +231,10 @@ int main(int argc,char** argv) {
     if(!accepted) {std::cerr<<"No reachable selection";return 1;}
     if(info.minor) {
         if(!capturedRepeat && !LoadBem(argv[1],second,error,firstSelection,nullptr,skipValidation,loadingOptimization,explicitParameters)) {std::cerr<<error;return 1;}
-        if(std::memcmp(&first.header,&second.header,sizeof(first.header))!=0 ||
-           first.components.size()!=second.components.size() || first.textures.size()!=second.textures.size()) return 1;
-        for(size_t i=0;i<first.components.size();++i) {
-            const auto& a=first.components[i];const auto& b=second.components[i];
-            if(std::memcmp(&a.info,&b.info,sizeof(a.info))!=0 || a.indices!=b.indices || a.streams!=b.streams ||
-               a.static_mesh!=b.static_mesh || a.layout_crc!=b.layout_crc || a.attributes!=b.attributes || a.bone_names!=b.bone_names ||
-               a.material_names!=b.material_names || a.bones.size()!=b.bones.size() || a.draws.size()!=b.draws.size()) return 1;
-            for(size_t j=0;j<a.bones.size();++j)
-                if(std::memcmp(&a.bones[j],&b.bones[j],sizeof(BemComponent::BoneSource))!=0) return 1;
-            for(size_t j=0;j<a.draws.size();++j)
-                if(std::memcmp(&a.draws[j],&b.draws[j],sizeof(BemComponent::Draw))!=0) return 1;
+        if(!SamePayload(first,second)) {
+            std::cerr<<"Repeated selection changed the decoded payload";
+            return 1;
         }
-        for(size_t i=0;i<first.textures.size();++i)
-            if(std::memcmp(&first.textures[i].info,&second.textures[i].info,sizeof(BemTextureEntryRaw))!=0 ||
-               first.textures[i].name!=second.textures[i].name ||
-               first.textures[i].original_name!=second.textures[i].original_name ||
-               first.textures[i].data!=second.textures[i].data) return 1;
     }
     if(info.minor>=3 && !hasParameters) {
         const auto parameters=nlohmann::json::parse(info.parameter_groups_json);

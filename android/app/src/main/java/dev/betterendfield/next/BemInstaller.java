@@ -108,7 +108,7 @@ final class BemInstaller {
             if(!entries.toString().equals(stored)) commitIndex(context,stored,entries,Text.of("安装索引迁移保存失败"));
             return entries;
         }
-        catch (Exception e) { android.util.Log.w("BetterEndfieldNext.Bem","Install index unreadable",e); throw new IllegalStateException(Text.of("安装索引损坏"),e); }
+        catch (Exception e) { AppLog.w("BetterEndfieldNext.Bem","Install index unreadable",e); throw new IllegalStateException(Text.of("安装索引损坏"),e); }
     }
     /** Returns false when another operation owns the worker; never drops a request silently. */
     static synchronized boolean start(Context context, Uri uri) {
@@ -155,7 +155,7 @@ final class BemInstaller {
                 }
             } catch(Throwable error) {
                 status=Text.of("导入未完成：")+importError(error);
-                android.util.Log.e("BetterEndfieldNext.Install",status,error);
+                AppLog.e("BetterEndfieldNext.Install",status,error);
             } finally {
                 if(stage!=null) deleteOwned(stage);
                 if(!awaitingSelection) busy=false;
@@ -230,7 +230,7 @@ final class BemInstaller {
     }
     private static void awaitPublishing() throws IOException {
         checkpoint();if(!FrameworkSettings.isConnected()) status=Text.of("正在等待框架服务连接…");
-        FrameworkSettings.awaitConnection();checkpoint();
+        FrameworkSettings.awaitConnection(BemInstaller::checkpoint);checkpoint();
     }
     /** Commit one generation at a time, preserving already imported items on later failures. */
     static void installPrepared(Context app,PreparedPackage item) throws Exception {
@@ -239,7 +239,7 @@ final class BemInstaller {
             TextureSupport.Profile gpu=TextureSupport.probe();
             JSONObject formats=item.report.optJSONObject("texture_formats");
             boolean rewrite=needsTextureRewrite(formats,gpu);
-            android.util.Log.i("BetterEndfieldNext.Install",
+            AppLog.i("BetterEndfieldNext.Install",
                     "install texture decision: "+gpu.describe()+" formats="+formats+" rewrite="+rewrite);
             if(rewrite) {
                 if(containsAstcTexture(formats) && !gpu.astc)
@@ -383,7 +383,7 @@ final class BemInstaller {
                 File localSource=converting?new File(new File(root,previousGeneration),"installed.bem"):null;
                 if(converting && !localSource.isFile()) {
                     if(!FrameworkSettings.isConnected()) status=Text.of("正在等待框架服务连接…");
-                    FrameworkSettings.awaitConnection();
+                    FrameworkSettings.awaitConnection(BemInstaller::checkpoint);
                     status=Text.of("正在准备纹理转换…");
                 }
                 try(InputStream in=converting
@@ -410,7 +410,7 @@ final class BemInstaller {
                     gpu=TextureSupport.probe();
                     JSONObject formats=result.optJSONObject("texture_formats");
                     boolean rewrite=needsTextureRewrite(formats,gpu);
-                    android.util.Log.i("BetterEndfieldNext.Install",
+                    AppLog.i("BetterEndfieldNext.Install",
                             "texture decision: "+gpu.describe()+" formats="+formats+" rewrite="+rewrite);
                     if(rewrite) {
                         if(containsAstcTexture(formats) && !gpu.astc)
@@ -451,7 +451,7 @@ final class BemInstaller {
                     reason=Text.of("此包缺少已确认的法线贴图编码信息，暂时无法转换；可继续使用原包。");
                 status=(converting?Text.of("转换未完成，原包和启用状态已保留：")
                         :autoConvert?Text.of("自动转换未完成，包未导入："):Text.of("导入未完成："))+reason;
-                android.util.Log.e("BetterEndfieldNext.Install",status,error);
+                AppLog.e("BetterEndfieldNext.Install",status,error);
             }
             finally {if(stage!=null) deleteOwned(stage);busy=false;}
         });
@@ -601,7 +601,7 @@ final class BemInstaller {
         status=Text.of("正在清理未使用数据…");
         try {worker.execute(()->{
             try {
-                FrameworkSettings.awaitConnection();
+                FrameworkSettings.awaitConnection(BemInstaller::checkpoint);
                 java.util.Set<String> keep=referencedGenerations(app);
                 long freed=0;
                 File root=new File(app.getFilesDir(),"bem-installed");
@@ -631,7 +631,7 @@ final class BemInstaller {
         status=keepLocal?Text.of("正在恢复本地副本…"):Text.of("正在移除本地副本…");
         try {worker.execute(()->{
             try {
-                FrameworkSettings.awaitConnection();
+                FrameworkSettings.awaitConnection(BemInstaller::checkpoint);
                 File root=new File(app.getFilesDir(),"bem-installed");
                 JSONArray entries=index(app);
                 java.util.List<String> shared=java.util.Arrays.asList(FrameworkSettings.listBem());

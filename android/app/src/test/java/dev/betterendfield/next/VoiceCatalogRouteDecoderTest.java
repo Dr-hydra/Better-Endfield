@@ -39,8 +39,12 @@ public final class VoiceCatalogRouteDecoderTest {
                 encodedRoutes += values.length / (schema == 1 ? 2 : 3);
             }
         }
-        System.out.println("VoiceCatalogRouteDecoderTest: 18 checks passed; real catalogs=" +
-                catalogs + " routes=" + encodedRoutes);
+        System.out.println("PASS voice route decoding and conflict rejection");
+        if (args.length == 0) System.out.println("SKIP real catalog sample: no input supplied");
+        else {
+            if (catalogs == 0) throw new AssertionError("No catalog rows in sample");
+            System.out.println("PASS real catalogs=" + catalogs + " routes=" + encodedRoutes);
+        }
     }
 
     private static void check(int schema, long[] values, int size, long source, long target)

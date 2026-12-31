@@ -49,11 +49,10 @@ private:
 
 struct VerifiedLauncher {
     std::filesystem::path executable;
-    // Deny file replacement from signature verification through process creation.
+    // Deny file replacement from the PE format check through process creation.
     Handle file;
 };
 
-bool IsOfficialPublisher(const std::wstring& organization);
 bool VerifyOfficialLauncher(const std::filesystem::path& path, VerifiedLauncher& result,
     std::wstring& error);
 bool FindOfficialLauncher(const std::filesystem::path& requested, VerifiedLauncher& result,
@@ -73,6 +72,7 @@ private:
     Handle process_;
 };
 
+bool ResumeOwnedGame(HANDLE process, HANDLE thread, std::wstring& error);
 bool WaitForGame(HANDLE process, DWORD& exit_code, std::wstring& error);
 
 } // namespace better_endfield::launch

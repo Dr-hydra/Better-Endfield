@@ -12,7 +12,7 @@
 #include <vector>
 
 namespace {
-bool inspect=false;
+bool inspect=false, diagnostics=false;
 uint64_t fixture_now=1000;
 unsigned reads=0,enumerations=0,array_reads=0,request_reads=0,checks=0;
 uint32_t current_thread=7;
@@ -31,6 +31,16 @@ void Check(bool ok,const char* why) {++checks;if (!ok) throw std::runtime_error(
 bool Logged(std::string_view part) {
     return std::any_of(logs.begin(),logs.end(),[&](const auto& line){return line.find(part)!=std::string::npos;});
 }
+bool LoggedFields(std::initializer_list<std::string_view> fields) {
+    return std::any_of(logs.begin(), logs.end(), [&](const std::string& line) {
+        return std::all_of(fields.begin(), fields.end(), [&](std::string_view field) {
+            const auto pos = line.find(field);
+            const auto end = pos + field.size();
+            return pos != std::string::npos && (pos == 0 || line[pos-1] == ' ') &&
+                (end == line.size() || line[end] == ' ' || line[end] == ';' || line[end] == ',');
+        });
+    });
+}
 unsigned LogCount(std::string_view part) {
     return static_cast<unsigned>(std::count_if(logs.begin(),logs.end(),[&](const auto& line){return line.find(part)!=std::string::npos;}));
 }
@@ -47,10 +57,12 @@ namespace BetterEndfieldNext::CustomModel {
 struct {void* type_object=reinterpret_cast<void*>(1);} g_texture2d_class;
 std::unordered_map<int32_t,std::string> g_generated_texture_identity;
 std::atomic<uint32_t> g_pump_thread{7};
+bool ModelRuntimeDiagnosticsEnabled() {return diagnostics;}
 uint64_t GetTickCount64() {return fixture_now;}
 uint32_t GetCurrentThreadId() {return current_thread;}
 const char* Contract(const char* key) {return key;}
 void Log(const std::string& line) {logs.push_back(line);}
+#define BE_LOG(level, ...) Log(__VA_ARGS__)
 template<class T> bool InvokeValue(const char* raw_key,void* object,void**,T& value) {
     ++reads;const std::string_view key(raw_key);
     if (!getters_available) return false;
@@ -97,18 +109,23 @@ std::string ObjectName(void* object) {return static_cast<Texture*>(object)->name
 int main() {
     try {
         using namespace BetterEndfieldNext::CustomModel;
+        ObserveAndroidTextureStreamingBeforeUpload();
+        ObserveAndroidTextureStreamingAfterUpload(true,2,1234,567,890);
+        ObserveAndroidTextureStreamingPeriodic();
+        Check(!reads && !enumerations && !request_reads && logs.empty(), "disabled diagnostics performed work");
+        diagnostics=true;
         current_thread=6;
         ObserveAndroidTextureStreamingBeforeUpload();ObserveAndroidTextureStreamingAfterUpload(true,2,1234,567,890);
         Check(!reads && !enumerations && logs.empty(),"unconfirmed resource thread ran Unity diagnostics");
         current_thread=7;ObserveAndroidTextureStreamingPeriodic();
-        Check(Logged("deferred-upload-observation (before-first-upload unavailable)"),
+        Check(LoggedFields({"event=deferred-upload-observation"}) && !Logged("event=before-first-model-upload"),
             "deferred first-upload baseline was mislabeled as an actual before snapshot");
         g_android_texture_diagnostics={};logs.clear();reads=0;
         ObserveAndroidTextureStreamingBeforeUpload();
         Check(Logged("before-first-model-upload") && Logged("budgetMiB=128") &&
             Logged("pressure=nonstreaming-at-or-above-budget"),"baseline did not identify non-streaming budget pressure");
-        Check(Logged("qualityMaximumLOD=1") && Logged("qualityLODOffset=0") && Logged("globalMipLimit=0") && Logged("masterTextureLimit=0") && Logged("maxMipReduction=2") &&
-            Logged("HGLODStreamingActive=1") && Logged("HGLODStreamingStatusBits=0"),
+        Check(LoggedFields({"qualityMaximumLOD=1", "qualityLODOffset=0", "globalMipLimit=0", "masterTextureLimit=0",
+            "maxMipReduction=2", "HGLODStreamingActive=1", "HGLODStreamingStatusBits=0"}),
             "quality and HG streaming diagnostics lost the distinction between LOD, global mip limit and streaming state");
         const auto initial_reads=reads;
         ObserveAndroidTextureStreamingBeforeUpload();ObserveAndroidTextureStreamingPeriodic();
@@ -140,8 +157,7 @@ int main() {
         fixture_textures[0].streams=false;g_generated_texture_identity[0]="known-bem-texture";
         ObserveAndroidTextureStreamingPeriodic();
         Check(enumerations==1 && LogCount("mip sample name=")==6 &&
-            Logged("scanned=1024 total=1124") && Logged("BEMInSample=1") &&
-            Logged("behindDesiredInSample=1023"),"opt-in texture enumeration or sample/log bounds changed");
+            LoggedFields({"scanned=1024", "total=1124", "BEMInSample=1", "behindDesiredInSample=1023"}),"opt-in texture enumeration or sample/log bounds changed");
         fixture_now+=15000;ObserveAndroidTextureStreamingPeriodic();
         Check(enumerations==1,"opt-in scene enumeration ignored its one minute limit");
         fixture_now+=60000;ObserveAndroidTextureStreamingPeriodic();
@@ -220,14 +236,14 @@ int main() {
         fixture_textures[8192].name="outside_scan_limit";
         ObserveAndroidTextureStreamingPeriodic();tick();
         Check(enumerations==1 && array_reads==8192 && LogCount("mip sample name=")==12 &&
-            Logged("scanned=8192 total=9000") && Logged("behindDesiredInSample=1") &&
-            Logged("equalDesiredInSample=8190") && Logged("aheadDesiredInSample=1") && Logged("BEMInSample=2"),
+            LoggedFields({"scanned=8192", "total=9000", "behindDesiredInSample=1", "equalDesiredInSample=8190",
+                "aheadDesiredInSample=1", "BEMInSample=2"}),
             "independent request lost inventory, logging bounds or non-behind summary counts");
         Check(Logged("name=scene_ROCK_wall") && Logged("name=scene_stone_ground_terrain") &&
             Logged("name=map01_scene") && Logged("name=scene_mod_object_mod_") &&
             !Logged("name=BEM_rock_excluded") && !Logged("name=BEM_map01_excluded") && !Logged("outside_scan_limit"),
             "late scene candidates did not take priority or known BEM textures were included");
-        Check(Logged("loaded=3 desired=3 requested=-1") && Logged("requestToken=bounded-A"),
+        Check(LoggedFields({"loaded=3", "desired=3", "requested=-1", "requestToken=bounded-A"}),
             "stable mip samples omitted loaded, desired or requested levels");
         Check(!inspect && fixture_textures[1000].loaded==3 && fixture_textures[1000].desired==3 && fixture_textures[1000].requested==-1 &&
             fixture_active==1 && fixture_budget==128,"request sampling changed BEM mode or game texture/streaming settings");

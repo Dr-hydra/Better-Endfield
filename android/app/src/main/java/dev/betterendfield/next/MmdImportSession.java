@@ -68,7 +68,6 @@ final class MmdImportSession {
             try {
                 MmdImportArchive.mkdir(incoming);
                 MmdImportArchive.Budget budget = new MmdImportArchive.Budget();
-                String filename = displayName(app, uri, tree);
                 if (tree) {
                     Set<String> visited = new HashSet<>();
                     copyTree(app, uri, DocumentsContract.getTreeDocumentId(uri), incoming, "", budget, visited, 0);
@@ -79,8 +78,7 @@ final class MmdImportSession {
                         MmdImportArchive.extract(archive, incoming, this::check);
                     } finally { archive.delete(); }
                 } else {
-                    String path = MmdImportArchive.path(filename);
-                    if (path.contains("/")) throw new IOException(Text.of("无效文件名"));
+                    String path = MmdImportPlan.slotPath(displayName(app, uri), slot);
                     try (InputStream in = input(app, uri)) { MmdImportArchive.copy(in, new File(incoming, path), path, declaredSize(app, uri), budget, this::check, null); }
                 }
                 check(Text.of("正在识别…"));
@@ -135,6 +133,7 @@ final class MmdImportSession {
                     MmdImportArchive.mkdir(file);
                     copyTree(app, tree, cursor.getString(0), root, path + "/", budget, visited, depth + 1);
                 } else {
+                    if (!MmdImportPlan.supported(path)) continue;
                     long expected = cursor.isNull(3) ? -1 : cursor.getLong(3);
                     if (expected < -1) throw new IOException(Text.of("资源长度异常：") + path);
                     Uri uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0));
@@ -151,13 +150,12 @@ final class MmdImportSession {
         try (Cursor cursor = app.getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
             if (cursor == null || !cursor.moveToFirst() || cursor.isNull(0)) return -1;
             long size = cursor.getLong(0);
-            if (size < 0) throw new IOException(Text.of("资源长度异常"));
+            if (size < -1) throw new IOException(Text.of("资源长度异常"));
             return size;
         }
     }
-    private static String displayName(Context app, Uri uri, boolean tree) {
-        Uri document = tree ? DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri)) : uri;
-        try (Cursor cursor = app.getContentResolver().query(document, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+    private static String displayName(Context app, Uri uri) {
+        try (Cursor cursor = app.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0);
         }
         return "resource";

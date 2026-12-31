@@ -15,7 +15,7 @@ Partial Public Class GachaPullRow
         LabelText.ToolTip = LabelText.Text
         If Not star.IsFree Then
             Badge.Visibility = Visibility.Visible
-            BadgeText.Text = If(star.IsUp, "UP", TrSource("歪"))
+            BadgeText.Text = If(Not star.IsUpKnown, "?", If(star.IsUp, "UP", TrSource("歪")))
             Badge.Background = If(star.IsUp, New SolidColorBrush(Color.FromRgb(255, 240, 188)), New SolidColorBrush(Color.FromRgb(237, 232, 251)))
             BadgeText.Foreground = If(star.IsUp, Brushes.SaddleBrown, Brushes.DarkSlateBlue)
         End If

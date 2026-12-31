@@ -396,8 +396,6 @@ bool CaptureFace() {
   return true;
 }
 
-// The mapping is generated from the PC g_extraMorphs table without offsets.
-#include "android_morph_map.h"
 bool AddControl(const Pin& list, const char* controller, float weight) {
   Pin text(host->string_new(host->context, controller));
   Pin control(host->object_new(host->context, face.ctrlClass.class_info));

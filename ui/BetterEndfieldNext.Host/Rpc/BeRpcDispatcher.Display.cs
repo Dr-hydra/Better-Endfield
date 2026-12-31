@@ -6,8 +6,7 @@ namespace BetterEndfieldNext.Host.Rpc;
 
 public sealed partial class BeRpcDispatcher
 {
-    private static readonly string[] OptiNames = ["dxgi.dll", "d3d12.dll", "winmm.dll", "version.dll",
-        "dbghelp.dll", "wininet.dll", "winhttp.dll", "OptiScaler.dll"];
+    private static readonly string[] OptiNames = OptiScalerDeploymentService.ProxyNames;
     private static readonly string[] ReShadeNames = ["dxgi.dll", "d3d11.dll", "ReShade64.dll", "d3d12-ReShade64.dll"];
     private static readonly string[] OptiKeys = ["Upscalers.Dx11Upscaler", "Upscalers.Dx12Upscaler",
         "Upscalers.VulkanUpscaler", "FrameGen.Enabled", "FrameGen.FGInput", "FrameGen.FGOutput",
@@ -41,7 +40,8 @@ public sealed partial class BeRpcDispatcher
                     string target = Path.Combine(directory, to);
                     if (File.Exists(target) || Directory.Exists(target))
                         throw new IOException("目标文件名已被占用，未覆盖任何文件。");
-                    File.Move(Path.Combine(directory, from), target);
+                    if (opt) await OptiScalerDeploymentService.RenameAsync(exe, _injectorPath, from, to);
+                    else File.Move(Path.Combine(directory, from), target);
                 }
                 else
                 {
@@ -60,7 +60,8 @@ public sealed partial class BeRpcDispatcher
                             throw new IOException("配置文件已更改，请刷新后重试。");
                         ini.Set(key, OptionalText(change, "value") ?? throw new ArgumentException());
                     }
-                    ini.Save();
+                    if (opt) await OptiScalerDeploymentService.SaveConfigurationAsync(exe, _injectorPath, ini);
+                    else ini.Save();
                     return DesktopResult(new { ok = true });
                 }
             }

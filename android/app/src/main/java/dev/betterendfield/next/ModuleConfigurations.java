@@ -1,34 +1,23 @@
 package dev.betterendfield.next;
 
-import android.content.SharedPreferences;
+import java.util.Map;
 
 /**
  * The boot-time module configurations, as the game process sees them.
  *
- * The settings Activity writes each string once, when the user changes something;
- * the injected side only reads. Keeping them in one value means both framework
- * adapters read the same keys and {@link RuntimeBootstrap} does not grow a
- * parameter per module.
+ * The application and the background preparation worker consume one coherent
+ * preference snapshot. Runtime updates use their own framework subscriptions.
  *
  * An empty string means "do not start this module at all", which is how the
  * native runtime keeps an unselected feature out of the game process entirely.
  */
 record ModuleConfigurations(
         String voice, String model, String ui, String camera, String actions, String mediaScreen,
-        String appearance, String display) {
-    ModuleConfigurations(String voice, String model, String ui, String camera, String actions) {
-        this(voice, model, ui, camera, actions, "", "", "");
-    }
-
-    ModuleConfigurations(String voice, String model, String ui, String camera, String actions,
-            String mediaScreen) {
-        this(voice, model, ui, camera, actions, mediaScreen, "", "");
-    }
-
-    static ModuleConfigurations read(SharedPreferences settings) {
-        String voice = string(settings, ModuleSettings.VOICE_RULES);
-        String packs = settings.getString("voice_replacement_packs", "");
-        if (voice.isEmpty() && packs != null && !packs.isEmpty()) {
+        String appearance, String display, String voiceRevision) {
+    static ModuleConfigurations read(Map<String, ?> settings) {
+        String voice = VoiceCatalogMaterializer.normalizedRules(string(settings, ModuleSettings.VOICE_RULES));
+        String revision = VoiceReplacementPackageService.revision(settings);
+        if (voice.isEmpty() && !revision.isEmpty()) {
             voice = "__custom_voice_replacements__";
         }
         return new ModuleConfigurations(
@@ -39,11 +28,7 @@ record ModuleConfigurations(
                 string(settings, ModuleSettings.ACTIONS_CONFIGURATION),
                 string(settings, ModuleSettings.MEDIA_CONFIGURATION),
                 string(settings, ModuleSettings.APPEARANCE_CONFIGURATION),
-                string(settings, ModuleSettings.DISPLAY_CONFIGURATION));
-    }
-
-    static ModuleConfigurations empty() {
-        return new ModuleConfigurations("", "", "", "", "", "", "", "");
+                string(settings, ModuleSettings.DISPLAY_CONFIGURATION), revision);
     }
 
     boolean none() {
@@ -60,6 +45,16 @@ record ModuleConfigurations(
         return !actions.isEmpty();
     }
 
+    boolean pcMouse() { return enabled(ui, "pc_ui_enabled"); }
+    boolean mmdEnabled() { return enabled(camera, "mmd_enabled"); }
+
+    private static boolean enabled(String ini, String key) {
+        for (String line : ini.split("\\r?\\n")) {
+            if (line.equals(key + "=true") || line.equals(key + "=1")) return true;
+        }
+        return false;
+    }
+
     String summary() {
         return "voice=" + !voice.isEmpty() + " model=" + !model.isEmpty()
                 + " ui=" + !ui.isEmpty() + " camera=" + !camera.isEmpty()
@@ -68,8 +63,7 @@ record ModuleConfigurations(
                 + " display=" + !display.isEmpty();
     }
 
-    private static String string(SharedPreferences settings, String key) {
-        String value = settings.getString(key, "");
-        return value == null ? "" : value;
+    private static String string(Map<String, ?> settings, String key) {
+        return settings.get(key) instanceof String value ? value : "";
     }
 }

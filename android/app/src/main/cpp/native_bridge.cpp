@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <exception>
 #include "core/runtime.h"
+#include "core/startup_requirements.h"
 #include "core/command_pump.h"
 #include "modules/module.h"
 #include "modules/character_voice/character_voice_module.h"
@@ -43,13 +44,13 @@ std::string AndroidModelDrivers(const char* generation, const char* id, int stat
 }
 
 // Each desktop feature module keeps its own entry point; the Android CMake build
-// renames the shared BetterEndfieldNext_GetModuleApiV1 symbol per translation unit so
+// renames the shared BetterEndfieldNext_GetModuleApiV2 symbol per translation unit so
 // all of them can live in this one shared library.
-extern "C" const BE_ModuleApiV1* BetterEndfieldNext_GetUiModuleApiV1();
-extern "C" const BE_ModuleApiV1* BetterEndfieldNext_GetCameraModuleApiV1();
-extern "C" const BE_ModuleApiV1* BetterEndfieldNext_GetActionsModuleApiV1();
-extern "C" const BE_ModuleApiV1* BetterEndfieldNext_GetMediaScreenModuleApiV1();
-extern "C" const BE_ModuleApiV1* BetterEndfieldNext_GetWeaponAppearanceModuleApiV1();
+extern "C" const BE_ModuleApiV2* BetterEndfieldNext_GetUiModuleApiV2();
+extern "C" const BE_ModuleApiV2* BetterEndfieldNext_GetCameraModuleApiV2();
+extern "C" const BE_ModuleApiV2* BetterEndfieldNext_GetActionsModuleApiV2();
+extern "C" const BE_ModuleApiV2* BetterEndfieldNext_GetMediaScreenModuleApiV2();
+extern "C" const BE_ModuleApiV2* BetterEndfieldNext_GetWeaponAppearanceModuleApiV2();
 extern "C" int BetterEndfieldNext_MediaScreenCommandV1(unsigned action, double value);
 extern "C" int BetterEndfieldNext_MediaScreenStatusV1(char* destination, size_t capacity);
 extern "C" void BetterEndfieldNext_MediaScreenForegroundV1(int visible);
@@ -83,6 +84,11 @@ void RunModules() {
     state.status.Set("runtime", "waiting_il2cpp");
     for (int attempt = 0; attempt < kMaximumAttempts; ++attempt) {
         if (runtime.Connect() && runtime.HasAssembly("mscorlib.dll") && betterendfieldnext::HasAndroidFrameBridge()) break;
+        if (runtime.MissingRequiredExports()) {
+            state.status.Set("runtime", "failed_il2cpp_exports");
+            LogError("runtime", "Loaded IL2CPP lacks required exports or both assembly lookup paths");
+            return;
+        }
         if (attempt + 1 == kMaximumAttempts) {
             state.status.Set("runtime", "failed_il2cpp_timeout");
             LogError("runtime", "IL2CPP exports/domain/loaded images did not become ready");
@@ -119,14 +125,14 @@ void RunModules() {
         state.modules.emplace_back(std::make_unique<DesktopModule>(
             "betterendfieldnext.ui",
             "BETTER_ENDFIELD_NEXT_UI_CONFIG",
-            &BetterEndfieldNext_GetUiModuleApiV1,
+            &BetterEndfieldNext_GetUiModuleApiV2,
             "same-source desktop UI module active (hide UID/watermark, all-HUD toggle)"));
     }
     if (Configured("BETTER_ENDFIELD_NEXT_CAMERA_CONFIG") != nullptr) {
         state.modules.emplace_back(std::make_unique<DesktopModule>(
             "betterendfieldnext.camera",
             "BETTER_ENDFIELD_NEXT_CAMERA_CONFIG",
-            &BetterEndfieldNext_GetCameraModuleApiV1,
+            &BetterEndfieldNext_GetCameraModuleApiV2,
             "same-source desktop camera module active (free camera, world pause, "
             "near-camera dither)"));
     }
@@ -134,18 +140,18 @@ void RunModules() {
         state.modules.emplace_back(std::make_unique<DesktopModule>(
             "betterendfieldnext.actions",
             "BETTER_ENDFIELD_NEXT_ACTIONS_CONFIG",
-            &BetterEndfieldNext_GetActionsModuleApiV1,
+            &BetterEndfieldNext_GetActionsModuleApiV2,
             "same-source desktop sustained-dash module active"));
     }
     if (Configured("BETTER_ENDFIELD_NEXT_MEDIA_SCREEN_CONFIG") != nullptr) {
         state.modules.emplace_back(std::make_unique<DesktopModule>(
             "betterendfieldnext.media_screen", "BETTER_ENDFIELD_NEXT_MEDIA_SCREEN_CONFIG",
-            &BetterEndfieldNext_GetMediaScreenModuleApiV1, "manual guest-room media screen active"));
+            &BetterEndfieldNext_GetMediaScreenModuleApiV2, "manual guest-room media screen active"));
     }
     if (Configured("BETTER_ENDFIELD_NEXT_APPEARANCE_CONFIG") != nullptr) {
         state.modules.emplace_back(std::make_unique<DesktopModule>(
             "betterendfieldnext.weapon_appearance", "BETTER_ENDFIELD_NEXT_APPEARANCE_CONFIG",
-            &BetterEndfieldNext_GetWeaponAppearanceModuleApiV1,
+            &BetterEndfieldNext_GetWeaponAppearanceModuleApiV2,
             "same-source desktop appearance module active (administrator ink skins)"));
     }
 
@@ -154,33 +160,32 @@ void RunModules() {
     // and parallel Dobby patches are not a substitute for fixing JNI/ABI errors.
     std::vector<bool> finished(state.modules.size(), false);
     for (const auto& module : state.modules) state.status.Set(module->Id(), "waiting_metadata");
-    auto dependencies_ready = [&runtime](const char* id) {
-        const std::string name(id);
-        if (name == "voice.character") return runtime.HasAssembly("Audio.Beyond.dll") &&
-            runtime.HasAssembly("AK.Wwise.Unity.API.dll");
-        if (name == "betterendfieldnext.ui") return runtime.HasAssembly("Common.Beyond.dll") &&
-            runtime.HasAssembly("UI.Beyond.dll") && runtime.HasAssembly("Gameplay.Beyond.dll") &&
-            runtime.HasAssembly("UnityEngine.UI.dll");
-        if (name == "betterendfieldnext.camera") return runtime.HasAssembly("Gameplay.Beyond.dll") &&
-            runtime.HasAssembly("Cinemachine.dll");
-        if (name == "betterendfieldnext.actions") return runtime.HasAssembly("Gameplay.Beyond.dll") &&
-            runtime.HasAssembly("Audio.Beyond.dll");
-        if (name == "betterendfieldnext.weapon_appearance") return runtime.HasAssembly("Common.Beyond.dll") &&
-            runtime.HasAssembly("Gameplay.Beyond.dll");
-        if (name == "betterendfieldnext.display") return runtime.HasAssembly("UnityEngine.CoreModule.dll");
-        return runtime.HasAssembly("Gameplay.Beyond.dll");
+    std::vector<int> partial_polls(state.modules.size(), 0);
+    constexpr int optional_polls = std::chrono::seconds(1) / kPollInterval;
+    auto dependencies = [&runtime](std::string_view id) {
+        const char* config = nullptr;
+        if (id == "betterendfieldnext.camera") config = Configured("BETTER_ENDFIELD_NEXT_CAMERA_CONFIG");
+        if (id == "betterendfieldnext.model") config = Configured("BETTER_ENDFIELD_NEXT_MODEL_CONFIG");
+        if (id == "betterendfieldnext.ui") config = Configured("BETTER_ENDFIELD_NEXT_UI_CONFIG");
+        return ModuleDependencies(id, config ? config : "",
+            [&runtime](const char* assembly) { return runtime.HasAssembly(assembly); });
     };
     size_t remaining = state.modules.size();
     for (int attempt = 0; remaining && attempt < kMaximumAttempts; ++attempt) {
         for (size_t i = 0; i < state.modules.size(); ++i) {
-            if (finished[i] || !dependencies_ready(state.modules[i]->Id())) continue;
+            if (finished[i]) continue;
             Module& module = *state.modules[i];
+            const auto available = dependencies(module.Id());
+            if (available == Dependencies::Waiting) continue;
+            if (available == Dependencies::Partial && attempt + 1 < kMaximumAttempts &&
+                    partial_polls[i]++ < optional_polls) continue;
             state.status.Set(module.Id(), "starting");
             LogInfo(module.Id(), "startup entered");
             try {
                 const auto result = module.Start(runtime);
                 state.status.Set(module.Id(), result.active ? "ready" : "failed");
-                LogInfo(module.Id(), result.message.c_str());
+                if (result.active) LogInfo(module.Id(), result.message.c_str());
+                else LogError(module.Id(), result.message.c_str());
             } catch (const std::exception& error) {
                 state.status.Set(module.Id(), "failed_exception");
                 LogError(module.Id(), error.what());
@@ -289,6 +294,15 @@ Java_dev_betterendfield_next_NativeCommandBridge_modelDrivers(
     return result.empty() ? nullptr : env->NewStringUTF(result.c_str());
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_dev_betterendfield_next_NativeCommandBridge_updateLogging(JNIEnv* env, jclass, jstring settings) {
+    if (!env || !settings) return;
+    const char* text = env->GetStringUTFChars(settings, nullptr);
+    if (!text) return;
+    try { betterendfieldnext::ConfigureLogging(text); } catch (...) {}
+    env->ReleaseStringUTFChars(settings, text);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_betterendfield_next_NativeCommandBridge_updateCustomModelConfig(JNIEnv* env,jclass,jstring configuration) {
     if (!env || !configuration || env->GetStringUTFLength(configuration)>1024*1024) return JNI_FALSE;
@@ -364,9 +378,16 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_betterendfield_next_NativeCommandBridge_globalFov(JNIEnv*, jclass, jboolean enabled, jfloat fov) {
     return betterendfieldnext::AndroidGlobalFov(enabled == JNI_TRUE, fov) ? JNI_TRUE : JNI_FALSE;
 }
-extern "C" JNIEXPORT jstring JNICALL
-Java_dev_betterendfield_next_NativeCommandBridge_mmdStatus(JNIEnv* env, jclass) {
-    return env->NewStringUTF(betterendfieldnext::AndroidMmdStatus().c_str());
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_dev_betterendfield_next_NativeCommandBridge_mmdStatusUtf8(JNIEnv* env, jclass) {
+    // The work list is standard UTF-8. NewStringUTF expects modified UTF-8
+    // and cannot represent a supplementary character as four input bytes.
+    const auto json = betterendfieldnext::AndroidMmdStatus();
+    if (json.size() > static_cast<size_t>(INT32_MAX)) return nullptr;
+    const auto count = static_cast<jsize>(json.size());
+    jbyteArray bytes = env->NewByteArray(count);
+    if (bytes) env->SetByteArrayRegion(bytes, 0, count, reinterpret_cast<const jbyte*>(json.data()));
+    return bytes;
 }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_betterendfield_next_NativeCommandBridge_mmd(JNIEnv* env, jclass, jint type,
@@ -399,9 +420,10 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         BE_NATIVE(frame, "()V"), BE_NATIVE(foreground, "(Z)V"), BE_NATIVE(look, "(II)V"), BE_NATIVE(runtimeStatus, "()Ljava/lang/String;"),
         BE_NATIVE(pcMouseCaptureRequested, "()Z"), BE_NATIVE(pcMouseCaptured, "(Z)V"), BE_NATIVE(pcMouseMotion, "(FF)V"),
         BE_NATIVE(pcMouseCursorMode, "()I"), BE_NATIVE(pcMouseAbsolute, "(FF)V"), BE_NATIVE(pcMouseDirectTouch, "(Z)V"),
-        BE_NATIVE(cameraValues, "(FF)V"), BE_NATIVE(mmdStatus, "()Ljava/lang/String;"),
+        BE_NATIVE(cameraValues, "(FF)V"), BE_NATIVE(mmdStatusUtf8, "()[B"),
         BE_NATIVE(globalFov, "(ZF)Z"),
         BE_NATIVE(mediaScreen, "(ID)Z"), BE_NATIVE(mediaScreenStatus, "()Ljava/lang/String;"),
+        BE_NATIVE(updateLogging, "(Ljava/lang/String;)V"),
         BE_NATIVE(updateCustomModelConfig, "(Ljava/lang/String;)Z"),
         BE_NATIVE(modelDrivers, "(Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/String;"),
         BE_NATIVE(mmd, "(IIDLjava/lang/String;)Z")

@@ -6,26 +6,6 @@ namespace BetterEndfieldNext.Core.Services;
 
 internal static class ShortcutService
 {
-    public static string CreateApplicationShortcut()
-    {
-        string executablePath = Environment.ProcessPath ??
-            Path.Combine(AppContext.BaseDirectory, "BetterEndfieldNext.exe");
-        if (!File.Exists(executablePath))
-        {
-            throw new FileNotFoundException("无法确定 Better Endfield Next 程序路径。", executablePath);
-        }
-
-        string shortcutPath = Path.Combine(GetDesktopDirectory(), "Better Endfield Next.lnk");
-        CreateShortcut(
-            shortcutPath,
-            executablePath,
-            string.Empty,
-            Path.GetDirectoryName(executablePath) ?? AppContext.BaseDirectory,
-            executablePath,
-            "打开 Better Endfield Next");
-        return shortcutPath;
-    }
-
     public static string CreateGameShortcut(
         string loaderMode,
         string injectorPath,
@@ -101,11 +81,7 @@ internal static class ShortcutService
         string description,
         bool runAsAdmin = false)
     {
-        if (File.Exists(shortcutPath))
-        {
-            try { File.Delete(shortcutPath); } catch { }
-        }
-
+        string temporary = shortcutPath + "." + Guid.NewGuid().ToString("N") + ".lnk";
         object shellLinkObject = new ShellLink();
         try
         {
@@ -122,11 +98,16 @@ internal static class ShortcutService
                 dataList.SetFlags(flags | 0x00002000); // SLDF_RUNAS_USER
             }
 
-            ((IPersistFile)shellLinkObject).Save(shortcutPath, true);
+            ((IPersistFile)shellLinkObject).Save(temporary, true);
+            bool exists = File.Exists(shortcutPath);
+            if (exists && !string.Equals(ResolveShortcutTarget(shortcutPath), targetPath, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("桌面上已有同名快捷方式指向其他程序，已保留原文件。");
+            File.Move(temporary, shortcutPath, overwrite: exists);
         }
         finally
         {
             Marshal.FinalReleaseComObject(shellLinkObject);
+            if (File.Exists(temporary)) File.Delete(temporary);
         }
     }
 

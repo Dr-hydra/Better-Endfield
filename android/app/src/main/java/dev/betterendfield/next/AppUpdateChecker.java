@@ -93,6 +93,9 @@ final class AppUpdateChecker {
             int comparison = Long.compare(i < a.length ? Long.parseLong(a[i]) : 0, i < b.length ? Long.parseLong(b[i]) : 0);
             if (comparison != 0) return comparison;
         }
-        return 0;
+        // A stable build of the same numeric version supersedes its preview.
+        boolean leftPre = left.split("\\+", 2)[0].contains("-");
+        boolean rightPre = right.split("\\+", 2)[0].contains("-");
+        return Boolean.compare(rightPre, leftPre);
     }
 }

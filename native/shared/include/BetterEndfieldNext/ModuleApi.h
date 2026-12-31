@@ -11,7 +11,16 @@
 #define BE_EXPORT extern "C"
 #endif
 
-#define BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 1u
+#define BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 2u
+
+typedef enum BE_LogLevel {
+    BE_Log_Off = 0,
+    BE_Log_Error = 1,
+    BE_Log_Warn = 2,
+    BE_Log_Info = 3,
+    BE_Log_Debug = 4,
+    BE_Log_Trace = 5
+} BE_LogLevel;
 
 typedef enum BE_Result {
     BE_Result_Ok = 0,
@@ -66,11 +75,12 @@ typedef struct BE_ModuleDescriptorV1 {
     uint32_t abi_version;
 } BE_ModuleDescriptorV1;
 
-typedef struct BE_HostApiV1 {
+typedef struct BE_HostApiV2 {
     uint32_t abi_version;
     void* context;
 
-    void(BE_CALL* log)(void* context, const char* module_id, const char* message);
+    int(BE_CALL* log_enabled)(void* context, const char* module_id, BE_LogLevel level);
+    void(BE_CALL* log)(void* context, const char* module_id, BE_LogLevel level, const char* message);
     BE_Result(BE_CALL* resolve_method)(
         void* context,
         const BE_MethodDescriptorV1* descriptor,
@@ -127,22 +137,22 @@ typedef struct BE_HostApiV1 {
         void* context,
         const void* field_info,
         void* instance);
-} BE_HostApiV1;
+} BE_HostApiV2;
 
 // Optional, synchronous BetterEndfieldNext_ModuleStartupV1 export. Runs before
 // IL2CPP is ready. No Host API, hooks or background work. The returned message
-// (if any) must be static until the DLL is unloaded. Does not change the V1 ABI.
+// (if any) must be static until the DLL is unloaded. Independent of the module callbacks.
 typedef const char*(BE_CALL* BE_ModuleStartupV1Fn)(const wchar_t* settings_file);
 
-typedef BE_Result(BE_CALL* BE_ModuleInitializeFn)(const BE_HostApiV1* host);
+typedef BE_Result(BE_CALL* BE_ModuleInitializeFn)(const BE_HostApiV2* host);
 typedef BE_Result(BE_CALL* BE_ModuleConfigChangedFn)(const char* configuration);
 typedef void(BE_CALL* BE_ModuleShutdownFn)(void);
 
-typedef struct BE_ModuleApiV1 {
+typedef struct BE_ModuleApiV2 {
     BE_ModuleDescriptorV1 descriptor;
     BE_ModuleInitializeFn initialize;
     BE_ModuleConfigChangedFn configuration_changed;
     BE_ModuleShutdownFn shutdown;
-} BE_ModuleApiV1;
+} BE_ModuleApiV2;
 
-typedef const BE_ModuleApiV1*(BE_CALL* BE_GetModuleApiV1Fn)(void);
+typedef const BE_ModuleApiV2*(BE_CALL* BE_GetModuleApiV2Fn)(void);

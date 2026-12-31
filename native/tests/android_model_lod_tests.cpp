@@ -35,9 +35,10 @@ struct LodField {
     BE_ResolvedFieldV1 resolved{};
     std::array<uint8_t,8> original{},desired{};
 };
-const BE_HostApiV1* g_host=nullptr;
+const BE_HostApiV2* g_host=nullptr;
 std::atomic_bool g_lod_bias_locked{false};
 void Log(const std::string&) {}
+#define BE_LOG(level, ...) Log(__VA_ARGS__)
 const char* Contract(const char* key) {return key;}
 void* Invoke(const char* key,void*,void**) {
     Check(std::string_view(key)=="pipeline.current","unexpected object contract in Android LOD maintenance");

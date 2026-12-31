@@ -53,16 +53,7 @@ internal static class OmniMixRegistrationService
         await FileGate.WaitAsync();
         try
         {
-            Dictionary<string, string> values = await ReadSectionAsync();
-            string clientId = values.TryGetValue("client_id", out string? existing) &&
-                !string.IsNullOrWhiteSpace(existing)
-                    ? existing.Trim()
-                    : CreateClientId();
-            await UpdateSectionAsync(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["backend_exe"] = normalized,
-                ["client_id"] = clientId
-            });
+            string clientId = await ConfigurationService.UpdateOmniMixAsync(normalized, CreateClientId);
             return new OmniMixRegistrationStatus(
                 1, true, normalized, clientId, validation.Version, true, "ok");
         }
@@ -112,13 +103,7 @@ internal static class OmniMixRegistrationService
         await FileGate.WaitAsync();
         try
         {
-            await UpdateSectionAsync(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["backend_exe"] = string.Empty,
-                ["client_id"] = string.Empty,
-                ["enabled"] = "false",
-                ["music_replacement_enabled"] = "false"
-            });
+            await ConfigurationService.UpdateOmniMixAsync("", CreateClientId);
             return new OmniMixRegistrationStatus(
                 1, false, string.Empty, string.Empty, string.Empty, false,
                 "not_registered");
@@ -339,108 +324,9 @@ internal static class OmniMixRegistrationService
         return "better-endfield-" + Convert.ToHexString(random).ToLowerInvariant();
     }
 
-    private static async Task<Dictionary<string, string>> ReadSectionAsync()
-    {
-        string path = ConfigurationService.GetNativeConfigurationPath(string.Empty);
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (!File.Exists(path))
-        {
-            return result;
-        }
-
-        bool inSection = false;
-        foreach (string source in await File.ReadAllLinesAsync(path))
-        {
-            string line = source.Trim();
-            if (line.StartsWith('[') && line.EndsWith(']'))
-            {
-                inSection = line[1..^1].Equals(Section, StringComparison.OrdinalIgnoreCase);
-                continue;
-            }
-            if (!inSection || line.Length == 0 || line.StartsWith(';') || line.StartsWith('#'))
-            {
-                continue;
-            }
-            int separator = line.IndexOf('=');
-            if (separator > 0)
-            {
-                result[line[..separator].Trim()] = line[(separator + 1)..].Trim();
-            }
-        }
-        return result;
-    }
-
-    private static async Task UpdateSectionAsync(IReadOnlyDictionary<string, string> changes)
-    {
-        string path = ConfigurationService.GetNativeConfigurationPath(string.Empty);
-        string[] existing = File.Exists(path)
-            ? await File.ReadAllLinesAsync(path)
-            : [];
-        var output = new List<string>(existing.Length + changes.Count + 4);
-        var pending = new Dictionary<string, string>(changes, StringComparer.OrdinalIgnoreCase);
-        bool sectionFound = false;
-        bool inSection = false;
-
-        void FlushPending()
-        {
-            foreach ((string key, string value) in pending)
-            {
-                output.Add($"{key}={value}");
-            }
-            pending.Clear();
-        }
-
-        foreach (string source in existing)
-        {
-            string line = source.Trim();
-            if (line.StartsWith('[') && line.EndsWith(']'))
-            {
-                if (inSection)
-                {
-                    FlushPending();
-                }
-                inSection = line[1..^1].Equals(Section, StringComparison.OrdinalIgnoreCase);
-                sectionFound |= inSection;
-                output.Add(source);
-                continue;
-            }
-
-            if (inSection)
-            {
-                int separator = line.IndexOf('=');
-                if (separator > 0)
-                {
-                    string key = line[..separator].Trim();
-                    if (pending.Remove(key, out string? replacement))
-                    {
-                        output.Add($"{key}={replacement}");
-                        continue;
-                    }
-                }
-            }
-            output.Add(source);
-        }
-
-        if (inSection)
-        {
-            FlushPending();
-        }
-        if (!sectionFound)
-        {
-            if (output.Count > 0 && output[^1].Length != 0)
-            {
-                output.Add(string.Empty);
-            }
-            output.Add($"[{Section}]");
-            FlushPending();
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temporary = path + ".omnimix.tmp";
-        await File.WriteAllLinesAsync(
-            temporary, output, Encoding.Unicode);
-        File.Move(temporary, path, overwrite: true);
-    }
+    private static async Task<Dictionary<string, string>> ReadSectionAsync() =>
+        ConfigurationService.ReadIniSection(
+            await SettingsFile.ReadAsync(ConfigurationService.GetNativeConfigurationPath("")) ?? "", Section);
 
     private sealed record BackendValidation(
         bool Valid,

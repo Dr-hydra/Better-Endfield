@@ -44,5 +44,5 @@ bool InstallControlInputShield(){
     ready=install("GetKeyboardState",reinterpret_cast<void*>(&ControlKeyboard),reinterpret_cast<void**>(&control_real_keyboard))&&ready;
     ready=install("GetRawInputData",reinterpret_cast<void*>(&ControlRawData),reinterpret_cast<void**>(&control_real_raw))&&ready;
     ready=install("GetRawInputBuffer",reinterpret_cast<void*>(&ControlRawBuffer),reinterpret_cast<void**>(&control_real_raw_buffer))&&ready;
-    Log(ready?"Window control native input shield ready":"Window control native input shield incomplete");return ready;
+    BE_LOG(Warn, ready?"Window control native input shield ready":"Window control native input shield incomplete");return ready;
 }

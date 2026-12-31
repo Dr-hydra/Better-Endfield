@@ -1,5 +1,5 @@
-// Local file playback for BetterEndfieldNext/LocalMusic.h. One Media Foundation
-// decoder thread converts the file to the Wwise output rate and feeds the same
+// Local file playback for BetterEndfieldNext/LocalMusic.h. One decoder
+// thread for Vorbis or Media Foundation converts the file to the Wwise output rate and feeds the same
 // Audio Input ring as OmniMix; PumpLocalMusicPolicy() on the game's main thread
 // owns every Wwise call. Included inside the module's anonymous namespace.
 
@@ -24,8 +24,6 @@ bool stop_requested = false;    // guarded by mutex
 std::thread worker;             // guarded by mutex
 std::atomic<bool> enabled{true};
 std::atomic<uint64_t> next_token{0};
-std::atomic<uint64_t> current_token{0};
-std::atomic<int32_t> state{BE_LocalMusic_Idle};
 std::atomic<double> base_seconds{0.0};
 std::atomic<double> duration_seconds{0.0};
 std::atomic<uint32_t> base_rate{48000};
@@ -39,7 +37,7 @@ void SetError(const std::string& message) {
     }
     state.store(BE_LocalMusic_Error, std::memory_order_release);
     playing.store(false, std::memory_order_release);
-    Log("[music.local] " + message);
+    BE_LOG(Info, "[music.local] " + message);
 }
 
 void TakeRing() {
@@ -76,7 +74,7 @@ class Decoder {
 public:
     ~Decoder() { Close(); }
 
-    bool Open(const std::wstring& path, std::string& message) {
+    bool Open(const std::wstring& path, std::string& message, bool media_available) {
         Close();
         std::error_code status;
         const std::filesystem::path file(path);
@@ -96,6 +94,10 @@ public:
             channels_ = ogg_.Channels();
             duration_ = ogg_.Duration();
             return true;
+        }
+        if (!media_available) {
+            message = "Media Foundation is unavailable for this format";
+            return false;
         }
         HRESULT result = MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader_);
         if (FAILED(result) || !reader_) {
@@ -313,12 +315,13 @@ void CloseCurrent(Decoder& decoder, const char* reason) {
     const bool had_track = decoder.IsOpen() || g_local_owns_ring.load(std::memory_order_acquire);
     decoder.Close();
     playing.store(false, std::memory_order_release);
-    ReleaseRing();
+    if (g_local_owns_ring.load()) ReleaseRing();
+    output_active.store(false, std::memory_order_release);
     duration_seconds.store(0.0, std::memory_order_release);
-    if (had_track) Log(std::string("[music.local] track closed: ") + reason);
+    if (had_track) BE_LOG(Info, std::string("[music.local] track closed: ") + reason);
 }
 
-void Process(Decoder& decoder, const Command& command) {
+void Process(Decoder& decoder, const Command& command, bool media_available) {
     const uint64_t current = current_token.load(std::memory_order_acquire);
     if (command.token != current) return; // superseded or already closed
     const uint32_t output_rate = std::max(g_output_sample_rate.load(std::memory_order_acquire), 1u);
@@ -326,21 +329,30 @@ void Process(Decoder& decoder, const Command& command) {
     case Command::Kind::Open: {
         CloseCurrent(decoder, "replaced");
         std::string message;
-        if (!decoder.Open(command.path, message)) {
-            SetError(message);
+        if (!decoder.Open(command.path, message, media_available)) {
+            if (command.token == current_token.load()) SetError(message);
+            return;
+        }
+        if (command.token != current_token.load()) {
+            decoder.Close();
             return;
         }
         TakeRing();
-        decoder.Seek(0.0, output_rate);
+        if (!decoder.Seek(0.0, output_rate)) {
+            CloseCurrent(decoder, "initial seek failed");
+            SetError("music initial seek failed");
+            return;
+        }
         duration_seconds.store(decoder.Duration(), std::memory_order_release);
         state.store(BE_LocalMusic_Ready, std::memory_order_release);
-        Log("[music.local] track opened owner=" + command.owner + " duration=" +
+        BE_LOG(Info, "[music.local] track opened owner=" + command.owner + " duration=" +
             std::to_string(decoder.Duration()) + "s");
         return;
     }
     case Command::Kind::Play:
         if (!decoder.IsOpen()) return;
         if (command.position >= 0.0 && !decoder.Seek(command.position, output_rate)) {
+            CloseCurrent(decoder, "seek failed");
             SetError("music seek failed");
             return;
         }
@@ -354,6 +366,7 @@ void Process(Decoder& decoder, const Command& command) {
         return;
     case Command::Kind::Seek:
         if (decoder.IsOpen() && !decoder.Seek(command.position, output_rate)) {
+            CloseCurrent(decoder, "seek failed");
             SetError("music seek failed");
         } else if (state.load(std::memory_order_acquire) == BE_LocalMusic_Ended) {
             state.store(BE_LocalMusic_Paused, std::memory_order_release);
@@ -376,7 +389,7 @@ void Process(Decoder& decoder, const Command& command) {
 void WorkerMain() {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const HRESULT media = MFStartup(MF_VERSION, MFSTARTUP_LITE);
-    if (FAILED(media)) Log("[music.local] MFStartup failed; local playback unavailable");
+    if (FAILED(media)) BE_LOG(Error, "[music.local] MFStartup failed; Ogg Vorbis playback remains available");
     Decoder decoder;
     for (;;) {
         std::deque<Command> commands;
@@ -387,17 +400,14 @@ void WorkerMain() {
             if (stop_requested) break;
             commands.swap(queue);
         }
-        for (const Command& command : commands) {
-            if (FAILED(media)) {
-                if (command.kind == Command::Kind::Open &&
-                    command.token == current_token.load(std::memory_order_acquire)) {
-                    SetError("Media Foundation is unavailable");
-                }
-                continue;
-            }
-            Process(decoder, command);
-        }
+        for (const Command& command : commands) Process(decoder, command, SUCCEEDED(media));
         if (!decoder.IsOpen()) continue;
+        const auto failed = output_failed_token.exchange(0, std::memory_order_acq_rel);
+        if (failed && failed == current_token.load() && playing.load()) {
+            CloseCurrent(decoder, "output unavailable");
+            SetError("Audio Input did not consume the local track");
+            continue;
+        }
         const uint32_t output_rate = std::max(g_output_sample_rate.load(std::memory_order_acquire), 1u);
         if (output_rate != decoder.OutputRate() && !decoder.Seek(Position(), output_rate)) {
             SetError("music seek failed after the output rate changed");
@@ -427,8 +437,17 @@ void WorkerMain() {
 bool Enqueue(Command command) {
     std::scoped_lock lock(mutex);
     if (stop_requested) return false;
+    if (command.kind == Command::Kind::Open) {
+        if (!enabled.load(std::memory_order_acquire)) return false;
+    } else if (command.token != current_token.load(std::memory_order_acquire)) return false;
     if (!worker.joinable()) worker = std::thread(&WorkerMain);
     queue.push_back(std::move(command));
+    if (queue.back().kind == Command::Kind::Open) {
+        std::scoped_lock guard(error_mutex);
+        error.clear();
+        current_token.store(queue.back().token, std::memory_order_release);
+        state.store(BE_LocalMusic_Loading, std::memory_order_release);
+    }
     wake.notify_one();
     return true;
 }
@@ -451,22 +470,12 @@ uint64_t BE_CALL ApiOpen(const char* utf8_path, const char* owner) {
         std::wstring path = Utf8ToWide(utf8_path);
         if (path.empty()) return 0;
         const uint64_t token = next_token.fetch_add(1, std::memory_order_acq_rel) + 1;
-        {
-            std::scoped_lock lock(error_mutex);
-            error.clear();
-        }
-        current_token.store(token, std::memory_order_release);
-        state.store(BE_LocalMusic_Loading, std::memory_order_release);
         Command command;
         command.kind = Command::Kind::Open;
         command.token = token;
         command.path = std::move(path);
         command.owner = owner ? owner : "";
-        if (!Enqueue(std::move(command))) {
-            current_token.store(0, std::memory_order_release);
-            state.store(BE_LocalMusic_Idle, std::memory_order_release);
-            return 0;
-        }
+        if (!Enqueue(std::move(command))) return 0;
         return token;
     } catch (...) {
         return 0;
@@ -492,7 +501,7 @@ int BE_CALL ApiPlay(uint64_t token, double position) {
 }
 int BE_CALL ApiPause(uint64_t token) { return Submit(Command::Kind::Pause, token); }
 int BE_CALL ApiSeek(uint64_t token, double position) {
-    return position >= 0.0 ? Submit(Command::Kind::Seek, token, position) : 0;
+    return std::isfinite(position) && position >= 0.0 ? Submit(Command::Kind::Seek, token, position) : 0;
 }
 void BE_CALL ApiClose(uint64_t token) { Submit(Command::Kind::Close, token); }
 int BE_CALL ApiSetGain(uint64_t token, float gain) {

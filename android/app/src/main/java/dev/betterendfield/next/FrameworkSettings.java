@@ -2,34 +2,36 @@ package dev.betterendfield.next;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.util.Log;
 
 import java.util.Map;
 import java.util.Set;
 import java.io.FileOutputStream;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import android.os.ParcelFileDescriptor;
 import io.github.libxposed.service.XposedService;
 import io.github.libxposed.service.XposedServiceHelper;
 
 /** Local UI preferences remain authoritative; framework service publishes snapshots. */
 final class FrameworkSettings {
-    private static XposedService service;
     private static SharedPreferences local;
     private static XposedService remoteService;
+    private static long connection;
+    private static Map<String, ?> published;
+    private static boolean committing;
     // SharedPreferences keeps weak references; retain this for the application lifetime.
     private static final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> publish();
 
     static void initialize(Context context) {
         local = open(context);
         try { OverlayWriteAuthorization.initialize(context); }
-        catch (java.io.IOException unavailable) { Log.e("BetterEndfieldNext.Settings", "overlay authorization unavailable", unavailable); }
+        catch (java.io.IOException unavailable) { AppLog.e("BetterEndfieldNext.Settings", "overlay authorization unavailable", unavailable); }
         local.registerOnSharedPreferenceChangeListener(listener);
         XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
             @Override public void onServiceBind(XposedService connected) {
+                // A temporary owner-file failure at process creation can recover on rebind.
+                if (OverlayWriteAuthorization.ownerToken() == null) try { OverlayWriteAuthorization.initialize(context); }
+                catch (java.io.IOException unavailable) { AppLog.e("BetterEndfieldNext.Settings", "overlay authorization unavailable", unavailable); }
                 synchronized (FrameworkSettings.class) {
-                    service = connected; remoteService = connected;
+                    remoteService = connected; connection++; published = null;
                     FrameworkSettings.class.notifyAll();
                     publish();
                     OverlaySettingsDiagnostics.record(context, "framework=connected authorization_ready="
@@ -37,45 +39,24 @@ final class FrameworkSettings {
                 }
             }
             @Override public void onServiceDied(XposedService disconnected) {
-                synchronized (FrameworkSettings.class) { if (service == disconnected) { service = null; remoteService = null; } }
+                synchronized (FrameworkSettings.class) { if (remoteService == disconnected) { remoteService = null; connection++; published = null; } }
             }
         });
     }
 
-    static synchronized boolean writeRemoteCommand(String payload) {
-        if (remoteService == null || payload == null) return false;
-        try (ParcelFileDescriptor descriptor = remoteService.openRemoteFile("command.next");
-                FileOutputStream stream = new FileOutputStream(descriptor.getFileDescriptor())) {
-            stream.write(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            stream.flush();
-            return true;
-        } catch (RuntimeException | java.io.IOException error) {
-            return false;
-        }
-    }
-
     static synchronized boolean writeRemoteStatus(String payload) {
-        if (remoteService == null || payload == null) return false;
+        if (remoteService == null || payload == null || payload.length() > 128 ||
+                !payload.matches("BE_STATUS_V1\\n[0-9]{1,20}\\n(?:idle|accepted|applied|rejected|unsupported)\\n[a-z0-9_]{0,32}\\n"))
+            return false;
         try (ParcelFileDescriptor descriptor = remoteService.openRemoteFile("command.status");
                 FileOutputStream stream = new FileOutputStream(descriptor.getFileDescriptor())) {
+            stream.getChannel().truncate(0);
             stream.write(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             stream.flush();
             return true;
         } catch (RuntimeException | java.io.IOException error) {
             return false;
         }
-    }
-
-    static synchronized String readRemoteStatus() {
-        if (remoteService == null) return "";
-        try (ParcelFileDescriptor descriptor = remoteService.openRemoteFile("command.status");
-                BufferedReader reader = new BufferedReader(new InputStreamReader(
-                        new ParcelFileDescriptor.AutoCloseInputStream(descriptor),
-                        java.nio.charset.StandardCharsets.UTF_8))) {
-            StringBuilder value = new StringBuilder(); String line;
-            while ((line = reader.readLine()) != null) value.append(line).append('\n');
-            return value.toString();
-        } catch (RuntimeException | java.io.IOException error) { return ""; }
     }
 
     static SharedPreferences open(Context context) {
@@ -99,10 +80,22 @@ final class FrameworkSettings {
         }
     }
 
-    static void awaitConnection() throws java.io.IOException {
-        if (!FrameworkServiceWait.await(FrameworkSettings.class, () -> remoteService != null,
-                10_000, BemInstaller::checkpoint))
-            throw new java.io.IOException(Text.of("框架服务未连接；请确认已在框架中启用模块后重试"));
+    static long awaitConnection(FrameworkServiceWait.Checkpoint checkpoint) throws java.io.IOException {
+        return awaitConnection(checkpoint, () -> remoteService != null);
+    }
+
+    static long awaitConnection(FrameworkServiceWait.Checkpoint checkpoint,
+            java.util.function.BooleanSupplier connected) throws java.io.IOException {
+        synchronized (FrameworkSettings.class) {
+            if (!FrameworkServiceWait.await(FrameworkSettings.class, connected, 10_000, checkpoint))
+                throw new java.io.IOException(Text.of("框架服务未连接；请确认已在框架中启用模块后重试"));
+            return connection;
+        }
+    }
+
+    static synchronized void requireConnection(long expected) throws java.io.IOException {
+        if (remoteService == null || connection != expected)
+            throw new java.io.IOException(Text.of("框架服务已断开，请重试"));
     }
 
     static synchronized boolean removeBem(String name) {
@@ -110,7 +103,7 @@ final class FrameworkSettings {
         try {
             if(remoteService.deleteRemoteFile(name)) return true;
             return !java.util.Arrays.asList(remoteService.listRemoteFiles()).contains(name);
-        } catch(RuntimeException error) {Log.e("BetterEndfieldNext.Install","Removing shared package failed",error);return false;}
+        } catch(RuntimeException error) {AppLog.e("BetterEndfieldNext.Install","Removing shared package failed",error);return false;}
     }
     static synchronized String[] listBem() {
         if(remoteService==null) return new String[0];
@@ -143,7 +136,7 @@ final class FrameworkSettings {
             out.getChannel().truncate(0);
             BemInstaller.copy(in,out,2L*1024*1024*1024);out.getFD().sync();
         } catch(java.io.IOException | RuntimeException error) {
-            Log.e("BetterEndfieldNext.Install","Publishing failed",error);
+            AppLog.e("BetterEndfieldNext.Install","Publishing failed",error);
             throw new java.io.IOException(Text.of("模型包发布失败：")+error.getMessage(),error);
         }
     }
@@ -152,40 +145,37 @@ final class FrameworkSettings {
         return name != null && name.length() <= 200
                 && name.matches("mmd-[a-f0-9-]{36}-[A-Za-z0-9_.-]+");
     }
-    static void publishMedia(java.io.File file, String name) throws java.io.IOException {
-        if (!MediaScreenFiles.valid(name) || !file.isFile()) throw new java.io.IOException(Text.of("无效的媒体文件"));
+    static void publishFile(java.io.File file, String name, long expected, FrameworkServiceWait.Checkpoint checkpoint)
+            throws java.io.IOException {
+        if ((!MediaScreenFiles.valid(name) && !validMmdRemote(name)) || !file.isFile()
+                || java.nio.file.Files.isSymbolicLink(file.toPath()) || file.length() <= 0)
+            throw new java.io.IOException(Text.of("无效的媒体文件"));
+        checkpoint.check();
         ParcelFileDescriptor descriptor;
         synchronized (FrameworkSettings.class) {
-            if (remoteService == null) throw new java.io.IOException(Text.of("框架服务未连接"));
+            requireConnection(expected);
             descriptor = remoteService.openRemoteFile(name);
         }
         try (descriptor; java.io.FileInputStream input = new java.io.FileInputStream(file);
                 FileOutputStream output = new FileOutputStream(descriptor.getFileDescriptor())) {
-            output.getChannel().truncate(0); byte[] buffer = new byte[65536]; long total = 0; int count;
-            while ((count = input.read(buffer)) != -1) { total += count; if (total > 512L * 1024 * 1024) throw new java.io.IOException(Text.of("媒体文件过大")); output.write(buffer, 0, count); }
+            output.getChannel().truncate(0);
+            byte[] buffer = new byte[65536];
+            long total = 0; int count;
+            while ((count = input.read(buffer)) != -1) {
+                checkpoint.check();
+                total += count;
+                if (total > 512L * 1024 * 1024) throw new java.io.IOException(Text.of("媒体文件过大"));
+                output.write(buffer, 0, count);
+            }
+            if (total != file.length()) throw new java.io.IOException(Text.of("文件不完整"));
             output.getFD().sync();
         }
+        requireConnection(expected);
     }
+
     static synchronized void removeMedia(String name) {
         if (remoteService != null && MediaScreenFiles.valid(name)) {
             try { remoteService.deleteRemoteFile(name); } catch (RuntimeException ignored) {}
-        }
-    }
-    static synchronized boolean publishMmd(java.io.File file, String name) {
-        if (remoteService == null || !validMmdRemote(name) || !file.isFile()) return false;
-        try (ParcelFileDescriptor descriptor = remoteService.openRemoteFile(name);
-             java.io.FileInputStream in = new java.io.FileInputStream(file);
-             FileOutputStream out = new FileOutputStream(descriptor.getFileDescriptor())) {
-            out.getChannel().truncate(0);
-            byte[] buffer = new byte[65536]; long total = 0; int count;
-            while ((count = in.read(buffer)) != -1) {
-                total += count;
-                if (total > 512L * 1024 * 1024) throw new java.io.IOException(Text.of("作品文件过大"));
-                out.write(buffer, 0, count);
-            }
-            out.getFD().sync(); return true;
-        } catch (Exception error) {
-            Log.e("BetterEndfieldNext.Mmd", "Publishing work failed", error); return false;
         }
     }
     static synchronized boolean removeMmd(String name) {
@@ -197,29 +187,82 @@ final class FrameworkSettings {
     }
 
     @SuppressWarnings("unchecked")
-    private static synchronized void publish() {
-        if (service == null || local == null) return;
+    private static void put(SharedPreferences.Editor edit, String key, Object value) {
+        if (value == null) edit.remove(key);
+        else if (value instanceof String item) edit.putString(key, item);
+        else if (value instanceof Boolean item) edit.putBoolean(key, item);
+        else if (value instanceof Integer item) edit.putInt(key, item);
+        else if (value instanceof Long item) edit.putLong(key, item);
+        else if (value instanceof Float item) edit.putFloat(key, item);
+        else if (value instanceof Set<?>) edit.putStringSet(key, (Set<String>) value);
+        else throw new IllegalArgumentException("Unsupported preference type");
+    }
+
+    // SharedPreferences may already expose a failed commit in memory. Publish
+    // only the final snapshot, restoring just the edited keys on write failure.
+    static synchronized boolean commit(SharedPreferences prefs, Map<String, ?> changes) {
+        Map<String, ?> before = prefs.getAll();
+        SharedPreferences.Editor edit = prefs.edit();
+        changes.forEach((key, value) -> put(edit, key, value));
+        committing = true;
         try {
-            SharedPreferences remote = service.getRemotePreferences("module_settings");
-            SharedPreferences.Editor edit = remote.edit().clear();
-            for (Map.Entry<String, ?> entry : local.getAll().entrySet()) {
-                String key = entry.getKey(); Object value = entry.getValue();
-                if (value instanceof String) edit.putString(key, (String) value);
-                else if (value instanceof Boolean) edit.putBoolean(key, (Boolean) value);
-                else if (value instanceof Integer) edit.putInt(key, (Integer) value);
-                else if (value instanceof Long) edit.putLong(key, (Long) value);
-                else if (value instanceof Float) edit.putFloat(key, (Float) value);
-                else if (value instanceof Set<?>) edit.putStringSet(key, (Set<String>) value);
+            boolean committed;
+            try {
+                committed = edit.commit();
+                Map<String, ?> after = prefs.getAll();
+                committed &= changes.entrySet().stream().allMatch(entry ->
+                        java.util.Objects.equals(entry.getValue(), after.get(entry.getKey())));
+            } catch (RuntimeException failure) {
+                if (local != null) AppLog.e("BetterEndfieldNext.Settings", "settings write unavailable", failure);
+                committed = false;
             }
+            if (!committed) {
+                if (local != null) AppLog.e("BetterEndfieldNext.Settings", "settings commit failed");
+                SharedPreferences.Editor restore = prefs.edit();
+                for (String key : changes.keySet()) put(restore, key, before.get(key));
+                if (!restore.commit() && local != null) AppLog.e("BetterEndfieldNext.Settings", "failed to restore settings");
+                return false;
+            }
+        } finally {
+            committing = false;
+        }
+        if (prefs == local) publish();
+        return true;
+    }
+
+    static synchronized void commitPublished(SharedPreferences prefs, Map<String, ?> changes,
+            long expected) throws java.io.IOException {
+        requireConnection(expected);
+        Map<String, ?> before = prefs.getAll();
+        if (!commit(prefs, changes)) throw new java.io.IOException(Text.of("设置保存失败"));
+        if (prefs != local || published == null || !published.equals(prefs.getAll()) || connection != expected) {
+            Map<String, Object> restore = new java.util.HashMap<>();
+            for (String key : changes.keySet()) restore.put(key, before.get(key));
+            published = null;
+            if (!commit(prefs, restore)) AppLog.e("BetterEndfieldNext.Settings", "failed to restore unpublished settings");
+            throw new java.io.IOException(Text.of("框架服务已断开，请重试"));
+        }
+    }
+
+    private static synchronized void publish() {
+        if (committing || remoteService == null || local == null) return;
+        try {
+            Map<String, ?> snapshot = local.getAll();
+            if (snapshot.equals(published)) return;
+            published = null;
+            SharedPreferences remote = remoteService.getRemotePreferences("module_settings");
+            SharedPreferences.Editor edit = remote.edit().clear();
+            snapshot.forEach((key, value) -> put(edit, key, value));
             // The secret never belongs to the UI preference map or a public provider response.
             String authorization = OverlayWriteAuthorization.ownerToken();
             if (OverlayWritePolicy.validToken(authorization)) edit.putString(OverlayWriteAuthorization.PREFERENCE, authorization);
             else edit.remove(OverlayWriteAuthorization.PREFERENCE);
             edit.putInt("schemaVersion", 1);
             edit.putLong("generation", remote.getLong("generation", 0) + 1);
-            if (!edit.commit()) Log.e("BetterEndfieldNext.Settings", "framework snapshot commit failed");
+            if (edit.commit()) published = snapshot;
+            else AppLog.e("BetterEndfieldNext.Settings", "framework snapshot commit failed");
         } catch (RuntimeException error) {
-            Log.e("BetterEndfieldNext.Settings", "framework snapshot unavailable; local settings retained", error);
+            AppLog.e("BetterEndfieldNext.Settings", "framework snapshot unavailable; local settings retained", error);
         }
     }
 }

@@ -10,7 +10,6 @@ std::vector<DeskDisplay> desk_displays;
 void* desk_array=nullptr;
 uint32_t desk_array_handle=0;
 int desk_index=0, desk_count=0;
-uint64_t desk_deadline=0;
 
 void CancelDeskReceivers() {
     if (desk_array_handle && host) host->gchandle_free(host->context,desk_array_handle);
@@ -96,7 +95,7 @@ void RestoreDeskLayer(DeskLayer& layer) {
 }
 void RestoreDeskLayers(bool restore) {
     if (restore) for (auto& layer:desk_layers) {
-        try { RestoreDeskLayer(layer); } catch (...) { Log("Could not restore a desk screen layer"); }
+        try { RestoreDeskLayer(layer); } catch (...) { BE_LOG(Warn, "Could not restore a desk screen layer"); }
     }
     desk_layers.clear(); desk_displays.clear();
 }
@@ -152,14 +151,14 @@ void BindDeskCandidates() {
             try { receivers.push_back({candidate.renderer,material,candidate.material,true,false,aspect}); }
             catch (...) { desk_displays.pop_back(); throw; }
             ++count;
-            Log("Desk screen bound: "+name+" texture=_MainTex aspect="+std::to_string(aspect)+"; full monitor plane");
+            BE_LOG(Debug, "Desk screen bound: "+name+" texture=_MainTex aspect="+std::to_string(aspect)+"; full monitor plane");
         } catch (const std::exception& error) {
             while (assets.size()>checkpoint) {
                 auto asset=assets.back(); assets.pop_back();
                 if (asset.owned && IsAlive(asset.object)) { try { void* args[]{asset.object}; Invoke(Destroy,nullptr,args); } catch (...) {} }
                 host->gchandle_free(host->context,asset.handle);
             }
-            Log(std::string("Desk screen skipped: ")+error.what());
+            BE_LOG(Warn, std::string("Desk screen skipped: ")+error.what());
         }
     }
     for (const auto& candidate:desk_candidates) {
@@ -171,30 +170,34 @@ void BindDeskCandidates() {
         desk_layers.push_back({candidate.renderer,candidate.material,candidate.group,Value<uint8_t>(DeskEnabled,candidate.renderer)!=0,false,index});
     }
     if (count) paint_confirmed=false;
-    Log("Desk screen binding finished: displays="+std::to_string(count)+" decoration_layers="+std::to_string(desk_layers.size())+"; shared media source");
+    BE_LOG(Info, "Desk screen binding finished: displays="+std::to_string(count)+" decoration_layers="+std::to_string(desk_layers.size())+"; shared media source");
 }
 void BeginDeskReceivers() {
     if (!running.desk_screen_enabled) return;
-    if (!desk_renderer_class.type_object) { Log("Desk screen binding unavailable: Renderer class missing"); return; }
+    if (!desk_renderer_class.type_object || !rt_class.class_info) { BE_LOG(Warn, "Desk screen binding unavailable: Renderer class missing"); return; }
     try {
         for (auto id:{InspectFind,InspectMaterials,InspectParent,ControlTransform,ControlArrayLength,ControlArrayValue,
-                      MaterialShader,DeskEnabled,DeskSetEnabled,DeskFloat,DeskColor,DeskLocalBounds,DeskScale,BlitCrop})
-            if (!methods[id].resolved.method_info) { Log("Desk screen binding unavailable: missing interface "+std::to_string(id)); return; }
+                      MaterialShader,DeskEnabled,DeskSetEnabled,DeskFloat,DeskColor,DeskLocalBounds,DeskScale,BlitCrop,
+                      RtCtor,RtCreate,RtGetActive,RtSetActive,ClearRt,Blit,CopyTexture})
+            if (!methods[id].resolved.method_info) { BE_LOG(Warn, "Desk screen binding unavailable: missing interface "+std::to_string(id)); return; }
         uint8_t inactive=0; void* args[]{desk_renderer_class.type_object,&inactive};
         desk_array=Invoke(InspectFind,nullptr,args); if (!desk_array) return;
         desk_array_handle=host->gchandle_new(host->context,desk_array,0);
         if (!desk_array_handle) throw std::runtime_error("Cannot root desk screen search");
         int32_t zero=0; void* size[]{&zero}; desk_count=Value<int32_t>(ControlArrayLength,desk_array,size);
         if (desk_count<0 || desk_count>100000) throw std::runtime_error("Desk screen search exceeds bounds");
-        desk_index=0; desk_deadline=Now()+10000;
-        Log("Desk screen search started: renderers="+std::to_string(desk_count)+"; manual activation");
-    } catch (const std::exception& error) { CancelDeskReceivers(); Log(std::string("Desk screen search unavailable: ")+error.what()); }
+        desk_index=0;
+        BE_LOG(Info, "Desk screen search started: renderers="+std::to_string(desk_count)+"; manual activation");
+    } catch (const std::exception& error) { CancelDeskReceivers(); BE_LOG(Warn, std::string("Desk screen search unavailable: ")+error.what()); }
 }
 void DeskReceiversFrame() {
     if (!desk_array) return;
     try {
         auto tick=Now(); int batch=0;
-        while (desk_index<desk_count && Now()-tick<3 && ++batch<=64) {
+        // The array already bounds total work. Always advance one item on
+        // an active frame, even at low FPS. Background time consumes no budget.
+        while (desk_index<desk_count && batch<64 && (!batch || Now()-tick<3)) {
+            ++batch;
             int32_t index=desk_index++; void* args[]{&index}; auto renderer=Invoke(ControlArrayValue,desk_array,args);
             if (!IsAlive(renderer)) continue;
             int kind=DeskKind(String(Invoke(GetName,renderer))); if (kind<0) continue;
@@ -205,8 +208,7 @@ void DeskReceiversFrame() {
             desk_candidates.push_back({renderer,material,group,kind});
         }
         if (desk_index>=desk_count) { BindDeskCandidates(); CancelDeskReceivers(); }
-        else if (Now()>=desk_deadline) { CancelDeskReceivers(); Log("Desk screen search timed out; wall projection continues"); }
-    } catch (const std::exception& error) { CancelDeskReceivers(); Log(std::string("Desk screen search stopped: ")+error.what()); }
+    } catch (const std::exception& error) { CancelDeskReceivers(); BE_LOG(Error, std::string("Desk screen search stopped: ")+error.what()); }
 }
 void DeskContracts() {
     Class(kCore,"UnityEngine","Renderer",desk_renderer_class,false);

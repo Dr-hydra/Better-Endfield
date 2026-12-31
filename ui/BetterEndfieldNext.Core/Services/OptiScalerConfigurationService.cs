@@ -1,16 +1,9 @@
-using System.Text;
 using BetterEndfieldNext.Core.Models;
 
 namespace BetterEndfieldNext.Core.Services;
 
-/// <summary>
-/// 生成客户端目录中的 OptiScaler.ini。
-///
-/// 生成方式是读取发布包内附注释的模板，只覆写受管键，其余键与全部注释原样保留。
-/// 不从零构造该文件：键名与取值域随上游版本变动（0.9.4 的 [Dx11withDx12] 只有
-/// UseDelayedInit 与 DontUseNTShared，早期文档中的同步键已不存在），凭记忆构造会
-/// 写出无效配置且不报错。模板中找不到受管键时直接失败，使版本漂移可见。
-/// </summary>
+// Patch the installed version in place. If there is no active INI yet,
+// project onto the shipped template without inventing unsupported keys.
 internal static class OptiScalerConfigurationService
 {
     private const string TemplateFileName = "OptiScaler.ini";
@@ -26,87 +19,32 @@ internal static class OptiScalerConfigurationService
         DisplayConfiguration configuration,
         GpuInfo gpu)
     {
+        if (!configuration.Enabled || configuration.Backend == UpscalerBackend.Disabled)
+            return ["显示增强设置已关闭，未改写游戏配置。已安装的组件可在显示增强页单独停用或卸载。"];
         if (!RuntimePathDiscoveryService.IsGameExecutable(gameExecutablePath))
-        {
             throw new FileNotFoundException("未找到有效的 Endfield.exe。", gameExecutablePath);
-        }
-        string installRoot = ConfigurationService.ResolveInstallRoot(injectorPath);
-        string template = Path.Combine(
-            installRoot, "payloads", "optiscaler", TemplateFileName);
-        if (!File.Exists(template))
+        string directory = Path.GetDirectoryName(Path.GetFullPath(gameExecutablePath))!;
+        string target = Path.Combine(directory, TemplateFileName);
+        string? template = null;
+        if (!File.Exists(target))
         {
-            throw new FileNotFoundException(
-                "组件包缺少 OptiScaler.ini 模板，无法生成配置。", template);
+            template = Path.Combine(ConfigurationService.ResolveInstallRoot(injectorPath), "payloads", "optiscaler", TemplateFileName);
+            if (!File.Exists(template)) throw new FileNotFoundException("组件包缺少 OptiScaler.ini 模板。", template);
         }
-        string gameDirectory = Path.GetDirectoryName(Path.GetFullPath(gameExecutablePath)) ??
-            throw new InvalidOperationException("客户端目录无效。");
-
-        Dictionary<(string Section, string Key), string> managed = BuildOverrides(configuration);
-        string[] lines = await File.ReadAllLinesAsync(template);
-        var applied = new HashSet<(string, string)>();
-        var output = new StringBuilder();
-        string section = string.Empty;
-
-        foreach (string line in lines)
-        {
-            string trimmed = line.TrimStart();
-            if (trimmed.StartsWith('[') && trimmed.Contains(']'))
-            {
-                section = trimmed[1..trimmed.IndexOf(']')].Trim();
-                output.AppendLine(line);
-                continue;
-            }
-
-            int separator = trimmed.IndexOf('=');
-            if (separator <= 0 || trimmed.StartsWith(';'))
-            {
-                output.AppendLine(line);
-                continue;
-            }
-
-            string key = trimmed[..separator].Trim();
-            if (managed.TryGetValue((section, key), out string? value))
-            {
-                output.AppendLine($"{key}={value}");
-                applied.Add((section, key));
-                continue;
-            }
-            output.AppendLine(line);
-        }
-
-        var missing = managed.Keys
-            .Where(entry => !applied.Contains(entry))
-            .Select(entry => $"[{entry.Section}] {entry.Key}")
-            .OrderBy(entry => entry, StringComparer.Ordinal)
-            .ToArray();
-        if (missing.Length > 0)
-        {
-            throw new InvalidDataException(
-                "OptiScaler.ini 模板中缺少以下受管键，可能是组件版本与锁定清单不符：" +
-                string.Join("、", missing));
-        }
-
-        string target = Path.Combine(gameDirectory, TemplateFileName);
-        string temporary = target + ".betterendfieldnext.tmp";
-        try
-        {
-            await File.WriteAllTextAsync(temporary, output.ToString(), new UTF8Encoding(false));
-            File.Move(temporary, target, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporary))
-            {
-                File.Delete(temporary);
-            }
-        }
-
-        await OptiScalerDeploymentService.RegisterGeneratedConfigurationAsync(
-            gameExecutablePath, injectorPath);
-        return DescribeNotes(configuration, gpu);
+        var ini = new DisplayIni(target, template);
+        var managed = BuildOverrides(configuration).ToDictionary(pair => $"{pair.Key.Section}.{pair.Key.Key}", pair => pair.Value);
+        var existing = ini.Read(managed.Keys);
+        if (!existing.ContainsKey("Upscalers.Dx11Upscaler") && !existing.ContainsKey("Upscalers.VulkanUpscaler"))
+            throw new InvalidDataException("当前 OptiScaler.ini 缺少适用的超分后端配置，未改写文件。");
+        foreach (var key in existing.Keys) ini.Set(key, managed[key]);
+        await OptiScalerDeploymentService.SaveConfigurationAsync(gameExecutablePath, injectorPath, ini);
+        var notes = DescribeNotes(configuration, gpu).ToList();
+        var missing = managed.Keys.Except(existing.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (missing.Length > 0) notes.Add("当前组件不含以下选项，已跳过：" + string.Join("、", missing));
+        return notes;
     }
 
-    private static Dictionary<(string, string), string> BuildOverrides(
+    private static Dictionary<(string Section, string Key), string> BuildOverrides(
         DisplayConfiguration configuration)
     {
         bool fsr4 = configuration.Backend

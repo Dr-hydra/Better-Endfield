@@ -13,6 +13,7 @@ public final class MmdImportJvmTest {
         File root = Files.createTempDirectory("be-mmd-import-tests-").toFile();
         try {
             classification(root);
+            providerMetadata(root);
             nested(root, "UTF-8"); nested(root, "GBK");
             unflaggedUtf8(root);
             multiWorks(root);
@@ -20,8 +21,25 @@ public final class MmdImportJvmTest {
             seven(root);
             unsafe(root);
             unsupportedZstandard(root);
-            System.out.println("MMD import: 9 cases passed");
+            System.out.println("MMD import: 10 cases passed");
         } finally { MmdImportArchive.delete(root); }
+    }
+    private static void providerMetadata(File root) throws Exception {
+        byte[] motion = vmd(1, 0, 0);
+        String path = MmdImportPlan.slotPath(null, "motion");
+        File folder = folder(root, "provider");
+        MmdImportArchive.Budget budget = new MmdImportArchive.Budget();
+        MmdImportArchive.copy(new ByteArrayInputStream(motion), new File(folder,path), path, -1, budget, text -> {}, null);
+        check(MmdImportPlan.inspect(folder).asset(path).supports("motion"), "unnamed VMD with unknown size");
+        check(budget.bytes == motion.length, "unknown length was not charged");
+        check(!MmdImportPlan.supported("movie.mp4") && MmdImportPlan.supported("sound.wav"), "unrelated directory entry copied");
+        byte[] oversized = new byte[16385];
+        MmdImportArchive.copy(new ByteArrayInputStream(oversized),new File(folder,"preset.ini"),"a/preset.ini",-1,budget,text->{},null);
+        rejects(()->MmdImportArchive.copy(new ByteArrayInputStream(oversized),new File(folder,"set.ini"),"a/SET.INI",-1,budget,text->{},null),
+                "oversized nested set.ini");
+        budget.bytes = MmdImportArchive.MAX_TOTAL - 1;
+        rejects(()->MmdImportArchive.copy(new ByteArrayInputStream(motion),new File(folder,"other.vmd"),"other.vmd",-1,budget,text->{},null),
+                "unknown length over total budget");
     }
     private static void classification(File root) throws Exception {
         File motion = write(root, "fake-camera.vmd", vmd(1, 0, 0));
@@ -107,6 +125,11 @@ public final class MmdImportJvmTest {
         check(generated.get("motion4").equals("f0.vmd") && generated.get("face4").equals("f1.vmd") && generated.get("loop").equals("1"), "multi-slot generation");
         Map<String, String> cameraOnly = Collections.singletonMap("camera", "cam.vmd");
         plan.validate("camera only", cameraOnly);
+        for (String title : List.of("舞".repeat(40),"舞".repeat(41),"A🎥".repeat(60))) {
+            String ini = new String(plan.generate(title, cameraOnly, Map.of(), files), StandardCharsets.UTF_8);
+            check(MmdImportPlan.parseSet(ini).get("name").equals(title), "Unicode work name changed");
+        }
+        rejects(()->plan.validate("🎥".repeat(121), cameraOnly), "oversized Unicode work name");
         slots.put("face", "cam.vmd"); rejects(() -> plan.validate("test", slots), "wrong slot type");
     }
     private static void seven(File root) throws Exception {

@@ -13,6 +13,13 @@ internal sealed class WeaponAppearanceConfiguration
     public bool ReplaceEffects { get; set; } = true;
     public string EffectsMode { get; set; } = "ink";
 
+    internal static string Mode(string? value, bool character = false) => value?.Trim().ToLowerInvariant() switch
+    {
+        "ink" or "1" => "ink",
+        "unmask" or "unmasked" or "2" when character => "unmask",
+        _ => "default"
+    };
+
     public string ToIni()
     {
         var sb = new StringBuilder();
@@ -31,19 +38,19 @@ internal sealed class WeaponAppearanceConfiguration
     public static WeaponAppearanceConfiguration FromValues(IReadOnlyDictionary<string, string> values)
     {
         static bool Flag(IReadOnlyDictionary<string, string> dict, string key, bool fallback) =>
-            dict.TryGetValue(key, out var v) ? v is "true" or "1" or "yes" or "on" : fallback;
-        static string Text(IReadOnlyDictionary<string, string> dict, string key, string fallback) =>
-            dict.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v.Trim().ToLowerInvariant() : fallback;
+            dict.TryGetValue(key, out var v) ? v.Trim().ToLowerInvariant() is "true" or "1" or "yes" or "on" : fallback;
+        string ReadMode(string key, bool character = false) =>
+            values.TryGetValue(key, out var text) ? Mode(text, character) : "ink";
 
         return new WeaponAppearanceConfiguration
         {
             Enabled = Flag(values, "enabled", false),
             ReplaceWeapon = Flag(values, "replace_weapon", true),
-            WeaponMode = Text(values, "weapon_mode", "ink"),
+            WeaponMode = ReadMode("weapon_mode"),
             ReplaceCharacter = Flag(values, "replace_character", true),
-            CharacterMode = Text(values, "character_mode", "ink"),
+            CharacterMode = ReadMode("character_mode", character: true),
             ReplaceEffects = Flag(values, "replace_effects", true),
-            EffectsMode = Text(values, "effects_mode", "ink"),
+            EffectsMode = ReadMode("effects_mode"),
         };
     }
 }

@@ -10,7 +10,7 @@ internal sealed class MediaCaptureService : IDisposable
     private bool enabled;
     internal void Configure(MediaScreenConfiguration configuration)
     {
-        enabled = configuration.Enabled && configuration.Source == "window";
+        enabled = configuration.Enabled && (configuration.WallScreenEnabled || configuration.DeskScreenEnabled) && configuration.Source == "window";
         EnsureRunning();
     }
     private void EnsureRunning()

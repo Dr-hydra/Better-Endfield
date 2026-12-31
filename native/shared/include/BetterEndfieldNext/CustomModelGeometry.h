@@ -1,6 +1,6 @@
 #pragma once
 #include "ModuleApi.h"
-// Optional read-only bridge; it does not extend BE_HostApiV1. Query on the game
+// Optional read-only bridge; it does not extend BE_HostApiV2. Query on the game
 // thread only. Views are borrowed exclusively for the synchronous callback.
 // Consumers must copy what they need and must not call back into CustomModel.
 #define BETTER_ENDFIELD_NEXT_CUSTOM_MODEL_GEOMETRY_V1 1u

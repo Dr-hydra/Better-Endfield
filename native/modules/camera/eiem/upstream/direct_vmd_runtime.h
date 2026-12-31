@@ -38,9 +38,11 @@ enum class DirectVmdRuntimeCommand : uint32_t {
 
 static SRWLOCK s_directVmdCommandLock = SRWLOCK_INIT;
 static SRWLOCK s_directVmdLifecycleLock = SRWLOCK_INIT;
-static char s_directVmdRequestedPath[512] = {};
+// BE-PATCH: retain complete UTF-8 work paths. The caller checks the byte
+// capacity before a request so a truncated path never opens a different file.
+static char s_directVmdRequestedPath[4096] = {};
 static char s_directVmdRequestedCameraOverridePath[512] = {};
-static char s_directVmdRequestedMorphOverridePath[512] = {};
+static char s_directVmdRequestedMorphOverridePath[4096] = {};
 static double s_directVmdRequestedSeekFrame = 0.0;
 
 static std::atomic<uint64_t> s_directVmdClipRequestRevision{1};
@@ -424,15 +426,12 @@ static void DirectVmdRuntime_HandleClipCommandWorker() {
   s_directVmdLoadedPublic.store(true, std::memory_order_release);
   s_directVmdDurationPublic.store(static_cast<double>(clip->totalFrames),
                                   std::memory_order_release);
+  // BE-PATCH: mapped tracks and their duration are reported after the face override loads.
   Log("[P2-VMD-WORKER] loaded path='%s' bones=%zu morphs=%zu cameras=%zu "
-      "frames=%u morphPodLimit=%u morphDropped=%zu "
+      "fileFrames=%u "
       "clipGeneration=%llu tid=%lu unityObjects=0",
       path, clip->boneTimelines.size(), clip->morphTimelines.size(),
       clip->cameraKeys.size(), clip->totalFrames,
-      DIRECT_VMD_MAX_MORPH_CHANNELS,
-      clip->morphTimelines.size() > DIRECT_VMD_MAX_MORPH_CHANNELS
-          ? clip->morphTimelines.size() - DIRECT_VMD_MAX_MORPH_CHANNELS
-          : 0,
       (unsigned long long)s_directVmdWorker.resource.generation,
       GetCurrentThreadId());
   if (!s_directVmdSourceClip.legacy)

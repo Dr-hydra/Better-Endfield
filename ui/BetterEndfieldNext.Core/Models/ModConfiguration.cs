@@ -6,6 +6,7 @@ namespace BetterEndfieldNext.Core.Models;
 
 internal sealed class ModConfiguration
 {
+    public LoggingConfiguration Logging { get; set; } = new();
     public MediaScreenConfiguration MediaScreen { get; set; } = new();
     public WeaponAppearanceConfiguration WeaponAppearance { get; set; } = new();
     public bool GachaEnabled { get; set; }
@@ -91,7 +92,6 @@ internal sealed class ModConfiguration
 
     public bool ReplaceNarrativeVoice { get; set; } = true;
 
-    public bool VoiceDiagnostics { get; set; } = false;
 
     public string VoiceLanguageRules { get; set; } = string.Empty;
 
@@ -113,7 +113,6 @@ internal sealed class ModConfiguration
 
     public bool FallbackToNativeMusic { get; set; } = true;
 
-    public bool MusicDiagnostics { get; set; } = false;
 
     public bool CombatStatsEnabled { get; set; } = false;
 
@@ -178,8 +177,7 @@ internal sealed class ModConfiguration
         $"enabled={(ContinuousSpecialDashEnabled ? "true" : "false")}" + Environment.NewLine +
         $"characters={ContinuousSpecialDashCharacters}" + Environment.NewLine +
         $"liino_clean={(LiinoCleanDashEnabled ? "true" : "false")}" + Environment.NewLine +
-        $"jsspsi_quality={(JsspsiQualityEnabled ? "true" : "false")}" + Environment.NewLine +
-        "diagnostics=true" + Environment.NewLine;
+        $"jsspsi_quality={(JsspsiQualityEnabled ? "true" : "false")}" + Environment.NewLine;
 
     public bool DisableDitherEnabled { get; set; } = false;
 
@@ -196,46 +194,88 @@ internal sealed class ModConfiguration
     public FreeCameraExtras FreeCameraExtras { get; set; } = new();
 
     public bool RequiresInjection() =>
-        (ModelReplacementEnabled && !UsesOriginalTitle()) ||
-        VoiceRouterEnabled ||
-        VoiceCustomReplacementsEnabled ||
-        MusicReplacementEnabled ||
-        CombatStatsEnabled ||
-        UiEnhancementEnabled ||
-        FreeCameraEnabled ||
-        ContinuousSpecialDashEnabled ||
-        (MediaScreen != null && MediaScreen.Enabled) ||
-        (WeaponAppearance != null && WeaponAppearance.Enabled) ||
-        DisableDitherEnabled ||
-        LogoThemeEnabled;
+        (ModelReplacementEnabled && !UsesOriginalTitle()) || LogoThemeEnabled ||
+        VoiceRouterEnabled || VoiceCustomReplacementsEnabled || MusicReplacementEnabled ||
+        CombatStatsEnabled || HideDamageNumbers || GachaEnabled ||
+        UiEnhancementEnabled || MobileUiEnabled || HideUidEnabled || HideHudEnabled ||
+        FreeCameraEnabled || DisableDitherEnabled || PauseGameInFreeCamera || FreeCameraExtras.RequiresCameraModule ||
+        ContinuousSpecialDashEnabled || MediaScreen.Enabled || WeaponAppearance.Enabled;
 
     public static ModConfiguration CreateDefaults() => new();
 
-    public string ToIni()
+    // The native router uses a case-insensitive speaker identity. Repeated
+    // entries keep their original position and the last requested language.
+    internal static Dictionary<string, string> ParseVoiceRules(string value)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in value.Split(['\r', '\n', ',', ';'],
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int separator = rule.IndexOfAny([':', '=']);
+            if (separator <= 0 || rule.Contains('\0'))
+                throw new ArgumentException($"配音规则格式错误：{rule}");
+            string speaker = rule[..separator].Trim();
+            string language = rule[(separator + 1)..].Trim();
+            result[speaker] = language.ToUpperInvariant() switch
+            {
+                "CHINESE" or "CN" or "ZH" => "Chinese",
+                "ENGLISH" or "EN" => "English",
+                "JAPANESE" or "JP" or "JA" => "Japanese",
+                "KOREAN" or "KO" or "KR" => "Korean",
+                "FOLLOWGLOBAL" or "GLOBAL" or "DEFAULT" => "FollowGlobal",
+                _ => throw new ArgumentException($"不支持的配音语言：{language}")
+            };
+        }
+        return result;
+    }
+
+    internal static string NormalizeVoiceRules(string value) =>
+        string.Join(',', ParseVoiceRules(value).Select(pair => $"{pair.Key}:{pair.Value}"));
+
+    private string SavedVoiceRules()
+    {
+        try { return NormalizeVoiceRules(VoiceLanguageRules); }
+        // A malformed legacy rule must not prevent disabling the router or
+        // saving a different module. Explicit edits are validated at the RPC.
+        catch (ArgumentException)
+        {
+            return string.Join(',', VoiceLanguageRules.ReplaceLineEndings("\n").Split('\n'));
+        }
+    }
+
+    internal void ValidateReplacement()
+    {
+        if (!ModelReplacementEnabled || UsesOriginalTitle()) return;
+        static bool Valid(string path, string hash)
+        {
+            bool hex = hash.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+            return !string.IsNullOrWhiteSpace(path) && ulong.TryParse(hex ? hash[2..] : hash,
+                hex ? NumberStyles.HexNumber : NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0;
+        }
+        if (!Valid(ModelPath, ModelPathHash) || !Valid(SitLoopPath, SitLoopPathHash) ||
+            !Valid(SitSpecialPath, SitSpecialPathHash) || !Valid(SitToWalkPath, SitToWalkPathHash) ||
+            !Valid(FinalPath, FinalPathHash))
+            throw new ArgumentException("开屏角色或动作资源不完整，请重新选择预设。");
+        if (Scale is < 0.05 or > 10)
+            throw new ArgumentException("开屏角色缩放比例须在 0.05–10 之间。");
+        if (!UseCrossfade) return;
+        if (LoopEnd < LoopStart + 0.05)
+            throw new ArgumentException("循环区间至少需要 0.05 秒。");
+        CrossfadeDuration = Math.Min(CrossfadeDuration, (LoopEnd - LoopStart) * 0.5);
+    }
+
+    public string ToIni(string? language = null)
     {
         static string Number(double value) =>
             value.ToString("0.########", CultureInfo.InvariantCulture);
         static string Boolean(bool value) => value ? "true" : "false";
-        static string VoiceRules(string value) => string.Join(
-            ",",
-            value.Split(
-                ['\r', '\n', ',', ';'],
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(rule =>
-                {
-                    int equals = rule.IndexOf('=');
-                    int colon = rule.IndexOf(':');
-                    int separator = equals >= 0 && colon >= 0
-                        ? Math.Min(equals, colon)
-                        : Math.Max(equals, colon);
-                    return separator > 0
-                        ? rule[..separator].Trim() + ":" + rule[(separator + 1)..].Trim()
-                        : rule;
-                }));
 
         var text = new StringBuilder();
         text.AppendLine("; Better Endfield Next runtime configuration");
         text.AppendLine("; Visual and language changes are hot-reloaded; model changes apply on the next injection.");
+        text.AppendLine();
+        text.AppendLine("[Logging]");
+        foreach (var (name, value) in Logging.ToValues()) text.AppendLine($"{name}={value}");
         text.AppendLine();
         text.AppendLine("[betterendfieldnext.model]");
         text.AppendLine("schema_version=5");
@@ -246,23 +286,22 @@ internal sealed class ModConfiguration
         text.AppendLine($"original_title_gender={OriginalTitleGender.ToString(CultureInfo.InvariantCulture)}");
         text.AppendLine($"logo_theme_enabled={Boolean(LogoThemeEnabled)}");
         text.AppendLine($"logo_theme_color={LogoThemeColor}");
-        text.AppendLine("diagnostics=true");
         text.AppendLine($"character={Character}");
         text.AppendLine($"final_action={FinalAction}");
         text.AppendLine($"model_path={ModelPath}");
-        text.AppendLine($"model_path_hash={ModelPathHash}");
-        text.AppendLine($"model_bundle_hash={ModelBundleHash}");
+        if (!string.IsNullOrWhiteSpace(ModelPathHash)) text.AppendLine($"model_path_hash={ModelPathHash}");
+        if (!string.IsNullOrWhiteSpace(ModelBundleHash)) text.AppendLine($"model_bundle_hash={ModelBundleHash}");
         text.AppendLine($"sit_loop_path={SitLoopPath}");
-        text.AppendLine($"sit_loop_path_hash={SitLoopPathHash}");
+        if (!string.IsNullOrWhiteSpace(SitLoopPathHash)) text.AppendLine($"sit_loop_path_hash={SitLoopPathHash}");
         text.AppendLine($"sit_loop_label={SitLoopLabel}");
         text.AppendLine($"sit_special_path={SitSpecialPath}");
-        text.AppendLine($"sit_special_path_hash={SitSpecialPathHash}");
+        if (!string.IsNullOrWhiteSpace(SitSpecialPathHash)) text.AppendLine($"sit_special_path_hash={SitSpecialPathHash}");
         text.AppendLine($"sit_special_label={SitSpecialLabel}");
         text.AppendLine($"sit_to_walk_path={SitToWalkPath}");
-        text.AppendLine($"sit_to_walk_path_hash={SitToWalkPathHash}");
+        if (!string.IsNullOrWhiteSpace(SitToWalkPathHash)) text.AppendLine($"sit_to_walk_path_hash={SitToWalkPathHash}");
         text.AppendLine($"sit_to_walk_label={SitToWalkLabel}");
         text.AppendLine($"final_path={FinalPath}");
-        text.AppendLine($"final_path_hash={FinalPathHash}");
+        if (!string.IsNullOrWhiteSpace(FinalPathHash)) text.AppendLine($"final_path_hash={FinalPathHash}");
         text.AppendLine($"final_label={FinalLabel}");
         text.AppendLine($"final_native_loop={Boolean(FinalNativeLoop)}");
         text.AppendLine($"start_yaw={Number(StartYaw)}");
@@ -286,8 +325,7 @@ internal sealed class ModConfiguration
         text.AppendLine($"voice_router_enabled={Boolean(VoiceRouterEnabled)}");
         text.AppendLine($"voice_custom_replacements={Boolean(VoiceCustomReplacementsEnabled)}");
         text.AppendLine($"replace_narrative_voice={Boolean(ReplaceNarrativeVoice)}");
-        text.AppendLine($"voice_diagnostics={Boolean(VoiceDiagnostics)}");
-        text.AppendLine($"voice_language_rules={VoiceRules(VoiceLanguageRules)}");
+        text.AppendLine($"voice_language_rules={SavedVoiceRules()}");
         text.AppendLine();
         text.AppendLine("[betterendfieldnext.music]");
         text.AppendLine("schema_version=1");
@@ -303,7 +341,6 @@ internal sealed class ModConfiguration
         text.AppendLine($"target_latency={Number(MusicTargetLatency)}");
         text.AppendLine($"prebuffer_ms={Number(MusicPrebufferMilliseconds)}");
         text.AppendLine($"fallback_to_native={Boolean(FallbackToNativeMusic)}");
-        text.AppendLine($"diagnostics={Boolean(MusicDiagnostics)}");
         text.AppendLine();
         text.AppendLine("[betterendfieldnext.combat_stats]");
         text.AppendLine("schema_version=2");
@@ -324,7 +361,6 @@ internal sealed class ModConfiguration
         text.AppendLine($"hide_uid_enabled={Boolean(HideUidEnabled)}");
         text.AppendLine($"hide_hud_enabled={Boolean(HideHudEnabled)}");
         text.AppendLine($"hide_hud_hotkey={HideHudToggleHotkey}");
-        text.AppendLine("diagnostics=true");
         text.AppendLine();
         text.AppendLine("[betterendfieldnext.camera]");
         text.AppendLine("schema_version=4");
@@ -337,7 +373,6 @@ internal sealed class ModConfiguration
         text.AppendLine($"movement_speed={Number(FreeCameraMovementSpeed)}");
         text.AppendLine($"field_of_view={Number(FreeCameraFieldOfView)}");
         text.Append(FreeCameraExtras.ToIniLines());
-        text.AppendLine("diagnostics=true");
         text.AppendLine();
         text.AppendLine(ToActionsIniSection());
         text.AppendLine();
@@ -345,7 +380,7 @@ internal sealed class ModConfiguration
         text.AppendLine($"enabled={Boolean(GachaEnabled)}");
         text.AppendLine();
         text.AppendLine("[Launcher]");
-        text.AppendLine($"Language={(LocalizationService.Instance.IsChinese ? "zh_CN" : "en_US")}");
+        text.AppendLine("Language=" + LocalizationService.ResolveLanguage(language).Replace('-', '_'));
         text.AppendLine();
         text.Append(MediaScreen.ToIni());
         text.Append(WeaponAppearance.ToIni());

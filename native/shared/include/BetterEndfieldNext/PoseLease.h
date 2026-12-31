@@ -1,6 +1,6 @@
 #pragma once
 #include "ModuleApi.h"
-// Optional named Host capability. BE_HostApiV1 stays byte-for-byte unchanged.
+// Optional named Host capability. BE_HostApiV2 stays byte-for-byte unchanged.
 // Key = Animator.transform, pinned by the caller; token is never an address.
 // Non-preemptive: an active dash wins until it ends, an active VMD wins until stop.
 typedef struct BE_PoseLeaseApiV1 {

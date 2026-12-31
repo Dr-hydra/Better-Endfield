@@ -31,14 +31,30 @@ def summarize(result):
             "skips": [{"case": test.id(), "reason": reason} for test, reason in result.skipped]}
 
 
+class ValidatorLoader(unittest.TestLoader):
+    """Keep normal unittest import/fixture failures, select only native cross-checks."""
+
+    def getTestCaseNames(self, testCaseClass):
+        return [name for name in super().getTestCaseNames(testCaseClass)
+                if getattr(getattr(testCaseClass, name), "uses_bem_validator", False)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module", action="append", required=True)
     parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--validator-only", action="store_true")
     args = parser.parse_args()
+    if args.validator_only and not Path(os.environ.get("BEM_VALIDATOR", "")).is_file():
+        parser.error("--validator-only requires an existing BEM_VALIDATOR executable")
     sys.path.insert(0, os.getcwd())
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite(loader.loadTestsFromName(name) for name in args.module)
+    loader = ValidatorLoader() if args.validator_only else unittest.TestLoader()
+    suite = unittest.TestSuite()
+    for name in args.module:
+        tests = loader.loadTestsFromName(name)
+        if args.validator_only and not tests.countTestCases():
+            parser.error(f"No validator checks in registered module {name}")
+        suite.addTests(tests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     report = summarize(result)
     args.result.parent.mkdir(parents=True, exist_ok=True)

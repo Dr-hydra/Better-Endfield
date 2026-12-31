@@ -1,4 +1,4 @@
-// PC-only character motion. Bodies are driven by the EIEM DirectVmd port
+// Character motion. Bodies are driven by the EIEM DirectVmd port
 // (eiem/eiem_body.cpp): hidden ghost rig, FK + twist + FinalIK legs, optional
 // terrain follow and SkeletalMorphCore face. This file picks the characters,
 // holds their pose leases against the Actions module, feeds the clock and
@@ -20,6 +20,7 @@ namespace Mmd {std::filesystem::path ModuleDirectory();}
 namespace CharacterMotion {
 constexpr char kOwner[] = "betterendfieldnext.camera.character";
 constexpr int kMaxActors = EiemBody::kMaxActors;
+constexpr double kLoadTimeoutSeconds = 20.0;
 struct Config {
     bool enabled=false, face=false, terrain=false, loop=false;
     // Stage origin for multi-actor playback. false keeps the formation authored
@@ -31,11 +32,18 @@ struct Config {
     float motion_scale=1;
     EiemBody::ClothMode cloth=EiemBody::ClothMode::Stable;
     std::string file;
+    bool operator==(const Config&) const = default;
+    bool SamePlayback(const Config& other, bool directed, bool multi_part) const {
+        // Library works have their own source paths and loop clock. Squad follow
+        // applies only to a single part, and formation only to a multi-part work.
+        return enabled==other.enabled && face==other.face && terrain==other.terrain &&
+            motion_scale==other.motion_scale && cloth==other.cloth &&
+            (multi_part ? per_actor_anchor==other.per_actor_anchor : squad_follow==other.squad_follow) &&
+            (directed || (file==other.file && loop==other.loop));
+    }
 };
 struct Part {std::string motion, face;};
-// NDK libc++ does not implement atomic<shared_ptr>; the standard atomic free
-// functions retain the same immutable snapshot semantics on both platforms.
-std::shared_ptr<const Config> config = std::make_shared<const Config>();
+PublishedSettings<Config> config{std::make_shared<const Config>()};
 std::atomic_uint requests{0}; // 1 play/stop, 2 pause/resume, 4 stop, 8 MMD load, 16 MMD stop
 // MMD director link: the director asks for a load (bit 8) with these files and
 // then drives the pose from MmdDirectorSeconds() instead of the local clock.
@@ -45,6 +53,7 @@ std::vector<Part> director_parts; // guarded by director_mutex; [0] is the contr
 std::atomic_int director_phase{DirectorIdle};
 std::atomic<double> director_duration{0.0};
 std::atomic_int director_dancers{0};
+std::atomic_bool director_face_fallback{false};
 std::atomic_bool stopping{false};
 std::recursive_mutex gate;
 thread_local bool in_callback=false;
@@ -97,15 +106,6 @@ void* ModelOf(void* entity) {
     return model?Invoke(Contract("base_model_component.get_model_go"),model,nullptr):nullptr;
 }
 void* Model() {return ModelOf(Character());}
-std::wstring EiemLogPath() {
-    // <install>\modules\ -> <install>\logs\ when present, else <install>\.
-    const std::filesystem::path modules=Mmd::ModuleDirectory();
-    if(modules.empty())return {};
-    const auto install=modules.parent_path();
-    std::error_code error;
-    const auto logs=install/L"logs";
-    return ((std::filesystem::is_directory(logs,error)?logs:install)/L"BetterEndfieldNext.EiemBody.log").wstring();
-}
 struct Actor {
     void* entity=nullptr;
     void* model=nullptr;
@@ -125,7 +125,8 @@ struct Runtime final {
     DWORD thread_id=0;
     Actor actors[kMaxActors];
     bool resolved=false,eiem_tried=false;
-    bool director=false,director_stopping=false;
+    bool director=false,director_stopping=false,multi_part=false;
+    double load_started=0;
     bool Pin(Actor& actor,void* object) {
         if(!object || !g_host || !g_host->gchandle_new)return false;
         auto pin=g_host->gchandle_new(g_host->context,object,1);
@@ -144,7 +145,14 @@ struct Runtime final {
     // main_thread=false: shutdown on Host's thread; Unity must not be touched.
     void Release(int index,bool main_thread,const char* reason) {
         Actor& actor=actors[index];
-        if(main_thread && thread_id==GetCurrentThreadId()){EiemBody::Stop(index,reason);}
+        if(main_thread && thread_id==GetCurrentThreadId()){
+            EiemBody::Stop(index,reason);
+#if defined(__ANDROID__)
+            // A released actor cannot retain managed target pins or publish an
+            // outstanding load after a new work acquires its slot.
+            if(actor.Bound())EiemBody::SetTarget(index,nullptr,nullptr,nullptr);
+#endif
+        }
         if(actor.lease && leases)leases->release(actor.root,kOwner,actor.lease);
         for(auto pin:actor.pins)if(g_host&&g_host->gchandle_free)g_host->gchandle_free(g_host->context,pin);
         actor=Actor{};
@@ -153,7 +161,7 @@ struct Runtime final {
         const bool was=Loading()||Playing();
         for(int i=0;i<kMaxActors;++i)Release(i,main_thread,reason);
         if(main_thread && thread_id==GetCurrentThreadId())EiemBody::SetSharedAnchor(false,nullptr,nullptr);
-        if(was)Log(std::string("Character VMD stopped: ")+reason);
+        if(was)BE_LOG(Info, std::string("Character VMD stopped: ")+reason);
         director_dancers.store(0);
         if(director){director=false;director_phase.store(director_stopping?DirectorIdle:DirectorFailed);}
     }
@@ -168,13 +176,13 @@ struct Runtime final {
         leases=get?get():nullptr;
 #endif
         if(!leases || leases->version!=1 || !leases->acquire || !leases->owns || !leases->release) {
-            Log("Character VMD unavailable: install the matching Host with pose leases.");return false;
+            BE_LOG(Warn, "Character VMD unavailable: install the matching Host with pose leases.");return false;
         }
         bool core=true;
         for(size_t i=0;i<std::size(methods);++i) {
             if(g_host->resolve_method(g_host->context,&methods[i].spec,&methods[i].value)!=BE_Result_Ok) {
                 if(i<Movement)core=false;
-                Log(std::string("Character VMD contract missing: ")+methods[i].spec.class_name+"."+methods[i].spec.method_name);
+                BE_LOG(Warn, std::string("Character VMD contract missing: ")+methods[i].spec.class_name+"."+methods[i].spec.method_name);
             }
         }
         if(g_host->resolve_field) {
@@ -191,8 +199,11 @@ struct Runtime final {
             methods[SquadCount].value.method_info && methods[SquadMember].value.method_info;
     }
     bool Eiem() {
-        if(!eiem_tried){eiem_tried=true;EiemBody::Initialize(g_host,EiemLogPath());}
-        if(!EiemBody::Available()){Log("Character VMD unavailable: EIEM body port could not resolve this client (see BetterEndfieldNext.EiemBody.log).");return false;}
+        if(!eiem_tried||!EiemBody::Available()){
+            eiem_tried=true;
+            EiemBody::Initialize(g_host); // retry on a new play request, never per frame
+        }
+        if(!EiemBody::Available()){BE_LOG(Warn, "Character VMD unavailable: EIEM body port could not resolve this client (see camera trace).");return false;}
         return true;
     }
     bool CooperativeActions() {
@@ -204,7 +215,7 @@ struct Runtime final {
         using Version=uint32_t(BE_CALL*)();
         auto version=reinterpret_cast<Version>(GetProcAddress(actions,"BetterEndfieldNext_ActionsPoseLeaseVersionV1"));
         if(version&&version()==1)return true;
-        Log("Character VMD refused: Actions DLL lacks the pose-lease handshake; replace Host/Actions/Camera together.");return false;
+        BE_LOG(Warn, "Character VMD refused: Actions DLL lacks the pose-lease handshake; replace Host/Actions/Camera together.");return false;
 #endif
     }
     // The model's body Animator. With several (weapons, props, effect rigs) the
@@ -214,26 +225,30 @@ struct Runtime final {
         bool inactive=true;void* args[]{animator_class.type_object,&inactive};auto array=Call(Children,actor.model,args);
         if(!Pin(actor,array))return nullptr;
         int dim=0,count=0;void* length_args[]{&dim};
-        if(!Value(ArrayLength,array,count,length_args)||count<1){Log("Character VMD: the model has no Animator.");return nullptr;}
-        std::vector<void*> animators;
-        for(int index=0;index<std::min(count,16);++index) {
-            void* index_args[]{&index};
-            if(auto object=Call(ArrayValue,array,index_args))animators.push_back(object);
-        }
-        if(count==1)return !animators.empty()&&Pin(actor,animators[0])?animators[0]:nullptr;
+        if(!Value(ArrayLength,array,count,length_args)||count<1){BE_LOG(Info, "Character VMD: the model has no Animator.");return nullptr;}
+        // Inspect the entire bounded set. A truncated/partially unreadable list
+        // does not prove that the humanoid we happened to see is unique.
+        if(count>1024){BE_LOG(Debug, "Character VMD: Animator candidate set exceeds inspection budget.");return nullptr;}
         void* active_human=nullptr;void* human=nullptr;int active_humans=0,humans=0;
-        std::string names;
-        for(void* animator:animators) {
+        bool unknown_activity=false;
+        for(int index=0;index<count;++index) {
+            void* index_args[]{&index};
+            bool ok=false;
+            void* animator=Call(ArrayValue,array,index_args,&ok);
+            if(!ok)return nullptr;
+            if(!animator)continue;
+            if(count==1)return Pin(actor,animator)?animator:nullptr;
             bool is_human=false,enabled=false;
-            const bool human_known=methods[IsHuman].value.method_info&&Value(IsHuman,animator,is_human);
-            const bool enabled_known=methods[ActiveEnabled].value.method_info&&Value(ActiveEnabled,animator,enabled);
-            if(human_known&&is_human){++humans;human=animator;if(enabled_known&&enabled){++active_humans;active_human=animator;}}
-            names+=(names.empty()?"'":", '")+ObjectName(animator)+"' human="+(human_known?(is_human?"1":"0"):"?")+
-                " active="+(enabled_known?(enabled?"1":"0"):"?");
+            if(!Value(IsHuman,animator,is_human))return nullptr;
+            if(!is_human)continue;
+            ++humans;human=animator;
+            if(!Value(ActiveEnabled,animator,enabled))unknown_activity=true;
+            else if(enabled){++active_humans;active_human=animator;}
         }
-        void* pick=active_humans==1?active_human:active_humans==0&&humans==1?human:nullptr;
-        Log("Character VMD: the model has "+std::to_string(count)+" Animators ("+names+"); "+
-            (pick?"using '"+ObjectName(pick)+"'.":"no single active humanoid one."));
+        void* pick=humans==1?human:active_humans==1&&!unknown_activity?active_human:nullptr;
+        BE_LOG(Info, "Character VMD: "+std::to_string(count)+" Animators, "+
+            std::to_string(humans)+" humanoids, "+std::to_string(active_humans)+" active; "+
+            (pick?"using '"+ObjectName(pick)+"'.":"no unique humanoid."));
         return pick&&Pin(actor,pick)?pick:nullptr;
     }
     // Squad members in slot order, the controlled character excluded.
@@ -257,16 +272,16 @@ struct Runtime final {
         actor.entity=entity;actor.model=ModelOf(entity);
         if(!AliveObject(actor.model)||!Pin(actor,entity)||!Pin(actor,actor.model))return false;
         actor.animator=SingleAnimator(actor);
-        if(!actor.animator){Log("Character VMD: no usable body Animator under the model '"+ObjectName(actor.model)+"'.");return false;}
+        if(!actor.animator){BE_LOG(Info, "Character VMD: no usable body Animator under the model '"+ObjectName(actor.model)+"'.");return false;}
         actor.root=Call(Transform,actor.animator);
         if(!Pin(actor,actor.root)||!RootValid(actor))return false;
         actor.lease=leases->acquire(actor.root,kOwner);
-        if(!actor.lease){Log("Character VMD waiting for no writer: sustained-dash pose already owns this rig. Stop dash and press play again.");return false;}
+        if(!actor.lease){BE_LOG(Info, "Character VMD waiting for no writer: sustained-dash pose already owns this rig. Stop dash and press play again.");return false;}
         if(!EiemBody::EnsureActor(index))return false;
         void* movement=methods[Movement].value.method_info?Call(Movement,entity):nullptr;
         if(movement&&!Pin(actor,movement))movement=nullptr;
         EiemBody::SetTarget(index,entity,actor.animator,movement);
-        if(!movement&&index==0)Log("Character VMD: MovementComponent unavailable; terrain follow disabled.");
+        if(!movement&&index==0)BE_LOG(Warn, "Character VMD: MovementComponent unavailable; terrain follow disabled.");
         return true;
     }
     bool ReadRootPose(int index,float (&p)[3],float (&q)[4]) {
@@ -276,8 +291,7 @@ struct Runtime final {
         p[0]=position.x;p[1]=position.y;p[2]=position.z;
         q[0]=rotation.x;q[1]=rotation.y;q[2]=rotation.z;q[3]=rotation.w;
         for(float v:p)if(!std::isfinite(v))return false;
-        for(float v:q)if(!std::isfinite(v))return false;
-        return true;
+        return IsUnitQuaternion(rotation);
     }
     // Every actor shares the leader's origin, so the formation authored in a
     // multi-dancer VMD survives.
@@ -292,7 +306,12 @@ struct Runtime final {
     bool ActorAnchors(int count) {
         for(int i=0;i<count;++i) {
             float p[3]{},q[4]{};
-            if(!ReadRootPose(i,p,q))return false;
+            if(!ReadRootPose(i,p,q)) {
+                if(i==0)return false;
+                Release(i,true,"squad member anchor unavailable");
+                BE_LOG(Warn, "Character VMD: skipping dancer "+std::to_string(i+1)+" without a valid origin.");
+                continue;
+            }
             EiemBody::SetActorAnchor(i,true,p,q);
         }
         return true;
@@ -303,17 +322,19 @@ struct Runtime final {
         // well, so the squad path below binds them. Each keeps its own origin
         // (see ActorAnchors), which is what makes them dance where they stand.
         std::vector<Part> parts=input;
-        if(applied->squad_follow&&parts.size()==1) {
+        multi_part=parts.size()>1;
+        const bool follow=applied->squad_follow&&!multi_part;
+        if(follow) {
             const Part lead=parts[0];
             while(parts.size()<size_t(kMaxActors))parts.push_back(lead);
         }
         if(!Resolve()||!CooperativeActions()||!Eiem())return false;
         void* leader=Character();
-        if(!leader||!Bind(0,leader)){Log("Character VMD: enter the playable world first.");Release(0,true,"bind failed");return false;}
+        if(!leader||!Bind(0,leader)){BE_LOG(Warn, "Character VMD: enter the playable world first.");Release(0,true,"bind failed");return false;}
         int bound=1;
         std::vector<int> cast{0};
         if(parts.size()>1) {
-            if(!SquadReady())Log("Character VMD: squad contracts unavailable; only the controlled character dances.");
+            if(!SquadReady())BE_LOG(Warn, "Character VMD: squad contracts unavailable; only the controlled character dances.");
             auto members=SquadMembers(leader);
             size_t next=0;
             for(size_t part=1;part<parts.size()&&bound<kMaxActors;++part) {
@@ -324,7 +345,7 @@ struct Runtime final {
                     if(Bind(bound,entity)){cast.push_back(int(part));placed=true;++bound;}
                     else Release(bound,true,"member unavailable");
                 }
-                if(!placed){Log("Character VMD: not enough squad members in the field for motion"+std::to_string(part+1)+".");break;}
+                if(!placed){BE_LOG(Info, "Character VMD: not enough squad members in the field for motion"+std::to_string(part+1)+".");break;}
             }
         }
         EiemBody::Options options;
@@ -334,20 +355,22 @@ struct Runtime final {
         if(bound>1) {
             // Squad follow always keeps each dancer on its own spot: sharing the
             // leader's origin only makes sense for a multi-dancer VMD.
-            const bool anchored=(applied->per_actor_anchor||applied->squad_follow)?ActorAnchors(bound):SharedAnchor();
+            const bool anchored=(applied->per_actor_anchor||follow)?ActorAnchors(bound):SharedAnchor();
             if(!anchored) {
-                Log("Character VMD: could not read a stage origin; squad playback cancelled.");
+                BE_LOG(Warn, "Character VMD: could not read a stage origin; squad playback cancelled.");
                 return false;
             }
         }
         if(bound==1)EiemBody::SetSharedAnchor(false,nullptr,nullptr);
         for(int i=0;i<bound;++i) {
+            if(!actors[i].Bound())continue;
             const Part& part=parts[size_t(cast[size_t(i)])];
             EiemBody::Load(i,part.motion,applied->face?part.face:std::string());
             actors[i].loading=true;
         }
-        director_dancers.store(bound);
-        Log("Character VMD loading (EIEM DirectVmd), dancers="+std::to_string(bound)+".");
+        load_started=NowSeconds();
+        director_dancers.store(Dancers());
+        BE_LOG(Info, "Character VMD loading (EIEM DirectVmd), dancers="+std::to_string(Dancers())+".");
         return true;
     }
     void PublishClock() {
@@ -359,19 +382,41 @@ struct Runtime final {
     // All loads settled: start every ready actor on the same clock.
     void Started() {
         double duration=0;
-        for(int i=0;i<kMaxActors;++i)if(actors[i].Bound())duration=std::max(duration,EiemBody::DurationSeconds(i));
-        if(!director)clock.Start(NowSeconds(),duration,applied->loop);
-        PublishClock();
+        if(director)PublishClock();
+        else EiemBody::PublishClock(0,true);
         int started=0;
+        bool face_fallback=false;
         for(int i=0;i<kMaxActors;++i) {
             if(!actors[i].Bound())continue;
-            if(EiemBody::Start(i,director?"mmd-director":"camera-hotkey")){actors[i].active=true;++started;}
+            if(EiemBody::Start(i,director?"mmd-director":"camera-hotkey")){
+                actors[i].active=true;++started;
+                face_fallback |= EiemBody::FaceFallback(i);
+                duration=std::max(duration,EiemBody::DurationSeconds(i));
+            }
             else if(i==0){Stop(true,"EIEM refused to enter DirectVmd");return;}
             else Release(i,true,"EIEM refused to enter DirectVmd");
         }
-        if(director){director_duration.store(duration);director_phase.store(DirectorBound);}
+        if(director){
+            director_face_fallback.store(face_fallback);
+            director_duration.store(duration);director_phase.store(DirectorBound);
+        }
+        else clock.Start(NowSeconds(),duration,applied->loop);
         director_dancers.store(started);
-        Log("Character VMD bound (EIEM DirectVmd): "+std::to_string(started)+" dancer(s), "+std::to_string(duration)+" s.");
+        BE_LOG(Info, "Character VMD bound (EIEM DirectVmd): "+std::to_string(started)+" dancer(s), "+std::to_string(duration)+" s.");
+    }
+    void PollLoads(bool expired) {
+        for(int i=0;i<kMaxActors;++i) {
+            Actor& actor=actors[i];
+            if(!actor.loading)continue;
+            const auto state=EiemBody::LoadStatus(i);
+            if(state==EiemBody::LoadState::Ready){actor.loading=false;continue;}
+            if(state==EiemBody::LoadState::Loading && !expired)continue;
+            const char* reason=state==EiemBody::LoadState::Loading?"load timed out":"load failed";
+            BE_LOG(Info, "Character VMD dancer "+std::to_string(i+1)+": "+reason+" (see camera trace).");
+            if(i==0){Stop(true,reason);return;}
+            Release(i,true,reason);
+        }
+        if(!Loading())Started();
     }
     void Validate() {
         const Actor& leader=actors[0];
@@ -382,7 +427,14 @@ struct Runtime final {
             const Actor& actor=actors[i];
             if(!actor.Bound())continue;
             if(!AliveObject(actor.model)||ModelOf(actor.entity)!=actor.model||!RootValid(actor)||!leases->owns(actor.root,kOwner,actor.lease)) {
-                Release(i,true,"squad member left");Log("Character VMD: squad member "+std::to_string(i+1)+" stopped (left the field or rig changed).");
+                Release(i,true,"squad member left");
+                if(director && leader.active) {
+                    double duration=0;
+                    for(int j=0;j<kMaxActors;++j)if(actors[j].active)
+                        duration=std::max(duration,EiemBody::DurationSeconds(j));
+                    director_duration.store(duration);director_dancers.store(Dancers());
+                }
+                BE_LOG(Info, "Character VMD: squad member "+std::to_string(i+1)+" stopped (left the field or rig changed).");
             }
         }
     }
@@ -390,8 +442,16 @@ struct Runtime final {
         if(!thread_id)thread_id=GetCurrentThreadId();
         if(thread_id!=GetCurrentThreadId())return;
         auto next=std::atomic_load_explicit(&config, std::memory_order_acquire);
-        if(next!=applied){Stop(true,"configuration changed");applied=std::move(next);}
-        const unsigned wanted=requests.exchange(0,std::memory_order_acq_rel);
+        unsigned wanted=requests.exchange(0,std::memory_order_acq_rel);
+        if(next!=applied) {
+            if(applied && actors[0].Bound() && !applied->SamePlayback(*next,director,multi_part)) {
+                // Rebind a directed work to the running clock, keeping independent
+                // camera and audio tracks. Explicit stop/load requests take precedence.
+                if(director && next->enabled && !(wanted & (4u|8u|16u)))wanted|=8u;
+                else Stop(true,"configuration changed");
+            }
+            applied=std::move(next);
+        }
         if(!applied->enabled){
             if(Playing()||Loading())Stop(true,"disabled");
             if(wanted&8)director_phase.store(DirectorFailed);
@@ -412,23 +472,11 @@ struct Runtime final {
         if(!actors[0].Bound())return;
         Validate();
         if(!actors[0].Bound())return;
-        if(Loading()) {
-            for(int i=0;i<kMaxActors;++i) {
-                Actor& actor=actors[i];
-                if(!actor.loading)continue;
-                switch(EiemBody::LoadStatus(i)) {
-                case EiemBody::LoadState::Ready: actor.loading=false;break;
-                case EiemBody::LoadState::Loading: break;
-                default:
-                    Log("Character VMD file rejected for dancer "+std::to_string(i+1)+" (see BetterEndfieldNext.EiemBody.log).");
-                    if(i==0){Stop(true,"load failed");return;}
-                    Release(i,true,"load failed");break;
-                }
-            }
-            if(!Loading())Started();
+        if(!actors[0].active) {
+            PollLoads(NowSeconds()-load_started>=kLoadTimeoutSeconds);
             return;
         }
-        if((wanted&2) && !director) {clock.Pause(!clock.Paused(),NowSeconds());Log(clock.Paused()?"Character VMD paused.":"Character VMD resumed.");}
+        if((wanted&2) && !director) {clock.Pause(!clock.Paused(),NowSeconds());BE_LOG(Info, clock.Paused()?"Character VMD paused.":"Character VMD resumed.");}
         PublishClock();
     }
 };
@@ -441,8 +489,8 @@ void PumpCharacterMotion(bool allow_capture=true) {
     if(!allow_capture && CharacterMotion::runtime.thread_id==0)return;
     struct Guard {Guard(){CharacterMotion::in_callback=true;}~Guard(){CharacterMotion::in_callback=false;}} guard;
     try {CharacterMotion::runtime.Pump();}
-    catch(const std::exception& e){CharacterMotion::runtime.Stop(true,"exception");Log(std::string("Character VMD error: ")+e.what());}
-    catch(...){CharacterMotion::runtime.Stop(true,"exception");Log("Character VMD error: unknown exception.");}
+    catch(const std::exception& e){CharacterMotion::runtime.Stop(true,"exception");BE_LOG(Error, std::string("Character VMD error: ")+e.what());}
+    catch(...){CharacterMotion::runtime.Stop(true,"exception");BE_LOG(Error, "Character VMD error: unknown exception.");}
 }
 void PublishCharacterConfiguration(const CameraConfiguration& value) {
     auto next=std::make_shared<CharacterMotion::Config>();
@@ -454,19 +502,18 @@ void PublishCharacterConfiguration(const CameraConfiguration& value) {
     next->squad_follow=value.vmd_squad_follow;
     // Configuration only shows up in the log when it changes, so a silent
     // "nothing happened" is distinguishable from "the toggle never arrived".
-    const auto previous=CharacterMotion::runtime.applied;
+    // The game thread owns runtime.applied. A publisher may inspect only the
+    // immutable snapshot visible to all threads.
+    const auto previous=std::atomic_load_explicit(&CharacterMotion::config,std::memory_order_acquire);
     if(!previous||next->squad_follow!=previous->squad_follow||next->per_actor_anchor!=previous->per_actor_anchor)
-        Log(std::string("Character VMD: squad follow ")+(next->squad_follow?"on":"off")+
+        BE_LOG(Info, std::string("Character VMD: squad follow ")+(next->squad_follow?"on":"off")+
             ", per-actor anchor "+(next->per_actor_anchor?"on":"off")+".");
-    if(next->enabled && !g_original_tail_late_tick
-#if defined(__ANDROID__)
-        && !betterendfieldnext::HasAndroidFrameBridge()
-#endif
-    ) {
-        next->enabled=false;Log("Character VMD unavailable: a successfully installed CameraManager.TailLateTick is required.");
+    if(next->enabled && !CameraControlPumpAvailable()) {
+        next->enabled=false;BE_LOG(Warn, "Character VMD unavailable: no game-thread camera update callback.");
     }
     next->file=value.vmd_motion_file;next->loop=value.vmd_motion_loop;
-    std::atomic_store_explicit(&CharacterMotion::config, std::shared_ptr<const CharacterMotion::Config>(next), std::memory_order_release);
+    if(!previous || *previous!=*next)
+        std::atomic_store_explicit(&CharacterMotion::config, std::shared_ptr<const CharacterMotion::Config>(next), std::memory_order_release);
     g_character_preview_enabled.store(next->enabled,std::memory_order_release);
 }
 void StopCharacterMotion() {
@@ -484,7 +531,18 @@ void RequestCharacterDirectorLoad(const std::vector<CharacterMotion::Part>& part
     CharacterMotion::director_phase.store(CharacterMotion::DirectorLoading);
     RequestCharacterMotion(8);
 }
-void RequestCharacterDirectorLoad(const std::string& motion,const std::string& face) {
-    RequestCharacterDirectorLoad(std::vector<CharacterMotion::Part>{{motion,face}});
+void CancelCharacterDirector() {
+    // A stop can precede the first actor pump (two overlay commands in one frame).
+    CharacterMotion::requests.fetch_and(~8u, std::memory_order_acq_rel);
+    RequestCharacterMotion(16);
+}
+void CompleteCharacterDirectorLoad() {
+    using namespace CharacterMotion;
+    std::lock_guard lock(gate);
+    if(stopping.load()||in_callback||runtime.thread_id!=GetCurrentThreadId()||
+            !runtime.director||!runtime.actors[0].Bound()||runtime.actors[0].active)return;
+    struct Guard {Guard(){in_callback=true;}~Guard(){in_callback=false;}} guard;
+    runtime.Validate();
+    if(runtime.actors[0].Bound())runtime.PollLoads(true);
 }
 void StartCharacterMotion() {CharacterMotion::stopping.store(false,std::memory_order_release);}

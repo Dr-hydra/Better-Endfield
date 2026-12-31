@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "../../modules/media_screen/video_frame_layout.h"
 #include <array>
 static std::array<bool, 256> media_keys{};
 static bool media_foreground=true;
@@ -178,9 +179,9 @@ void* BE_CALL MockField(void*, const void* info, void* self) {
     default: return nullptr;
     }
 }
-BE_HostApiV1 MockHost() {
-    BE_HostApiV1 result{}; result.abi_version = 1;
-    result.log = [](void*, const char*, const char* text) { if (std::string_view(text).starts_with("Screen ")) survey_logs.emplace_back(text); };
+BE_HostApiV2 MockHost() {
+    BE_HostApiV2 result{}; result.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V2;
+    result.log = [](void*, const char*, BE_LogLevel, const char* text) { if (std::string_view(text).starts_with("Screen ")) survey_logs.emplace_back(text); };
     result.runtime_invoke = &MockInvoke;
     result.object_unbox = [](void*, void* value) { return value; };
     result.object_new = [](void*, const void* kind) -> void* { return Make(static_cast<Kind>(reinterpret_cast<uintptr_t>(kind))); };
@@ -194,7 +195,7 @@ BE_HostApiV1 MockHost() {
     result.field_get_value_object = &MockField;
     result.release_module_hooks = [](void*, const char*) { return BE_Result_Ok; };
     result.resolve_class = [](void*, const char*, const char*, const char*, BE_ResolvedClassV1* out) {
-        out->class_info = reinterpret_cast<void*>(1); out->type_object = property; return BE_Result_Ok;
+        out->class_info = reinterpret_cast<void*>(1); out->type_object = property ? property : Make(); return BE_Result_Ok;
     };
     return result;
 }
@@ -231,12 +232,23 @@ void InitializationContracts() {
         "client without MaterialPropertyBlock.GetTexture failed to initialize");
     Check(installed_hooks == 46, "frame/helper/poster/control hooks and native/device/UI input shields were not installed during initialization");
     Shutdown();
+    if (!list_contracts) {
+        api.resolve_field = [](void*, const BE_FieldDescriptorV1*, BE_ResolvedFieldV1*) {return BE_Result_NotFound;};
+        api.resolve_method = [](void* ctx, const BE_MethodDescriptorV1* d, BE_ResolvedMethodV1* out) {
+            if (std::string_view(d->method_name) == "LoadImage") return BE_Result_NotFound;
+            return MockResolve(ctx,d,out);
+        };
+        Check(Initialize(&api) == BE_Result_Ok && !wall_ready && !methods[ImageLoad].resolved.method_info,
+            "Missing wall and image contracts disabled other sources");
+        Shutdown();
+    }
     Check(!initialized && !BetterEndfieldNext_MediaScreenCommandV1(0, 0), "shutdown left startup fixture active");
 }
-void Setup(const BE_HostApiV1* api) {
-    desk_renderer_class={};
+void Setup(const BE_HostApiV2* api) {
+    desk_renderer_class={}; wall_ready = true;
     host = api; initialized = true; stopping = false; frame_thread = 0;
     for (int i = 0; i < Count; ++i) methods[i].resolved.method_info = reinterpret_cast<void*>(uintptr_t(i + 1));
+    byte_class.type_object = Make();
     texture_class.class_info = reinterpret_cast<void*>(Tex);
     material_class.class_info = reinterpret_cast<void*>(Mat);
     rt_class.class_info = reinterpret_cast<void*>(RenderTex);
@@ -326,6 +338,25 @@ void Controls(const std::filesystem::path& source) {
     Check(!bound && finds == count + 1, "disabled source performed a bind");
     Check(!BetterEndfieldNext_MediaScreenCommandV1(4, 0) && !BetterEndfieldNext_MediaScreenCommandV1(3, NAN), "invalid control accepted");
 }
+void VideoLayoutCases() {
+    VideoFrameLayout layout{4,2,4,2,0,0,4,2,21};
+    const uint8_t nv12[]{16,16,16,16,235,235,235,235,128,128,128,128};
+    std::vector<uint8_t> rgba;
+    layout.Convert(nv12,sizeof(nv12),rgba);
+    Check(rgba.size()==32 && rgba[0]==255 && rgba[16]==0, "decoded rows were not vertically flipped");
+    layout.crop_width=2; layout.left=1; layout.format=19;
+    layout.Convert(nv12,sizeof(nv12),rgba);
+    Check(rgba.size()==16 && rgba[8]==0, "changed crop retained the old buffer");
+    auto rejected = [&](size_t bytes) {
+        try { layout.Convert(nv12,bytes,rgba); return false; }
+        catch (const std::runtime_error&) { return true; }
+    };
+    Check(rejected(11), "truncated chroma plane accepted");
+    layout.format=0; Check(rejected(12), "unidentified color format guessed");
+    layout.format=21; layout.left=3; Check(rejected(12), "out-of-bounds crop accepted");
+    Check(!VideoFrameLayout::Fits(8192,8192), "decoder budget ignored");
+}
+
 void ConfigurationCases() {
     Configuration config, before; std::string error;
     Check(ParseConfiguration("", config, error) && !config.enabled && config.hotkey == 0xbd, "media screen must default to disabled/main-keyboard minus");
@@ -335,21 +366,39 @@ void ConfigurationCases() {
     Check(ParseConfiguration("",config,error),"defaults could not be restored");
     Check(config.pause_hotkey == (Input::kCtrl|VK_OEM_MINUS) && config.control_hotkey == (Input::kAlt|VK_OEM_MINUS) && config.pause_window_bgm && config.width == 1920 && config.height == 1080 && config.fps == 60,
         "new defaults must use video Ctrl+- / control Alt+- and 1080p/60");
-    Check(ParseConfiguration("pause_hotkey=\npause_window_bgm=false\nwidth=3840\nheight=2160\nfps=120", config, error) &&
-        config.pause_hotkey == 0 && !config.pause_window_bgm && config.width == 3840 && config.height == 2160 && config.fps == 120,
+    Check(ParseConfiguration("source=window\npause_window_bgm=false\nwidth=3840\nheight=2160\nfps=120", config, error) &&
+        !config.pause_window_bgm && config.width == 3840 && config.height == 2160 && config.fps == 120,
         "4K/120/custom empty pause binding was rejected or changed");
     Check(ParseConfiguration("hotkey_vk=119", config, error) && config.hotkey == 0xbd, "old F8 prototype default must migrate to main-keyboard minus");
-    Check(ParseConfiguration("toggle_hotkey=CTRL+ALT+SHIFT+-\npause_hotkey=WIN+P", config, error) &&
+    Check(ParseConfiguration("source=video\ntoggle_hotkey=CTRL+ALT+SHIFT+-\npause_hotkey=WIN+P", config, error) &&
         config.hotkey == (0xbd | Input::kCtrl | Input::kAlt | Input::kShift) && config.pause_hotkey == ('P' | Input::kWin), "modifier bindings lost their encoding");
-    Check(ParseConfiguration("toggle_hotkey=SUBTRACT\npause_hotkey=NONE", config, error) &&
+    Check(ParseConfiguration("source=video\ntoggle_hotkey=SUBTRACT\npause_hotkey=NONE", config, error) &&
         config.hotkey == VK_SUBTRACT && config.hotkey != VK_OEM_MINUS && !config.pause_hotkey, "main-keyboard minus and numpad subtract must remain distinct");
-    Check(ParseConfiguration("source_path=G:/图片/a=b.png\ngain=1.25\nslide_interval=2e1\n", config, error) &&
-        config.path == "G:/图片/a=b.png" && config.gain == 1.25 && config.interval == 20, "UTF8/equal/decimal round trip failed");
+    Check(ParseConfiguration("source=video\nsource_path=G:/图片/a=b.png\ngain=1.25\nslide_interval=2e1\n", config, error) &&
+        config.path == "G:/图片/a=b.png" && config.gain == 1.25 && config.interval == 10, "UTF8/equal/decimal round trip failed");
+    Check(ParseConfiguration("enabled=YES\nsource=image\nwindow_pid=-1\nslide_interval=broken\ngain=nan\n"
+        "wall_screen_enabled=off\ntarget_object=\ncontrol_hotkey=invalid\n", config, error) && config.enabled,
+        "unrelated draft or unused receiver blocked image");
+    Check(ParseConfiguration("source=video\npause_hotkey=ALT+-\ncontrol_hotkey=ALT+-",config,error),
+        "inactive window shortcut conflicted with video");
+    Check(ParseConfiguration("enabled=FALSE\nsource=bad\nwidth=broken\n",config,error) && !config.enabled,
+        "stale drafts blocked disable");
+    std::string list="source=slideshow\nslide_interval=2e1\nimage_paths=";
+    for (int i=0; i<257; ++i) {
+        list += "slide-" + std::to_string(i) + ".png|";
+        if (i==254 || i==255) Check(ParseConfiguration(list,config,error) && ImagePaths(config).size()==i+1 &&
+            config.interval==20, "valid slideshow boundary");
+    }
     before = config;
-    for (const char* invalid : {"enabled=yes", "width=999999999999999", "window_pid=-1", "gain=nan", "gain=inf",
-        "gain=1,2", "gain=1e999", "fps=0", "fps=121", "width=3840\nheight=3840", "pause_window_bgm=yes", "hotkey_vk=256", "slide_interval=0", "source=unknown",
-        "wall_screen_enabled=yes", "desk_screen_enabled=yes", "desk_fit_mode=zoom",
-        "toggle_hotkey=CTRL", "toggle_hotkey=invalid", "toggle_hotkey=F9\npause_hotkey=F9", "control_hotkey=CTRL", "toggle_hotkey=ALT+-", "pause_hotkey=ALT+-"}) {
+    Check(!ParseConfiguration(list,config,error) && error.find("257")!=std::string::npos &&
+        config==before,"oversized slideshow silently truncated");
+    for (const char* invalid : {"enabled=maybe", "width=999999999999999", "source=window\nwindow_pid=-1",
+        "source=video\ngain=nan", "source=video\ngain=inf", "source=video\ngain=1,2", "source=video\ngain=1e999",
+        "source=window\nfps=0", "source=window\nfps=121", "width=3840\nheight=3840", "source=window\npause_window_bgm=invalid",
+        "hotkey_vk=256", "source=slideshow\nslide_interval=0", "source=unknown", "wall_screen_enabled=invalid",
+        "desk_screen_enabled=invalid", "desk_fit_mode=zoom", "toggle_hotkey=CTRL", "toggle_hotkey=invalid",
+        "source=video\ntoggle_hotkey=F9\npause_hotkey=F9", "source=window\ncontrol_hotkey=CTRL",
+        "source=window\ntoggle_hotkey=ALT+-", "source=video\ntoggle_hotkey=ALT+-\npause_hotkey=ALT+-"}) {
         Check(!ParseConfiguration(invalid, config, error) && config == before, "invalid configuration mutated accepted settings");
     }
     auto png = Png(); Check(SupportedImage(png), "PNG header rejected");
@@ -388,7 +437,7 @@ void InputMappingCases() {
 }
 void LegacyControlFrames() {
     fixture_capture_available=true;
-    Configure("enabled=true\nsource=window\npause_window_bgm=false\nwidth=200\nheight=100\n");
+    Configure("enabled=true\nsource=window\npause_window_bgm=false\ntoggle_hotkey=F9\npause_hotkey=CTRL+-\nwidth=200\nheight=100\n");
     BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame();
     fixture_frame={1,{100,50,25,25,150,50},std::vector<unsigned char>(200*100*4,77)}; Frame();
     HWND window=CreateWindowW(L"STATIC",L"BE.GameInput.Fixture",WS_POPUP,100,100,200,100,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -416,6 +465,15 @@ void LegacyControlFrames() {
     ControlWindowProc(window,WM_KEYUP,'A',LPARAM(0xC01E0001)); Frame();
     Check(fixture_input.size()==3 && fixture_input[0].message==WM_KEYDOWN && fixture_input[1].message==WM_CHAR &&
         fixture_input[2].message==WM_KEYUP,"original keyboard message order changed");
+    fixture_input.clear();
+    media_keys[VK_CONTROL]=true;
+    ControlWindowProc(window,WM_KEYDOWN,VK_OEM_MINUS,LPARAM(0x000C0001));
+    ControlWindowProc(window,WM_KEYUP,VK_OEM_MINUS,LPARAM(0xC00C0001));
+    media_keys[VK_CONTROL]=false;
+    ControlWindowProc(window,WM_CHAR,'-',LPARAM(0x000C0001));
+    ControlWindowProc(window,WM_KEYDOWN,VK_F9,LPARAM(0x00430001)); Frame();
+    Check(fixture_input.size()==3 && fixture_input[0].key==VK_OEM_MINUS && fixture_input[2].message==WM_CHAR,
+        "window control reserved a video-only key, swallowed punctuation or leaked a projection key");
     fixture_input.clear();
     ControlWindowProc(window,WM_KEYDOWN,VK_ESCAPE,LPARAM(0x00010001));
     ControlWindowProc(window,WM_KEYUP,VK_ESCAPE,LPARAM(0xC0010001));Frame();
@@ -461,6 +519,9 @@ void ReceiverInspectionCases(const std::filesystem::path& source) {
     const auto config="enabled=true\nsource=image\nsource_path="+Utf8(source)+"\n";
     Configure(config.c_str()); Frame(); Frame(); int surveys=receiver_surveys;
     Check(!inspection_array && receiver_surveys==surveys,"configuration triggered receiver scan without explicit activation");
+    BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame(); AwaitImage();
+    Check(!inspection_done && !inspection_array && receiver_surveys==surveys,"ordinary projection ran an optional survey");
+    Stop(); Configure((config+"inspect_receivers=true\n").c_str()); Frame();
     BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame(); AwaitImage();
     Check(bound && inspection_done && !inspection_handle && receiver_surveys==surveys+1 && inspection_nearby==1,
         "explicit receiver scan failed to finish/filter distant objects/release its root");
@@ -559,7 +620,16 @@ void DeskReceiverCases(const std::filesystem::path& source) {
     BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame(); AwaitImage();
     Check(bound && receivers.size()==3 && finds==old_finds && !helper && !OwnsHelper(screen_helper) && !OwnsPoster(screen) &&
         renderer->material==screen_material,"desk-only projection still found/owned or changed wall screens");
+    Stop();
+    Configure(config.c_str()); Frame();
+    BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame(); AwaitImage();
+    Check(!helper && receivers.size()==3 && bound, "wall missing stopped valid desk screens");
     Stop(); has_screen=true;
+    BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame(); AwaitImage();
+    screen->alive=false; Frame();
+    Check(!helper && bound && renderer->material==screen_material && displays[1]->material!=originals[1],
+        "loss of wall stopped or damaged independent desk screen");
+    Stop(); screen->alive=true;
     Configure((config+"desk_screen_enabled=false\n").c_str()); Frame(); Frame(); int surveys=receiver_surveys;
     BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame(); AwaitImage();
     Check(bound && receivers.size()==1 && !desk_array && receiver_surveys==surveys && desk_displays.empty(),
@@ -648,7 +718,8 @@ void WindowBgmControls() {
     BetterEndfieldNext_MediaScreenCommandV1(0, 0); Frame(); screen->alive = false; Frame(); screen->alive = true;
     Check(!bound && !bgm_requests.Active(), "leaving the room retained BGM pause");
     BetterEndfieldNext_MediaScreenCommandV1(0, 0); Frame();
-    Check(!bound && status_text.find("music control unavailable") != std::string::npos, "missing BGM API was silently accepted");
+    Check(bound && !bgm_pause_token && status_text.find("bgm_active") != std::string::npos, "missing BGM API stopped projection or lacked feedback");
+    Stop();
     bgm_requests.Stop(); fixture_capture_available = false;
 }
 void BgmPauseOwnership() {
@@ -679,6 +750,10 @@ void KeyboardControls(const std::filesystem::path& source) {
     Check(!bound && roots.empty() && renderer->material == screen_material && screen_material->texture == original_texture, "Ctrl+minus failed to stop and restore");
     Configure((config + "width=640\n").c_str()); Frame(); Frame();
     Check(!bound, "configuration update activated a held chord");
+    media_foreground = false; Frame();
+    media_keys[VK_CONTROL] = false; media_foreground = true; Frame();
+    media_keys[VK_CONTROL] = true; Frame();
+    Check(!bound, "regaining focus with a held base key armed the chord");
     media_keys.fill(false); Frame();
     Check(Configure((config + "toggle_hotkey=NONE\npause_hotkey=NONE\n").c_str()) == BE_Result_Ok, "disabled keyboard configuration rejected");
     Frame(); media_keys[VK_CONTROL] = media_keys[VK_OEM_MINUS] = true; Frame();
@@ -687,6 +762,24 @@ void KeyboardControls(const std::filesystem::path& source) {
     Check(bound, "disabled keyboard binding blocked explicit button activation");
     BetterEndfieldNext_MediaScreenCommandV1(1, 0); Frame(); media_keys.fill(false);
 }
+void SlideControls(const std::filesystem::path& source) {
+    const auto valid = Utf8(source);
+    const auto start = [&](std::string list){
+        Check(Configure(("enabled=true\nsource=slideshow\nimage_paths="+list+"\nloop=false\n").c_str()) == BE_Result_Ok,
+            "slideshow configuration rejected");
+        BetterEndfieldNext_MediaScreenCommandV1(0,0); Frame();
+    };
+    start(valid+".invalid|"+valid+"|"+valid+".missing");
+    AwaitImage();
+    Check(bound && slides.size()==2 && !paused,"invalid first slide prevented display");
+    slide_at = 0; Frame(); AwaitImage();
+    Check(bound && paused && slides.size()==1 && status_text=="ended:slideshow","non-looping invalid tail restarted");
+    Stop();
+    start(valid+".invalid|"+valid+".missing");
+    for (int i=0; i<500 && bound; ++i) {std::this_thread::sleep_for(std::chrono::milliseconds(2)); Frame();}
+    Check(!bound && roots.empty() && status_text.starts_with("error:"),"all-invalid slideshow did not stop");
+}
+
 void VideoControls(const std::filesystem::path& source) {
     auto config = "enabled=true\nsource_path=" + Utf8(source) + "\n";
     Configure(config.c_str()); BetterEndfieldNext_MediaScreenCommandV1(0, 0); Frame(); AwaitImage();
@@ -705,7 +798,8 @@ void VideoControls(const std::filesystem::path& source) {
     int bound_finds = finds; Frame(true);
     Check(background_paused && !paused && !video_playing && audio_state.state == BE_LocalMusic_Paused, "background suspend did not pause both channels");
     Frame(); Check(!background_paused && video_playing && finds == bound_finds, "foreground resume performed a new bind");
-    desired.source="video";
+    Check(Configure((config + "source=video\nloop=false\n").c_str()) == BE_Result_Ok, "video key configuration");
+    Frame();
     media_keys[VK_CONTROL]=media_keys[VK_OEM_MINUS]=true; Frame();
     Check(bound && paused && !video_playing && audio_state.state==BE_LocalMusic_Paused, "Ctrl+- did not pause both video channels without stopping projection");
     media_keys[VK_CONTROL]=false; Frame();
@@ -724,7 +818,11 @@ void VideoControls(const std::filesystem::path& source) {
     audio_state.state = BE_LocalMusic_Ended; Frame();
     Check(!paused && video_playing && video_position == 0 && audio_state.position_seconds == 0, "video/audio loop did not restart both channels");
     audio_state.state = BE_LocalMusic_Idle; Frame();
-    Check(!bound && roots.empty() && audio_closes == 1 && renderer->material == screen_material && screen_material->texture == original_texture, "audio ownership change failed to release screen");
+    Check(bound && !audio_token && audio_closes == 1 && video_playing && status_text == "playing:video:muted",
+        "losing audio ownership stopped the video or kept the old token");
+    Frame(); Check(!audio_token && audio_closes == 1, "video reclaimed audio from its new owner");
+    Stop();
+    Check(roots.empty() && renderer->material == screen_material && screen_material->texture == original_texture, "silent video did not restore screen");
 }
 }
 int main(int argc, char** argv) {
@@ -736,7 +834,7 @@ int main(int argc, char** argv) {
         std::filesystem::path fixture = argc == 2 ? std::filesystem::path(argv[1]) : std::filesystem::current_path() / "fixtures";
         std::filesystem::create_directories(fixture); auto path = fixture / Utf8Path("图片=a.png");
         auto png = Png(); { std::ofstream file(path, std::ios::binary); file.write(reinterpret_cast<const char*>(png.data()), png.size()); }
-        ConfigurationCases(); InputMappingCases(); DisplayLayoutCases(); BgmPauseOwnership(); auto api = MockHost(); Setup(&api); Controls(path); VideoControls(path); KeyboardControls(path); LegacyControlFrames(); ControlShieldCases(); WindowBgmControls(); ReceiverInspectionCases(path); DeskReceiverCases(path); Shutdown();
+        VideoLayoutCases(); ConfigurationCases(); InputMappingCases(); DisplayLayoutCases(); BgmPauseOwnership(); auto api = MockHost(); Setup(&api); Controls(path); SlideControls(path); VideoControls(path); KeyboardControls(path); LegacyControlFrames(); ControlShieldCases(); WindowBgmControls(); ReceiverInspectionCases(path); DeskReceiverCases(path); Shutdown();
         Check(roots.empty() && !BetterEndfieldNext_MediaScreenCommandV1(0, 0), "shutdown retained roots/commands");
         std::cout << "PASS media screen: stripped-client initialization, manual activation, rollback, ownership, restore, scene loss, cancellation, video/audio controls, configuration and image bounds\n";
         return 0;

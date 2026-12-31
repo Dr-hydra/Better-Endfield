@@ -40,6 +40,11 @@ if (!archiveArgument) {
 }
 const archive = resolve(archiveArgument)
 const sample = sampleArgument ? resolve(sampleArgument) : null
+if (sample && !existsSync(sample)) {
+  console.error(`requested BEM sample not found: ${sample}`)
+  process.exit(2)
+}
+if (!sample) console.log('skip BEM geometry checks (no sample supplied)')
 
 /** Every file under `directory`, recursively. */
 function* walk(directory) {
@@ -77,18 +82,8 @@ try {
   // it sees is relative: Windows ships bsdtar, which reads `F:/…` as a remote
   // host ("Cannot connect to F:"), and GNU tar mangles a drive letter inside
   // `-C`. Copying the archive beside its destination sidesteps both.
-  copyFileSync(archive, join(unpacked, '..', 'bundle.tgz'))
-  const outer = process.cwd()
-  try {
-    process.chdir(unpacked)
-    execFileSync('tar', ['-xzf', '../bundle.tgz'], { stdio: ['ignore', 'ignore', 'pipe'] })
-  } catch (error) {
-    process.chdir(outer)
-    console.error(`could not unpack ${archive}: ${error.stderr?.toString().trim() || error.message}`)
-    process.exit(2)
-  } finally {
-    process.chdir(outer)
-  }
+  copyFileSync(archive, join(unpacked, 'bundle.tgz'))
+  execFileSync('tar', ['-xzf', 'bundle.tgz'], { cwd: unpacked, stdio: ['ignore', 'ignore', 'pipe'] })
   const root = join(unpacked, 'package')
 
   delete process.env.BEM_CLI

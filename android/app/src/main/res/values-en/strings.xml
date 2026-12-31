@@ -214,7 +214,7 @@
     <string name="mmd_body_hint">Plays the work\'s body motion, on by default; MMD must also be enabled. Disabling keeps the work camera and audio.</string>
     <string name="mmd_face">Play face motion</string>
     <string name="mmd_face_hint">Uses the work\'s facial expressions, on by default. Playback support depends on the overlay status.</string>
-    <string name="mmd_motion_scale">Motion displacement scale (0.05–5)</string>
+    <string name="mmd_motion_scale">Motion displacement scale (0–5)</string>
     <string name="mmd_terrain">Terrain follow</string>
     <string name="mmd_terrain_hint">Lets body motion follow ground height, off by default; requires a usable terrain interface, and the actual capability depends on the game state.</string>
     <string name="mmd_cloth_mode">Cloth mode</string>

@@ -10,6 +10,7 @@ from unittest import mock
 
 import bem_v1 as bem
 import bem_v11
+from bem_test_support import requires_validator, uses_validator, validate
 from bem_tool import check_geometry
 from test_bem_v1 import fixture as v10_fixture
 
@@ -56,18 +57,13 @@ class Bem11Tests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def native(self, expected):
-        validator = os.environ.get('BEM_VALIDATOR')
-        if validator:
-            result = subprocess.run([validator, str(self.path)], capture_output=True)
-            self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
-
+    @uses_validator
     def test_roundtrip_and_selected_only(self):
         manifest, payloads = bem.read_package(self.path)
         self.assertEqual(manifest, self.builder.m)
         self.assertEqual(payloads, self.builder.payloads)
         check_geometry(manifest, payloads)
-        self.native(True)
+        validate(self, self.path)
         accessed = []
         _, a, pa = bem_v11.read_selected_payloads(self.path, {'outfit': 'a', 'part': 'off'}, accessed.append)
         first_access = set(accessed)
@@ -88,16 +84,15 @@ class Bem11Tests(unittest.TestCase):
         self.assertEqual(b['components'][1]['operation'], 'hide')
         self.assertEqual(set(pa), first_access)
         self.assertEqual(set(pb), second_access)
-        validator=os.environ.get('BEM_VALIDATOR')
-        if validator:
-            native=subprocess.run([validator,str(self.path)],capture_output=True,text=True)
-            self.assertEqual(native.returncode,0,native.stdout+native.stderr)
+        native = validate(self, self.path)
+        if native is not None:
             lines={line.split(': components=',1)[0]:line for line in native.stdout.splitlines() if ': components=' in line}
             native_a={int(i) for i in lines['outfit:a&part:off'].split(' payloads=',1)[1].split(',')}
             native_b={int(i) for i in lines['outfit:b&part:off'].split(' payloads=',1)[1].split(',')}
             self.assertEqual(native_a,first_access)
             self.assertEqual(native_b,second_access)
 
+    @uses_validator
     def test_keep_material_textures_selected_and_capability_required(self):
         m = copy.deepcopy(self.builder.m)
         m['required_capabilities'].append('keep-material-textures')
@@ -108,7 +103,7 @@ class Bem11Tests(unittest.TestCase):
         keep['material_overrides'] = [dict(material_slot=0, material_name='material1', textures=[2])]
         bem.write_package(self.path, m, self.builder.payloads)
         check_geometry(m, self.builder.payloads)
-        self.native(True)
+        validate(self, self.path)
         _, kept, kept_payloads = bem_v11.read_selected_payloads(self.path, {'outfit': 'a'})
         _, hidden, hidden_payloads = bem_v11.read_selected_payloads(self.path,
                                                                     {'outfit': 'b', 'part': 'off'})
@@ -126,6 +121,7 @@ class Bem11Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Keep material identity'):
             bem.validate_manifest(broken, len(self.builder.payloads))
 
+    @uses_validator
     def test_keep_only_texture_package(self):
         m = copy.deepcopy(self.builder.m)
         m['required_capabilities'].append('keep-material-textures')
@@ -134,7 +130,7 @@ class Bem11Tests(unittest.TestCase):
             material_overrides=[dict(material_slot=0, material_name='material0', textures=[0])])]),
             dict(target=1, candidates=[dict(operation='keep')])]
         bem.write_package(self.path, m, self.builder.payloads)
-        self.native(True)
+        validate(self, self.path)
         _, plan, selected = bem_v11.read_selected_payloads(self.path)
         self.assertEqual(plan['textures'], [0])
         self.assertEqual(set(selected), {m['textures'][0]['payload']})
@@ -150,13 +146,15 @@ class Bem11Tests(unittest.TestCase):
             with self.assertRaises((ValueError, KeyError, IndexError)):
                 bem.write_package(self.path, m, self.builder.payloads)
 
+    @uses_validator
     def test_v10_reader_stays_compatible(self):
         legacy = v10_fixture()
         legacy.write(self.path)
         manifest, _ = bem.read_package(self.path, decode=False)
         self.assertNotIn('option_groups', manifest)
-        self.native(True)
+        validate(self, self.path)
 
+    @uses_validator
     def test_seven_independent_keys_make_128_distinct_selections(self):
         builder=fixture();manifest=builder.m
         manifest['option_groups']=[dict(id=f'key{i}',name=f'局部 {i}',default='off',
@@ -180,7 +178,7 @@ class Bem11Tests(unittest.TestCase):
         self.assertEqual(len(signatures),128)
         check_geometry(manifest,builder.payloads)
         builder.write(self.path)
-        self.native(True)
+        validate(self, self.path)
 
     def test_thirty_three_independent_keys_validate_without_enumeration(self):
         m = copy.deepcopy(self.builder.m)
@@ -279,27 +277,23 @@ class Bem11Tests(unittest.TestCase):
         for command in (["pack",str(project_file),"-o",str(self.path)],
                         ["validate",str(self.path)],
                         ["unpack",str(self.path),"-o",str(Path(self.tmp.name)/'unpacked')]):
-            result=subprocess.run([os.sys.executable,str(cli),*command],capture_output=True)
+            result=subprocess.run([os.sys.executable,str(cli),*command],capture_output=True,timeout=60)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             report=json.loads(result.stdout)
             self.assertEqual(report['format_version'],'1.1')
             if command[0] == 'validate':
                 self.assertEqual(report['selection_space']['effective_selections'], 3)
 
+    @requires_validator
     def test_android_identity_rewrite_keeps_all_candidate_resources(self):
-        validator=os.environ.get('BEM_VALIDATOR')
-        if not validator:
-            self.skipTest('Native validator path not configured')
-        rewritten=Path(self.tmp.name)/'android-installed.bem'
-        result=subprocess.run([validator,str(self.path),str(rewritten)],capture_output=True)
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        rewritten = Path(self.tmp.name) / 'android-installed.bem'
+        validate(self, self.path, str(rewritten))
         manifest,payloads=bem.read_package(rewritten)
         self.assertEqual(manifest['option_groups'],self.builder.m['option_groups'])
         self.assertEqual(len(manifest['meshes'][0]['draws']),2)
         check_geometry(manifest,payloads)
-        self.native(True)
-        result=subprocess.run([validator,str(rewritten)],capture_output=True)
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        validate(self, self.path)
+        validate(self, rewritten)
 
 
 if __name__ == '__main__':

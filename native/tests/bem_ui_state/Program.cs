@@ -1,14 +1,5 @@
-using System.Text;
 using System.Text.Json.Nodes;
 using BetterEndfieldNext.Core.Services;
-
-namespace BetterEndfieldNext.Core.Services
-{
-    internal static class ConfigurationService
-    {
-        internal static string SettingsDirectory { get; set; } = "";
-    }
-}
 
 internal static class Program
 {
@@ -22,26 +13,24 @@ internal static class Program
 
     private static JsonObject Manifest(int minor = 3)
     {
-        var manifest = JsonNode.Parse("""
-        {"schema":1,"package_id":"shape.fixture","name":"Shape fixture","author":"Fixture","version":"1",
-         "target":{"platform":"windows-x64","character_id":"chr_test","world_resource":"chr_test.world","ui_resource":"chr_test.ui"},
-         "meshes":[],"component_rules":[],
-         "option_groups":[{"id":"body","name":"Body","default":"on","choices":[{"id":"on","name":"On"},{"id":"off","name":"Off"}]}],
-         "parameters":[{"id":"size","name":"Size","min":0,"max":1000,"default":500,"neutral":0,"step":10},
-                       {"id":"trim","name":"Trim","min":100,"max":900,"default":500,"neutral":100,"step":20,"available_when":{"eq":["body","on"]}}],
-         "appearances":[{"id":"base","name":"Base"}],"default_appearance_id":"base"}
-        """)!.AsObject();
-        if (minor < 3) manifest.Remove("parameters");
+        var manifest = BemTestFixture.Character("shape.fixture", "chr_test");
+        manifest["meshes"] = new JsonArray();
+        manifest["component_rules"] = new JsonArray();
+        manifest["option_groups"] = JsonNode.Parse("""
+            [{"id":"body","name":"Body","default":"on","choices":[{"id":"on","name":"On"},{"id":"off","name":"Off"}]}]
+            """);
+        if (minor >= 3)
+            manifest["parameters"] = JsonNode.Parse("""
+                [{"id":"size","name":"Size","min":0,"max":1000,"default":500,"neutral":0,"step":10},
+                 {"id":"trim","name":"Trim","min":100,"max":900,"default":500,"neutral":100,"step":20,"available_when":{"eq":["body","on"]}}]
+                """);
+        manifest["appearances"] = JsonNode.Parse("""[{"id":"base","name":"Base"}]""");
+        manifest["default_appearance_id"] = "base";
         return manifest;
     }
 
-    private static void Write(string path, JsonObject manifest, ushort minor = 3)
-    {
-        byte[] bytes = Encoding.UTF8.GetBytes(manifest.ToJsonString());
-        using var writer = new BinaryWriter(File.Create(path));
-        writer.Write(new byte[] {66,69,77,0,80,75,71,0}); writer.Write((ushort)1); writer.Write(minor);
-        writer.Write(40u); writer.Write((ulong)(40 + bytes.Length)); writer.Write((ulong)bytes.Length); writer.Write(0u); writer.Write(0u); writer.Write(bytes);
-    }
+    private static void Write(string path, JsonObject manifest, ushort minor = 3) =>
+        BemTestFixture.Write(path, manifest, minor);
 
     private static async Task Main(string[] args)
     {
@@ -85,7 +74,7 @@ internal static class Program
             Reject(() => BemPackageService.ReadMetadata(file, true), "Accepted duplicate parameter metadata");
             Write(file, Manifest(0), 0);
             Check(!BemPackageService.ReadMetadata(file).IsComposable, "Legacy 1.0 appearance package regressed");
-            Check(BemInspectionSummary.Read("{\"format\":\"BEMv1.3\"}").AlreadyPackaged, "Report UI failed to recognize 1.3");
+            BemReportChecks.Run(Check);
             string report = new JsonObject { ["package"] = Manifest() }.ToJsonString();
             Check(BemReportPresentation.Package(report).Contains("形态滑条：Size、Trim"), "Package report omitted slider metadata");
             if (args.Length > 0)

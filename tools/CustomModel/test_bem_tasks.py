@@ -2,11 +2,9 @@ import contextlib
 import copy
 import io
 import json
-import os
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +13,7 @@ import bem_v1 as bem
 import bem_projects
 import bem_tasks
 from bem_export import prepare_export
+from bem_test_support import uses_validator, validate
 from bem_tool import convert, main
 from test_bem_v1 import fixture
 from test_hash_lod_lowering import fixture as source_fixture
@@ -25,12 +24,6 @@ class ExportTaskTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-
-    def native(self, path):
-        validator = os.environ.get('BEM_VALIDATOR')
-        if validator:
-            result = subprocess.run([validator, str(path)], capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def project(self, builder=None):
         builder = builder or fixture()
@@ -45,6 +38,7 @@ class ExportTaskTests(unittest.TestCase):
         path.write_text(json.dumps(dict(manifest=builder.m, payload_files=names)), encoding='utf-8')
         return path
 
+    @uses_validator
     def test_portable_reopen_repeated_build_and_stable_id(self):
         source = self.project()
         task = self.root / 'character.bemproj.json'
@@ -65,7 +59,7 @@ class ExportTaskTests(unittest.TestCase):
         self.assertEqual(bem.package_minor(package), 0)
         self.assertEqual(bem.read_package(package)[0]['package_id'], 'test.package')
         self.assertEqual(bem.load_json(task), saved)
-        self.native(package)
+        validate(self, package)
 
     def test_workspace_init_copies_pack_inputs_and_builds(self):
         source = self.project()
@@ -73,9 +67,9 @@ class ExportTaskTests(unittest.TestCase):
         (source.parent/'panel/index.html').write_text('<main>controls</main>')
         source.write_text(json.dumps(dict(bem.load_json(source), ui='panel')), encoding='utf8')
         workspace = self.root / 'workspace'
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(main(['workspace', 'init', str(workspace), '--source', str(source), '--mode', 'pack']), 0)
-            self.assertEqual(main(['build', str(workspace / 'export.bemproj.json')]), 0)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(main(['workspace', 'init', str(workspace), '--source', str(source), '--mode', 'pack']), 0, report.getvalue())
+            self.assertEqual(main(['build', str(workspace / 'export.bemproj.json')]), 0, report.getvalue())
         for directory in ('source', 'recipe', 'project', 'textures', 'dist', 'reports'):
             self.assertTrue((workspace / directory).is_dir())
         self.assertTrue((workspace / 'project' / 'project.json').is_file())
@@ -114,6 +108,7 @@ class ExportTaskTests(unittest.TestCase):
         task.write_text(json.dumps(data), encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'overwrite'): bem_tasks.load_task(task)
 
+    @uses_validator
     def test_alias_fixed_project_is_upgraded_with_matching_semantics(self):
         builder = fixture()
         builder.m['target']['components'][0]['bone_name_aliases'] = [dict(index=0, resource='world', name='bone0_typo')]
@@ -131,7 +126,7 @@ class ExportTaskTests(unittest.TestCase):
         self.assertEqual(second['components'][0]['operation'], 'hide')
         draws = manifest['meshes'][0]['draws']
         self.assertEqual(payloads[draws[0]['indices']], struct.pack('<3H', 0, 1, 2))
-        self.native(output)
+        validate(self, output)
 
     def test_alias_reader_does_not_accept_unversioned_fixed_manifest(self):
         builder = fixture()
@@ -161,6 +156,7 @@ class ExportTaskTests(unittest.TestCase):
         path.write_text(json.dumps(recipe), encoding='utf-8')
         return source, path
 
+    @uses_validator
     def test_recipe_alias_conversion_matches_native_validator(self):
         source, recipe = self.conversion()
         (self.root/'panel').mkdir()
@@ -172,8 +168,9 @@ class ExportTaskTests(unittest.TestCase):
         self.assertEqual(result['format_version'], '1.2')
         self.assertEqual(result['package']['package_id'], 'creator.fixed-id')
         self.assertIn('ui', bem.read_package(result['output'])[0])
-        self.native(result['output'])
+        validate(self, result['output'])
 
+    @uses_validator
     def test_automatic_alias_float_skin_task_keeps_its_generated_id(self):
         from test_component_auto import AutoTests
         source = AutoTests()
@@ -194,8 +191,9 @@ class ExportTaskTests(unittest.TestCase):
                 result = bem_tasks.build_task(bem_tasks.load_task(task))
                 self.assertEqual(result['format_version'], '1.2')
                 self.assertEqual(result['package']['package_id'], identity)
-                self.native(result['output'])
+                validate(self, result['output'])
 
+    @uses_validator
     def test_float_skin_conversion_is_native_v12(self):
         source, recipe = self.conversion(float_skin=True)
         output = self.root / 'float.bem'
@@ -205,8 +203,9 @@ class ExportTaskTests(unittest.TestCase):
         skin = manifest['meshes'][0]['streams'][2]
         self.assertEqual(skin['stride'], 32)
         self.assertEqual(struct.unpack_from('<4f4I', payloads[skin['payload']]), (.5, .5, 0, 0, 0, 1, 0, 0))
-        self.native(output)
+        validate(self, output)
 
+    @uses_validator
     def test_texture_slots_receive_capability_on_project_export(self):
         from test_bem_v12 import Bem12Tests
         from test_bem_v11 import fixture as composable_fixture
@@ -219,7 +218,7 @@ class ExportTaskTests(unittest.TestCase):
         bem.write_package(output, manifest, payloads)
         self.assertEqual(bem.package_minor(output), 2)
         self.assertIn('texture-slots', manifest['required_capabilities'])
-        self.native(output)
+        validate(self, output)
 
 
 if __name__ == '__main__': unittest.main()

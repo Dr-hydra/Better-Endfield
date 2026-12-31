@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <cstring>
+#include <string_view>
 
 namespace BetterEndfieldNext::MmdOverlayProtocol {
 
@@ -57,6 +59,7 @@ enum class MessageCode : uint32_t {
     CameraMode = 15,      // argument in status.camera_mode
     WorkSelected = 16,
     LoopChanged = 17,
+    FaceFallback = 18,
 };
 
 enum Feature : uint32_t {
@@ -106,6 +109,47 @@ struct Shared {
     Command commands[kCommandCapacity];
 };
 #pragma pack(pop)
+
+// The writer publishes every 50 ms, including idle and paused states. A
+// consistent read of unchanged memory proves neither liveness nor delivery.
+struct StatusWatch {
+    uint64_t last_progress = 0;
+    uint32_t sequence = 0;
+    bool observed = false, live = false;
+
+    void Observe(uint32_t value, uint64_t now, bool process_known) {
+        if (value & 1u) return;
+        if (!observed) {
+            observed = true;
+            last_progress = now;
+            sequence = value;
+            live = process_known && value != 0;
+        } else if (value != sequence) {
+            last_progress = now;
+            sequence = value;
+            live = true;
+        }
+    }
+    bool Current(uint64_t now) const { return live && now - last_progress < 2000; }
+    bool Abandoned(uint64_t now) const { return now - last_progress >= 30000; }
+};
+
+#if defined(_WIN32)
+inline bool TrySend(Shared& shared, CommandType type, int32_t argument, double value, std::string_view text) {
+    if (text.size() >= kTextCapacity || text.find('\0') != std::string_view::npos) return false;
+    const uint32_t write = static_cast<uint32_t>(InterlockedCompareExchange(&shared.command_write, 0, 0));
+    const uint32_t read = static_cast<uint32_t>(InterlockedCompareExchange(&shared.command_read, 0, 0));
+    if (write - read >= kCommandCapacity) return false;
+    Command& slot = shared.commands[write % kCommandCapacity];
+    slot.type = static_cast<uint32_t>(type);
+    slot.argument = argument;
+    slot.value = value;
+    if (!text.empty()) std::memcpy(slot.text, text.data(), text.size());
+    slot.text[text.size()] = '\0';
+    InterlockedIncrement(&shared.command_write);
+    return true;
+}
+#endif
 
 inline std::wstring MappingName(DWORD game_pid) {
     return L"Local\\BetterEndfieldNext.Mmd." + std::to_wstring(game_pid);

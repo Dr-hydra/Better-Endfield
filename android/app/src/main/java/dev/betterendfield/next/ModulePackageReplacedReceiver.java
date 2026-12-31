@@ -3,7 +3,6 @@ package dev.betterendfield.next;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.util.Log;
 import java.io.IOException;
 
 /** Keep the update-started Application alive briefly for the framework callback. */
@@ -30,7 +29,7 @@ public final class ModulePackageReplacedReceiver extends BroadcastReceiver {
                             connected ? "package_replace=connected" : "package_replace=timeout");
                 } catch (IOException | RuntimeException unavailable) {
                     OverlaySettingsDiagnostics.record(context, "package_replace=unavailable");
-                    Log.w("BetterEndfieldNext.Settings", "package replacement framework wait unavailable");
+                    AppLog.w("BetterEndfieldNext.Settings", "package replacement framework wait unavailable");
                 } finally {
                     pending.finish();
                 }
@@ -38,7 +37,7 @@ public final class ModulePackageReplacedReceiver extends BroadcastReceiver {
             started = true;
         } catch (RuntimeException unavailable) {
             OverlaySettingsDiagnostics.record(context, "package_replace=unavailable");
-            Log.w("BetterEndfieldNext.Settings", "package replacement framework worker unavailable");
+            AppLog.w("BetterEndfieldNext.Settings", "package replacement framework worker unavailable");
         } finally {
             // Release even if thread creation fails before its own finally runs.
             if (!started) pending.finish();

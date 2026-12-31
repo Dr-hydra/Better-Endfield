@@ -1,11 +1,16 @@
 #include "core/hook_broker.h"
+#include "core/log.h"
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <thread>
 #include <vector>
 #include <iostream>
-namespace betterendfieldnext { void LogError(const char*,const char*) {} void LogInfo(const char*,const char*) {} }
+namespace betterendfieldnext {
+void LogError(const char*,const char*) {}
+int RuntimeLogEnabled(void*,const char*,BE_LogLevel){return 0;}
+void RuntimeLog(void*,const char*,BE_LogLevel,const char*){assert(false);}
+}
 static std::atomic_int inside{0}, maximum{0}, installs{0}, commits{0}, destroys{0};
 static bool failInstall=false;
 extern "C" int DobbyHook(void*,void*,void**){return -1;} // Brokers must patch through the chain.

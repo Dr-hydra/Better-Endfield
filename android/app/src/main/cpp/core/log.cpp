@@ -1,45 +1,39 @@
 #include "log.h"
+#include "logging.h"
 
-#include <android/log.h>
-
-#include <cstdio>
 #include <cstdlib>
-#include <mutex>
-#include <unistd.h>
+#include <filesystem>
 
 namespace betterendfieldnext {
 namespace {
-
-constexpr char kLogTag[] = "BetterEndfieldNext";
-
-void Write(int priority, const char* component, const char* message) {
-    __android_log_print(priority, kLogTag, "[%s] %s", component, message);
-    const char* diagnostics = std::getenv("BETTER_ENDFIELD_NEXT_DIAGNOSTICS_PATH");
-    if (diagnostics != nullptr && *diagnostics != '\0') {
-        static std::mutex mutex;
-        std::lock_guard lock(mutex);
-        if (FILE* file = std::fopen(diagnostics, "a")) {
-            if (std::fseek(file, 0, SEEK_END) == 0 && std::ftell(file) > 1024 * 1024) {
-                std::fclose(file);
-                file = std::fopen(diagnostics, "w");
-                if (!file) return;
-            }
-            std::fprintf(file, "[tid=%d][%s] %s\n", static_cast<int>(gettid()), component, message);
-            std::fclose(file);
-        }
-    }
+BetterEndfieldNext::Host::Logger& RuntimeLogger() {
+    // The Android runtime and its callbacks live for the game process lifetime.
+    static auto* logger = [] {
+        auto* instance = new BetterEndfieldNext::Host::Logger();
+        if (const char* level = std::getenv("BETTER_ENDFIELD_NEXT_LOGGING"))
+            instance->Configure(level);
+        const char* path = std::getenv("BETTER_ENDFIELD_NEXT_DIAGNOSTICS_PATH");
+        const std::filesystem::path file(path ? path : "");
+        instance->Initialize(file.parent_path(), file.filename());
+        return instance;
+    }();
+    return *logger;
 }
+} // namespace
 
-}  // namespace
-
+void ConfigureLogging(const char* settings) {
+    RuntimeLogger().Configure(settings ? settings : "");
+}
+int RuntimeLogEnabled(void*, const char* component, BE_LogLevel level) {
+    return RuntimeLogger().Enabled(component ? component : "host", level);
+}
+void RuntimeLog(void*, const char* component, BE_LogLevel level, const char* message) {
+    RuntimeLogger().Write(component ? component : "host", level, message ? message : "");
+}
 void LogInfo(const char* component, const char* message) {
-    // MIUI suppresses injected native INFO messages for this game process.
-    // Keep alpha diagnostics visible without using fatal/error severity.
-    Write(ANDROID_LOG_WARN, component, message);
+    RuntimeLog(nullptr, component, BE_Log_Info, message);
 }
-
 void LogError(const char* component, const char* message) {
-    Write(ANDROID_LOG_ERROR, component, message);
+    RuntimeLog(nullptr, component, BE_Log_Error, message);
 }
-
-}  // namespace betterendfieldnext
+} // namespace betterendfieldnext

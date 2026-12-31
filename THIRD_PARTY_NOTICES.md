@@ -39,13 +39,6 @@ is included in the APK.
   The bounded portable parser, transactional file handling and camera path format
   are adapted/implemented for Better Endfield. No EIEM binaries or assets are included.
 
-### Character semantic mapping reference
-
-`native/shared/motion/character_mapping.h` contains semantic bone/morph-name mappings
-reviewed against Sasye/EIEM `src/bone_map.h` and `src/smc_face.h` at
-`8b46b76b33e3f61825b6b8c55d983bcf2c1bc94c` (AGPL-3.0).
-No upstream executable, private SMC memory layout, hash constant, or game asset is included.
-
 ### DirectVmd body playback (2026-09-29)
 
 `native/modules/camera/eiem/upstream/` is a source snapshot of Sasye/EIEM at

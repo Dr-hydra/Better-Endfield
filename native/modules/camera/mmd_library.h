@@ -4,7 +4,7 @@
 // only read it. set.ini is UTF-8:
 //   [set]
 //   name=Display name
-//   motion=motion.vmd      ; body/face motion VMD (required)
+//   motion=motion.vmd      ; body/face motion VMD (required unless camera is supplied)
 //   camera=camera.vmd      ; optional, falls back to the motion's camera keys
 //   face=face.vmd          ; optional, replaces the motion's morph keys
 //   motion2..motion4       ; optional, squad playback: 2nd..4th dancer
@@ -12,7 +12,10 @@
 //   music=music.mp3        ; optional WAV/MP3/M4A/AAC/FLAC/WMA/OGG
 //   audio_offset=0         ; seconds; music position = motion time + offset
 // File entries must be plain names inside the work folder.
+#include "utf8.h"
 #include <algorithm>
+#include <cctype>
+#include <limits>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -24,7 +27,8 @@
 
 namespace BetterEndfieldNext::MmdLibrary {
 
-inline constexpr size_t kMaxWorks = 512;
+inline constexpr size_t kMaxAndroidWorks = 512; // bounded status JSON, not a desktop list limit
+inline constexpr size_t kMaxTitle = 120, kMaxFileName = 200; // Unicode code points
 inline constexpr uintmax_t kMaxSetFileBytes = 16u * 1024u;
 inline constexpr size_t kExtraDancers = 3; // motion2..motion4
 
@@ -55,7 +59,8 @@ inline std::string ToUtf8(const std::filesystem::path& path) {
 
 // Only a bare file name is accepted: no separators, drive letters or "..".
 inline bool PlainFileName(std::string_view name) {
-    if (name.empty() || name.size() > 200 || name == "." || name == "..") return false;
+    if (name.empty() || name == "." || name == ".." ||
+        CameraText::Prefix(name, kMaxFileName).size() != name.size()) return false;
     for (char character : name) {
         if (character == '/' || character == '\\' || character == ':' ||
             static_cast<unsigned char>(character) < ' ') {
@@ -76,7 +81,12 @@ inline bool LoadWork(const std::filesystem::path& folder, Work& work, std::strin
         return false;
     }
     std::ifstream input(file, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::string text(static_cast<size_t>(size), '\0');
+    if (!input.read(text.data(), static_cast<std::streamsize>(text.size())) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad()) {
+        error = "set.ini changed or could not be read completely";
+        return false;
+    }
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
         static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
         text.erase(0, 3);
@@ -84,7 +94,7 @@ inline bool LoadWork(const std::filesystem::path& folder, Work& work, std::strin
     Work next;
     next.folder = folder;
     next.folder_name = ToUtf8(folder.filename());
-    next.name = next.folder_name;
+    next.name = CameraText::Prefix(next.folder_name, kMaxTitle);
     size_t position = 0;
     while (position <= text.size()) {
         size_t end = text.find('\n', position);
@@ -107,7 +117,10 @@ inline bool LoadWork(const std::filesystem::path& folder, Work& work, std::strin
             target = folder / FromUtf8(value);
             return true;
         };
-        if (key == "name" && !value.empty()) next.name = value.substr(0, 120);
+        if (key == "name" && !value.empty()) {
+            const auto title = CameraText::Prefix(value, kMaxTitle);
+            if (!title.empty()) next.name = title;
+        }
         else if (key == "motion") { if (!file_entry(next.motion)) return false; }
         else if (key == "camera") { if (!file_entry(next.camera)) return false; }
         else if (key == "face") { if (!file_entry(next.face)) return false; }
@@ -130,20 +143,51 @@ inline bool LoadWork(const std::filesystem::path& folder, Work& work, std::strin
     return true;
 }
 
-inline std::vector<Work> Scan(const std::filesystem::path& root) {
-    std::vector<Work> works;
+// Listing a work does not require retaining its full set of filesystem paths.
+struct Entry {
+    std::string folder_name, name;
+    bool camera, face, music;
+};
+
+struct Catalogue {
+    std::vector<Entry> items;
+    size_t omitted = 0;
+};
+
+inline Catalogue Scan(const std::filesystem::path& root, size_t id_capacity,
+        size_t limit = std::numeric_limits<size_t>::max()) {
+    Catalogue catalogue;
+    auto& items = catalogue.items;
     std::error_code status;
-    if (!std::filesystem::is_directory(root, status)) return works;
+    if (!std::filesystem::is_directory(root, status)) return catalogue;
+    const auto less = [](const Entry& a, const Entry& b) {
+        return a.name == b.name ? a.folder_name < b.folder_name : a.name < b.name;
+    };
     for (std::filesystem::directory_iterator it(root, status), end; !status && it != end;
          it.increment(status)) {
-        if (!it->is_directory(status) || works.size() >= kMaxWorks) continue;
+        std::error_code item_status;
+        if (!it->is_directory(item_status)) continue;
         Work work;
         std::string error;
-        if (LoadWork(it->path(), work, error)) works.push_back(std::move(work));
+        if (!LoadWork(it->path(), work, error)) continue;
+        if (work.folder_name.size() >= id_capacity || !PlainFolderName(work.folder_name)) {
+            ++catalogue.omitted;
+            continue;
+        }
+        items.push_back({std::move(work.folder_name), std::move(work.name),
+            !work.camera.empty(), !work.face.empty(), !work.music.empty()});
+        if (limit != std::numeric_limits<size_t>::max()) {
+            // Keep the lexicographically first N independent of directory traversal order.
+            std::push_heap(items.begin(), items.end(), less);
+            if (items.size() > limit) {
+                std::pop_heap(items.begin(), items.end(), less);
+                items.pop_back();
+                ++catalogue.omitted;
+            }
+        }
     }
-    std::sort(works.begin(), works.end(),
-        [](const Work& a, const Work& b) { return a.name < b.name; });
-    return works;
+    std::sort(items.begin(), items.end(), less);
+    return catalogue;
 }
 
 } // namespace BetterEndfieldNext::MmdLibrary

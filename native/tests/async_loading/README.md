@@ -66,11 +66,19 @@ ledger. These are submission controls, not GPU fences or performance results.
 
 No additional production source is needed for this header-only helper. Both
 PC and Android targets already compile `bem.cpp`; rebuild their existing core.
-Standalone targets: `async_loading_tests`, `BetterEndfieldNext.BemV11CapacityTests`,
-`BetterEndfieldNext.BemV13MorphTests` in `native/tests/async_loading/CMakeLists.txt`.
-Local build directory: `artifacts/async-loading-tests-20261003` (MSVC Release).
-Run `ctest --test-dir artifacts/async-loading-tests-20261003 -C Release --output-on-failure`.
+For the current checkout, run these commands from the repository root on Windows.
 
+```powershell
+python -B scripts/build_workspace_tests.py --suite custom_model.core --suite custom_model.loadstate --suite custom_model.v14_resource
+python -B scripts/run_workspace_tests.py --suite custom_model.core --suite custom_model.loadstate --suite custom_model.v14_resource
+```
+
+The standalone CMake project declares `async_loading_tests`, `BetterEndfieldNext.BemV11CapacityTests`,
+`BetterEndfieldNext.BemV13MorphTests` and `BetterEndfieldNext.AnimationDriverTests`.
+With Python available, `BetterEndfieldNext.BemV14ResourceTests` generates and checks
+the multi-resource fixtures. This extra target can be omitted independently.
+
+Historical validation on 2026-10-03 covered the three targets registered then.
 Local validation: all three CTest targets passed; new scheduler/ownership/frame/
 real BEM tests passed 55 checks. Large concurrency fixtures use declared sizes
 and gated CPU backends, not four real 400 MiB allocations or a performance run.

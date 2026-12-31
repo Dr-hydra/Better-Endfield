@@ -1,10 +1,14 @@
 #include <BetterEndfieldNext/ModuleApi.h>
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
 #include <BetterEndfieldNext/LocalMusic.h>
 #include <BetterEndfieldNext/MusicControl.h>
 
 #include "music_bank.h"
 #include "omni_pcm_abi.h"
 #include "bgm_pause.h"
+#include "../../shared/config_bool.h"
 #include "ogg_track.h"
 
 #include <Windows.h>
@@ -54,18 +58,19 @@ constexpr uint32_t kAudioInputPluginId = 200u;
 constexpr uint32_t kRingCapacityFrames = 131072u;
 constexpr uint32_t kMaximumCallbackFrames = 16384u;
 constexpr uint32_t kWorkerReadFrames = 2048u;
+constexpr uint32_t kWorkerFreeFrames = 8192u;
+constexpr uint64_t PrebufferFrames(uint32_t output_rate, uint32_t ms) {
+    // The producer stops filling when less than one write allowance remains.
+    return std::min<uint64_t>(uint64_t(output_rate) * ms / 1000u,
+        kRingCapacityFrames - kWorkerFreeFrames);
+}
 constexpr uint64_t kSourceRetryDelayMs = 2000u;
 constexpr uint32_t kAudibleOutputDelayMs = 100u;
 constexpr uint64_t kCallbackDrainTimeoutMs = 2000u;
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 bool g_hooks_installed = false;
 
-void Log(const std::string& message) {
-    if (g_host && g_host->log) {
-        g_host->log(g_host->context, kModuleId, message.c_str());
-    }
-}
 
 const char* ResultName(BE_Result result) {
     switch (result) {
@@ -130,13 +135,18 @@ struct MusicConfig {
     double target_latency = 0.4;
     uint32_t prebuffer_ms = 150;
     bool fallback_to_native = true;
-    bool diagnostics = false;
     bool local_playback = true;
+    uint64_t connection_generation = 0;
+
+    bool SameConnection(const MusicConfig& other) const {
+        return enabled == other.enabled && client_id == other.client_id &&
+            _wcsicmp(backend_exe.c_str(),other.backend_exe.c_str()) == 0;
+    }
 };
 
 std::mutex g_config_mutex;
 MusicConfig g_config;
-std::atomic<uint64_t> g_config_generation{0};
+std::atomic<bool> g_input_available{false};
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_replace_login{true};
 std::atomic<bool> g_replace_meta{true};
@@ -149,12 +159,7 @@ bool ParseBool(const std::unordered_map<std::string, std::string>& values,
     if (found == values.end()) {
         return fallback;
     }
-    std::string value = found->second;
-    std::transform(value.begin(), value.end(), value.begin(),
-        [](unsigned char character) {
-            return static_cast<char>(std::tolower(character));
-        });
-    return value == "true" || value == "1" || value == "yes" || value == "on";
+    return BetterEndfieldNext::Config::Boolean(std::string_view(found->second)).value_or(false);
 }
 
 double ParseNumber(const std::unordered_map<std::string, std::string>& values,
@@ -165,7 +170,7 @@ double ParseNumber(const std::unordered_map<std::string, std::string>& values,
     }
     char* end = nullptr;
     const double result = std::strtod(found->second.c_str(), &end);
-    return end != found->second.c_str() && std::isfinite(result)
+    return end != found->second.c_str() && !*end && std::isfinite(result)
         ? std::clamp(result, minimum, maximum)
         : fallback;
 }
@@ -202,7 +207,9 @@ MusicConfig ParseConfiguration(const char* configuration) {
     // module can run for local playback only.
     result.enabled = ParseBool(values, "music_replacement_enabled",
         ParseBool(values, "enabled", false));
-    result.local_playback = ParseBool(values, "local_playback_enabled", true);
+    const bool module = ParseBool(values,"enabled",true);
+    result.enabled = module && result.enabled;
+    result.local_playback = module && ParseBool(values, "local_playback_enabled", true);
     if (const auto found = values.find("backend_exe"); found != values.end()) {
         result.backend_exe = Utf8ToWide(found->second);
     }
@@ -217,7 +224,6 @@ MusicConfig ParseConfiguration(const char* configuration) {
     result.prebuffer_ms = static_cast<uint32_t>(ParseNumber(
         values, "prebuffer_ms", 150.0, 50.0, 1000.0));
     result.fallback_to_native = ParseBool(values, "fallback_to_native", true);
-    result.diagnostics = ParseBool(values, "diagnostics", false);
     return result;
 }
 
@@ -323,6 +329,9 @@ uint32_t OmniRingPush(const float* interleaved, uint32_t frames) noexcept {
 }
 
 namespace LocalTrack {
+std::atomic<uint64_t> current_token{0};
+std::atomic<uint64_t> output_failed_token{0};
+std::atomic<int32_t> state{BE_LocalMusic_Idle};
 std::atomic<bool> playing{false};         // output wanted (not paused)
 std::atomic<uint64_t> consumed_frames{0}; // frames Wwise took since base
 std::atomic<bool> output_active{false};
@@ -446,7 +455,7 @@ bool Resolve(RuntimeMethod& method, bool required = true) {
     if (status == BE_Result_Ok && method.resolved.method_pointer) {
         return true;
     }
-    Log(std::string("[music.contract] ") + (required ? "required" : "optional") +
+    BE_LOG(Info, std::string("[music.contract] ") + (required ? "required" : "optional") +
         " method unavailable=" + method.key + " result=" + ResultName(status));
     return false;
 }
@@ -459,7 +468,7 @@ bool Resolve(RuntimeField& field) {
         field.offset = result.offset;
         return true;
     }
-    Log(std::string("[music.contract] field unavailable=") + field.key +
+    BE_LOG(Warn, std::string("[music.contract] field unavailable=") + field.key +
         " result=" + ResultName(status));
     return false;
 }
@@ -474,7 +483,7 @@ bool Hook(RuntimeMethod& method, void* detour, void** original,
     if (status == BE_Result_Ok) {
         return true;
     }
-    Log(std::string("[music.contract] ") + (required ? "required" : "optional") +
+    BE_LOG(Info, std::string("[music.contract] ") + (required ? "required" : "optional") +
         " hook failed=" + method.key + " result=" + ResultName(status));
     return !required;
 }
@@ -653,7 +662,6 @@ std::atomic<uint64_t> g_source_callback_baseline{0};
 std::atomic<uint32_t> g_audio_callbacks_inflight{0};
 std::atomic<bool> g_audio_callbacks_stopping{false};
 std::atomic<bool> g_shutdown_requested{false};
-std::atomic<bool> g_worker_started{false};
 std::thread g_worker;
 
 BE_ResolvedClassV1 g_game_object_class{};
@@ -1008,7 +1016,7 @@ bool EnsureAudioInputSource() {
     if (!is_plugin_registered(kSourcePluginType, kAudiokineticCompanyId,
             kAudioInputPluginId,
             const_cast<void*>(g_ak_is_plugin_registered.resolved.method_info))) {
-        Log("[music.wwise] Audio Input source plugin is unavailable");
+        BE_LOG(Warn, "[music.wwise] Audio Input source plugin is unavailable");
         ScheduleSourceRetry();
         return false;
     }
@@ -1020,7 +1028,7 @@ bool EnsureAudioInputSource() {
             static_cast<uint32_t>(kAudioInputBank.size()), &loaded_bank_id,
             const_cast<void*>(g_ak_load_bank_memory_copy.resolved.method_info));
         if (result != 1 || loaded_bank_id != kBankId) {
-            Log("[music.wwise] embedded Audio Input bank load failed result=" +
+            BE_LOG(Error, "[music.wwise] embedded Audio Input bank load failed result=" +
                 std::to_string(result) + " bank=" +
                 std::to_string(loaded_bank_id));
             ScheduleSourceRetry();
@@ -1031,13 +1039,18 @@ bool EnsureAudioInputSource() {
 
     if (!CreateAudioGameObject() ||
         (!g_audio_game_object_registered && !RegisterAudioGameObject())) {
-        Log("[music.wwise] Audio Input GameObject setup failed");
+        BE_LOG(Error, "[music.wwise] Audio Input GameObject setup failed");
         ScheduleSourceRetry();
         return false;
     }
     g_audio_game_object_registered = true;
-    const uint32_t sample_rate = std::max(get_sample_rate(
-        const_cast<void*>(g_ak_get_sample_rate.resolved.method_info)), 1u);
+    const uint32_t sample_rate = get_sample_rate(
+        const_cast<void*>(g_ak_get_sample_rate.resolved.method_info));
+    if (!sample_rate) {
+        BE_LOG(Info, "[music.wwise] waiting for output sample rate");
+        ScheduleSourceRetry();
+        return false;
+    }
     g_output_sample_rate.store(sample_rate, std::memory_order_release);
     g_channel_config = standard_config(kStereoSpeakerMask,
         const_cast<void*>(g_channel_config_standard.resolved.method_info));
@@ -1058,7 +1071,7 @@ bool EnsureAudioInputSource() {
     g_last_sample_callback_tick.store(0, std::memory_order_release);
     const uint32_t playing_id = PostAudioInputEvent();
     if (!playing_id) {
-        Log("[music.wwise] PostAudioInputEvent returned zero");
+        BE_LOG(Info, "[music.wwise] PostAudioInputEvent returned zero");
         ScheduleSourceRetry();
         return false;
     }
@@ -1066,7 +1079,7 @@ bool EnsureAudioInputSource() {
     if (!captured) {
         g_custom_playing_id.store(playing_id, std::memory_order_release);
     } else if (captured != playing_id) {
-        Log("[music.wwise] callback Playing ID mismatch");
+        BE_LOG(Warn, "[music.wwise] callback Playing ID mismatch");
         ExecuteAction(0, playing_id);
         ScheduleSourceRetry();
         return false;
@@ -1077,7 +1090,7 @@ bool EnsureAudioInputSource() {
     }
     g_source_state.store(2, std::memory_order_release);
     g_source_started_tick.store(GetTickCount64(), std::memory_order_release);
-    Log("[music.wwise] persistent stereo Audio Input event started playingId=" +
+    BE_LOG(Info, "[music.wwise] persistent stereo Audio Input event started playingId=" +
         std::to_string(playing_id) + " sampleRate=" +
         std::to_string(sample_rate) + " callbacksReady=" +
         (g_callbacks_ready.load(std::memory_order_acquire) ? "true" : "false"));
@@ -1155,14 +1168,14 @@ void SetCustomPaused(bool paused) noexcept {
 void EngageReplacement() {
     if (!g_replacement_engaged) {
         g_replacement_engaged = true;
-        Log("[music.policy] custom music engaged");
+        BE_LOG(Info, "[music.policy] custom music engaged");
     }
 }
 
 void DisengageReplacement(const char* reason) {
     if (g_replacement_engaged) {
         g_replacement_engaged = false;
-        Log(std::string("[music.policy] custom music disengaged reason=") +
+        BE_LOG(Info, std::string("[music.policy] custom music disengaged reason=") +
             (reason ? reason : "unknown"));
     }
 }
@@ -1180,30 +1193,51 @@ const BE_MusicControlApiV1 kMusicControlApi{1, sizeof(BE_MusicControlApiV1), &Ac
 
 // Local playback (LocalMusic.h) has priority over OmniMix and the game's music
 // while a track is open. Returns true when it handled this tick.
+uint64_t g_output_wait_since = 0, g_output_wait_token = 0;
+
 bool PumpLocalMusicPolicy() {
     if (!g_local_owns_ring.load(std::memory_order_acquire)) {
+        g_output_wait_since = 0;
         LocalTrack::output_active.store(false, std::memory_order_release);
         if (g_local_policy_engaged) {
             g_local_policy_engaged = false;
             SetCustomPaused(true);
             if (!g_bgm_pause_requests.Active()) RestoreNativeMusic();
-            Log("[music.local] local track closed; native/OmniMix policy resumes");
+            BE_LOG(Info, "[music.local] local track closed; native/OmniMix policy resumes");
         }
         return false;
     }
     if (!g_local_policy_engaged) {
         g_local_policy_engaged = true;
         DisengageReplacement("local_track");
-        Log("[music.local] local track owns the Audio Input channel");
+        BE_LOG(Info, "[music.local] local track owns the Audio Input channel");
     }
-    const bool source = EnsureAudioInputSource();
+    const auto token = LocalTrack::current_token.load(std::memory_order_acquire);
+    const auto state = LocalTrack::state.load(std::memory_order_acquire);
+    const bool source = g_input_available.load() && EnsureAudioInputSource();
     const bool playing = LocalTrack::playing.load(std::memory_order_acquire);
-    SetCustomPaused(!source || !playing);
-    PauseNativeMusic(true);
-    const uint64_t last_callback = g_last_sample_callback_tick.load(
-        std::memory_order_acquire);
-    LocalTrack::output_active.store(source && last_callback &&
-        GetTickCount64() - last_callback < 500, std::memory_order_release);
+    const bool game_paused = g_game_pause_requested.load(std::memory_order_acquire);
+    SetCustomPaused(!source || !playing || game_paused);
+    const uint64_t now = GetTickCount64();
+    const uint64_t last_callback = g_last_sample_callback_tick.load(std::memory_order_acquire);
+    const bool ready = source && g_format_seen.load(std::memory_order_acquire) &&
+        g_sample_callbacks.load() > g_source_callback_baseline.load() &&
+        last_callback && now - last_callback < 500;
+    LocalTrack::output_active.store(ready, std::memory_order_release);
+    // Pausing a local track deliberately keeps the music quiet. Missing
+    // output must not silence the original or freeze a caller's clock forever.
+    if (g_bgm_pause_requests.Active() || (source && state == BE_LocalMusic_Paused) ||
+        (playing && ready)) PauseNativeMusic(true);
+    else RestoreNativeMusic();
+    if (!playing || ready || game_paused || !token) {
+        g_output_wait_since = 0;
+    } else if (!g_output_wait_since || g_output_wait_token != token) {
+        g_output_wait_since = now;
+        g_output_wait_token = token;
+    } else if (now - g_output_wait_since >= 5000) {
+        LocalTrack::output_failed_token.store(token, std::memory_order_release);
+        g_output_wait_since = 0;
+    }
     return true;
 }
 
@@ -1212,7 +1246,7 @@ void PumpMusicPolicy() {
         return;
     }
     if (g_bgm_pause_requests.Active()) {
-        if (!g_external_pause_engaged) Log("[music.policy] window projection BGM pause engaged");
+        if (!g_external_pause_engaged) BE_LOG(Info, "[music.policy] window projection BGM pause engaged");
         g_external_pause_engaged = true;
         PauseNativeMusic(true);
         SetCustomPaused(true);
@@ -1222,7 +1256,7 @@ void PumpMusicPolicy() {
     if (g_external_pause_engaged) {
         g_external_pause_engaged = false;
         RestoreNativeMusic();
-        Log("[music.policy] window projection BGM pause released");
+        BE_LOG(Info, "[music.policy] window projection BGM pause released");
     }
     const bool enabled = g_enabled.load(std::memory_order_acquire);
     if (!enabled) {
@@ -1269,7 +1303,7 @@ void PumpMusicPolicy() {
         g_source_started_tick.store(now, std::memory_order_release);
         SetCustomPaused(false);
         g_stream_activation_pending.store(false, std::memory_order_release);
-        Log("[music.wwise] persistent Audio Input activated for stream=" +
+        BE_LOG(Info, "[music.wwise] persistent Audio Input activated for stream=" +
             std::to_string(g_stream_id.load(std::memory_order_acquire)));
         if (g_fallback_to_native.load(std::memory_order_acquire)) {
             RestoreNativeMusic();
@@ -1285,7 +1319,8 @@ void PumpMusicPolicy() {
         return;
     }
     const bool functional = g_source_state.load(std::memory_order_acquire) == 2 &&
-        callbacks_working && transport_healthy && selected_scope;
+        callbacks_working && (stream_paused || (last_callback && now - last_callback < 3000)) &&
+        transport_healthy && selected_scope;
 
     if (functional && !g_game_pause_requested.load(std::memory_order_acquire)) {
         if (stream_paused) {
@@ -1313,7 +1348,7 @@ void PumpMusicPolicy() {
         source_started && now - source_started >= 3000 &&
         (!last_callback || now - last_callback >= 3000);
     if (callback_stalled) {
-        Log("[music.wwise] Audio Input callback stalled; scheduling source retry");
+        BE_LOG(Warn, "[music.wwise] Audio Input callback stalled; scheduling source retry");
         ScheduleSourceRetry();
         SetCustomPaused(true);
         if (g_fallback_to_native.load(std::memory_order_acquire)) {
@@ -1449,7 +1484,7 @@ template <typename T>
 bool ResolveOmniFunction(HMODULE module, const char* name, T& destination) {
     destination = reinterpret_cast<T>(GetProcAddress(module, name));
     if (!destination) {
-        Log(std::string("[music.omni] missing SDK export=") + name);
+        BE_LOG(Warn, std::string("[music.omni] missing SDK export=") + name);
         return false;
     }
     return true;
@@ -1465,6 +1500,17 @@ struct OmniSession {
     uint64_t last_heartbeat = 0;
     uint64_t last_connect_error_log = 0;
     int64_t bound_stream_id = 0;
+    double requested_latency = -1.0;
+    void ApplyLatency(double requested) {
+        if (requested_latency == requested) return;
+        requested_latency = requested;
+        // The control plane is optional. Keep the backend setting if rejected;
+        // transport, format and heartbeat still have to pass independently.
+        const int result = api.client_set_target_latency ?
+            api.client_set_target_latency(client, instance_id.c_str(), static_cast<float>(requested)) : -1;
+        if (result != 0) BE_LOG(Error, "[music.omni] keeping backend latency; request failed result=" +
+            std::to_string(result));
+    }
     int32_t format_generation = -1;
     int64_t seek_generation = -1;
 
@@ -1483,6 +1529,7 @@ struct OmniSession {
         if (client && !instance_id.empty() && api.client_disconnect_instance) {
             api.client_disconnect_instance(client, instance_id.c_str());
         }
+        requested_latency = -1.0;
         instance_id.clear();
         if (client && api.client_destroy) {
             api.client_destroy(client);
@@ -1530,12 +1577,12 @@ bool LoadOmniSdk(OmniSession& session, const MusicConfig& config) {
         session.library = LoadLibraryExW(candidate.c_str(), nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (session.library) {
-            Log("[music.omni] SDK loaded path=" + WideToUtf8(candidate.wstring()));
+            BE_LOG(Debug, "[music.omni] SDK loaded path=" + WideToUtf8(candidate.wstring()));
             break;
         }
     }
     if (!session.library) {
-        Log("[music.omni] OmniPcmShared.dll was not found or could not be loaded");
+        BE_LOG(Warn, "[music.omni] OmniPcmShared.dll was not found or could not be loaded");
         return false;
     }
 
@@ -1548,18 +1595,19 @@ bool LoadOmniSdk(OmniSession& session, const MusicConfig& config) {
     OMNI_RESOLVE(close, "OmniPcm_Close");
     OMNI_RESOLVE(is_open, "OmniPcm_IsOpen");
     OMNI_RESOLVE(get_version, "OmniPcm_GetVersion");
-    OMNI_RESOLVE(get_last_error, "OmniPcm_GetLastError");
     OMNI_RESOLVE(get_snapshot_v2, "OmniPcm_GetSnapshotV2");
     OMNI_RESOLVE(bind_current_stream, "OmniPcm_BindCurrentStream");
     OMNI_RESOLVE(read_frames, "OmniPcm_ReadFrames");
     OMNI_RESOLVE(set_audible_cursor, "OmniPcm_SetAudibleCursor");
     OMNI_RESOLVE(client_create, "OmniPcmClient_Create");
     OMNI_RESOLVE(client_destroy, "OmniPcmClient_Destroy");
-    OMNI_RESOLVE(client_get_last_error, "OmniPcmClient_GetLastError");
+    session.api.client_get_last_error = reinterpret_cast<Omni::ClientGetLastErrorFn>(
+        GetProcAddress(session.library, "OmniPcmClient_GetLastError"));
     OMNI_RESOLVE(client_connect_instance, "OmniPcmClient_ConnectInstance");
     OMNI_RESOLVE(client_heartbeat, "OmniPcmClient_Heartbeat");
     OMNI_RESOLVE(client_disconnect_instance, "OmniPcmClient_DisconnectInstance");
-    OMNI_RESOLVE(client_set_target_latency, "OmniPcmClient_SetTargetLatency");
+    session.api.client_set_target_latency = reinterpret_cast<Omni::ClientSetTargetLatencyFn>(
+        GetProcAddress(session.library, "OmniPcmClient_SetTargetLatency"));
 #undef OMNI_RESOLVE
     if (!ok) {
         session.Unload();
@@ -1579,7 +1627,7 @@ bool LoadOmniSdk(OmniSession& session, const MusicConfig& config) {
         abi_info.max_shared_protocol >= Omni::kVersion2 &&
         (abi_info.sample_format_mask & required_sample_format) != 0;
     if (!compatible) {
-        Log("[music.omni] incompatible SDK ABI encoded=" +
+        BE_LOG(Error, "[music.omni] incompatible SDK ABI encoded=" +
             std::to_string(encoded_abi) + " major=" +
             std::to_string(abi_info.abi_major) + " protocol=" +
             std::to_string(abi_info.min_shared_protocol) + ".." +
@@ -1588,7 +1636,7 @@ bool LoadOmniSdk(OmniSession& session, const MusicConfig& config) {
         session.Unload();
         return false;
     }
-    Log("[music.omni] SDK ABI compatible version=" +
+    BE_LOG(Info, "[music.omni] SDK ABI compatible version=" +
         std::to_string(abi_info.abi_major) + "." +
         std::to_string(abi_info.abi_minor));
     return true;
@@ -1625,6 +1673,7 @@ bool LaunchBackend(const std::wstring& backend_exe) {
 
 bool ConnectOmniSession(OmniSession& session, const MusicConfig& config) {
     if (session.pcm && session.client && !session.instance_id.empty()) {
+        session.ApplyLatency(config.target_latency);
         return true;
     }
     if (!LoadOmniSdk(session, config)) {
@@ -1656,13 +1705,13 @@ bool ConnectOmniSession(OmniSession& session, const MusicConfig& config) {
             session.last_connect_error_log = tick;
             const char* client_error = session.api.client_get_last_error
                 ? session.api.client_get_last_error(session.client) : nullptr;
-            Log("[music.omni] instance connect failed result=" +
+            BE_LOG(Error, "[music.omni] instance connect failed result=" +
                 std::to_string(result) + " error=" +
                 (client_error && *client_error ? client_error : "<none>"));
         }
         if (!session.backend_launched) {
             session.backend_launched = LaunchBackend(config.backend_exe);
-            Log(std::string("[music.omni] backend launch=") +
+            BE_LOG(Info, std::string("[music.omni] backend launch=") +
                 (session.backend_launched ? "started" : "failed"));
         }
         if (session.client) {
@@ -1673,15 +1722,8 @@ bool ConnectOmniSession(OmniSession& session, const MusicConfig& config) {
     }
     session.instance_id = connection.instance_id;
     session.last_connect_error_log = 0;
-    const int latency_result = session.api.client_set_target_latency(
-        session.client, session.instance_id.c_str(),
-        static_cast<float>(config.target_latency));
-    if (latency_result != 0) {
-        Log("[music.omni] target latency update failed result=" +
-            std::to_string(latency_result));
-        session.Disconnect();
-        return false;
-    }
+    session.requested_latency = -1.0;
+    session.ApplyLatency(config.target_latency);
     const std::string map_name = "Global\\OmniMixPlayer_PCM_" +
         session.instance_id;
     session.pcm = session.api.open_instance_utf8(session.instance_id.c_str());
@@ -1691,14 +1733,14 @@ bool ConnectOmniSession(OmniSession& session, const MusicConfig& config) {
     }
     const uint32_t version = session.api.get_version(session.pcm);
     if (version != Omni::kVersion2) {
-        Log("[music.omni] unsupported shared-memory version=" +
+        BE_LOG(Warn, "[music.omni] unsupported shared-memory version=" +
             std::to_string(version));
         session.ClosePcm();
         return false;
     }
     session.last_heartbeat = GetTickCount64();
     g_session_alive.store(true, std::memory_order_release);
-    Log("[music.omni] session connected instance=" + session.instance_id +
+    BE_LOG(Info, "[music.omni] session connected instance=" + session.instance_id +
         " map=" + map_name + " version=" + std::to_string(version));
     return true;
 }
@@ -1711,6 +1753,7 @@ void WorkerMain() {
     std::vector<float> converted;
     converted.reserve(static_cast<size_t>(kWorkerReadFrames) * 12u);
     uint64_t observed_config_generation = UINT64_MAX;
+    uint64_t reported_limit = 0;
     uint32_t observed_output_rate = 0;
     int32_t source_rate = 0;
     int32_t source_channels = 0;
@@ -1720,8 +1763,7 @@ void WorkerMain() {
 
     while (!g_shutdown_requested.load(std::memory_order_acquire)) {
         const MusicConfig config = CopyConfiguration();
-        const uint64_t generation = g_config_generation.load(
-            std::memory_order_acquire);
+        const uint64_t generation = config.connection_generation;
         if (!config.enabled || config.backend_exe.empty() ||
             config.client_id.empty()) {
             if (session.library || session.client || session.pcm) {
@@ -1738,7 +1780,7 @@ void WorkerMain() {
         if (observed_config_generation != UINT64_MAX &&
             observed_config_generation != generation) {
             session.Unload();
-            OmniRingClear();
+            next_connect_attempt = 0;
             audible_delay.Reset();
             source_rate = 0;
             source_channels = 0;
@@ -1763,7 +1805,7 @@ void WorkerMain() {
             int alive = 0;
             if (session.api.client_heartbeat(session.client,
                     session.instance_id.c_str(), &alive) != 0 || !alive) {
-                Log("[music.omni] backend heartbeat lost; reconnecting");
+                BE_LOG(Info, "[music.omni] backend heartbeat lost; reconnecting");
                 session.Unload();
                 next_connect_attempt = now + 1000;
                 continue;
@@ -1825,7 +1867,7 @@ void WorkerMain() {
             g_stream_id.store(snapshot.stream_id, std::memory_order_release);
             g_pcm_prebuffered.store(false, std::memory_order_release);
             g_stream_activation_pending.store(true, std::memory_order_release);
-            Log("[music.omni] stream bound id=" +
+            BE_LOG(Info, "[music.omni] stream bound id=" +
                 std::to_string(snapshot.stream_id) + " format=" +
                 std::to_string(source_rate) + "Hz/" +
                 std::to_string(source_channels) + "ch output=" +
@@ -1838,7 +1880,7 @@ void WorkerMain() {
         }
 
         if (!g_local_owns_ring.load(std::memory_order_acquire) &&
-            g_ring.AvailableWrite() >= 8192u) {
+            g_ring.AvailableWrite() >= kWorkerFreeFrames) {
             const int64_t read = session.api.read_frames(
                 session.pcm, input.data(), kWorkerReadFrames);
             if (read > 0) {
@@ -1854,8 +1896,13 @@ void WorkerMain() {
         }
 
         const uint64_t buffered = g_ring.AvailableRead();
-        const uint64_t prebuffer_frames = static_cast<uint64_t>(output_rate) *
-            config.prebuffer_ms / 1000u;
+        const auto prebuffer_frames = PrebufferFrames(output_rate, config.prebuffer_ms);
+        const auto requested = uint64_t(output_rate) * config.prebuffer_ms / 1000u;
+        if (requested != prebuffer_frames && reported_limit != requested) {
+            BE_LOG(Warn, "[music.omni] prebuffer reduced from " + std::to_string(requested) +
+                " to " + std::to_string(prebuffer_frames) + " frames");
+            reported_limit = requested;
+        }
         g_pcm_prebuffered.store(
             buffered >= prebuffer_frames, std::memory_order_release);
         const int64_t buffered_source_frames = static_cast<int64_t>(
@@ -1869,9 +1916,9 @@ void WorkerMain() {
         session.api.set_audible_cursor(
             session.pcm, audible, stream_changed ? 1 : 0);
 
-        if (config.diagnostics && now - last_diagnostics >= 5000) {
+        if (now - last_diagnostics >= 5000 && BE_LOG_ENABLED(Debug)) {
             last_diagnostics = now;
-            Log("[music.diag] stream=" + std::to_string(snapshot.stream_id) +
+            BE_LOG(Debug, "[music.diag] stream=" + std::to_string(snapshot.stream_id) +
                 " state=" + std::to_string(snapshot.state) +
                 " ringFrames=" + std::to_string(buffered) +
                 " sharedRead=" + std::to_string(local_read_cursor) +
@@ -1882,41 +1929,51 @@ void WorkerMain() {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     session.Unload();
-    g_worker_started.store(false, std::memory_order_release);
 }
 
 #include "local_track.inc"
 
-bool ResolveContractsAndInstallHooks() {
+bool InstallAudioInput() {
+    if (!g_host->resolve_class || !g_host->object_new || !g_host->string_new ||
+        !g_host->runtime_invoke || !g_host->object_unbox ||
+        !g_host->gchandle_new || !g_host->gchandle_free) return false;
+    if (g_host->resolve_class(g_host->context, kUnityCoreAssembly, "UnityEngine",
+        "GameObject", &g_game_object_class) != BE_Result_Ok || !g_game_object_class.class_info)
+        return false;
     bool ok = true;
     ok &= Resolve(g_audio_input_post_event);
     ok &= Resolve(g_ak_load_bank_memory_copy);
     ok &= Resolve(g_ak_get_sample_rate);
     ok &= Resolve(g_ak_register_game_object);
-    ok &= Resolve(g_ak_execute_action);
     ok &= Resolve(g_ak_is_plugin_registered);
     ok &= Resolve(g_game_object_ctor);
     ok &= Resolve(g_channel_config_standard);
     ok &= Resolve(g_audio_format_set_all);
     ok &= Resolve(g_ak_float_get);
     ok &= Resolve(g_ak_noninterleaved_get);
+    if (ok) ok = Hook(g_audio_input_samples,
+        reinterpret_cast<void*>(&AudioInputSamplesHook),
+        reinterpret_cast<void**>(&g_original_audio_input_samples));
+    if (ok) ok = Hook(g_audio_input_format,
+        reinterpret_cast<void*>(&AudioInputFormatHook),
+        reinterpret_cast<void**>(&g_original_audio_input_format));
+    if (ok) ok = Hook(g_audio_input_try_initialize,
+        reinterpret_cast<void*>(&AudioInputTryInitializeHook),
+        reinterpret_cast<void**>(&g_original_audio_input_try_initialize));
+    if (ok) ok = Hook(g_ak_set_audio_input_callbacks,
+        reinterpret_cast<void*>(&SetAudioInputCallbacksHook),
+        reinterpret_cast<void**>(&g_original_set_audio_input_callbacks));
+    return ok;
+}
+
+bool ResolveContractsAndInstallHooks() {
+    bool ok = true;
+    ok &= Resolve(g_ak_execute_action);
     ok &= Resolve(g_login_id_field);
     ok &= Resolve(g_meta_id_field);
     ok &= Resolve(g_gameplay_id_field);
     ok &= Hook(g_main_thread_exec, reinterpret_cast<void*>(&MainThreadExecHook),
         reinterpret_cast<void**>(&g_original_main_thread_exec));
-    ok &= Hook(g_audio_input_samples,
-        reinterpret_cast<void*>(&AudioInputSamplesHook),
-        reinterpret_cast<void**>(&g_original_audio_input_samples));
-    ok &= Hook(g_audio_input_format,
-        reinterpret_cast<void*>(&AudioInputFormatHook),
-        reinterpret_cast<void**>(&g_original_audio_input_format));
-    ok &= Hook(g_audio_input_try_initialize,
-        reinterpret_cast<void*>(&AudioInputTryInitializeHook),
-        reinterpret_cast<void**>(&g_original_audio_input_try_initialize));
-    ok &= Hook(g_ak_set_audio_input_callbacks,
-        reinterpret_cast<void*>(&SetAudioInputCallbacksHook),
-        reinterpret_cast<void**>(&g_original_set_audio_input_callbacks));
     ok &= Hook(g_post_music_event,
         reinterpret_cast<void*>(&PostMusicEventHook),
         reinterpret_cast<void**>(&g_original_post_music_event));
@@ -1943,13 +2000,10 @@ bool ResolveContractsAndInstallHooks() {
     return true;
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->log || !host->resolve_method || !host->resolve_field ||
-        !host->create_hook || !host->release_module_hooks ||
-        !host->resolve_class || !host->object_new || !host->string_new ||
-        !host->runtime_invoke || !host->object_unbox ||
-        !host->gchandle_new || !host->gchandle_free) {
+        !host->create_hook || !host->release_module_hooks) {
         return BE_Result_ContractMismatch;
     }
     g_host = host;
@@ -1961,14 +2015,12 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     if (!g_callback_scratch) {
         return BE_Result_Failed;
     }
-    const BE_Result class_result = g_host->resolve_class(g_host->context,
-        kUnityCoreAssembly, "UnityEngine", "GameObject", &g_game_object_class);
-    if (class_result != BE_Result_Ok || !g_game_object_class.class_info) {
-        return BE_Result_ContractMismatch;
-    }
     if (!ResolveContractsAndInstallHooks()) {
         return BE_Result_ContractMismatch;
     }
+    const bool input_available = InstallAudioInput();
+    g_input_available.store(input_available, std::memory_order_release);
+    if (!input_available) BE_LOG(Warn, "[music] Audio Input unavailable; background pause only");
     HMODULE pinned_module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
             GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -1981,17 +2033,21 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     g_audio_callbacks_stopping.store(false, std::memory_order_release);
     g_audio_callbacks_inflight.store(0, std::memory_order_release);
     g_shutdown_requested.store(false, std::memory_order_release);
-    g_worker_started.store(true, std::memory_order_release);
-    g_worker = std::thread(&WorkerMain);
+    if (input_available) g_worker = std::thread(&WorkerMain);
     g_bgm_pause_requests.Start();
-    Log("[music] module 1.0.0 initialized; metadata contracts only, no fixed RVA");
+    BE_LOG(Info, "[music] module 1.0.0 initialized; metadata contracts only, no fixed RVA");
     return BE_Result_Ok;
 }
 
 BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
-    const MusicConfig parsed = ParseConfiguration(configuration);
+    MusicConfig parsed = ParseConfiguration(configuration);
+    if (!g_input_available.load(std::memory_order_acquire)) {
+        parsed.enabled = false;
+        parsed.local_playback = false;
+    }
     {
         std::scoped_lock lock(g_config_mutex);
+        parsed.connection_generation = g_config.connection_generation + !parsed.SameConnection(g_config);
         g_config = parsed;
     }
     g_replace_login.store(parsed.replace_login, std::memory_order_release);
@@ -2000,9 +2056,9 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
     g_fallback_to_native.store(
         parsed.fallback_to_native, std::memory_order_release);
     g_enabled.store(parsed.enabled, std::memory_order_release);
-    LocalTrack::enabled.store(parsed.local_playback, std::memory_order_release);
-    g_config_generation.fetch_add(1, std::memory_order_acq_rel);
-    Log(std::string("[music.config] enabled=") +
+    if (LocalTrack::enabled.exchange(parsed.local_playback) && !parsed.local_playback)
+        LocalTrack::ApiClose(LocalTrack::current_token.load());
+    BE_LOG(Info, std::string("[music.config] enabled=") +
         (parsed.enabled ? "true" : "false") +
         " backend=" + (parsed.backend_exe.empty() ? "missing" : "configured") +
         " clientId=" + (parsed.client_id.empty() ? "missing" : "configured") +
@@ -2014,6 +2070,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
 }
 
 void BE_CALL Shutdown() {
+    g_input_available.store(false, std::memory_order_release);
     g_bgm_pause_requests.Stop();
     g_external_pause_engaged = false;
     g_enabled.store(false, std::memory_order_release);
@@ -2043,7 +2100,7 @@ void BE_CALL Shutdown() {
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&Shutdown), &pinned_module);
-        Log("[music] audio callback drain timed out; module pinned for safety");
+        BE_LOG(Warn, "[music] audio callback drain timed out; module pinned for safety");
     }
     if (callbacks_drained && g_audio_game_object_handle && g_host &&
         g_host->gchandle_free) {
@@ -2051,7 +2108,7 @@ void BE_CALL Shutdown() {
         g_audio_game_object_handle = 0;
         g_audio_game_object = nullptr;
     }
-    Log("[music] shutdown callbacks=" +
+    BE_LOG(Info, "[music] shutdown callbacks=" +
         std::to_string(g_sample_callbacks.load()) + " frames=" +
         std::to_string(g_sample_frames.load()) + " underflows=" +
         std::to_string(g_underflow_callbacks.load()));
@@ -2061,9 +2118,9 @@ void BE_CALL Shutdown() {
     }
 }
 
-const BE_ModuleApiV1 kApi{
+const BE_ModuleApiV2 kApi{
     {kModuleId, "Better Endfield Next Music", "3.2.0",
-        BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+        BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown,
@@ -2071,15 +2128,18 @@ const BE_ModuleApiV1 kApi{
 
 } // namespace
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1(void) {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2(void) {
     return &kApi;
 }
 
 // Named capability for Camera's MMD playback (LocalMusic.h).
 BE_EXPORT const BE_LocalMusicApiV1* BE_CALL BetterEndfieldNext_GetLocalMusicApiV1(void) {
-    return &LocalTrack::kApi;
+    return g_input_available.load() ? &LocalTrack::kApi : nullptr;
 }
 
 BE_EXPORT const BE_MusicControlApiV1* BE_CALL BetterEndfieldNext_GetMusicControlApiV1(void) {
     return &kMusicControlApi;
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

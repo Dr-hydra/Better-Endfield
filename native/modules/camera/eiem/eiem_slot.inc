@@ -55,6 +55,7 @@
 #include "MinHook.h"
 
 #include "eiem_slot.h"
+#include "BetterEndfieldNext/Logging.h"
 
 #define BE_EIEM_CAT2(a, b) a##b
 #define BE_EIEM_CAT(a, b) BE_EIEM_CAT2(a, b)
@@ -62,6 +63,8 @@
 #define BE_EIEM_API BE_EIEM_CAT(Slot, BE_EIEM_SLOT)
 
 namespace BE_EIEM_NS {
+static const BE_HostApiV2 *g_beHost = nullptr;
+static constexpr char kBeModuleId[] = "betterendfieldnext.camera";
 // Read by upstream/cloth.h (BE-PATCH) and compat/cloth_be.h.
 static std::atomic<DWORD> g_beMainThreadId{0};
 static std::atomic<int> g_beClothMode{1}; // EiemBody::ClothMode
@@ -77,6 +80,7 @@ static std::atomic<int> g_beClothMode{1}; // EiemBody::ClothMode
 #include "globals.h"
 #include "direct_vmd_runtime.h"
 #include "smc_face.h"
+#include "compat/playback_tracks.inc"
 
 // eiem.cpp prelude (1bc9baa).
 static int32_t UnboxInt(void *boxed) {
@@ -405,17 +409,15 @@ static bool MotionBackend_EnterDirectMainThread(bool play,
 namespace {
 using namespace BetterEndfieldNext;
 
-const BE_HostApiV1 *g_beHost = nullptr;
-constexpr char kBeModuleId[] = "betterendfieldnext.camera";
 bool g_beInitialized = false;
 bool g_beAvailable = false;
 bool g_beFaceReady = false;
 EiemBody::Options g_beOptions;
 std::string g_beLoadedMotion;
 
-void BeHostLog(const std::string &message) {
+void BeHostLog(const std::string &message, BE_LogLevel level = BE_Log_Warn) {
   if (g_beHost && g_beHost->log)
-    g_beHost->log(g_beHost->context, kBeModuleId,
+    g_beHost->log(g_beHost->context, kBeModuleId, level,
                   ("EIEM body[" + std::to_string(BE_EIEM_SLOT + 1) + "]: " + message).c_str());
 }
 
@@ -444,8 +446,11 @@ double DirectorSecondsNow(bool &playing) {
 
 // --- worker -------------------------------------------------------------------
 std::atomic<bool> g_workerRun{false};
-std::atomic<uint64_t> g_workerHandledClipRevision{0};
-uint64_t g_beRequestedClipRevision = 0;
+std::atomic<uint64_t> g_workerHandledClipRevision{0}, g_workerHandledFaceRevision{0};
+std::atomic<bool> g_sampleFace{false}, g_usingFaceOverride{false};
+bool g_requestedFace = false;
+uint64_t g_beRequestedClipRevision = 0, g_beRequestedFaceRevision = 0;
+PlaybackTracks g_playbackTracks; // worker-owned references into the current clip pair
 HANDLE g_worker = nullptr;
 double g_workerLastTarget = -1.0;
 int64_t g_workerLastQpc = 0;
@@ -465,6 +470,8 @@ struct LifecycleSharedGuard {
 void WorkerTick() {
   DirectVmdSource_HandleCommandWorker();
   LifecycleSharedGuard lifecycle;
+  const auto oldClip = s_directVmdWorker.handledClipRevision;
+  const auto oldFace = s_directVmdWorker.handledMorphOverrideRevision;
   DirectVmdRuntime_HandleClipCommandWorker();
   DirectVmdRuntime_HandleCameraOverrideCommandWorker();
   DirectVmdRuntime_HandleMorphOverrideCommandWorker();
@@ -484,6 +491,19 @@ void WorkerTick() {
     return;
   }
 
+  if (oldClip != s_directVmdWorker.handledClipRevision ||
+      oldFace != s_directVmdWorker.handledMorphOverrideRevision) {
+    const auto* face = s_directVmdWorker.morphOverrideResource.Get();
+    g_playbackTracks.Bind(*clip, s_directVmdSourcePrepared, s_directVmdSourceClip,
+                          g_sampleFace.load(std::memory_order_acquire), face);
+    g_usingFaceOverride.store(g_playbackTracks.usingOverride, std::memory_order_release);
+    clock.durationFrames = g_playbackTracks.durationFrames;
+    Log("[BE-TRACKS] bodyFrames=%u playbackFrames=%u mapped=%u dropped=%u faceOverride=%d",
+        g_playbackTracks.bodyFrames, g_playbackTracks.durationFrames,
+        g_playbackTracks.count, g_playbackTracks.dropped, int(g_playbackTracks.usingOverride));
+    if (face && !g_playbackTracks.usingOverride)
+      BeHostLog("optional face VMD has no supported channels; using the motion's own facial tracks");
+  }
   if (active && clock.state != DirectVmdPlaybackState::Stopped) {
     bool playing = false;
     const double seconds = DirectorSecondsNow(playing);
@@ -527,7 +547,7 @@ void WorkerTick() {
       s_directVmdTargetGeneration.load(std::memory_order_acquire),
       s_directVmdWorker.resource.generation,
       s_directVmdTargetOwner.load(std::memory_order_acquire),
-      clock.state, &frame, false);
+      clock.state, &frame, false, false);
   frame.backendGeneration = g_motionBackend.Generation();
   try {
     eiem_source::Sample(s_directVmdSourcePrepared, s_directVmdSourceClip,
@@ -540,11 +560,7 @@ void WorkerTick() {
     DirectVmdRuntime_PublishInvalidWorkerFrame();
     return;
   }
-  const VmdFile *morphOverride = s_directVmdWorker.morphOverrideResource.Get();
-  if (morphOverride && morphOverride->loaded &&
-      !morphOverride->morphTimelines.empty()) {
-    DirectVmdSampleMorphChannels(*morphOverride, clock.frame, &frame);
-  }
+  g_playbackTracks.Sample(clock.frame, frame);
   frame.playbackCycle = clock.loopCycle;
   frame.seekRevision = s_directVmdWorker.handledSeekRevision;
   DirectVmdRuntime_PublishFrame(frame);
@@ -553,10 +569,19 @@ void WorkerTick() {
 DWORD WINAPI WorkerMain(LPVOID) {
   bool timerActive = false;
   while (g_workerRun.load(std::memory_order_acquire)) {
-    WorkerTick();
+    try {
+      WorkerTick();
+    } catch (const std::exception& e) {
+      Log("[BE-TRACKS] worker rejected: %s", e.what());
+      s_directVmdSourceClipReady = false;
+      s_directVmdLoadedPublic.store(false, std::memory_order_release);
+      DirectVmdRuntime_PublishInvalidWorkerFrame();
+    }
     // WorkerTick loads synchronously, so once it returns the handled request
     // is complete (loaded or failed).
     g_workerHandledClipRevision.store(s_directVmdWorker.handledClipRevision,
+                                      std::memory_order_release);
+    g_workerHandledFaceRevision.store(s_directVmdWorker.handledMorphOverrideRevision,
                                       std::memory_order_release);
     const bool playing = DirectVmdRuntime_WantsRealtimeWorkerCadence();
     const bool holding = DirectVmdRuntime_WantsResponsiveWorkerCadence();
@@ -569,11 +594,15 @@ DWORD WINAPI WorkerMain(LPVOID) {
   return 0;
 }
 
-void StartWorker() {
-  if (g_worker) return;
+bool StartWorker() {
+  if (g_worker) return true;
   g_workerRun.store(true, std::memory_order_release);
   g_worker = CreateThread(nullptr, 0, WorkerMain, nullptr, 0, nullptr);
-  if (!g_worker) g_workerRun.store(false, std::memory_order_release);
+  if (g_worker) return true;
+  const auto error = GetLastError();
+  g_workerRun.store(false, std::memory_order_release);
+  BeHostLog("could not start motion worker, error " + std::to_string(error));
+  return false;
 }
 
 // --- resolution -----------------------------------------------------------------
@@ -753,7 +782,7 @@ bool ResolveAll(EiemSlot::HookTargets *targets) {
            g_finalIkGrounderLayoutOk ? 1 : 0, g_finalIkGroundingLayoutOk ? 1 : 0,
            g_offMovementGrounder >= 0 ? 1 : 0, g_beFloorResultLayoutOk ? 1 : 0,
            g_physicsRaycastMethod ? 1 : 0);
-  if (BE_EIEM_SLOT == 0) BeHostLog(summary);
+  if (BE_EIEM_SLOT == 0) BeHostLog(summary, BE_Log_Debug);
   Log("[BE-RESOLVE] slot=%d %s", BE_EIEM_SLOT, summary);
   if (!core) return false;
 
@@ -784,7 +813,7 @@ bool ResolveAll(EiemSlot::HookTargets *targets) {
 }
 
 bool PrepareFace(EiemSlot::FaceTargets *targets) {
-  if (g_beFaceReady) return true;
+  if (g_beFaceReady && !targets) return true;
   size_t ac = 0;
   void **asms = Assemblies(ac);
   if (!asms) return false;
@@ -826,6 +855,7 @@ bool PrepareFace(EiemSlot::FaceTargets *targets) {
       if (!targets->special_job && !strcmp(name, "DoEvaluateSpecialMorphToBoneJob") && count == 2)
         targets->special_job = CodeOf(m);
     }
+    if (!targets->smc_update || !targets->morph_job || !targets->special_job) return false;
   }
   g_beFaceReady = true;
   return true;
@@ -876,22 +906,17 @@ void *FirstFaceBone(void *smc) {
 }
 
 // --- Api ------------------------------------------------------------------------
-bool ApiInitialize(const BE_HostApiV1 *host, const std::wstring &log_path,
-                   EiemSlot::HookTargets *targets) {
-  if (g_beInitialized) return g_beAvailable;
-  g_beInitialized = true;
+bool ApiInitialize(const BE_HostApiV2 *host, EiemSlot::HookTargets *targets) {
+  if (g_beAvailable) return true;
   g_beHost = host;
-  QueryPerformanceFrequency(&g_qpcFrequency);
-  InitializeCriticalSection(&g_logLock);
-  if (!log_path.empty())
-    g_logHandle = CreateFileW(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  Log("=== Better Endfield Next EIEM DirectVmd port (upstream 1bc9baa) slot %d ===", BE_EIEM_SLOT);
-  g_beAvailable = ResolveAll(targets);
-  if (g_beAvailable) {
-    ApplyOptions();
-    StartWorker();
+  if (!g_beInitialized) {
+    g_beInitialized = true;
+    QueryPerformanceFrequency(&g_qpcFrequency);
+    Log("=== Better Endfield Next EIEM DirectVmd port (upstream 1bc9baa) slot %d ===", BE_EIEM_SLOT);
   }
+  if (!ResolveAll(targets)) return false;
+  ApplyOptions();
+  g_beAvailable = StartWorker();
   return g_beAvailable;
 }
 
@@ -922,16 +947,29 @@ void ApiSetSharedAnchor(bool valid, const float position[3], const float rotatio
 
 void ApiLoad(const std::string &motion_utf8, const std::string &face_utf8) {
   if (!g_beAvailable) return;
+  if (motion_utf8.size() >= sizeof(s_directVmdRequestedPath)) {
+    g_beLoadedMotion.clear();
+    BeHostLog("VMD motion path exceeds the worker request capacity");
+    return;
+  }
+  const bool faceEnabled = g_beOptions.face && g_beFaceReady &&
+      g_origSMCUpdate && g_origMorphToBoneJob && g_origSpecialMorphJob;
+  g_requestedFace = g_beOptions.face && !face_utf8.empty();
+  g_sampleFace.store(faceEnabled, std::memory_order_release);
   g_beLoadedMotion = motion_utf8;
   GhostRig_RequestVmdReload(motion_utf8.c_str());
   g_beRequestedClipRevision = s_directVmdClipRequestRevision.load(std::memory_order_acquire);
-  DirectVmdRuntime_RequestMorphOverride(face_utf8.empty() ? nullptr : face_utf8.c_str());
+  const bool faceFits = face_utf8.size() < sizeof(s_directVmdRequestedMorphOverridePath);
+  if (faceEnabled && !faceFits) BeHostLog("optional face path too long; using the motion's own facial tracks");
+  DirectVmdRuntime_RequestMorphOverride(faceEnabled && faceFits && !face_utf8.empty() ? face_utf8.c_str() : nullptr);
+  g_beRequestedFaceRevision = s_directVmdMorphOverrideRequestRevision.load(std::memory_order_acquire);
 }
 
 EiemBody::LoadState ApiLoadStatus() {
   using EiemBody::LoadState;
-  if (!g_beAvailable || g_beLoadedMotion.empty()) return LoadState::Idle;
-  if (g_workerHandledClipRevision.load(std::memory_order_acquire) < g_beRequestedClipRevision)
+  if (!g_beAvailable || !g_workerRun.load() || g_beLoadedMotion.empty()) return LoadState::Failed;
+  if (g_workerHandledClipRevision.load(std::memory_order_acquire) < g_beRequestedClipRevision ||
+      g_workerHandledFaceRevision.load(std::memory_order_acquire) < g_beRequestedFaceRevision)
     return LoadState::Loading;
   return DirectVmdRuntime_IsLoaded() ? LoadState::Ready : LoadState::Failed;
 }
@@ -1017,14 +1055,14 @@ void ApiGrounderOnPostSolverUpdate(void *self, void *methodInfo) {
 
 // An SMC belongs to this slot when its first face bone sits under the rig root.
 bool ApiOwnsSmc(void *smc) {
-  if (!g_beFaceReady || !smc || !GhostRig_IsRequestedEnabled() || !g_mainCharEntity)
+  if (!g_sampleFace.load() || !g_beFaceReady || !smc || !GhostRig_IsRequestedEnabled() || !g_mainCharEntity)
     return false;
   void *root = GhostRig_GetOwnerRoot(reinterpret_cast<uintptr_t>(g_mainCharEntity));
   void *bone = root ? FirstFaceBone(smc) : nullptr;
   return bone && GhostRig_IsComponentUnderOwner(bone, root);
 }
 bool ApiClaimsSmc(void *smc) {
-  return smc && (smc == g_confirmedSMC || smc == g_skeletalMorphCore);
+  return g_sampleFace.load() && smc && (smc == g_confirmedSMC || smc == g_skeletalMorphCore);
 }
 void ApiSmcUpdate(void *self, float deltaTime, void *methodInfo) {
   Hooked_SMCUpdate(self, deltaTime, methodInfo);
@@ -1081,6 +1119,9 @@ void ApiClothWeightReadback(void *cloth, uintptr_t caller, float requested, floa
   const int index = std::exchange(g_beWeightIndex, -1);
   ClothWriterReadback(index, g_beWeightOwner, cloth, caller, requested, forwarded);
 }
+bool ApiFaceFallback() {
+  return g_requestedFace && !g_usingFaceOverride.load(std::memory_order_acquire);
+}
 bool ApiTerrainAvailable() {
   return g_beAvailable && g_beFloorResultLayoutOk && g_computeFloorDistMethod && g_finalIkGrounderLayoutOk;
 }
@@ -1093,7 +1134,7 @@ const EiemSlot::Api kApi{
     ApiSolverManagerLateUpdate, ApiBeforeFinalIk, ApiSuppressFinalIk, ApiAfterFinalIk,
     ApiBeforeLeg, ApiAfterLeg, ApiGrounderActive, ApiGrounderOnSolverUpdate,
     ApiGrounderOnPostSolverUpdate, ApiOwnsSmc, ApiClaimsSmc, ApiSmcUpdate, ApiMorphJob,
-    ApiSpecialJob, ApiCameraReference, ApiClothWeightPrepare, ApiClothWeightReadback,ApiTerrainAvailable,ApiTerrainReason};
+    ApiSpecialJob, ApiCameraReference, ApiClothWeightPrepare, ApiClothWeightReadback,ApiTerrainAvailable,ApiTerrainReason,ApiFaceFallback};
 } // namespace
 } // namespace BE_EIEM_NS
 

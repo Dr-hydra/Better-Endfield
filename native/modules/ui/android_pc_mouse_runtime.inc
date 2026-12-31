@@ -46,8 +46,8 @@ void InstallAndroidPcMousePositionHook() {
             reinterpret_cast<void**>(&g_original_android_pc_mouse_position)) == BE_Result_Ok &&
             g_original_android_pc_mouse_position) {
         g_android_pc_absolute_hook_ready = true;
-        Log("Successfully hooked: android_pc_mouse.position_icall");
-    } else Log("Optional mouse-position icall hook unavailable; retaining Unity absolute input");
+        BE_LOG(Info, "Successfully hooked: android_pc_mouse.position_icall");
+    } else BE_LOG(Warn, "Optional mouse-position icall hook unavailable; retaining Unity absolute input");
 }
 
 bool __fastcall DetourAndroidPcBindingEnabled(void* instance, void* method) {
@@ -74,12 +74,12 @@ void __fastcall DetourAndroidPcCursorToggle(
     g_android_pc_cursor_intent_known.store(true, std::memory_order_release);
     betterendfieldnext::SetAndroidPcCursorRequest(show_cursor);
     if (g_pc_ui_enabled.load(std::memory_order_acquire) &&
-        g_diagnostics_enabled.load(std::memory_order_relaxed)) {
+        BE_LOG_ENABLED(Debug)) {
         static thread_local int32_t last_request = -1;
         const int32_t request = show_cursor ? 1 : 0;
         if (request != last_request) {
             last_request = request;
-            Log(std::string("Android PC mouse cursor request: show=") +
+            BE_LOG(Info, std::string("Android PC mouse cursor request: show=") +
                 (show_cursor ? "true" : "false") + ", relative_capture=" +
                 (betterendfieldnext::AndroidPcMouseCaptureRequested() ? "requested" : "off"));
         }

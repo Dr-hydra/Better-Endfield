@@ -11,12 +11,22 @@ public sealed class RpcRequest
     [JsonPropertyName("id")] public JsonElement? Id { get; init; }
     [JsonPropertyName("method")] public string Method { get; init; } = "";
     [JsonPropertyName("params")] public JsonElement? Params { get; init; }
+
+    // Long, connection-independent preparations can run while a client reads
+    // settings. Confirmation plans, pagination and legacy slots stay on their session.
+    public static bool IsPreparation(string method, JsonElement? parameters) =>
+        method is "steam.fetchMetadata" or "steam.importMetadata" or "updates.check" or "gacha.sync" or
+            "voice.importPack" or "voice.prepareCatalog" or "voice.setPackEnabled" or "voice.movePack" or "voice.removePack" ||
+        method == "config.patch" && parameters is { ValueKind: JsonValueKind.Object } args &&
+        args.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String &&
+        key.GetString() is "mod.VoiceRouterEnabled" or "mod.VoiceLanguageRules";
 }
 
 public sealed class RpcError
 {
     [JsonPropertyName("code")] public int Code { get; init; }
     [JsonPropertyName("message")] public string Message { get; init; } = "";
+    [JsonPropertyName("data")] public JsonElement? Data { get; init; }
 }
 
 public sealed class RpcResponse

@@ -4,9 +4,9 @@
 // platform adapter. These package/resource identities are wholly synthetic.
 void AndroidDiscoveryTests(const std::filesystem::path& legacy_input,const std::filesystem::path& explicit_input) {
     const auto package=std::filesystem::absolute(explicit_input);
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
-    host.log=[](void*,const char*,const char* message){captured_logs.emplace_back(message?message:"");};g_host=&host;
+    host.log=[](void*,const char*, BE_LogLevel,const char* message){captured_logs.emplace_back(message?message:"");};g_host=&host;
     ConfigureFakeObjectClasses();g_weak_new=TrackedWeak;
     g_weak_target=[](uint32_t handle)->void* {const auto found=tracked_handles.find(handle);return found==tracked_handles.end()?nullptr:found->second;};
     g_array_new_specific=[](void*,uintptr_t count)->void* {auto* result=Make();result->array.resize(count);return result;};

@@ -221,7 +221,9 @@ The Windows and Android model pages offer an independent **Experimental: cloned 
 
 Enabled observation records the source and package generation at instantiation. Template delivery remains synchronous. A clone that already inherited the complete result keeps its private materials and parameters without a duplicate upload. Rebuilds use the verified Original and map its bone paths into the clone's own hierarchy.
 
-Private material copies alone do not reject an observed clone. Unknown Meshes, released Originals, changed source declarations, ambiguous receivers and missing/duplicate required bones still reject preparation and retain current bindings. The `(Clone)` suffix routes a resource; it does not prove ownership. Legacy Android characters retain their UI LOD0 to world LOD1 adapter, while explicit resources retain their own paths.
+A clone that still holds the exact recorded Original Mesh can inherit the template output captured at instantiation. If the template has been released or rebuilt with a different output, the module keeps the Original and schedules a rebuild. Private material copies are allowed. The `(Clone)` suffix only routes the resource. Matching Mesh names and index counts do not establish object identity.
+
+The module checks all affected components before writing to any renderer. An unknown Mesh, a released Original, a changed source declaration, an ambiguous receiver or a missing or duplicate required bone leaves the entire clone's bindings untouched. Legacy Android characters retain their UI LOD0 to world LOD1 adapter, while explicit resources retain their own paths.
 
 A completed receiver holding its exact recorded Original Mesh can be prepared again. This redelivery correction is always active and does not require the experimental switch.
 

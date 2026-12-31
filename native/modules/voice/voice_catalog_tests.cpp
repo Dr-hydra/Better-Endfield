@@ -1,4 +1,4 @@
-#include "BetterEndfieldNext/ExternalVoicePlayback.h"
+#include "module.cpp"
 
 #include <array>
 #include <iostream>
@@ -59,9 +59,110 @@ void* Resolve(const char*, const char*, const char*, std::string_view name,
     if (name == "CSharp_PostEvent__SWIG_2") return reinterpret_cast<void*>(&Short);
     return nullptr;
 }
+
+void TestRouting() {
+    VoiceConfiguration config;
+    VoiceRule selected;
+    std::string error;
+    const std::string enabled = "enabled=yes\nvoice_router_enabled=on\nvoice_language_rules=";
+    auto parse = [&](const std::string& rules){
+        return ParseConfiguration((enabled+rules).c_str(),config,error);
+    };
+    Check(parse("*=GLOBAL") && !config.enabled && config.rules.empty());
+    Check(!parse("*=unknown") && !parse("../bad=CN"));
+    Check(parse("chr_0001_one=zh;*=JP;chr_0002_one=DEFAULT"));
+    CommitConfiguration(config);
+    const auto generation = g_configuration_generation.load();
+    Check(parse("*:Japanese,chr_0002_one:FollowGlobal,chr_0001_one:Chinese\nvoice_diagnostics=false"));
+    CommitConfiguration(config);
+    Check(g_configuration_generation.load()==generation && !ShouldLog(1));
+    Check(SelectRule("CHR_0001_ONE",false,selected) && selected.language==0);
+    Check(SelectRule("chr_0002_one",false,selected) && selected.language==-1);
+    Check(!SelectRule("one",false,selected));
+    Check(SelectRule("chr_0003_one",false,selected) && selected.speaker=="*");
+    Check(SelectRule("voice/chr_0001_one/test",true,selected) && selected.language==0);
+
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("be-voice-" + std::to_string(GetCurrentProcessId()) +
+        "-" + std::to_string(GetTickCount64()));
+    Check(fs::create_directory(root));
+    struct Scratch {fs::path root; ~Scratch(){std::error_code ec;fs::remove_all(root,ec);}} scratch{root};
+    const auto catalog = [&](const char* name,uint16_t lang,uint32_t target,float seconds){
+        std::ofstream f(root/name,std::ios::binary);
+        VoiceCatalogHeaderV1 header{};
+        std::memcpy(header.magic,"BEVCAT01",8);
+        header.version=3;
+        header.language=lang;
+        header.entry_count=1;
+        header.entry_offset=sizeof(header);
+        header.data_offset=header.entry_offset+sizeof(VoiceCatalogEntryV1);
+        header.reserved=uint32_t(header.data_offset)+1;
+        VoiceCatalogEntryV1 entry{7,target,header.data_offset,1,1};
+        const uint32_t count=1,length=2;
+        const auto put = [&](const auto& value){f.write(reinterpret_cast<const char*>(&value),sizeof(value));};
+        put(header); put(entry); f.put(static_cast<char>(target)); put(count); put(length); f.write("id",2); put(seconds);
+        Check(f.good());
+    };
+    catalog("voice.japanese.becat",2,5,1.0f);
+    catalog("voice.chinese.chr_0001_one.becat",0,9,2.0f);
+    Check(ResolveCatalogPath(root,0,"one").filename()=="voice.chinese.chr_0001_one.becat");
+    catalog("voice.chinese.chr_0002_one.becat",0,10,3.0f);
+    Check(ResolveCatalogPath(root,0,"one").empty());
+    Check(ResolveCatalogPath(root,0,"chr_0002_one").filename()=="voice.chinese.chr_0002_one.becat");
+    BE_HostApiV2 api{};
+    const auto root_name=root.string();
+    api.context=const_cast<std::string*>(&root_name);
+    api.copy_catalog_root=[](void* ctx,char* destination,size_t capacity){
+        const auto& value=*static_cast<std::string*>(ctx);
+        if (value.size()>=capacity) return 0;
+        std::memcpy(destination,value.c_str(),value.size()+1);
+        return static_cast<int>(value.size());
+    };
+    g_host=&api;
+    g_voice_language.pointer=reinterpret_cast<void*>(+[](void*){return 1;});
+    g_original_play_voice=[](void*,void*){};
+    g_set_media.resolved=g_unset_media.resolved=true;
+    static uint32_t fail_set=0, fail_unset=0;
+    static std::vector<uint32_t> calls;
+    g_original_set_media=[](void* settings,uint32_t count,void*){
+        Check(count==1);
+        auto id=static_cast<NativeAkSourceSettings*>(settings)->source_id;
+        calls.push_back(id);
+        return id==fail_set ? 0 : kAkSuccess;
+    };
+    g_original_unset_media=[](void* settings,uint32_t,void*){
+        return static_cast<NativeAkSourceSettings*>(settings)->source_id==fail_unset ? 0 : kAkSuccess;
+    };
+    Check(LoadConfiguredCatalogs({{"chr_0001_one",0},{"missing",3},{"*",2}},true));
+    Check(g_duration_by_identity.at("id")==2.0f && g_catalog_routes.size()==1 &&
+        *static_cast<const uint8_t*>(g_catalog_routes[0].media_memory)==9);
+    Check(UnapplyCatalog());
+    Check(!LoadConfiguredCatalogs({{"chr_0001_one",0},{"chr_0002_one",0}},false));
+    Check(UnapplyCatalog());
+
+    // Fail on the second registration, then on its rollback. The first
+    // buffer must remain resident without duplicate registration.
+    const uint8_t data=1;
+    g_catalog_loaded=true;
+    g_catalog_routes={{11,0,&data,1,0},{22,0,&data,1,0}};
+    fail_set=11;
+    Check(!ApplyCatalog() && g_registered_media.empty());
+    fail_set=22;
+    Check(!ApplyCatalog() && g_registered_media.empty());
+    fail_unset=11;
+    Check(!ApplyCatalog() && g_registered_media.contains(11));
+    calls.clear(); fail_set=0;
+    Check(ApplyCatalog() && calls==std::vector<uint32_t>{22});
+    Check(!UnapplyCatalog() && !ApplyCatalog() && !g_catalog_routes.empty());
+    fail_unset=0;
+    Check(UnapplyCatalog() && g_catalog_routes.empty());
+    g_host=nullptr;
+    ClearOriginals();
+}
 } // namespace
 
 int main(int argc, char** argv) {
+    TestRouting();
     std::array<void*, 6> hooks{};
     Check(Playback::Connect(Resolve, [&](int slot, void* target, void* detour, void** original_fn) {
         if (target) { hooks[slot] = detour; *original_fn = target; }

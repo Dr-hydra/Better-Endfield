@@ -1,4 +1,7 @@
 import json
+import base64
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +12,14 @@ import tempfile
 import time
 import uuid
 import zipfile
+
+
+skipped = []
+
+
+def skip(reason):
+    print("SKIP", reason)
+    skipped.append(reason)
 
 
 class RpcClient:
@@ -40,10 +51,142 @@ class RpcClient:
         while True:
             size, = struct.unpack("<I", self.read(4))
             message = json.loads(self.read(size))
-            if message.get("id") == self.request_id:
+            if "id" in message:
+                assert message["id"] == self.request_id, (method, message)
                 assert "error" not in message, (method, message)
                 return message["result"]
+            assert message["method"].startswith("event."), message
             self.events.append(message)
+
+    def error(self, method, **params):
+        try:
+            self.call(method, **params)
+        except AssertionError as exc:
+            name, response = exc.args[0]
+            assert name == method and response["id"] == self.request_id
+            return response["error"]
+        raise AssertionError(f"{method} unexpectedly succeeded")
+
+
+def check_schemas(client):
+    for module, code in {
+        "camera": "CAM", "display": "DSP", "settings": "SYS", "ui": "UI",
+        "voice": "VOX", "music": "BGM", "actions": "ACT", "model": "TTL",
+        "media-screen": "MED", "weapon-appearance": "WPN", "gacha": "GCH",
+        "combat": "CMB", "workshop": "WKS", "custom-model": "BEM", "about": "ABT",
+    }.items():
+        result = client.call("schema.getPage", moduleId=module)
+        assert result["moduleId"] == module and result["moduleCode"] == f"BE-{code}", result
+        assert result["title"] and any(tab["sections"] for tab in result["tabs"]), module
+    assert client.error("schema.getPage", moduleId="missing")["code"] == -32602
+    caps = client.call("system.getCapabilities")
+    assert "xinput.install" in caps["actionRun"] and "steam.launch" in caps["desktopActions"]
+
+
+def check_configuration_safety(client, root):
+    profile = root / "profile"
+    settings, display = profile / "ui-settings.json", profile / "display-settings.json"
+    ini = profile / "BetterEndfieldNext.ini"
+    for path, key, value in ((settings, "app.Language", "en-US"), (display, "display.Enabled", True)):
+        path.write_bytes(b'{"broken":')
+        assert client.error("config.patch", key=key, value=value)["code"] == -32000
+        assert path.read_bytes() == b'{"broken":'
+        path.write_text('{"Extension":{"unknown":7}}', encoding="utf-8")
+        client.call("config.patch", key=key, value=value)
+        assert json.loads(path.read_bytes())["Extension"] == {"unknown": 7}
+    assert "Language=en_US" in ini.read_text(encoding="utf-16")
+    good = settings.read_bytes()
+    settings.write_bytes(b'{"broken":')
+    client.call("config.patch", key="mod.HideUidEnabled", value=False)
+    assert settings.read_bytes() == b'{"broken":' and "Language=en_US" in ini.read_text(encoding="utf-16")
+    settings.write_bytes(good)
+    original = ("[betterendfieldnext.camera]\n"
+                "mmd_face_file=表情.vmd\nmmd_music_file=test.wav\nmmd_audio_offset=-0.123456789\n"
+                "vmd_outline=true\nvmd_outline_width=8\n"
+                "[Host]\nmodules_root=previous\n[Loader]\ninstall_root=previous\n")
+    ini.write_bytes(original.encode("utf-8"))
+    client.call("config.get")
+    assert ini.read_bytes() == original.encode("utf-8")
+    injector = root / "install/loaders/BetterEndfieldNext.Injector.exe"
+    moved = injector.with_suffix(".off")
+    injector.rename(moved)
+    try:
+        client.call("config.patch", key="mod.LogoThemeEnabled", value=True)
+        generated = ini.read_text(encoding="utf-16")
+        assert "logo_theme_enabled=true" in generated and "model_path_hash=" not in generated
+        assert "modules_root=previous" in generated and "install_root=previous" in generated
+        assert "vmd_outline" not in generated
+        assert client.error("config.patch", key="mod.ModelReplacementEnabled", value=True)["code"] == -32602
+    finally:
+        moved.rename(injector)
+    client.call("config.patch", key="mod.LogoThemeEnabled", value=False)
+    client.call("config.patch", key="mod.FreeCameraMovementSpeed", value=5)
+    generated = ini.read_text(encoding="utf-16")
+    for entry in original.splitlines()[1:4]:
+        assert entry in generated.splitlines()
+    assert "Language=en_US" in generated
+    # Force failure in the second file of a linked gacha setting. A language /
+    # theme preference still writes successfully while native INI is unavailable.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(ini), 0x80000000, 1, None, 3, 0, None)
+    assert handle != wintypes.HANDLE(-1).value
+    try:
+        before = settings.read_bytes()
+        assert client.error("config.patch", key="app.GachaEnabled", value=True)["code"] == -32000
+        assert settings.read_bytes() == before
+        client.call("config.patch", key="app.Theme", value="Dark")
+        assert json.loads(settings.read_bytes())["Theme"] == "Dark"
+    finally:
+        kernel.CloseHandle(handle)
+    assert ini.read_text(encoding="utf-16") == generated
+    assert not list(profile.glob("*.tmp")) and not list(profile.glob("*.bak"))
+    client.call("config.patch", key="app.LoaderMode", value=None)
+    assert client.call("config.get")["app"]["loaderMode"] == "none"
+    assert client.error("config.patch", key="app.LoaderMode", value="unknown")["code"] == -32602
+    client.call("config.patch", key="mod.VoiceLanguageRules", value="*=JP, *=GLOBAL")
+    client.call("config.patch", key="mod.VoiceRouterEnabled", value=True)
+    assert "voice_language_rules=*:FollowGlobal" in ini.read_text(encoding="utf-16")
+    client.call("config.patch", key="mod.VoiceRouterEnabled", value=False)
+    client.call("config.patch", key="mod.VoiceLanguageRules", value="")
+    for source, mmd, enabled, local in (("video", False, True, True), ("window", False, True, False),
+                                        ("image", True, True, True), ("image", False, False, False)):
+        client.call("config.patch", key="mod.MediaScreen.Source", value=source)
+        client.call("config.patch", key="mod.MediaScreen.Enabled", value=True)
+        client.call("config.patch", key="mod.FreeCameraExtras.MmdEnabled", value=mmd)
+        client.call("config.patch", key="mod.MusicReplacementEnabled", value=True)
+        for _ in range(2):
+            client.call("omnimix.unregister")
+            music = ini.read_text(encoding="utf-16").split("[betterendfieldnext.music]")[1].split("[")[0].splitlines()
+            assert {f"enabled={str(enabled).lower()}", "music_replacement_enabled=false",
+                    f"local_playback_enabled={str(local).lower()}"} <= set(music), music
+    client.call("config.patch", key="mod.MediaScreen.Enabled", value=False)
+    client.call("config.patch", key="mod.MediaScreen.Width", value=3840)
+    assert client.error("config.patch", key="mod.MediaScreen.Height", value=3840)["code"] == -32602
+    images = [f"C:/{'a' * 140}/{i}.png" for i in range(257)]
+    client.call("config.patch", key="mod.MediaScreen.ImagePaths", value="\r\n".join(images[:256]))
+    assert client.error("config.patch", key="mod.MediaScreen.ImagePaths", value="|".join(images))["code"] == -32602
+    assert client.call("config.get")["mod"]["mediaScreen"]["imagePaths"] == "|".join(images[:256])
+    client.call("config.patch", key="mod.MediaScreen.ImagePaths", value="")
+    oversized = "|".join(f"C:/{'p' * 8192}/{index}.png" for index in range(130))
+    assert client.error("config.patch", key="mod.MediaScreen.ImagePaths", value=oversized)["code"] == -32602
+    hand_edited = ini.read_text(encoding="utf-16").replace("image_paths=", "inspect_receivers=true\nimage_paths=" + oversized)
+    ini.write_text(hand_edited, encoding="utf-16")
+    client.call("config.patch", key="mod.MediaScreen.Enabled", value=False)
+    client.call("config.patch", key="mod.FreeCameraMovementSpeed", value=6)
+    assert oversized in ini.read_text(encoding="utf-16")
+    assert client.error("config.patch", key="mod.MediaScreen.Enabled", value=True)["code"] == -32602
+    client.call("config.patch", key="mod.MediaScreen.ImagePaths", value="")
+    assert "inspect_receivers=true" in ini.read_text(encoding="utf-16")
+    client.call("config.patch", key="mod.MediaScreen.Hotkey", value="SHIFT+CTRL+0")
+    client.call("config.patch", key="mod.MediaScreen.Source", value="video")
+    client.call("config.patch", key="mod.MediaScreen.Enabled", value=True)
+    client.call("config.patch", key="mod.MediaScreen.ControlHotkey", value="CONTROL+SHIFT+0")
+    assert client.error("config.patch", key="mod.MediaScreen.PauseHotkey", value="CTRL+SHIFT+0")["code"] == -32602
+    client.call("config.patch", key="mod.MediaScreen.Enabled", value=False)
+    client.call("config.patch", key="mod.MediaScreen.ControlHotkey", value="ALT+-")
+    client.call("config.patch", key="mod.MediaScreen.Hotkey", value="-")
 
 
 def check_desktop_settings(client, root):
@@ -51,13 +194,24 @@ def check_desktop_settings(client, root):
     action = preset["actions"][-1]
     client.call("actions.selectPreset", characterId=preset["id"], actionId=action["id"],
                 enableReplacement=True, resetLoop=True)
-    client.call("config.patch", key="mod.MusicDiagnostics", value=False)
+    ini = root / "profile/BetterEndfieldNext.ini"
+    original = ini.read_text(encoding="utf-16")
+    client.call("config.patch", key="mod.Logging.Level", value="warn")
+    client.call("config.patch", key="mod.Logging.Modules.music", value="debug")
+    assert client.error("config.patch", key="mod.Logging.Level", value="invalid")["code"] == -32602
+    assert client.error("config.patch", key="mod.Logging.Modules.fake", value="info")["code"] == -32602
+    after = ini.read_text(encoding="utf-16")
+    assert original.split("[betterendfieldnext.model]")[-1] == after.split("[betterendfieldnext.model]")[-1]
     client.call("config.patch", key="mod.HideUidEnabled", value=True)
     client.call("config.patch", key="display.Backend", value="Fsr31")
     snapshot = client.call("config.get")
     assert snapshot["displayBackendName"] == "Fsr31"
     mod = snapshot["mod"]
-    assert mod["modelReplacementEnabled"] and not mod["musicDiagnostics"]
+    assert mod["modelReplacementEnabled"] and mod["logging"]["level"] == "warn"
+    assert mod["logging"]["modules"]["music"] == "debug"
+    client.call("config.patch", key="mod.Logging.Modules.music", value="inherit")
+    client.call("config.patch", key="mod.Logging.Level", value="info")
+    assert "music" not in client.call("config.get")["mod"]["logging"]["modules"]
     assert mod["modelPath"] == preset["model"]["path"] and mod["finalPath"] == action["path"]
     assert mod["finalLoop"] == mod["finalNativeLoop"] == action["nativeLoop"]
     # The stock screens use a launch preference, leaving the custom preset intact.
@@ -137,6 +291,17 @@ def check_desktop_settings(client, root):
     client.call("voice.setPackEnabled", id="test", enabled=False)
     assert states() == [("test", False, 0, 2), ("zextra", True, 1, 1)]
     assert b"WAVEtest" not in catalog.read_bytes()
+    order = root / "profile/voice-pack-order.json"
+    original = order.read_bytes()
+    active_catalog = catalog.read_bytes()
+    order.write_bytes(b"broken")
+    assert states() == [("test", False, 0, 2), ("zextra", True, 1, 1)]
+    order.unlink()
+    assert states() == [("test", False, 0, 2), ("zextra", True, 1, 1)]
+    order.with_name(order.name + ".last-good").unlink()
+    assert all(p["needsRecovery"] and not p["enabled"] for p in client.call("voice.listPacks")["packs"])
+    assert catalog.read_bytes() == active_catalog
+    order.write_bytes(original)
     client.call("voice.setPackEnabled", id="zextra", enabled=False)
     assert not catalog.exists() and not client.call("config.get")["mod"]["voiceCustomReplacementsEnabled"]
     assert update(["chr_test_mono"], "zextra", b"edit", 3.0) is None
@@ -299,25 +464,124 @@ def check_game_preview(client, install, root, profile):
     print("Installed BEM preview and isolated extracted game model mapping passed.")
 
 
+def check_native_combat_record(client, directory):
+    source = os.environ.get("BE_NATIVE_COMBAT_RECORD")
+    if not source:
+        skip("Optional native combat writer fixture not provided (BE_NATIVE_COMBAT_RECORD).")
+        return
+    path = directory / "combat-writer.json"
+    shutil.copyfile(source, path)
+    try:
+        for rdps in (False, True):
+            detail = client.call("combat.analyze", id=path.name, useRdps=rdps)
+            assert detail["usesRdps"] is rdps and detail["hasRdpsData"]
+            assert detail["totalDamage"] == 200 and detail["durationSeconds"] == 10
+            assert detail["hitCount"] == 2 and detail["dps"] == 20
+            completeness = detail["completeness"]
+            assert completeness["queued"] == completeness["dropped"] == completeness["omittedDamage"] == 1
+            assert completeness["partialDetails"] and completeness["partialTotals"]
+            actors = {actor["id"]: actor for actor in detail["characters"]}
+            if rdps:
+                assert {key: actor["damage"] for key, actor in actors.items()} == {"chr_main": 70, "chr_assist": 30}
+            else:
+                assert actors["chr_main"]["damageByCategory"] == [0, 0, 100, 0, 0, 0]
+        print("Native combat writer fixture passed for direct damage and rDPS.")
+    finally:
+        path.unlink()
+
+
+def check_damage_categories(client, directory):
+    # Distinct amounts expose a wrong classification even if two events swap.
+    attack, skill, ultimate, combo, talent = (1 << bit for bit in (7, 8, 9, 13, 29))
+    cases = [
+        ("chr_test_combo_skill_ult", attack, 3), ("chr_test_attack1_ult", attack, 2),
+        ("chr_test_ultimate", combo, 2), ("chr_test_talent_1", combo, 4), ("passive", attack, 4),
+        ("opaque_skill", (1 << 63) | combo | ultimate, 3), ("opaque_skill", ultimate | skill, 2),
+        ("opaque_skill", skill | attack, 1), ("opaque_skill", attack | talent, 0), ("other", talent, 4),
+        ("chr_test_normal_skill_ult", 0, 1), ("chr_test_attack1", 0, 0), ("chr_test_plunging_attack", 0, 0),
+        ("opaque_skill", 0, 4), ("unknown", 0, 5),
+    ]
+    expected = [0] * 6
+    effects = []
+    for index, (origin, mask, category) in enumerate(cases):
+        expected[category] += 1 << index
+        effects.append({"type": "damage", "sourceId": "chr_test", "skillId": origin,
+                        "value": 1 << index, "decorateMask": mask})
+    effects.append(dict(effects[0], category="other", value=1 << len(cases)))
+    expected[5] += 1 << len(cases)
+    path = directory / "combat-categories.json"
+    path.write_text(json.dumps({"schemaVersion": 15, "battle": {"durationSeconds": 10},
+                                "actions": [], "summary": {}, "effects": effects}))
+    row, = client.call("combat.list")
+    assert row["characters"][0]["damageByCategory"] == expected
+    assert client.call("combat.analyze", id=path.name)["characters"][0]["damageByCategory"] == expected
+    client.call("combat.remove", id=path.name)
+
+
+def check_resource_refresh(client, observer, core, root):
+    # Warm both a hit and a miss, then change resource generations in this Host.
+    assert len(observer.call("actions.listPresets")) > 1
+    assert len(observer.call("voice.listCharacters")["characters"]) > 2
+    assert not observer.call("assets.getIcon", id="chr_test").get("pngBase64")
+    manifest = json.loads((core / "manifest.json").read_bytes())
+    files = {name: (core / name).read_bytes() for name in manifest["files"]}
+    catalog = json.loads(files["model/character-presets.json"])
+    catalog["characters"] = [dict(catalog["characters"][0], id="chr_test")]
+    files["model/character-presets.json"] = json.dumps(catalog).encode()
+    files["model/character-names.json"] = json.dumps({"chr_test": "测试角色"}).encode()
+    files["model/character-names-en.json"] = json.dumps({"chr_test": "Fixture"}).encode()
+    files["icons/avatars/chr_test.png"] = icon = b"fixture-icon"
+    manifest.update(gameVersion="1.0.0", version="1.0.0.1", files={name: len(data) for name, data in files.items()})
+    package = root / "core.zip"
+    with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        for name, data in files.items():
+            archive.writestr(name, data)
+    observer.events.clear()
+    client.call("resources.import", path=str(package))
+    assert observer.call("resources.getStatus")["coreVersion"] == manifest["version"]
+    assert any(event["method"] == "event.resourcesChanged" for event in observer.events)
+    preset, = observer.call("actions.listPresets")
+    assert preset["id"] == "chr_test" and preset["displayName"] == "Fixture"
+    character, fallback = observer.call("voice.listCharacters")["characters"]
+    assert character["id"] == "chr_test" and character["displayName"] == "Fixture" and fallback["speaker"] == "*"
+    client.call("config.patch", key="app.Language", value="zh-CN")
+    assert observer.call("actions.listPresets")[0]["displayName"] == "测试角色"
+    assert base64.b64decode(observer.call("assets.getIcon", id="chr_test")["pngBase64"]) == icon
+
+
+def check_no_injection(client):
+    if client.call("game.getStatus")["running"]:
+        skip("No-injection launch warnings because the game is already running.")
+        return
+    client.call("config.patch", key="app.LoaderMode", value="none")
+    client.call("config.patch", key="mod.FreeCameraEnabled", value=True)
+    # Force a later, independent validation error before any process could
+    # start or any Steam launcher configuration could be written.
+    client.call("config.patch", key="app.GameLaunchArguments", value="--steam-command")
+    for method, expected in (("game.launch", "启动参数无效"), ("steam.launch", "invalid_launch_arguments")):
+        client.events.clear()
+        assert expected in client.error(method)["message"]
+        assert any(event["method"] == "event.launchWarning" for event in client.events)
+        assert client.call("config.get")["app"]["loaderMode"] == "none"
+    client.call("config.patch", key="app.GameLaunchArguments", value="")
+
+
 def check_xinput_launch_blocked(client, state):
     status = client.call("loader.sync")
     assert status["loaderMode"] == "xinput" and status["xinput"]["state"] == state
     assert status["xinput"]["canInstall"]
     if client.call("game.getStatus")["running"]:
-        print(f"Skipping {state} launch checks because the game is already running.")
+        skip(f"{state} normal and Steam launch guards because the game is already running.")
         return
     for method in ("game.launch", "steam.launch"):
-        try:
-            client.call(method)
-        except AssertionError as error:
-            assert "XInput 尚未安装或需要更新" in str(error), error
-        else:
-            raise AssertionError(f"{method} accepted {state} XInput")
+        error = client.error(method)
+        assert error["code"] == -32000 and error["message"] and error.get("data") == "xinput_not_ready", error
 
 
 def main():
     host = str(Path(sys.argv[1]).resolve(strict=True))
-    name = f"BetterEndfield.RpcTest.{uuid.uuid4().hex}"
+    name = os.environ.get("BE_TEST_PIPE_NAME") or f"BetterEndfield.RpcTest.{uuid.uuid4().hex}"
     with tempfile.TemporaryDirectory() as work:
         # Windows runners can expose TEMP through an 8.3 alias such as RUNNER~1.
         # Use the long path throughout the fixture, as Path.GetFullPath does in Host.
@@ -330,6 +594,9 @@ def main():
         core = install / "resources/core/windows/1.0.0.0"
         (core / "voice").mkdir(parents=True)
         (core / "model").mkdir()
+        (core / "combat").mkdir()
+        (core / "combat/combat-dictionary.json").write_text(json.dumps({
+            "skills": {"opaque": {"category": "passive", "skillIds": ["opaque_skill", "chr_test_attack1"]}}}))
         assets = Path(__file__).resolve().parents[1] / "BetterEndfieldNext.Core/Assets/model"
         for filename in ("character-presets.json", "character-names.json"):
             shutil.copy2(assets / filename, core / "model")
@@ -367,7 +634,16 @@ def main():
             assert hud.call("system.ping")["pid"] == desktop.call("system.ping")["pid"]
             assert desktop.call("system.getCapabilities")["multipleClients"]
             prefs = profile / "ui-settings.json"
-            assert desktop.call("app.bootstrap")["autoUpdateResources"]
+            first = desktop.call("app.bootstrap")
+            assert first["autoUpdateResources"] and first["loaderMode"] == "none"
+            for mode in ("injector", "xinput"):
+                prefs.write_text(json.dumps({"LoaderMode": mode, "OfficialLauncherHistory": None,
+                                             "SteamIntegration": {"Extra": "legacy", "LibraryPath": None}}))
+                desktop.call("config.patch", key="app.Theme", value="Dark")
+                hud.call("config.patch", key="app.LoaderMode", value=None)
+                assert desktop.call("app.bootstrap")["loaderMode"] == mode
+                saved = json.loads(prefs.read_bytes())
+                assert saved["LoaderMode"] == mode and saved["SteamIntegration"]["Extra"] == "legacy"
             prefs.write_text('{"AutoCheckUpdates":false}', encoding="utf-8")
             assert not desktop.call("app.bootstrap")["autoUpdateResources"]
             desktop.call("config.patch", key="app.AutoCheckUpdates", value=True)
@@ -378,6 +654,8 @@ def main():
             desktop.call("config.patch", key="app.Theme", value="Dark")
             assert hud.call("config.get")["app"]["theme"] == "Dark"
             assert any(event.get("method") == "event.configChanged" for event in hud.events)
+            check_schemas(desktop)
+            check_configuration_safety(desktop, root)
             check_desktop_settings(desktop, root)
 
             slot_key = "ui.OutlineActiveSlot"
@@ -413,8 +691,43 @@ def main():
                     assert all(full[key] == value for key, value in member.items())
                 if rdps:
                     assert row["characters"][1]["damageByCategory"][2] == 300
+            partial = combat / "combat-partial.json"
+            partial.write_text(json.dumps({
+                "schemaVersion": 15, "battle": {"durationSeconds": 10}, "actions": [],
+                "summary": {"totalDamage": 700, "hitCount": 5, "criticalCount": 2},
+                "completeness": {"dropped": 1, "omittedDamage": 3, "truncatedAttribution": 1},
+                "effects": [{"type": "damage", "sourceId": "chr_0013_aglina", "value": 400, "category": "skill"},
+                            {"type": "statusApply", "statusInstanceId": "test", "statusId": "buff", "time": 1},
+                            {"type": "statusRefresh", "statusInstanceId": "test", "time": 3},
+                            {"type": "statusRemove", "statusInstanceId": "test", "time": 5}],
+            }), encoding="utf-8")
+            (combat / "combat-old.json").write_text('{"schemaVersion":14}')
+            (combat / "combat-corrupt.json").write_text("bad")
+            first = desktop.call("combat.listPage", useRdps=True, limit=1)
+            assert first["unsupported"] == first["invalid"] == 1 and first["unreadable"] == 0
+            assert hud.error("combat.listPage", cursor=first["cursor"])["code"] == -32602
+            next_page = desktop.call("combat.listPage", cursor=first["cursor"])
+            assert next_page["cursor"] is None
+            rows = first["entries"] + next_page["entries"]
+            assert {item["id"] for item in rows} == {"combat-test.json", partial.name}
+            detail = desktop.call("combat.analyze", id=partial.name, useRdps=True)
+            assert detail["totalDamage"] == 700 and detail["hitCount"] == 5 and detail["criticalCount"] == 2
+            assert detail["dps"] == 70 and not detail["usesRdps"] and not detail["hasRdpsData"]
+            assert detail["characters"][0]["damageByCategory"][1] == 400
+            assert detail["completeness"]["partialDetails"] and detail["completeness"]["partialTotals"]
+            interval, = detail["buffIntervals"]
+            assert (interval["startTime"], interval["endTime"]) == (1, 5)
+            partial.write_bytes(partial.read_bytes() + b" " * (1024 * 1024))
+            chunk = desktop.call("combat.readChunk", id=partial.name)
+            assert chunk["nextOffset"] < chunk["length"]
+            tail = desktop.call("combat.readChunk", id=partial.name, offset=chunk["nextOffset"], version=chunk["version"])
+            assert base64.b64decode(chunk["chunk"]) + base64.b64decode(tail["chunk"]) == partial.read_bytes()
+            assert desktop.error("combat.readChunk", id=partial.name, offset=100, version="stale")["code"] == -32602
+            desktop.call("combat.remove", id=partial.name)
             desktop.call("combat.remove", id="combat-test.json")
             assert desktop.call("combat.list") == []
+            check_damage_categories(desktop, combat)
+            check_native_combat_record(desktop, combat)
 
             exported = Path(desktop.call("gacha.export")["path"])
             assert exported.is_file()
@@ -443,6 +756,10 @@ def main():
             assert latest["freePulls"] == 1 and latest["freeSixStars"] == []
             star, = latest["sixStars"]
             assert star["isUp"] and star["pity"] == 2 and star["carryPity"] == 1
+            schema = desktop.call("schema.getPage", moduleId="gacha")
+            section = next(row for row in schema["tabs"][0]["sections"] if row["title"] == latest["poolName"])
+            assert next(field["value"] for field in section["fields"] if field["label"] == "当前垫抽") == latest["currentPity"]
+            assert next(field["value"] for field in section["fields"] if field["type"] == "bar") == star["pity"]
             assert all(not r.get("poolName") for r in desktop.call("gacha.getRecords")["records"])
             vmd = root / "fixture.vmd"
             vmd.write_bytes(b"Vocaloid Motion Data 0002".ljust(30, b"\0") + bytes(44))
@@ -451,7 +768,19 @@ def main():
             camera = desktop.call("mmd.import", name="", cameraPath=str(vmd), audioOffset=-0.125)
             assert camera["name"] == vmd.stem and camera["camera"] and not camera["motion"]
             assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == work["folder"]
+            set_file = install / "mmd" / work["folder"] / "set.ini"
+            previous = set_file.read_bytes() + b"; custom\r\nextension=keep\r\n"
+            set_file.write_bytes(previous)
+            assert desktop.error("mmd.setAudioOffset", folder=work["folder"], audioOffset=601)["code"] == -32602
+            assert set_file.read_bytes() == previous
             desktop.call("mmd.setAudioOffset", folder=work["folder"], audioOffset=1.25)
+            assert set_file.read_bytes() == previous.replace(b"audio_offset=0\r\n", b"audio_offset=1.25\r\n")
+            for label in ("demo.importing", "𠀀" * 119 + "终末地"):
+                added = desktop.call("mmd.import", name=label, motionPath=str(vmd))
+                assert added["name"] == label[:120] and added["folder"] in {item["folder"] for item in desktop.call("mmd.list")}
+                desktop.call("mmd.remove", folder=added["folder"])
+            assert desktop.error("mmd.import", name="overflow", motionPath=str(vmd),
+                                 extraMotionPaths=["", "", "", str(vmd)])["code"] == -32602
             works = {item["folder"]: item for item in desktop.call("mmd.list")}
             saved = works[work["folder"]]
             assert saved["audioOffset"] == 1.25 and works[camera["folder"]]["audioOffset"] == -0.125
@@ -507,6 +836,8 @@ def main():
                 desktop.call("model.disableAll")
                 assert not desktop.call("model.listPackages")["packages"][0]["enabled"]
 
+            else:
+                skip("Optional installed BEM package fixture not provided.")
             check_author_panel(desktop, install)
             steam = root / "Steam"
             (steam / "steamapps").mkdir(parents=True)
@@ -528,6 +859,8 @@ def main():
             # A full desktop build has the standalone read-only preview executable.
             if (Path(host).parent / "tools/BemPreview/BetterEndfieldNext.BemPreview.exe").is_file():
                 check_game_preview(desktop, install, root, profile)
+            else:
+                skip("Optional installed preview tool unavailable.")
             # Discover two installations without changing the active game.
             current = root / "game/Endfield.exe"
             other = steam / "steamapps/common/Arknights Endfield/Endfield.exe"
@@ -561,6 +894,7 @@ def main():
             receipt = profile / "steam/installed.json"
             previous = dict(status["cache"]["Metadata"], BuildId="12344")
             receipt.write_text(json.dumps({"LibraryPath": str(steam), "Metadata": previous}), encoding="utf-8")
+            check_no_injection(desktop)
             desktop.call("config.patch", key="app.LoaderMode", value="injector")
             desktop.call("action.run", actionId="xinput.install")
             assert hud.call("app.bootstrap")["loaderMode"] == "xinput"
@@ -584,6 +918,15 @@ def main():
             desktop.call("action.run", actionId="xinput.uninstall")
             assert not desktop.call("loader.sync")["xinput"]["locksLoaderMode"]
             check_xinput_launch_blocked(desktop, "NotInstalled")
+            if not desktop.call("game.getStatus")["running"]:
+                offline = payload.with_suffix(".offline")
+                payload.rename(offline)
+                try:
+                    assert desktop.call("loader.sync")["xinput"]["state"] == "Unavailable"
+                    error = desktop.error("game.launch")
+                    assert error["code"] == -32000 and error["message"] and error.get("data") is None
+                finally:
+                    offline.rename(payload)
             desktop.call("config.patch", key="app.LoaderMode", value="injector")
             assert hud.call("app.bootstrap")["loaderMode"] == "injector"
             assert desktop.call("steam.getStatus")["updatePending"]
@@ -592,13 +935,24 @@ def main():
             assert not desktop.call("steam.getStatus")["updatePending"]
             assert "12345" in (steam / "steamapps/appmanifest_4732690.acf").read_text()
             assert not (profile / "steam/launch-options.json").exists()
+            (profile / "steam/metadata.json").write_text('{"Metadata":{"AppId":"wrong"}}')
+            (steam / "steamapps/libraryfolders.vdf").write_text('"libraryfolders" {')
+            failed_status = desktop.call("steam.getStatus")
+            assert failed_status["invalidCache"] and not failed_status["invalidReceipt"]
+            assert failed_status["incompleteLibraries"] and failed_status["libraries"] == [str(steam)]
+            assert "12345" in desktop.call("steam.previewAcf")["acf"]
             (profile / "steam/metadata.json").unlink()
             assert "12345" in desktop.call("steam.previewAcf")["acf"]
+            check_resource_refresh(desktop, hud, core, root)
             hud.pipe.close()
+            reconnected = RpcClient(name)
+            clients.append(reconnected)
+            assert reconnected.call("system.ping")["pid"] == desktop.call("system.ping")["pid"]
+            assert reconnected.call("actions.listPresets")[0]["id"] == "chr_test"
             assert desktop.call("system.ping")["pong"]
-            desktop.call("system.shutdown")
+            assert desktop.call("system.shutdown")["ok"]
             assert process.wait(timeout=8) == 0
-            print("Two concurrent clients, config events and slot isolation, combat and gacha storage, BEM author panels, Steam metadata, display files, runtime paths, XInput mode locking and desktop queries passed.")
+            print(f"Shared Host RPC passed, skipped groups={len(skipped)}. Two concurrent clients, config events and slot isolation, combat and gacha storage, BEM author panels, Steam metadata, display files, runtime paths, XInput mode locking and desktop queries passed.")
         finally:
             for client in clients:
                 client.pipe.close()

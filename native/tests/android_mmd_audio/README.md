@@ -12,10 +12,9 @@ From the repository root:
 ./native/tests/android_mmd_audio/Run.ps1 -Cases prepared_generation_snapshot_race,poll_error_generation_snapshot_race,play_generation_snapshot_race
 ```
 
-Each case runs in a fresh JVM. The runner copies the production source unchanged into a temporary
-directory and prints its SHA256, so concurrent production edits cannot change a running suite.
-An assertion failure or an uncaught worker exception makes the runner exit nonzero. The compiled
-classes and source snapshot remain in the printed temporary directory for inspection.
+The runner compiles the production source once into an isolated temporary directory.
+Each case runs in a fresh JVM. An empty case list, assertion failure or uncaught worker
+exception makes the runner exit nonzero. It cleans up compiled classes on exit.
 
 ## Model and coverage
 

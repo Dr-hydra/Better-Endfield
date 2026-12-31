@@ -17,10 +17,37 @@ inline bool Version(const std::string& text,std::array<unsigned,4>& value) {
         if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+end)return false;begin=end+1;
     }return true;
 }
-inline std::filesystem::path CoreFile(const std::filesystem::path& moduleDirectory,const std::string& relative) {
+namespace detail {
+inline std::filesystem::path RelativePath(const std::string& relative) {
+    if (relative.empty() || relative.front()=='/' || relative.find('\\')!=relative.npos ||
+        relative.find(':')!=relative.npos || relative.find('\0')!=relative.npos ||
+        relative.find("//")!=relative.npos) return {};
+    auto rel=std::filesystem::path(std::u8string(relative.begin(),relative.end()));
+    for(const auto& part:rel) if(part==".." || part=="." || part.empty()) return {};
+    return rel;
+}
+
+inline std::filesystem::path CheckedFile(const std::filesystem::path& root,
+    const std::filesystem::path& relative, const nlohmann::json& size) {
+    if (relative.empty() || !size.is_number_unsigned()) return {};
+    auto path = root;
+    for (const auto& part : relative) {
+        path /= part;
+        if (std::filesystem::is_symlink(path)) return {};
+    }
+    path = std::filesystem::canonical(path);
+    const auto mismatch = std::mismatch(root.begin(),root.end(),path.begin(),path.end());
+    if (mismatch.first != root.end() || mismatch.second == path.end() ||
+        !std::filesystem::is_regular_file(path) || std::filesystem::file_size(path)!=size.get<uint64_t>()) return {};
+    return path;
+}
+}
+
+inline std::filesystem::path CoreFile(const std::filesystem::path& moduleDirectory,
+    const std::string& relative) {
     try {
-        if(relative.empty() || relative.front()=='/' || relative.find('\\')!=relative.npos || relative.find(':')!=relative.npos)return {};
-        const auto rel=std::filesystem::path(std::u8string(relative.begin(),relative.end()));for(const auto& part:rel)if(part==".." || part=="." || part.empty())return {};
+        const auto rel=detail::RelativePath(relative);
+        if (rel.empty()) return {};
         const auto resources=moduleDirectory.parent_path()/"resources";
         const auto directory=resources/"core/windows";
         if(!std::filesystem::is_directory(directory))return {};
@@ -29,12 +56,11 @@ inline std::filesystem::path CoreFile(const std::filesystem::path& moduleDirecto
         };
         bool hasBundled=false;std::string bundledVersion,bundledToken;
         if(std::filesystem::is_regular_file(directory/".bundled")) {
-            hasBundled=true;
             std::ifstream marker(directory/".bundled");
-            if(!std::getline(marker,bundledVersion))return {};
+            std::getline(marker,bundledVersion);
             trim(bundledVersion);
             std::array<unsigned,4> parsed{};
-            if(!Version(bundledVersion,parsed))return {};
+            hasBundled=Version(bundledVersion,parsed);
             if(std::getline(marker,bundledToken))trim(bundledToken);
         }
         std::string selected;
@@ -57,22 +83,46 @@ inline std::filesystem::path CoreFile(const std::filesystem::path& moduleDirecto
         }
         std::vector<std::pair<std::array<unsigned,4>,std::filesystem::path>> candidates;
         for(const auto& entry:std::filesystem::directory_iterator(directory)) {
-            std::array<unsigned,4> version{};const auto name=entry.path().filename().string();
-            if(entry.is_directory() && Version(name,version) && (selected.empty() || selected==name))candidates.emplace_back(version,entry.path());
+            std::error_code ec;
+            std::array<unsigned,4> version{};
+            const auto utf8=entry.path().filename().u8string();
+            const std::string name(utf8.begin(),utf8.end());
+            if(entry.is_directory(ec) && !entry.is_symlink(ec) && !ec &&
+                Version(name,version) && (selected.empty() || selected==name))
+                candidates.emplace_back(version,entry.path());
         }
         std::sort(candidates.rbegin(),candidates.rend());
+        const auto base=std::filesystem::canonical(directory);
         for(const auto& candidate:candidates) {
-            std::ifstream input(candidate.second/"manifest.json");if(!input)continue;
-            const auto m=nlohmann::json::parse(input);
-            if(m.at("schemaVersion")!=1 || m.at("kind")!="betterendfield-resource-pack" || m.at("packageType")!="core" ||
-                m.at("platform")!="windows" || m.at("version")!=candidate.second.filename().string())continue;
-            if(!m.at("files").contains(relative))return {};
-            const auto root=std::filesystem::canonical(candidate.second),path=std::filesystem::canonical(root/rel);
-            const auto mismatch=std::mismatch(root.begin(),root.end(),path.begin(),path.end());
-            if(mismatch.first!=root.end() || mismatch.second==path.end())return {};
-            if(std::filesystem::file_size(path)!=m.at("files").at(relative).get<uint64_t>())return {};
-            return path;
+            try {
+                const auto root=std::filesystem::canonical(candidate.second);
+                if (root.parent_path()!=base || std::filesystem::is_symlink(root/"manifest.json")) continue;
+                std::ifstream input(root/"manifest.json"); if(!input)continue;
+                const auto m=nlohmann::json::parse(input);
+                if(m.at("schemaVersion")!=1 || m.at("kind")!="betterendfield-resource-pack" ||
+                    m.at("packageType")!="core" || m.at("platform")!="windows" ||
+                    m.at("version")!=candidate.second.filename().string())continue;
+                const auto& files=m.at("files");
+                if (!files.is_object() || files.empty()) continue;
+                if (selected.empty()) {
+                    // Pick one complete, unpinned version, independent of which
+                    // consumer asks first. Never assemble a pack from two trees.
+                    bool complete=true;
+                    for (const auto& [key,size] : files.items()) {
+                        if (detail::CheckedFile(root,detail::RelativePath(key),size).empty()) {
+                            complete=false;
+                            break;
+                        }
+                    }
+                    if (!complete) continue;
+                }
+                if (!files.contains(relative)) return {};
+                return detail::CheckedFile(root,rel,files.at(relative));
+            } catch(const std::exception&) {
+                if (!selected.empty()) return {};
+            }
         }
-    }catch(const std::exception&){}return {};
+    } catch(const std::exception&) {}
+    return {};
 }
 }

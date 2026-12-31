@@ -89,6 +89,7 @@ Partial Public Class FeatureVoicePage
         Dim active = DesktopRpc.ValueText(pack, "effectiveCount")
         Dim detail = If(enabled, TrFormat("Voice.PackActive", active, total),
                         If(total = "1", Tr("Voice.PackDisabledSingle"), TrFormat("Voice.PackDisabled", total)))
+        If DesktopRpc.Field(pack, "needsRecovery").ValueKind = JsonValueKind.True Then detail = Tr("Voice.PackRecovery")
         Dim row As New DockPanel With {.Margin = New Thickness(0, 12, 0, 0)}
         Dim actions As New StackPanel With {.Orientation = Orientation.Horizontal, .VerticalAlignment = VerticalAlignment.Center}
         DockPanel.SetDock(actions, Dock.Right)
@@ -151,7 +152,12 @@ Partial Public Class FeatureVoicePage
     Private Async Function UpdatePacksAsync(method As String, args As Object, Optional toggle As CheckBox = Nothing) As Task
         Await Backend.RunAsync(Async Function()
             Try
-                ShowPacks(Await Backend.CallAsync(method, args))
+                Dim result = Await Backend.CallAsync(method, args)
+                ShowPacks(result)
+                If DesktopRpc.Field(result, "cleanupPending").ValueKind = JsonValueKind.True Then
+                    Hint(Tr("Voice.PackCleanup"), HintType.Blue)
+                    Return
+                End If
             Catch ex As Exception
                 If toggle IsNot Nothing Then toggle.IsChecked = Not toggle.IsChecked.GetValueOrDefault()
                 If Not Backend.Closing Then Hint(TrSource(ex.Message), HintType.Red)

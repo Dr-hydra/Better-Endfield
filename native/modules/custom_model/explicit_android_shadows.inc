@@ -3,7 +3,7 @@
 bool PrepareExplicitAndroidShadows(const CharacterAdapter& adapter,const BemPocData& bem,
     void* asset,std::vector<PreparedBinding>& bindings) {
     if (!adapter.explicit_resource) return true;
-    const auto refuse=[](const std::string& why) {Log("Explicit Android shadow mapping refused: "+why);return false;};
+    const auto refuse=[](const std::string& why) {BE_LOG(Warn, "Explicit Android shadow mapping refused: "+why);return false;};
     if (bindings.size()!=bem.components.size()) return refuse("component transaction is incomplete");
     std::vector<bool> changed(bindings.size(),false);
     bool any_changed=false;

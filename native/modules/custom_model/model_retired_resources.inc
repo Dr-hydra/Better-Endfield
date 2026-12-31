@@ -27,7 +27,7 @@ void QueueExperimentalRetiredAssets(CompletedResource& record,uint64_t now) {
         g_retired_generated_assets.insert_or_assign(id,std::move(pending));++queued;
     }
     record.experimental_assets.clear();
-    if (queued) Log("[RetiredResourceCleanup] queued role="+std::string(record.adapter->id)+
+    if (queued) BE_LOG(Debug, "[RetiredResourceCleanup] queued role="+std::string(record.adapter->id)+
         " selection="+record.selection_key+" objects="+std::to_string(queued)+
         " delayMs="+std::to_string(kRetiredResourceDelayMs));
 }
@@ -86,7 +86,7 @@ void TickExperimentalRetiredResources(uint64_t now,bool loading_busy) {
     std::unordered_set<int32_t> protected_ids;
     if (!ProtectCurrentGeneratedAssets(protected_ids)) {
         static uint64_t next_log=0;
-        if (now>=next_log) {next_log=now+10000;Log("[RetiredResourceCleanup] deferred: current binding inspection unavailable");}
+        if (now>=next_log) {next_log=now+10000;BE_LOG(Warn, "[RetiredResourceCleanup] deferred: current binding inspection unavailable");}
         return;
     }
     size_t destroyed=0,gone=0,kept=0,failed=0;
@@ -106,7 +106,7 @@ void TickExperimentalRetiredResources(uint64_t now,bool loading_busy) {
     static uint64_t next_summary=0;
     if (destroyed || gone || failed || now>=next_summary) {
         next_summary=now+10000;
-        Log("[RetiredResourceCleanup] released="+std::to_string(destroyed)+" alreadyGone="+std::to_string(gone)+
+        BE_LOG(Info, "[RetiredResourceCleanup] released="+std::to_string(destroyed)+" alreadyGone="+std::to_string(gone)+
             " currentShared="+std::to_string(kept)+" failed="+std::to_string(failed)+
             " pending="+std::to_string(g_retired_generated_assets.size()));
     }

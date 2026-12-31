@@ -18,7 +18,7 @@
 
 namespace betterendfieldnext {
 using namespace BetterEndfieldNext::CustomModel;
-extern "C" const BE_ModuleApiV1* BetterEndfieldNext_GetCustomModelModuleApiV1();
+extern "C" const BE_ModuleApiV2* BetterEndfieldNext_GetCustomModelModuleApiV2();
 CustomModelModule* CustomModelModule::instance_ = nullptr;
 CustomModelModule::FinishFn CustomModelModule::original_ = nullptr;
 CustomModelModule::CopyFn CustomModelModule::copy_original_ = nullptr;
@@ -96,11 +96,6 @@ CustomModelModule* CustomModelModule::HostSelf(void* context) {
     return static_cast<CustomModelModule*>(context);
 }
 
-void CustomModelModule::HostLog(void* context, const char* module_id, const char* message) {
-    auto* self = HostSelf(context);
-    LogInfo(module_id && *module_id ? module_id : (self ? self->Id() : "custom_model"),
-        message ? message : "");
-}
 
 BE_Result CustomModelModule::HostResolveMethod(void* context,
         const BE_MethodDescriptorV1* descriptor, BE_ResolvedMethodV1* result) {
@@ -133,7 +128,7 @@ BE_Result CustomModelModule::HostCreateHook(void* context, const char* module_id
     if (!self || !target || !detour || !original) return BE_Result_InvalidArgument;
     void* stub = nullptr; std::string error;
     if (!self->replacement_broker_.Install(module_id ? module_id : self->Id(), target, detour, original, stub, error)) {
-        LogError(self->Id(), error.c_str()); return BE_Result_Failed;
+        BE_ANDROID_LOG(Error, self->Id(), error.c_str()); return BE_Result_Failed;
     }
     self->replacement_hooks_.push_back({module_id ? module_id : self->Id(), stub});
     return BE_Result_Ok;
@@ -246,8 +241,9 @@ bool CustomModelModule::InitializeSharedReplacement(const std::string& config) {
     }
     replacement_config_=SharedRegistryText(config,package_paths_,appearance_);
     host_ = {};
-    host_.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V1; host_.context = this;
-    host_.log = &HostLog; host_.resolve_method = &HostResolveMethod;
+    host_.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V2; host_.context = this;
+    host_.log_enabled = &RuntimeLogEnabled;
+    host_.log = &RuntimeLog; host_.resolve_method = &HostResolveMethod;
     host_.resolve_field = &HostResolveField; host_.create_hook = &HostCreateHook;
     host_.release_module_hooks = &HostReleaseHooks;
     host_.copy_module_configuration = &HostCopyConfiguration;
@@ -258,16 +254,16 @@ bool CustomModelModule::InitializeSharedReplacement(const std::string& config) {
     host_.object_unbox = &HostObjectUnbox; host_.gchandle_new = &HostGcHandleNew;
     host_.gchandle_free = &HostGcHandleFree; host_.field_get_value_object = &HostFieldGetValueObject;
     std::string hook_error;
-    if (!replacement_broker_.Initialize(hook_error)) { LogError(Id(), hook_error.c_str()); return false; }
-    replacement_api_ = BetterEndfieldNext_GetCustomModelModuleApiV1();
+    if (!replacement_broker_.Initialize(hook_error)) { BE_ANDROID_LOG(Error, Id(), hook_error.c_str()); return false; }
+    replacement_api_ = BetterEndfieldNext_GetCustomModelModuleApiV2();
     if (!replacement_api_ || !replacement_api_->initialize ||
             replacement_api_->initialize(&host_) != BE_Result_Ok) {
-        LogError(Id(), "shared custom model initialization failed"); return false;
+        BE_ANDROID_LOG(Error, Id(), "shared custom model initialization failed"); return false;
     }
     replacement_active_ = true;
     instance_=this;
     g_update_ready.store(ConfigValue(config,"hot_switch")=="1",std::memory_order_release);
-    LogInfo(Id(), "shared PC replacement transaction active on Android");
+    BE_ANDROID_LOG(Info, Id(), "shared PC replacement transaction active on Android");
     return true;
 }
 bool CustomModelModule::QueueConfiguration(const std::string& configuration) {
@@ -290,7 +286,7 @@ bool CustomModelModule::UpdateSharedReplacement(const std::string& config) {
     }
     const auto text=SharedRegistryText(config,paths,ConfigValue(config,"appearance"));
     const auto result=replacement_api_->configuration_changed(text.c_str());
-    LogInfo(Id(),result==BE_Result_Ok?"Hot switch registry queued for Unity runtime refresh":
+    BE_ANDROID_LOG(Info, Id(),result==BE_Result_Ok?"Hot switch registry queued for Unity runtime refresh":
         "Hot switch registry queue rejected; previous selection retained");
     return result==BE_Result_Ok;
 }
@@ -305,7 +301,7 @@ void ConsumeModelCommand() {
         ? std::string{} : payload.substr(first + 1, second - first - 1);
     const char* result = command == "overlay_hide" ? "applied" : "unsupported";
     AcknowledgeRuntimeCommand(result);
-    LogInfo("command_pump", ("Unity-thread command " + std::string(result) + ": " + command).c_str());
+    BE_ANDROID_LOG(Debug, "command_pump", ("Unity-thread command " + std::string(result) + ": " + command).c_str());
 }
 
 std::string NativeAddress(void* address) {
@@ -328,7 +324,7 @@ void AuditMeshMethodAddresses(Il2CppRuntime& runtime) {
     for (const auto& candidate : methods) {
         const auto resolved = runtime.ResolveMethod("UnityEngine.CoreModule.dll", "UnityEngine",
             "Mesh", candidate.name, candidate.parameters);
-        LogInfo("custom_model", (std::string("Mesh method ") + candidate.name + " => " +
+        BE_ANDROID_LOG(Debug, "custom_model", (std::string("Mesh method ") + candidate.name + " => " +
             NativeAddress(resolved.entry)).c_str());
     }
     constexpr const char* icalls[] = {
@@ -337,7 +333,7 @@ void AuditMeshMethodAddresses(Il2CppRuntime& runtime) {
         "UnityEngine.Mesh::InternalSetBoneWeights", "UnityEngine.Mesh::SetBoneWeights"
     };
     for (const char* name : icalls) {
-        LogInfo("custom_model", (std::string("Mesh icall ") + name + " => " +
+        BE_ANDROID_LOG(Debug, "custom_model", (std::string("Mesh icall ") + name + " => " +
             NativeAddress(runtime.ResolveIcall(name))).c_str());
     }
     constexpr const char* mesh_data[] = {
@@ -348,7 +344,7 @@ void AuditMeshMethodAddresses(Il2CppRuntime& runtime) {
     for (const char* name : mesh_data) {
         const std::string description = runtime.DescribeMethod(
             "UnityEngine.CoreModule.dll", "UnityEngine", "Mesh.MeshData", name);
-        LogInfo("custom_model", (std::string("MeshData method ") + name +
+        BE_ANDROID_LOG(Debug, "custom_model", (std::string("MeshData method ") + name +
             " => " + description).c_str());
     }
     constexpr const char* mesh_data_array[] = {
@@ -357,20 +353,20 @@ void AuditMeshMethodAddresses(Il2CppRuntime& runtime) {
     for (const char* name : mesh_data_array) {
         const std::string description = runtime.DescribeMethod(
             "UnityEngine.CoreModule.dll", "UnityEngine", "Mesh.MeshDataArray", name);
-        LogInfo("custom_model", (std::string("MeshDataArray method ") + name +
+        BE_ANDROID_LOG(Debug, "custom_model", (std::string("MeshDataArray method ") + name +
             " => " + description).c_str());
     }
     for (const char* name : {"AllocateWritableMeshData", "ApplyAndDisposeWritableMeshData"})
-        LogInfo("custom_model", runtime.DescribeMethod(
+        BE_ANDROID_LOG(Debug, "custom_model", runtime.DescribeMethod(
             "UnityEngine.CoreModule.dll", "UnityEngine", "Mesh", name).c_str());
     // Name lookup only; none of the returned functions is invoked here.
     for (const char* name : mesh_data) {
         const auto full = std::string("UnityEngine.Mesh/MeshData::") + name;
-        LogInfo("custom_model", (full + " => " + NativeAddress(runtime.ResolveIcall(full.c_str()))).c_str());
+        BE_ANDROID_LOG(Debug, "custom_model", (full + " => " + NativeAddress(runtime.ResolveIcall(full.c_str()))).c_str());
     }
     for (const char* name : {"CreateNewMeshDatas", "ApplyToMeshImpl", "ReleaseMeshDatas"}) {
         const auto full = std::string("UnityEngine.Mesh/MeshDataArray::") + name;
-        LogInfo("custom_model", (full + " => " + NativeAddress(runtime.ResolveIcall(full.c_str()))).c_str());
+        BE_ANDROID_LOG(Debug, "custom_model", (full + " => " + NativeAddress(runtime.ResolveIcall(full.c_str()))).c_str());
     }
 }
 
@@ -383,7 +379,7 @@ void AuditLoadedMeshCode(Il2CppRuntime& runtime) {
         roots.emplace_back(name,runtime.ResolveIcall(name));
     for (const char* name : {"EnableForceLOD0","DisableForceLOD0","RegisterArtTagLODBias"}) {
         auto method=runtime.ResolveMethod("HG.RenderPipelines.Runtime.dll","HG.Rendering.Runtime","HGRenderPipeline",name,0);
-        LogInfo("custom_model",(std::string("pipeline method ")+name+" => "+runtime.DescribeMethod(
+        BE_ANDROID_LOG(Debug, "custom_model",(std::string("pipeline method ")+name+" => "+runtime.DescribeMethod(
             "HG.RenderPipelines.Runtime.dll","HG.Rendering.Runtime","HGRenderPipeline",name)).c_str());
         roots.emplace_back(std::string("HGRenderPipeline.")+name,method.entry);
     }
@@ -406,7 +402,7 @@ void AuditLoadedMeshCode(Il2CppRuntime& runtime) {
             std::string line(prefix);
             constexpr char digits[] = "0123456789abcdef";
             for (uint8_t b : bytes) { line += digits[b >> 4]; line += digits[b & 15]; }
-            LogInfo("custom_model", line.c_str());
+            BE_ANDROID_LOG(Debug, "custom_model", line.c_str());
             if (depth >= 2) continue;
             for (size_t at = 0; at < bytes.size(); at += 4) {
                 uint32_t word; std::memcpy(&word, bytes.data()+at, 4);
@@ -427,7 +423,7 @@ ModuleResult CustomModelModule::Start(Il2CppRuntime& runtime) {
     if (!raw || *raw == '\0') return {false, "no Android BEM package configured"};
     const std::string_view config(raw);
     if (ConfigValue(config, "api_audit") == "1") {
-        LogInfo(Id(), "Android Mesh API audit v2: metadata and icall lookup only; no resource hook or Mesh creation");
+        BE_ANDROID_LOG(Debug, Id(), "Android Mesh API audit v2: metadata and icall lookup only; no resource hook or Mesh creation");
         AuditMeshMethodAddresses(runtime);
         return {true, "Android Mesh API audit v2 complete; no geometry writes"};
     }
@@ -453,7 +449,7 @@ ModuleResult CustomModelModule::Start(Il2CppRuntime& runtime) {
         world_resource_=info.world_resource; ui_resource_=info.ui_resource;
     }
     detached_probe_=ConfigValue(config,"mesh_probe")=="1";
-    LogInfo(Id(), ("BEM target world="+world_resource_+" ui="+ui_resource_).c_str());
+    BE_ANDROID_LOG(Info, Id(), ("BEM target world="+world_resource_+" ui="+ui_resource_).c_str());
     if (info.minor) {
         const auto configured_options=ConfigStrings(ConfigValue(config,"options"));
         appearance_=configured_options.empty()?ConfigValue(config,"options"):configured_options.front();
@@ -494,7 +490,7 @@ ModuleResult CustomModelModule::Start(Il2CppRuntime& runtime) {
     cached_ptr_ = runtime.ResolveField("UnityEngine.CoreModule.dll", "UnityEngine", "Object", "m_CachedPtr");
     mesh_layout_ = ProbeLoadedUnityMeshLayout();
     mesh_metadata_ = std::make_unique<MeshSkinMetadataAdapter>(mesh_layout_);
-    LogInfo(Id(), ("Mesh layout paths: "+mesh_layout_.status).c_str());
+    BE_ANDROID_LOG(Info, Id(), ("Mesh layout paths: "+mesh_layout_.status).c_str());
     AuditMeshMethodAddresses(runtime);
     if (ConfigValue(config, "code_probe") == "1") AuditLoadedMeshCode(runtime);
     if (!delivery.entry || !object_name_.info || !game_object_.info || !renderers_.info ||
@@ -515,9 +511,9 @@ ModuleResult CustomModelModule::Start(Il2CppRuntime& runtime) {
         std::string copy_error;
         if (!broker_.Install(target, reinterpret_cast<void*>(&CopyProbe),
                 reinterpret_cast<void**>(&copy_original_), copy_stub_, copy_error)) {
-            LogError(Id(), ("copy probe hook unavailable: " + copy_error).c_str());
+            BE_ANDROID_LOG(Error, Id(), ("copy probe hook unavailable: " + copy_error).c_str());
         } else {
-            LogInfo(Id(), "copy probe hook installed; read-only argument tracing enabled");
+            BE_ANDROID_LOG(Debug, Id(), "copy probe hook installed; read-only argument tracing enabled");
         }
     }
     if (ConfigValue(config, "create_hook") == "1") {
@@ -525,9 +521,9 @@ ModuleResult CustomModelModule::Start(Il2CppRuntime& runtime) {
         std::string create_error;
         if (!broker_.Install(target, reinterpret_cast<void*>(&CreateProbe),
                 reinterpret_cast<void**>(&create_original_), create_stub_, create_error)) {
-            LogError(Id(), ("create probe hook unavailable: " + create_error).c_str());
+            BE_ANDROID_LOG(Error, Id(), ("create probe hook unavailable: " + create_error).c_str());
         } else {
-            LogInfo(Id(), "Mesh.Internal_Create probe hook installed; read-only observation enabled");
+            BE_ANDROID_LOG(Debug, Id(), "Mesh.Internal_Create probe hook installed; read-only observation enabled");
         }
     }
     return {true, "BEM package validated; resource match is active, mesh publication remains evidence-gated"};
@@ -540,14 +536,14 @@ void CustomModelModule::CopyProbe(void* mesh, void* source) {
         uint32_t target_before = 0;
         ReadOwnMemory(reinterpret_cast<uintptr_t>(source) + 0x14, &source_value, sizeof(source_value));
         ReadOwnMemory(reinterpret_cast<uintptr_t>(mesh) + 0x1c0, &target_before, sizeof(target_before));
-        LogInfo("betterendfieldnext.custom_model", ("copy probe before source_plus_14=" +
+        BE_ANDROID_LOG(Debug, "betterendfieldnext.custom_model", ("copy probe before source_plus_14=" +
             std::to_string(source_value) + " target_plus_1c0=" + std::to_string(target_before)).c_str());
     }
     if (copy_original_) copy_original_(mesh, source);
     if (count < 8 && mesh) {
         uint32_t target_after = 0;
         ReadOwnMemory(reinterpret_cast<uintptr_t>(mesh) + 0x1c0, &target_after, sizeof(target_after));
-        LogInfo("betterendfieldnext.custom_model", ("copy probe after target_plus_1c0=" +
+        BE_ANDROID_LOG(Debug, "betterendfieldnext.custom_model", ("copy probe after target_plus_1c0=" +
             std::to_string(target_after)).c_str());
     }
 }
@@ -562,7 +558,7 @@ void CustomModelModule::CreateProbe(void* mesh) {
     if (value) std::memcpy(&native, value, sizeof(native));
     uint32_t candidate = 0;
     const bool readable = instance_->mesh_metadata_ && instance_->mesh_metadata_->Read(native, candidate);
-    LogInfo("betterendfieldnext.custom_model", ("create probe native=" + std::to_string(native) +
+    BE_ANDROID_LOG(Debug, "betterendfieldnext.custom_model", ("create probe native=" + std::to_string(native) +
         " candidate=" + std::to_string(candidate) + " readable=" + (readable ? "yes" : "no")).c_str());
 }
 
@@ -572,7 +568,7 @@ void CustomModelModule::ObserveDelivery(void* asset) {
         if (void* template_mesh = FindFirstMesh(asset)) {
             mesh_data_probe_done_.store(true);
             const bool passed = ProbeMeshDataBuilder(template_mesh);
-            LogInfo(Id(), (std::string("Android MeshData scratch builder ") +
+            BE_ANDROID_LOG(Debug, Id(), (std::string("Android MeshData scratch builder ") +
                 (passed ? "PASS" : "FAIL") + " on Unity resource thread").c_str());
         }
     }
@@ -580,12 +576,12 @@ void CustomModelModule::ObserveDelivery(void* asset) {
     void* asset_name = runtime_->Invoke(object_name_.info, asset, nullptr, &exception);
     const auto name=runtime_->CopyString(asset_name);
     if (detached_probe_ && deliveries_.fetch_add(1)<512)
-        LogInfo(Id(), ("GameObject delivery name="+name).c_str());
+        BE_ANDROID_LOG(Debug, Id(), ("GameObject delivery name="+name).c_str());
     const bool matches=resource_name_=="auto" ? name==world_resource_ || name==ui_resource_ : name==resource_name_;
     if (exception || !matches) return;
     const uint32_t count = matched_.fetch_add(1, std::memory_order_relaxed) + 1;
     if (count <= 4) {
-        LogInfo(Id(), ("matched resource " + name + " package=" + package_path_.string() +
+        BE_ANDROID_LOG(Debug, Id(), ("matched resource " + name + " package=" + package_path_.string() +
             " appearance=" + appearance_ + " components=" + std::to_string(package_.components.size()) +
             "; publication withheld until MeshSkinMetadataAdapter is authorized").c_str());
     }
@@ -648,7 +644,7 @@ void CustomModelModule::ObserveMatchedMeshes(void* asset) {
         const bool readable = mesh_metadata_->Read(native, candidate);
         if (readable && detached_probe_ && !detached_probe_done_.exchange(true)) ProbeDetachedMesh(mesh);
         std::string name = runtime_->CopyString(invoke(object_name_, mesh, nullptr));
-        LogInfo(Id(), ("matched mesh name=" + name + " native=" +
+        BE_ANDROID_LOG(Debug, Id(), ("matched mesh name=" + name + " native=" +
             std::to_string(native) + " candidate=" + std::to_string(candidate) +
             " readable=" + (readable ? "yes" : "no") +
             " evidence=" + mesh_layout_.status).c_str());
@@ -681,11 +677,11 @@ bool CustomModelModule::ProbeMeshDataBuilder(void* template_mesh) {
 void CustomModelModule::ProbeDetachedMesh(void* source_mesh) {
     // Only a newly allocated, unpublished Mesh is writable in this experiment.
     // The resource's original Mesh and renderer bindings are never modified.
-    if (!mesh_metadata_->LayoutVerified()) { LogError(Id(),"detached Mesh probe refused: independent paths missing"); return; }
+    if (!mesh_metadata_->LayoutVerified()) { BE_ANDROID_LOG(Error, Id(),"detached Mesh probe refused: independent paths missing"); return; }
     const auto klass=runtime_->ResolveClass("UnityEngine.CoreModule.dll","UnityEngine","Mesh");
     const auto ctor=runtime_->ResolveMethodExact("UnityEngine.CoreModule.dll","UnityEngine","Mesh",".ctor","","System.Void",0);
     const auto destroy=runtime_->ResolveMethodExact("UnityEngine.CoreModule.dll","UnityEngine","Object","DestroyImmediate","UnityEngine.Object|System.Boolean","System.Void",2);
-    if (!klass.info || !ctor.info || !destroy.info) { LogError(Id(),"detached Mesh probe contracts missing"); return; }
+    if (!klass.info || !ctor.info || !destroy.info) { BE_ANDROID_LOG(Error, Id(),"detached Mesh probe contracts missing"); return; }
     auto pointer=[&](void* mesh) {
         uintptr_t value=0; void* box=runtime_->ReadFieldObject(cached_ptr_,mesh);
         void* raw=runtime_->Unbox(box); if (raw) std::memcpy(&value,raw,sizeof(value)); return value;
@@ -700,11 +696,11 @@ void CustomModelModule::ProbeDetachedMesh(void* source_mesh) {
     runtime_->Invoke(ctor.info,mesh,nullptr,&exception);
     const auto native=exception?0:pointer(mesh);
     const bool written=native && mesh_metadata_->Write(native,value,true);
-    LogInfo(Id(),("detached Mesh field initialize="+std::string(written?"PASS":"FAIL")+" source_value="+std::to_string(value)).c_str());
+    BE_ANDROID_LOG(Debug, Id(),("detached Mesh field initialize="+std::string(written?"PASS":"FAIL")+" source_value="+std::to_string(value)).c_str());
     if (native) {
         bool allow=false; void* args[]{mesh,&allow}; exception=nullptr;
         runtime_->Invoke(destroy.info,nullptr,args,&exception);
-        LogInfo(Id(),exception?"detached Mesh destroy failed":"detached Mesh destroyed; original renderer unchanged");
+        BE_ANDROID_LOG(Debug, Id(),exception?"detached Mesh destroy failed":"detached Mesh destroyed; original renderer unchanged");
     }
     runtime_->FreeGcHandle(root);
 }
@@ -714,7 +710,7 @@ void CustomModelModule::Finish(void* proxy, void* asset, void* method) {
     ConsumeModelCommand();
     if (self) {
         try { self->ObserveDelivery(asset); }
-        catch (...) { LogError(self->Id(), "BEM resource match failed; original delivery retained"); }
+        catch (...) { BE_ANDROID_LOG(Error, self->Id(), "BEM resource match failed; original delivery retained"); }
     }
     original_(proxy, asset, method);
 }

@@ -7,7 +7,6 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
-import android.util.Log;
 
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipFile;
@@ -207,7 +206,7 @@ final class BemPackageAssets {
                     StandardOpenOption.CREATE_NEW);
         } catch (Exception | LinkageError error) {
             check.check();
-            Log.w(LOG, "Optional package information unavailable", error);
+            AppLog.w(LOG, "Optional package information unavailable", error);
         }
     }
 
@@ -270,7 +269,7 @@ final class BemPackageAssets {
             } catch (Exception | LinkageError error) {
                 target.delete();
                 check.check();
-                Log.w(LOG, "Ignoring invalid optional " + field, error);
+                AppLog.w(LOG, "Ignoring invalid optional " + field, error);
             } finally {
                 if (!cover) target.delete();
             }
@@ -319,7 +318,7 @@ final class BemPackageAssets {
                     } catch (IOException | RuntimeException invalid) {
                         target.delete();
                         check.check();
-                        Log.w(LOG, "Ignoring invalid package cover", invalid);
+                        AppLog.w(LOG, "Ignoring invalid package cover", invalid);
                     }
                 }
                 prefix = found[1] + "ui/";
@@ -349,7 +348,7 @@ final class BemPackageAssets {
                 Files.move(page.toPath(), new File(assets, "ui").toPath(), StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException | RuntimeException invalid) {
                 check.check();
-                Log.w(LOG, "Ignoring invalid optional UI", invalid);
+                AppLog.w(LOG, "Ignoring invalid optional UI", invalid);
             } finally {
                 if (page.exists()) BemInstaller.deleteOwned(page);
             }
@@ -432,7 +431,7 @@ final class BemPackageAssets {
                     } catch (InterruptedIOException stopped) {
                         break;
                     } catch (IOException | RuntimeException error) {
-                        Log.w(LOG, "Could not restore presentation data", error);
+                        AppLog.w(LOG, "Could not restore presentation data", error);
                     }
                 }
             } finally {

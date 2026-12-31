@@ -3,13 +3,10 @@ package dev.betterendfield.next;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import android.os.ParcelFileDescriptor;
 
 import io.github.libxposed.api.XposedModule;
@@ -18,7 +15,6 @@ import io.github.libxposed.api.XposedModule;
 public final class XposedEntry extends XposedModule {
     private String processName;
     private final AtomicBoolean attached = new AtomicBoolean();
-    private final AtomicBoolean nativeReady = new AtomicBoolean();
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
         processName = param.getProcessName();
@@ -29,24 +25,28 @@ public final class XposedEntry extends XposedModule {
                 || !attached.compareAndSet(false, true)) return;
         try {
             SharedPreferences settings = getRemotePreferences("module_settings");
-            if (settings.getInt("schemaVersion", 1) != 1) {
-                report("unsupported settings schema; native runtime disabled");
+            var snapshot = new java.util.HashMap<String, Object>(settings.getAll());
+            AppLog.configure(settings.getString(LogSettings.KEY, ""));
+            if (!Integer.valueOf(1).equals(snapshot.getOrDefault("schemaVersion", 1))) {
+                AppLog.e("host", "unsupported settings schema; native runtime disabled");
                 return;
             }
-            OverlaySettingsClient.initialize(()->getRemotePreferences("module_settings"));
-            ModuleConfigurations configs = ModuleConfigurations.read(settings);
+            OverlaySettingsClient.initialize(settings, ()->getRemotePreferences("module_settings"));
+            ModuleConfigurations configs = ModuleConfigurations.read(snapshot);
             hook(Application.class.getDeclaredMethod("attach", Context.class)).intercept(chain -> {
                 // The application may start Unity from attachBaseContext. Apply the
                 // title selection before delegating, not in the first-frame worker.
                 Context context = (Context) chain.getArg(0);
                 try {
-                    TitleScreenPreference.apply(context, ModuleSettings.activeTitleGender(settings));
+                    TitleScreenPreference.apply(context, ModuleSettings.activeTitleGender(snapshot));
                 } catch (RuntimeException error) {
-                    report("Could not apply title screen preference: " + error);
+                    AppLog.e("host", "Could not apply title screen preference: " + error);
                 }
                 Object result = chain.proceed();
+                AndroidLogging.start(context, settings, true);
                 try {
-                    GameOverlay.install((Application) chain.getThisObject(), param.getClassLoader(),
+                    try {
+                        GameOverlay.install((Application) chain.getThisObject(), param.getClassLoader(),
                             () -> {
                                 // The service-backed preferences proxy can be
                                 // stale after the settings Activity commits a
@@ -54,47 +54,57 @@ public final class XposedEntry extends XposedModule {
                                 // resumes or the visible deck polls, so appearance
                                 // changes also reach the already running game.
                                 try {
-                                    return getRemotePreferences("module_settings");
+                                    SharedPreferences current = getRemotePreferences("module_settings");
+                                    AndroidLogging.observe(current);
+                                    return current;
                                 } catch (RuntimeException unavailable) {
                                     return settings;
                                 }
                             });
+                    } catch (RuntimeException | LinkageError unavailable) {
+                        AppLog.e("host", "Overlay unavailable: " + unavailable);
+                    }
                     Application application=(Application) chain.getThisObject();
-                    installPcMouseCapture(application);
+                    if (configs.pcMouse()) installPcMouseCapture(application);
                     new Thread(() -> {
-                        String initialIndex=settings.getString(BemInstaller.INDEX,"[]");
-                        boolean skipValidation=settings.getBoolean(BemInstaller.SKIP_VALIDATION,false);
-                        boolean hotSwitch=settings.getBoolean(BemInstaller.HOT_SWITCH,false);
-                        boolean cloneSupport=settings.getBoolean(BemInstaller.CLONE_SUPPORT,false);
-                        boolean releaseRetiredResources=settings.getBoolean(BemInstaller.RELEASE_RETIRED_RESOURCES,false);
-                        boolean fastLoading=settings.getBoolean(BemInstaller.FAST_LOADING,false);
-                        boolean forceApply=settings.getBoolean(BemInstaller.FORCE_APPLY,false);
-                        boolean installedPrepared=false;
-                        BemInstalledResources.Source modelSource=
-                            name -> new ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(name));
+                        BemInstalledResources.Source modelSource =
+                                name -> new ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(name));
+                        Runnable startHotSwitch = null;
                         try {
-                            BemInstalledResources.configuration=BemInstalledResources.prepare(context,
-                                initialIndex,modelSource,this::report,skipValidation,hotSwitch,fastLoading,true,cloneSupport,releaseRetiredResources,forceApply);
-                            installedPrepared=true;
-                        } catch(Exception error) {report("Installed BEM preparation failed: "+error);}
-                        MediaScreenFiles.prepare(context, settings.getString(ModuleSettings.MEDIA_CONFIGURATION, ""),
-                                settings.getString(MediaScreenFiles.INDEX, "[]"), modelSource, this::report);
-                        if (settings.getBoolean(ModuleSettings.MMD_ENABLED, false)) try {
-                            MmdInstalledResources.prepare(context, settings.getString(MmdInstaller.INDEX, "[]"),
-                                    name -> new ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(name)), this::report);
-                        } catch (Exception error) { report("MMD preparation failed: " + error); }
-                        RuntimeBootstrap.prepare(application,context,param.getClassLoader(),configs,this::installFrames,this::report);
-                        GlobalFovUpdater.start(()->getRemotePreferences("module_settings"));
-                        if(installedPrepared) BemHotSwitchUpdater.start(context,
-                            ()->getRemotePreferences("module_settings"),modelSource,initialIndex,
-                            skipValidation,hotSwitch,fastLoading,cloneSupport,releaseRetiredResources,forceApply,this::report);
+                            String initialIndex = (String) snapshot.getOrDefault(BemInstaller.INDEX, "[]");
+                            boolean skipValidation = Boolean.TRUE.equals(snapshot.get(BemInstaller.SKIP_VALIDATION));
+                            boolean hotSwitch = Boolean.TRUE.equals(snapshot.get(BemInstaller.HOT_SWITCH));
+                            boolean cloneSupport = Boolean.TRUE.equals(snapshot.get(BemInstaller.CLONE_SUPPORT));
+                            boolean releaseRetiredResources = Boolean.TRUE.equals(snapshot.get(BemInstaller.RELEASE_RETIRED_RESOURCES));
+                            boolean fastLoading = Boolean.TRUE.equals(snapshot.get(BemInstaller.FAST_LOADING));
+                            boolean forceApply = Boolean.TRUE.equals(snapshot.get(BemInstaller.FORCE_APPLY));
+                            BemInstalledResources.configuration = BemInstalledResources.prepare(context,
+                                    initialIndex, modelSource, message -> AppLog.i("custom_model", message), skipValidation, hotSwitch, fastLoading,
+                                    true, cloneSupport, releaseRetiredResources, forceApply);
+                            startHotSwitch = () -> BemHotSwitchUpdater.start(context,
+                                    () -> getRemotePreferences("module_settings"), modelSource, initialIndex,
+                                    skipValidation, hotSwitch, fastLoading, cloneSupport, releaseRetiredResources, forceApply, message -> AppLog.i("custom_model", message));
+                        } catch (Exception error) { AppLog.e("custom_model", "Installed BEM preparation failed: " + error); }
+                        if (!configs.mediaScreen().isEmpty()) try {
+                            MediaScreenFiles.prepare(context, configs.mediaScreen(),
+                                    (String) snapshot.getOrDefault(MediaScreenFiles.INDEX, "[]"), modelSource, message -> AppLog.i("media_screen", message));
+                        } catch (RuntimeException error) { AppLog.e("media_screen", "Media preparation failed: " + error); }
+                        if (configs.mmdEnabled()) try {
+                            MmdInstalledResources.prepare(context, (String) snapshot.getOrDefault(MmdInstaller.INDEX, "[]"),
+                                    name -> new ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(name)), message -> AppLog.i("camera", message));
+                        } catch (Exception error) { AppLog.e("camera", "MMD preparation failed: " + error); }
+                        RuntimeBootstrap.prepare(application,context,param.getClassLoader(),configs,this::installFrames,
+                                this::report, () -> {
+                                    if (!configs.camera().isEmpty()) GlobalFovUpdater.start(()->getRemotePreferences("module_settings"));
+                                    startRemoteCommandPoller(application);
+                                });
+                        if (startHotSwitch != null) startHotSwitch.run();
                     },"BetterEndfieldNext-InstalledModels").start();
-                } catch (Throwable error) { report("bootstrap failed: " + error); }
+                } catch (Throwable error) { AppLog.e("host", "bootstrap failed: " + error); }
                 return result;
             });
             report("attached to " + param.getPackageName());
-            startRemoteCommandPoller();
-        } catch (Throwable error) { report("entry failed: " + error); }
+        } catch (Throwable error) { AppLog.e("host", "entry failed: " + error); }
     }
 
     private void installFrames(ClassLoader loader, java.util.function.BooleanSupplier callback) throws Throwable {
@@ -169,57 +179,41 @@ public final class XposedEntry extends XposedModule {
                         PcUiMouseBridge.ordinaryEvent((android.view.View) chain.getThisObject(), (android.view.InputEvent) chain.getArg(0));
                         return chain.proceed();
                     }));
-            PcUiMouseBridge.install(application, this::report);
+            PcUiMouseBridge.install(application, message -> AppLog.d("ui", message));
         } catch (Throwable error) {
             hooks.forEach(HookHandle::unhook);
-            report("PC mouse capture bridge unavailable: " + error);
+            AppLog.e("host", "PC mouse capture bridge unavailable: " + error);
         }
     }
 
-    private void report(String message) { log(Log.INFO, "BetterEndfieldNext.Xposed", message); }
+    private void report(String message) { AppLog.i("host", message); }
 
-    private void startRemoteCommandPoller() {
+    // The external command protocol is opt-in via a pre-existing subscription
+    // file. The in-game panel uses the direct bridge and needs no file poller.
+    private void startRemoteCommandPoller(Context context) {
         Thread worker = new Thread(() -> {
-            String last = "";
-            String lastStatus = "";
-            long nextNativeProbeAt = 0L;
+            String last = "", lastStatus = "";
             while (attached.get()) {
                 try {
-                    boolean present = false;
-                    for (String file : listRemoteFiles()) if ("command.next".equals(file)) { present = true; break; }
-                    long now = System.currentTimeMillis();
-                    if (present && (nativeReady.get() || now >= nextNativeProbeAt)) {
-                        try {
-                            String status = NativeCommandBridge.status();
-                            nativeReady.set(true);
-                            if (status != null && !status.isEmpty() && !status.equals(lastStatus)) {
-                                if (FrameworkSettings.writeRemoteStatus(status)) lastStatus = status;
-                            }
-                        } catch (UnsatisfiedLinkError | NoSuchMethodError ignored) {
-                            nativeReady.set(false);
-                            nextNativeProbeAt = now + 10000L;
+                    if (!java.util.Arrays.asList(listRemoteFiles()).contains("command.next")) return;
+                    try (var input = new ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile("command.next"))) {
+                        byte[] raw = new byte[4097];
+                        int size = 0, count;
+                        while (size < raw.length && (count = input.read(raw, size, raw.length - size)) != -1) size += count;
+                        if (size > 0 && size < raw.length) {
+                            String value = new String(raw, 0, size, java.nio.charset.StandardCharsets.UTF_8);
+                            if (!value.equals(last) && NativeCommandBridge.submit(value)) last = value;
                         }
                     }
-                    if (!present) { Thread.sleep(250); continue; }
-                    try (ParcelFileDescriptor descriptor = openRemoteFile("command.next");
-                        BufferedReader reader = new BufferedReader(new InputStreamReader(
-                                new ParcelFileDescriptor.AutoCloseInputStream(descriptor),
-                                java.nio.charset.StandardCharsets.UTF_8))) {
-                        StringBuilder content = new StringBuilder(); String line;
-                        while ((line = reader.readLine()) != null) content.append(line).append('\n');
-                        String value = content.toString();
-                        if (!value.isEmpty() && !value.equals(last)) {
-                            try { if (NativeCommandBridge.submit(value)) last = value; }
-                            catch (UnsatisfiedLinkError | NoSuchMethodError ignored) {
-                                nativeReady.set(false);
-                                nextNativeProbeAt = System.currentTimeMillis() + 2000L;
-                            }
-                        }
-                    }
+                    String status = NativeCommandBridge.status();
+                    if (status != null && !status.equals(lastStatus) && OverlaySettingsClient.publishCommandStatus(context, status))
+                        lastStatus = status;
                 } catch (java.io.FileNotFoundException missing) {
-                    // The UI has not issued a command. Avoid repeatedly asking
-                    // the framework to open a file that does not exist.
-                } catch (Throwable ignored) { /* remote file may be unavailable during reload */ }
+                    return;
+                } catch (RuntimeException | java.io.IOException | LinkageError unavailable) {
+                    try { Thread.sleep(2000); } catch (InterruptedException stopped) { return; }
+                    continue;
+                }
                 try { Thread.sleep(250); } catch (InterruptedException stopped) { return; }
             }
         }, "BetterEndfieldNext-Commands");

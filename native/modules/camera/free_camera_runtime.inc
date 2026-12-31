@@ -21,7 +21,6 @@ constexpr float kFreeMaxFov = 150.0f;
 constexpr double kPushStateStaleSeconds = 0.05;
 constexpr double kCameraValidateSeconds = 0.1;
 constexpr float kMotionEaseSeconds = 0.6f;
-constexpr size_t kMaxCameraKeyframes = 64;
 constexpr double kVmdFramesPerSecond = 30.0;
 
 double NowSeconds() {
@@ -95,24 +94,6 @@ bool LookAt(Vector3 from, Vector3 to, float& pitch, float& yaw) {
     return true;
 }
 
-Quaternion Slerp(Quaternion a, Quaternion b, float t) {
-    float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-    if (dot < 0.0f) {
-        b = {-b.x, -b.y, -b.z, -b.w};
-        dot = -dot;
-    }
-    if (dot > 0.9995f) {
-        return NormalizeRotation({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
-            a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t});
-    }
-    const float theta = std::acos(std::clamp(dot, -1.0f, 1.0f));
-    const float sin_theta = std::sin(theta);
-    const float wa = std::sin((1.0f - t) * theta) / sin_theta;
-    const float wb = std::sin(t * theta) / sin_theta;
-    return {a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb,
-        a.w * wa + b.w * wb};
-}
-
 float Lerp(float a, float b, float t) {
     return a + (b - a) * t;
 }
@@ -124,20 +105,6 @@ Vector3 Lerp(Vector3 a, Vector3 b, float t) {
 float SmoothStep(float t) {
     t = std::clamp(t, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
-}
-
-float CatmullRom(float p0, float p1, float p2, float p3, float t) {
-    const float t2 = t * t;
-    const float t3 = t2 * t;
-    return 0.5f * (2.0f * p1 + (p2 - p0) * t +
-        (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
-        (3.0f * p1 - p0 - 3.0f * p2 + p3) * t3);
-}
-
-Vector3 CatmullRom(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float t) {
-    return {CatmullRom(p0.x, p1.x, p2.x, p3.x, t),
-        CatmullRom(p0.y, p1.y, p2.y, p3.y, t),
-        CatmullRom(p0.z, p1.z, p2.z, p3.z, t)};
 }
 
 bool GetValue(const MethodContract* method, void* instance, Quaternion& value) {
@@ -365,7 +332,7 @@ void StopPlayback(const char* reason) {
     g_vmd_director = false;
     ControlFromView();
     ClearMouseInput();
-    Log(std::string("Free camera playback stopped: ") + reason);
+    BE_LOG(Info, std::string("Free camera playback stopped: ") + reason);
 }
 
 void StartMotion() {
@@ -387,7 +354,7 @@ void StartMotion() {
     case MotionPreset::DollyZoom: {
         motion.dolly_distance = Magnitude(offset);
         if (motion.dolly_distance < 0.5f) {
-            Log("Free camera motion: dolly zoom needs the camera at least 0.5 m from the target.");
+            BE_LOG(Info, "Free camera motion: dolly zoom needs the camera at least 0.5 m from the target.");
             return;
         }
         motion.dolly_direction = Scale(offset, 1.0f / motion.dolly_distance);
@@ -408,7 +375,7 @@ void StartMotion() {
     g_playback = FreePlayback::Motion;
     g_playback_start = NowSeconds();
     static const char* const names[]{"orbit", "dolly_zoom", "crane", "truck"};
-    Log(std::string("Free camera motion started: ") + names[preset]);
+    BE_LOG(Info, std::string("Free camera motion started: ") + names[preset]);
 }
 
 void StepMotion(double now, float dt) {
@@ -460,15 +427,15 @@ void StepMotion(double now, float dt) {
 }
 
 void AddKeyframe() {
+    if (g_keyframes.size() >= CameraPath::MaxKeys) {
+        BE_LOG(Info, "Free camera keyframe limit reached: " + std::to_string(CameraPath::MaxKeys));
+        return;
+    }
     if (g_playback == FreePlayback::Keyframes) StopPlayback("recording a keyframe");
     ++g_file_generation;
     g_vmd_load_pending = false;
-    if (g_keyframes.size() >= kMaxCameraKeyframes) {
-        Log("Free camera keyframes: the limit of 64 keyframes is reached.");
-        return;
-    }
     g_keyframes.push_back({g_free_view.position, g_free_view.rotation, g_free_view.fov});
-    Log("Free camera keyframe " + std::to_string(g_keyframes.size()) + " recorded.");
+    BE_LOG(Info, "Free camera keyframe " + std::to_string(g_keyframes.size()) + " recorded.");
 }
 
 CameraPath::Path CaptureKeyframePath() {
@@ -483,20 +450,20 @@ CameraPath::Path CaptureKeyframePath() {
 }
 
 void StartKeyframes() {
-    if (g_keyframes.size() < 2) {
-        Log("Free camera keyframes: record at least two keyframes before playing.");
+    if (g_keyframes.empty()) {
+        BE_LOG(Info, "Free camera keyframes: record a keyframe before playing.");
         return;
     }
     CameraPath::Path next = CaptureKeyframePath();
     std::string error;
     if (!CameraPath::Validate(next,error)) {
-        Log("Free camera keyframes: " + error);
+        BE_LOG(Error, "Free camera keyframes: " + error);
         return;
     }
     g_keyframe_playback = std::move(next);
     g_playback = FreePlayback::Keyframes;
     g_playback_start = NowSeconds();
-    Log("Free camera keyframe playback started (" +
+    BE_LOG(Info, "Free camera keyframe playback started (" +
         std::to_string(g_keyframe_playback.keys.size()) + " keyframes).");
 }
 
@@ -548,6 +515,12 @@ bool SampleVmdCamera(double frame, Vector3& position, Quaternion& rotation, floa
     return true;
 }
 
+uint64_t FileSourceGeneration(CameraFiles::Kind kind) {
+    const auto& generation = kind == CameraFiles::Kind::LoadVmd
+        ? g_vmd_camera_config_generation : g_keyframe_config_generation;
+    return generation.load(std::memory_order_acquire);
+}
+
 void QueueCameraFile(CameraFiles::Kind kind) {
     CameraFiles::Job job;
     job.kind = kind;
@@ -555,23 +528,23 @@ void QueueCameraFile(CameraFiles::Kind kind) {
     {
         std::lock_guard<std::mutex> lock(g_vmd_path_mutex);
         job.path = kind == CameraFiles::Kind::LoadVmd ? g_vmd_camera_file : g_keyframe_file;
-        config_generation = g_asset_config_generation.load(std::memory_order_acquire);
+        config_generation = FileSourceGeneration(kind);
     }
     if (job.path.empty()) {
-        Log(kind == CameraFiles::Kind::LoadVmd ? "Set vmd_camera_file before loading."
+        BE_LOG(Info, kind == CameraFiles::Kind::LoadVmd ? "Set vmd_camera_file before loading."
             : "Set keyframe_file before saving/loading a camera path.");
         return;
     }
     if (kind == CameraFiles::Kind::SavePath) job.snapshot = CaptureKeyframePath();
     job.generation = g_file_generation + 1;
     if (!g_camera_files.Submit(std::move(job))) {
-        Log("Camera file worker is busy or unavailable; current playback is unchanged.");
+        BE_LOG(Warn, "Camera file worker is busy or unavailable; current playback is unchanged.");
         return;
     }
     ++g_file_generation;
     g_load_config_generation = config_generation;
     g_vmd_load_pending = kind == CameraFiles::Kind::LoadVmd;
-    Log("Camera file request queued (disk work is off the game thread).");
+    BE_LOG(Debug, "Camera file request queued (disk work is off the game thread).");
 }
 
 void StartVmd() { QueueCameraFile(CameraFiles::Kind::LoadVmd); }
@@ -584,17 +557,17 @@ void PollCameraFileResults() {
         return;
     }
     if (result->kind == CameraFiles::Kind::SavePath) {
-        Log(result->error.empty() ? "Camera keyframe file saved."
-            : "Camera keyframe save failed: " + result->error);
+        if (result->error.empty()) BE_LOG(Info, "Camera keyframe file saved.");
+        else BE_LOG(Error, "Camera keyframe save failed: " + result->error);
         return;
     }
     // A late load cannot resurrect a session after exit/disable/clear/another play.
     if (result->generation != g_file_generation) return;
     g_vmd_load_pending = false;
     if (!g_free_camera_enabled.load(std::memory_order_acquire) ||
-        g_load_config_generation != g_asset_config_generation.load(std::memory_order_acquire)) return;
+        g_load_config_generation != FileSourceGeneration(result->kind)) return;
     if (!result->error.empty()) {
-        Log("Camera file rejected; current path/playback retained: " + result->error);
+        BE_LOG(Warn, "Camera file rejected; current path/playback retained: " + result->error);
         return;
     }
     if (result->kind == CameraFiles::Kind::LoadPath) {
@@ -607,7 +580,7 @@ void PollCameraFileResults() {
         g_keyframes = std::move(keys);
         g_keyframe_segment_seconds.store(float(result->path.segment_seconds),std::memory_order_release);
         g_keyframe_loop.store(result->path.loop,std::memory_order_release);
-        Log("Camera path loaded: " + std::to_string(g_keyframes.size()) +
+        BE_LOG(Info, "Camera path loaded: " + std::to_string(g_keyframes.size()) +
             " keys. Press the keyframe playback hotkey to play.");
         return;
     }
@@ -620,18 +593,18 @@ void PollCameraFileResults() {
         next.anchor = g_free_view.position;
         float pitch = 0, roll = 0;
         ToEuler(g_free_view.rotation,pitch,yaw,roll);
-        Log("VMD camera: main character unavailable; anchoring at the current camera.");
+        BE_LOG(Warn, "VMD camera: main character unavailable; anchoring at the current camera.");
     }
     next.anchor_rotation = AxisAngle({0.0f,1.0f,0.0f},yaw);
     next.duration = next.keys.back().frame/kVmdFramesPerSecond;
     if (!g_free_camera_active || result->generation != g_file_generation ||
-        g_load_config_generation != g_asset_config_generation.load(std::memory_order_acquire)) return;
+        g_load_config_generation != FileSourceGeneration(result->kind)) return;
     StopPlayback("VMD load completed");
     g_vmd = std::move(next);
     g_vmd_director = false;
     g_playback = FreePlayback::Vmd;
     g_playback_start = NowSeconds();
-    Log("VMD camera playback started: " + std::to_string(g_vmd.keys.size()) + " keys.");
+    BE_LOG(Info, "VMD camera playback started: " + std::to_string(g_vmd.keys.size()) + " keys.");
 }
 
 void StepVmd(double now) {
@@ -751,7 +724,7 @@ bool BrainDrivesActiveCamera(void* brain) {
         g_free_brain = brain;
         const MethodContract* game_object = Contract("unity.component.game_object");
         if (!game_object || !game_object->resolved) {
-            g_free_brain_matches = true;
+            g_free_brain_matches = false;
         } else {
             void* brain_object = Invoke(game_object, brain, nullptr);
             void* camera_object = Invoke(game_object, g_active_camera, nullptr);
@@ -767,7 +740,7 @@ bool BrainDrivesActiveCamera(void* brain) {
 class ScopedGlobalFovState {
 public:
     ScopedGlobalFovState(void* brain, void* state) {
-        if (!state || !brain || !g_state_layout.ready ||
+        if (!state || !brain || !g_state_layout.fov_ready ||
             !g_global_fov_enabled.load(std::memory_order_relaxed) ||
             g_free_camera_active)
             return;
@@ -804,7 +777,7 @@ void ApplyFreeCameraState(void* state) {
     g_free_last_push = NowSeconds();
     if (g_free_transform_fallback_logged) {
         g_free_transform_fallback_logged = false;
-        Log("Free camera: Cinemachine pushes again; writing the CameraState.");
+        BE_LOG(Info, "Free camera: Cinemachine pushes again; writing the CameraState.");
     }
 }
 
@@ -837,7 +810,7 @@ void ExitFreeCamera(const char* reason) {
 
     g_free_brain = nullptr;
     ReleaseCameraRoot();
-    Log(std::string("Free camera disabled: ") + reason);
+    BE_LOG(Info, std::string("Free camera disabled: ") + reason);
 }
 
 bool EnterFreeCamera() {
@@ -845,18 +818,16 @@ bool EnterFreeCamera() {
 
     void* camera = Invoke(Contract("unity.camera.main"), nullptr, nullptr);
     void* transform = Invoke(Contract("unity.component.transform"), camera, nullptr);
-    Vector3 forward{};
     if (!camera || !transform ||
-        !GetValue(Contract("unity.transform.position.get"), transform,
-            g_original_position) ||
+        !GetValue(Contract("unity.transform.position.get"), transform, g_original_position) ||
         !GetValue(Contract("unity.camera.fov.get"), camera, g_original_fov) ||
-        !GetValue(Contract("unity.transform.forward"), transform, forward)) {
-        Log("Free camera could not capture the active Unity camera.");
+        !GetValue(Contract("unity.transform.rotation.get"), transform, g_original_rotation) ||
+        !IsFinite(g_original_position) || !IsUnitQuaternion(g_original_rotation) ||
+        !std::isfinite(g_original_fov) || g_original_fov <= 0 || g_original_fov >= 180) {
+        BE_LOG(Warn, "Free camera could not capture a restorable Unity camera pose.");
         return false;
     }
-    g_original_rotation_valid =
-        GetValue(Contract("unity.transform.rotation.get"), transform, g_original_rotation) &&
-        IsUnitQuaternion(g_original_rotation);
+    g_original_rotation_valid = true;
 
     g_active_camera = camera;
     g_active_camera_root = g_host && g_host->gchandle_new
@@ -865,11 +836,7 @@ bool EnterFreeCamera() {
 
     FreeCameraControl control;
     control.position = g_original_position;
-    if (g_original_rotation_valid) {
-        ToEuler(g_original_rotation, control.pitch, control.yaw, control.roll);
-    } else {
-        LookAt({}, forward, control.pitch, control.yaw);
-    }
+    ToEuler(g_original_rotation, control.pitch, control.yaw, control.roll);
     control.pitch = std::clamp(control.pitch, -kFreePitchLimit, kFreePitchLimit);
     control.fov = g_field_of_view.load(std::memory_order_relaxed);
     g_free_target = control;
@@ -886,7 +853,7 @@ bool EnterFreeCamera() {
 
     g_free_camera_active = true;
     g_free_camera_running.store(true, std::memory_order_release);
-    Log("Free camera enabled (mouse looks, arrow keys move, PageUp/PageDown change "
+    BE_LOG(Info, "Free camera enabled (mouse looks, arrow keys move, PageUp/PageDown change "
         "height, Shift/Ctrl change speed).");
     return true;
 }
@@ -919,7 +886,7 @@ void ApplyFreeCamera() {
     if (!BrainIsPushing(now)) {
         if (!g_free_transform_fallback_logged) {
             g_free_transform_fallback_logged = true;
-            Log("Free camera: Cinemachine is not pushing; writing the camera transform.");
+            BE_LOG(Info, "Free camera: Cinemachine is not pushing; writing the camera transform.");
         }
         WriteFreeCameraTransform();
     }
@@ -952,7 +919,7 @@ void PumpFreeCameraRequests() {
         ++g_file_generation; g_vmd_load_pending = false;
         if (g_playback == FreePlayback::Keyframes) StopPlayback("keyframes cleared");
         g_keyframes.clear();
-        Log("Free camera keyframes cleared.");
+        BE_LOG(Info, "Free camera keyframes cleared.");
     }
     if (add) AddKeyframe();
     const auto toggle = [](FreePlayback kind, void (*start)()) {
@@ -965,7 +932,7 @@ void PumpFreeCameraRequests() {
     if (vmd) {
         if (g_vmd_load_pending) {
             ++g_file_generation; g_vmd_load_pending = false;
-            Log("Pending VMD load cancelled.");
+            BE_LOG(Info, "Pending VMD load cancelled.");
         } else if (g_playback == FreePlayback::Vmd) {
             ++g_file_generation; StopPlayback("VMD hotkey");
         } else StartVmd(); // keep existing playback until a valid file is ready

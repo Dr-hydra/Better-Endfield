@@ -1,14 +1,22 @@
-param([Parameter(Mandatory=$true)][string]$DependencyDirectory)
+param([string]$DependencyDirectory = '')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$mmdOutput = Join-Path ([IO.Path]::GetTempPath()) ('be-mmd-import-jvm-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $mmdOutput | Out-Null
-$mmdClasspath = (Get-ChildItem -LiteralPath $DependencyDirectory -Filter '*.jar' | ForEach-Object FullName) -join ';'
-$mmdSources = @('MmdVmdParser.java', 'MmdImportArchive.java', 'MmdImportPlan.java') | ForEach-Object {
-    Join-Path $repoRoot ('android/app/src/main/java/dev/betterendfield/next/' + $_)
+. (Join-Path $repoRoot 'android/tools/TestHostSupport.ps1')
+$mmdOutput = New-BEAndroidTestOutput 'mmd-import'
+try {
+    $arguments = @('--archive', '--xz')
+    if ($DependencyDirectory) { $arguments += @('--directory', $DependencyDirectory) }
+    $mmdClasspath = & python -B (Join-Path $repoRoot 'android/tools/host_classpath.py') @arguments
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $mmdSources = @('MmdVmdParser.java', 'MmdImportArchive.java', 'MmdImportPlan.java') | ForEach-Object {
+        Join-Path $repoRoot ('android/app/src/main/java/dev/betterendfield/next/' + $_)
+    }
+    $mmdSources += @(Get-BEAndroidTextSources)
+    $mmdTest = Join-Path $PSScriptRoot 'src/dev/betterendfield/next/MmdImportJvmTest.java'
+    & javac -encoding UTF-8 --release 17 -cp $mmdClasspath -d $mmdOutput @mmdSources $mmdTest
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & java -cp ($mmdOutput + [IO.Path]::PathSeparator + $mmdClasspath) dev.betterendfield.next.MmdImportJvmTest
+    exit $LASTEXITCODE
+} finally {
+    Remove-BEAndroidTestOutput $mmdOutput
 }
-$mmdTest = Join-Path $PSScriptRoot 'src/dev/betterendfield/next/MmdImportJvmTest.java'
-& javac -encoding UTF-8 --release 17 -cp $mmdClasspath -d $mmdOutput @mmdSources $mmdTest
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& java -cp ($mmdOutput + ';' + $mmdClasspath) dev.betterendfield.next.MmdImportJvmTest
-exit $LASTEXITCODE

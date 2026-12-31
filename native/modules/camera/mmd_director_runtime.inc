@@ -1,14 +1,13 @@
-// MMD playback director (PC). One clock drives the character motion
+// MMD playback director. One clock drives the character motion
 // (character_motion_runtime.inc), the VMD camera (free_camera_runtime.inc) and
 // local music through the Music module's LocalMusic capability. The director
 // runs on the game thread observed at CameraManager.TailLateTick; the overlay
 // host runs on the input thread and never calls Unity.
-void RequestCharacterDirectorLoad(const std::string& motion, const std::string& face);
 
 namespace Mmd {
 namespace Proto = MmdOverlayProtocol;
 
-constexpr double kLoadTimeoutSeconds = 20.0;
+constexpr double kLoadTimeoutSeconds = CharacterMotion::kLoadTimeoutSeconds;
 constexpr double kMusicSnapSeconds = 0.25;
 constexpr double kPublishSeconds = 0.05;
 constexpr uint64_t kOverlayRelaunchMs = 3000;
@@ -46,7 +45,7 @@ struct Director {
     bool want_music = false, music_done = false, music_ok = false, music_started = false;
     double music_duration = 0.0;
     std::string selected_work;
-    uint64_t work_generation = UINT64_MAX;
+    uint64_t work_generation = UINT64_MAX, loose_generation = 0;
     Proto::MessageCode message_code = Proto::MessageCode::None;
     std::string message;
     double last_publish = 0.0;
@@ -88,7 +87,7 @@ OverlayHost g_overlay;
 void Say(Proto::MessageCode code, const std::string& detail, bool log = true) {
     g.message_code = code;
     g.message = detail;
-    if (log && !detail.empty()) Log("MMD: " + detail);
+    if (log && !detail.empty()) BE_LOG(Debug, "MMD: " + detail);
 }
 
 std::filesystem::path ModuleDirectory() {
@@ -151,6 +150,7 @@ bool ResolveSources(Sources& out) {
     std::string motion, camera, face, music;
     {
         std::lock_guard<std::mutex> lock(g_vmd_path_mutex);
+        g.loose_generation = g_mmd_loose_generation.load();
         motion = g_vmd_motion_file;
         camera = g_vmd_camera_file;
         face = g_mmd_face_file;
@@ -290,15 +290,30 @@ bool SubmitCamera() {
     return true;
 }
 
-void CaptureAnchor() {
+bool CaptureAnchor() {
     float yaw = 0.0f;
     if (!CharacterPose(g.anchor, yaw)) {
-        g.anchor = g_free_camera_active ? g_free_view.position : Vector3{};
+        // Capture before enabling the director camera. The game camera is a
+        // legitimate stage anchor for camera-only works, the world origin isn't.
+        Quaternion rotation{};
+        if (g_free_camera_active) {
+            g.anchor = g_free_view.position;
+            rotation = g_free_view.rotation;
+        } else {
+            void* camera = Invoke(Contract("unity.camera.main"), nullptr, nullptr);
+            void* transform = camera ? Invoke(Contract("unity.component.transform"), camera, nullptr) : nullptr;
+            if (!transform ||
+                !GetValue(Contract("unity.transform.position.get"), transform, g.anchor) ||
+                !GetValue(Contract("unity.transform.rotation.get"), transform, rotation) ||
+                camera != Invoke(Contract("unity.camera.main"), nullptr, nullptr)) return false;
+        }
+        if (!IsFinite(g.anchor) || !IsUnitQuaternion(rotation)) return false;
         float pitch = 0.0f, roll = 0.0f;
-        if (g_free_camera_active) ToEuler(g_free_view.rotation, pitch, yaw, roll);
-        Log("MMD camera: main character unavailable; anchoring at the current camera.");
+        ToEuler(rotation, pitch, yaw, roll);
+        BE_LOG(Warn, "MMD camera: main character unavailable; anchoring at the current camera.");
     }
     g.anchor_rotation = AxisAngle({0.0f, 1.0f, 0.0f}, yaw);
+    return IsUnitQuaternion(g.anchor_rotation);
 }
 
 // ---------------------------------------------------------------------------
@@ -306,27 +321,12 @@ void CaptureAnchor() {
 // ---------------------------------------------------------------------------
 double MusicTarget() { return g.time + g.sources.audio_offset; }
 
-void StartMusicIfDue() {
-    if (!g.music_ok || g.music_started || g.state != State::Playing || MusicTarget() < 0.0) return;
-    g.music->play(g.music_token, MusicTarget());
-    g.music_started = true;
-}
-
-void SyncMusic() {
-    if (!g.music_ok || !g.music_started || g.state != State::Playing) return;
-    BE_LocalMusicStatusV1 status{};
-    status.size = sizeof(status);
-    if (!g.music->status(g.music_token, &status)) return;
-    if (status.state == BE_LocalMusic_Error || status.state == BE_LocalMusic_Idle) {
-        Say(Proto::MessageCode::MusicFailed, std::string("music stopped: ") + status.error);
-        g.music_ok = false;
-        return;
-    }
-    if (status.state != BE_LocalMusic_Playing || !status.output_active) return;
-    // The audible music is the master clock; small drift is eased out.
-    const double target = status.position_seconds - g.sources.audio_offset;
-    const double drift = target - g.time;
-    g.time += std::abs(drift) > kMusicSnapSeconds ? drift : drift * 0.1;
+double PlayableDuration() {
+    double duration = g.body_ok ? g.body_duration : 0.0;
+    if (!g.camera_keys.empty()) duration = std::max(duration, g.camera_duration);
+    if (g.music_ok && g.music_duration > 0.0)
+        duration = std::max(duration, g.music_duration - g.sources.audio_offset);
+    return duration;
 }
 
 void CloseMusic() {
@@ -335,12 +335,53 @@ void CloseMusic() {
     g.music_ok = g.music_started = false;
 }
 
+void FailMusic(const std::string& reason) {
+    CloseMusic();
+    g.music_done = true;
+    if (Active()) g.duration = PlayableDuration();
+    Say(Proto::MessageCode::MusicFailed, reason);
+}
+
+void StartMusicIfDue() {
+    if (!g.music_ok || g.music_started || g.state != State::Playing || MusicTarget() < 0.0) return;
+    if (!g.music->play(g.music_token, MusicTarget())) {
+        FailMusic("music play request rejected");
+        return;
+    }
+    g.music_started = true;
+}
+
+void SyncMusic() {
+    if (!g.music_ok || !g.music_started || g.state != State::Playing) return;
+    BE_LocalMusicStatusV1 status{};
+    status.size = sizeof(status);
+    if (!g.music->status(g.music_token, &status)) {
+        FailMusic("music status unavailable");
+        return;
+    }
+    if (status.state == BE_LocalMusic_Error || status.state == BE_LocalMusic_Idle) {
+        FailMusic(std::string("music stopped: ") + status.error);
+        return;
+    }
+    if (std::isfinite(status.duration_seconds) && status.duration_seconds > 0.0 &&
+            status.duration_seconds != g.music_duration) {
+        g.music_duration = status.duration_seconds;
+        g.duration = PlayableDuration();
+    }
+    if (status.state != BE_LocalMusic_Playing || !status.output_active ||
+            !std::isfinite(status.position_seconds) || status.position_seconds < 0.0) return;
+    // The audible music is the master clock; small drift is eased out.
+    const double target = std::max(0.0, status.position_seconds - g.sources.audio_offset);
+    const double drift = target - g.time;
+    g.time += std::abs(drift) > kMusicSnapSeconds ? drift : drift * 0.1;
+}
+
 // ---------------------------------------------------------------------------
 // Transport
 // ---------------------------------------------------------------------------
 void Stop(const char* reason, Proto::MessageCode code = Proto::MessageCode::Stopped) {
     if (g.state == State::Idle) return;
-    RequestCharacterMotion(16);
+    if (g.want_body) CancelCharacterDirector();
     ReleaseDirectorCamera("MMD stopped");
     if (g.entered_free_camera && g_free_camera_active) ExitFreeCamera("MMD stopped");
     g.entered_free_camera = false;
@@ -350,7 +391,7 @@ void Stop(const char* reason, Proto::MessageCode code = Proto::MessageCode::Stop
     g.time = g.duration = 0.0;
     g.camera_keys.clear();
     g.camera_keys.shrink_to_fit();
-    g.want_body = g.want_camera = g.want_music = false;
+    g.want_body = g.want_camera = g.want_music = g.body_ok = false;
     Say(code, std::string("stopped: ") + reason);
 }
 
@@ -358,6 +399,7 @@ void BeginLoad() {
     Sources sources;
     if (!ResolveSources(sources)) return;
     g.sources = std::move(sources);
+    Say(Proto::MessageCode::Loading, "loading " + g.sources.name);
     g.body_done = g.body_ok = g.camera_submitted = g.camera_done = false;
     g.music_done = g.music_ok = g.music_started = false;
     g.body_duration = g.camera_duration = g.music_duration = 0.0;
@@ -395,53 +437,67 @@ void BeginLoad() {
             g.music_done = true;
             Say(Proto::MessageCode::MusicFailed, "music could not be opened");
         } else {
-            g.music->set_gain(g.music_token, g_mmd_music_gain.load(std::memory_order_acquire));
+            if (!g.music->set_gain(g.music_token, g_mmd_music_gain.load(std::memory_order_acquire)))
+                Say(Proto::MessageCode::MusicFailed, "music gain unavailable");
         }
     }
     g.state = State::Loading;
     g.load_started = NowSeconds();
-    Say(Proto::MessageCode::Loading, "loading " + g.sources.name);
 }
 
 void Start() {
-    double duration = 0.0;
-    if (g.body_ok) duration = std::max(duration, g.body_duration);
-    if (!g.camera_keys.empty()) duration = std::max(duration, g.camera_duration);
-    if (duration <= 0.0 && g.music_ok) duration = g.music_duration;
-    if (duration <= 0.0) {
-        g.state = State::Paused; // lets Stop() release what was acquired
+    if (!g.camera_keys.empty() && !CaptureAnchor()) {
+        g.camera_keys.clear();
+        g.camera_duration = 0;
+        Say(Proto::MessageCode::CameraFailed, "camera skipped: no valid character or camera anchor");
+    }
+    g.duration = PlayableDuration();
+    if (g.duration <= 0.0) {
+        const auto code = g.message_code;
+        const auto message = g.message;
         Stop("nothing playable", Proto::MessageCode::NothingPlayable);
+        if (code != Proto::MessageCode::Loading && code != Proto::MessageCode::None)
+            Say(code, message, false);
         return;
     }
     if (!g.loop_initialized) {
         g.loop = g_mmd_loop_default.load(std::memory_order_acquire);
         g.loop_initialized = true;
     }
-    g.duration = duration;
     g.time = 0.0;
     g.last = NowSeconds();
     g.state = State::Playing;
-    if (!g.camera_keys.empty()) CaptureAnchor();
     ApplyCameraMode();
     StartMusicIfDue();
+    // Keep a specific degraded-track diagnosis visible instead of immediately
+    // replacing it with the generic start message.
+    if (g.message_code != Proto::MessageCode::Loading && g.message_code != Proto::MessageCode::None) return;
     Say(Proto::MessageCode::Playing, "playing " + g.sources.name + " (" +
-        std::to_string(static_cast<int>(duration)) + " s; body=" +
+        std::to_string(static_cast<int>(g.duration)) + " s; body=" +
         (g.body_ok ? std::to_string(CharacterMotion::director_dancers.load()) + " dancer(s)" : std::string("no")) +
         ", camera=" + (g.camera_keys.empty() ? "no" : "yes") + ", music=" +
         (g.music_ok ? "yes" : "no") + ")");
 }
 
 void PollLoading() {
-    if (g.want_camera && !g.camera_submitted) SubmitCamera();
+    const bool expired = NowSeconds() - g.load_started >= kLoadTimeoutSeconds;
+    if (g.want_camera && !g.camera_submitted && !expired) SubmitCamera();
     if (g.want_body && !g.body_done) {
+        if (expired) CompleteCharacterDirectorLoad(); // keep ready dancers if a member is late
         const int phase = CharacterMotion::director_phase.load(std::memory_order_acquire);
         if (phase == CharacterMotion::DirectorBound) {
             g.body_done = g.body_ok = true;
             g.body_duration = CharacterMotion::director_duration.load(std::memory_order_acquire);
+            if (CharacterMotion::director_face_fallback.load() && g.message_code == Proto::MessageCode::Loading)
+                Say(Proto::MessageCode::FaceFallback, "Optional face unavailable; continuing with body motion");
         } else if (phase == CharacterMotion::DirectorFailed) {
             g.body_done = true;
             Say(Proto::MessageCode::MotionFailed, "character motion could not be bound (see log)");
         }
+    }
+    if (g.want_music && !g_mmd_music_enabled.load()) {
+        CloseMusic();
+        g.want_music = false;
     }
     if (g.want_music && !g.music_done) {
         BE_LocalMusicStatusV1 status{};
@@ -449,16 +505,29 @@ void PollLoading() {
         if (g.music->status(g.music_token, &status)) {
             if (status.state == BE_LocalMusic_Ready || status.state == BE_LocalMusic_Paused) {
                 g.music_done = g.music_ok = true;
-                g.music_duration = status.duration_seconds;
+                if (std::isfinite(status.duration_seconds) && status.duration_seconds > 0.0)
+                    g.music_duration = status.duration_seconds;
             } else if (status.state == BE_LocalMusic_Error || status.state == BE_LocalMusic_Idle) {
-                g.music_done = true;
-                Say(Proto::MessageCode::MusicFailed, std::string("music: ") + status.error);
+                FailMusic(std::string("music unavailable: ") + status.error);
             }
         }
     }
     const bool ready = (!g.want_body || g.body_done) && (!g.want_camera || g.camera_done) &&
         (!g.want_music || g.music_done);
-    if (ready || NowSeconds() - g.load_started > kLoadTimeoutSeconds) Start();
+    if (!ready && !expired) return;
+    if (g.want_camera && !g.camera_done) {
+        ++g.camera_generation;
+        g.camera_done = true;
+        Say(Proto::MessageCode::CameraFailed, "camera load timed out");
+    }
+    if (g.want_body && !g.body_done) {
+        CancelCharacterDirector();
+        g.body_done = true;
+        g.want_body = false;
+        Say(Proto::MessageCode::MotionFailed, "character motion load timed out");
+    }
+    if (g.want_music && !g.music_done) FailMusic("music load timed out");
+    Start();
 }
 
 void SeekTo(double seconds) {
@@ -467,13 +536,13 @@ void SeekTo(double seconds) {
     g.last = NowSeconds();
     if (!g.music_ok) return;
     if (MusicTarget() < 0.0) {
-        g.music->pause(g.music_token);
+        if (g.music_started && !g.music->pause(g.music_token)) FailMusic("music pause rejected");
         g.music_started = false;
     } else if (g.state == State::Playing) {
-        g.music->play(g.music_token, MusicTarget());
-        g.music_started = true;
-    } else {
-        g.music->seek(g.music_token, MusicTarget());
+        g.music_started = false;
+        StartMusicIfDue();
+    } else if (!g.music->seek(g.music_token, MusicTarget())) {
+        FailMusic("music seek rejected");
     }
 }
 
@@ -488,17 +557,15 @@ void PlayPause() {
     case State::Playing:
         g.time = Seconds();
         g.state = State::Paused;
-        if (g.music_ok && g.music_started) g.music->pause(g.music_token);
         Say(Proto::MessageCode::Paused, "paused");
+        if (g.music_ok && g.music_started && !g.music->pause(g.music_token)) FailMusic("music pause rejected");
+        g.music_started = false;
         return;
     case State::Paused:
         g.state = State::Playing;
         g.last = NowSeconds();
-        if (g.music_ok && MusicTarget() >= 0.0) {
-            g.music->play(g.music_token, MusicTarget());
-            g.music_started = true;
-        }
         Say(Proto::MessageCode::Playing, "resumed");
+        StartMusicIfDue();
         return;
     }
 }
@@ -515,7 +582,26 @@ void Tick() {
     const double now = NowSeconds();
     if (g.state == State::Playing) g.time += std::max(0.0, now - g.last);
     g.last = now;
+    if (g.want_body && g.body_ok) {
+        const auto phase = CharacterMotion::director_phase.load();
+        if (phase == CharacterMotion::DirectorFailed || phase == CharacterMotion::DirectorIdle) {
+            g.body_ok = false;
+            Say(Proto::MessageCode::MotionFailed, "body playback stopped");
+        } else if (phase == CharacterMotion::DirectorBound) {
+            g.body_duration = CharacterMotion::director_duration.load();
+        }
+    }
+    if (g.music_ok && !g_mmd_music_enabled.load()) CloseMusic();
     SyncMusic();
+    g.duration = PlayableDuration();
+    if (g.duration <= 0) {
+        const auto code = g.message_code;
+        const auto message = g.message;
+        Stop("no active tracks");
+        if (code == Proto::MessageCode::MusicFailed || code == Proto::MessageCode::MotionFailed)
+            Say(code, message, false);
+        return;
+    }
     if (g.time >= g.duration) {
         if (g.loop) {
             SeekTo(0.0);
@@ -533,7 +619,8 @@ void Tick() {
 // Overlay shared memory
 // ---------------------------------------------------------------------------
 void CopyText(char* destination, size_t capacity, const std::string& text) {
-    const size_t length = std::min(text.size(), capacity - 1);
+    if (!capacity) return;
+    const size_t length = CameraText::Prefix(std::string_view(text).substr(0, capacity - 1), capacity).size();
     std::memcpy(destination, text.data(), length);
     destination[length] = '\0';
 }
@@ -559,7 +646,7 @@ void Handle(const Proto::Command& command) {
     case Type::SelectWork: {
         const std::string work(command.text, strnlen(command.text, sizeof(command.text)));
         if (!work.empty() && !MmdLibrary::PlainFolderName(work)) break;
-        if (g.state != State::Idle) Stop("work changed");
+        if (g.state != State::Idle && work != g.selected_work) Stop("work changed");
         g.selected_work = work;
         Say(Proto::MessageCode::WorkSelected, work.empty() ? "work cleared" : "work: " + work);
         break;
@@ -593,20 +680,20 @@ void DrainOverlayCommands() {
 #else
     Proto::Shared* shared = g_overlay.view;
     if (!shared) return;
-    LONG read = InterlockedCompareExchange(&shared->command_read, 0, 0);
-    const LONG write = InterlockedCompareExchange(&shared->command_write, 0, 0);
-    if (static_cast<uint32_t>(write - read) > Proto::kCommandCapacity) {
-        InterlockedExchange(&shared->command_read, write); // overlay overran the ring
+    uint32_t read = static_cast<uint32_t>(InterlockedCompareExchange(&shared->command_read, 0, 0));
+    const uint32_t write = static_cast<uint32_t>(InterlockedCompareExchange(&shared->command_write, 0, 0));
+    if (write - read > Proto::kCommandCapacity) {
+        InterlockedExchange(&shared->command_read, static_cast<LONG>(write)); // overlay overran the ring
         return;
     }
     while (read != write) {
         Proto::Command command;
-        std::memcpy(&command, &shared->commands[static_cast<uint32_t>(read) % Proto::kCommandCapacity],
+        std::memcpy(&command, &shared->commands[read % Proto::kCommandCapacity],
             sizeof(command));
-        command.text[sizeof(command.text) - 1] = '\0';
         ++read;
-        InterlockedExchange(&shared->command_read, read);
-        Log("MMD overlay command type=" + std::to_string(command.type));
+        InterlockedExchange(&shared->command_read, static_cast<LONG>(read));
+        if (!std::memchr(command.text, '\0', sizeof(command.text))) continue;
+        BE_LOG(Info, "MMD overlay command type=" + std::to_string(command.type));
         Handle(command);
     }
 #endif
@@ -642,7 +729,8 @@ void Publish(bool force) {
     status.message_code = static_cast<uint32_t>(g.message_code);
     status.seconds = Seconds();
     status.duration = g.duration;
-    CopyText(status.work, sizeof(status.work), g.selected_work);
+    // Never publish a truncated ID that could select another work.
+    if (g.selected_work.size() < sizeof(status.work)) CopyText(status.work, sizeof(status.work), g.selected_work);
     CopyText(status.message, sizeof(status.message), g.message);
 #if defined(__ANDROID__)
     const bool terrain_requested = CharacterMotion::runtime.applied && CharacterMotion::runtime.applied->terrain;
@@ -672,9 +760,28 @@ void Publish(bool force) {
 void Pump() {
     const uint64_t work_generation = g_mmd_work_generation.load(std::memory_order_acquire);
     if (work_generation != g.work_generation) {
-        g.work_generation = work_generation;
-        std::lock_guard<std::mutex> lock(g_vmd_path_mutex);
-        g.selected_work = g_mmd_work;
+        std::string work;
+        {
+            std::lock_guard<std::mutex> lock(g_vmd_path_mutex);
+            g.work_generation = g_mmd_work_generation.load();
+            work = g_mmd_work;
+        }
+        if (work != g.selected_work && g.state != State::Idle) Stop("work changed");
+        g.selected_work = std::move(work);
+    }
+    if (g.state != State::Idle && g.sources.work.empty() &&
+            g.loose_generation != g_mmd_loose_generation.load(std::memory_order_acquire)) {
+        bool changed;
+        {
+            std::lock_guard<std::mutex> lock(g_vmd_path_mutex);
+            g.loose_generation = g_mmd_loose_generation.load();
+            changed = g.sources.motion != g_vmd_motion_file ||
+                (g.want_camera && g.sources.camera != (g_vmd_camera_file.empty() ? g_vmd_motion_file : g_vmd_camera_file)) ||
+                (g.want_music && g.sources.music != g_mmd_music_file) ||
+                (g.want_body && CharacterMotion::runtime.applied && CharacterMotion::runtime.applied->face &&
+                 g.sources.face != g_mmd_face_file);
+        }
+        if (changed) Stop("source changed");
     }
     const uint32_t requests = g_mmd_requests.exchange(0, std::memory_order_acq_rel);
     const int seek_steps = g_mmd_seek_steps.exchange(0, std::memory_order_acq_rel);
@@ -716,7 +823,7 @@ void EnsureOverlayProcess() {
     const std::filesystem::path executable = OverlayExecutable();
     std::error_code status;
     if (executable.empty() || !std::filesystem::is_regular_file(executable, status)) {
-        Log("MMD overlay: BetterEndfieldNext.MmdOverlay.exe not found beside the Camera DLL.");
+        BE_LOG(Warn, "MMD overlay: BetterEndfieldNext.MmdOverlay.exe not found beside the Camera DLL.");
         g_overlay.last_launch = now + 60000; // do not spam the log
         return;
     }
@@ -729,12 +836,12 @@ void EnsureOverlayProcess() {
     const std::wstring directory = executable.parent_path().wstring();
     if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
             CREATE_NO_WINDOW, nullptr, directory.c_str(), &startup, &process)) {
-        Log("MMD overlay: launch failed error=" + std::to_string(GetLastError()));
+        BE_LOG(Error, "MMD overlay: launch failed error=" + std::to_string(GetLastError()));
         return;
     }
     CloseHandle(process.hThread);
     g_overlay.process = process.hProcess;
-    Log("MMD overlay companion started pid=" + std::to_string(process.dwProcessId));
+    BE_LOG(Info, "MMD overlay companion started pid=" + std::to_string(process.dwProcessId));
 }
 
 #endif
@@ -758,7 +865,8 @@ bool MmdCameraReference(Vector3& anchor, Quaternion& anchor_rotation, float& sca
     if (!EiemBody::GetCameraReference(0, reference)) return false;
     constexpr float kMmdCameraScale = 0.07f, kReferenceHeight = 1.245f;
     float base = kMmdCameraScale;
-    if (g.sources.camera_from_motion) {
+    if (!std::isfinite(reference.motion_scale) || reference.motion_scale < 0.0f) return false;
+    if (g.sources.camera_from_motion && reference.motion_scale > 0.0f) {
         base = reference.motion_scale;
     } else if (reference.natural_height > 0.1f && reference.natural_height < 5.0f) {
         base = kMmdCameraScale * reference.natural_height / kReferenceHeight;
@@ -781,11 +889,12 @@ bool MmdCameraReference(Vector3& anchor, Quaternion& anchor_rotation, float& sca
 
 void MmdCameraLoaded(CameraFiles::Result&& result) {
     using namespace Mmd;
-    if (g.state != State::Loading || result.generation != (kMmdGenerationBit | g.camera_generation)) return;
+    if (g.state != State::Loading || g.camera_done || !g.want_camera ||
+        result.generation != (kMmdGenerationBit | g.camera_generation)) return;
     g.camera_done = true;
     if (!result.error.empty() || result.cameras.empty()) {
-        // A motion file without camera keys is normal; only a named camera file is an error.
-        if (!g.sources.camera_from_motion) {
+        // Ignore only a successfully parsed body-only file, not invalid or unsupported cameras.
+        if (!g.sources.camera_from_motion || !result.no_camera_track) {
             Say(Proto::MessageCode::CameraFailed, "camera VMD rejected: " + result.error);
         }
         return;
@@ -809,10 +918,10 @@ void PumpMmdDirector(bool allow_capture = true) {
     try {
         Pump();
     } catch (const std::exception& error) {
-        Log(std::string("MMD director error: ") + error.what());
+        BE_LOG(Error, std::string("MMD director error: ") + error.what());
         try { Stop("exception"); } catch (...) {}
     } catch (...) {
-        Log("MMD director error: unknown exception.");
+        BE_LOG(Error, "MMD director error: unknown exception.");
     }
     t_in_director = false;
 }
@@ -848,12 +957,14 @@ void StartMmd() {
     const char* root = std::getenv("BETTER_ENDFIELD_NEXT_MMD_ROOT");
     g_library_root = root && *root ? MmdLibrary::FromUtf8(root) : std::filesystem::path();
     std::string library = "[";
-    for (const auto& work : MmdLibrary::Scan(g_library_root)) {
+    const auto catalogue = MmdLibrary::Scan(g_library_root, Proto::kTextCapacity, MmdLibrary::kMaxAndroidWorks);
+    if (catalogue.omitted) BE_LOG(Info, "MMD library: omitted " + std::to_string(catalogue.omitted) + " works from the overlay.");
+    for (const auto& work : catalogue.items) {
         if (library.size() > 1) library += ',';
         library += "{\"folder\":" + JsonString(work.folder_name) + ",\"name\":" + JsonString(work.name) + "}";
     }
     android_library = library + "]";
-    Log("Android MMD library: " + MmdLibrary::ToUtf8(g_library_root));
+    BE_LOG(Info, "Android MMD library: " + MmdLibrary::ToUtf8(g_library_root));
 #else
     const std::filesystem::path modules = ModuleDirectory();
     g_library_root = modules.empty() ? std::filesystem::path() : modules.parent_path() / L"mmd";
@@ -862,7 +973,7 @@ void StartMmd() {
     g_overlay.mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
         static_cast<DWORD>(sizeof(Proto::Shared)), name.c_str());
     if (!g_overlay.mapping) {
-        Log("MMD overlay: shared memory unavailable error=" + std::to_string(GetLastError()));
+        BE_LOG(Warn, "MMD overlay: shared memory unavailable error=" + std::to_string(GetLastError()));
         return;
     }
     void* memory = MapViewOfFile(g_overlay.mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Proto::Shared));
@@ -875,8 +986,12 @@ void StartMmd() {
     g_overlay.view->structure_size = sizeof(Proto::Shared);
     g_overlay.view->game_pid = GetCurrentProcessId();
     const std::wstring root = g_library_root.wstring();
-    wcsncpy_s(g_overlay.view->library_root, root.c_str(), _TRUNCATE);
-    Log("MMD library: " + MmdLibrary::ToUtf8(g_library_root));
+    if (root.size() >= Proto::kPathCapacity) {
+        BE_LOG(Info, "MMD library root exceeds the overlay transport capacity. Configured works remain available.");
+    } else {
+        wcscpy_s(g_overlay.view->library_root, root.c_str());
+    }
+    BE_LOG(Info, "MMD library: " + MmdLibrary::ToUtf8(g_library_root));
 #endif
 }
 

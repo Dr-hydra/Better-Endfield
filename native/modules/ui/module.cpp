@@ -1,10 +1,14 @@
 #include "BetterEndfieldNext/ModuleApi.h"
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
 
 #include "touch_input.h"
 #if !defined(__ANDROID__)
 #include "touch_pointer_policy.h"
 #endif
-#include "../../shared/input/hotkey.h"
+#include "../../shared/input/discrete_hotkey.h"
+#include "../../shared/config_bool.h"
 
 #include <Windows.h>
 #if defined(__ANDROID__)
@@ -47,13 +51,13 @@ struct UiConfiguration {
     bool mobile_ui_enabled = false;
     bool mouse_to_touch_enabled = true;
     bool pc_ui_enabled = false;
+    bool mouse_sampling = false;
     bool hide_uid_enabled = false;
     bool hide_hud_enabled = false;
     int hide_hud_hotkey = '0';
     // Reporting the client as Android/cloud is not needed for the touch layout
     // and is visible to account validation, so it is opt-in and separate.
     bool platform_spoof_enabled = false;
-    bool diagnostics = true;
 };
 
 struct MethodContract {
@@ -65,11 +69,12 @@ struct MethodContract {
     bool resolved = false;
 };
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::atomic<ModuleState> g_state{ModuleState::Created};
 UiConfiguration g_configuration;
 std::mutex g_configuration_mutex;
 std::atomic_bool g_mobile_ui_enabled{false};
+std::atomic_bool g_mouse_sampling{false};
 std::atomic_bool g_pc_ui_enabled{false};
 #if defined(__ANDROID__)
 std::atomic_bool g_android_pc_absolute_hook_ready{false};
@@ -79,7 +84,6 @@ std::atomic_bool g_hide_uid_enabled{false};
 std::atomic_bool g_hide_hud_enabled{false};
 std::atomic_int g_hide_hud_hotkey{'0'};
 std::atomic_bool g_platform_spoof_enabled{false};
-std::atomic_bool g_diagnostics_enabled{true};
 
 // Touch styling only needs the input type; platform identity is a separate,
 // account-visible claim.
@@ -162,13 +166,21 @@ std::atomic_uint64_t g_next_hud_scan_tick{0};
 struct HiddenHudCanvas {
     void* object = nullptr;
     uint32_t root_handle = 0;
-    bool original_enabled = false;
 };
 
 std::mutex g_hidden_hud_mutex;
 std::vector<HiddenHudCanvas> g_hidden_hud_canvases;
 bool g_hud_hidden = false;
+#if defined(__ANDROID__)
 bool g_hud_hotkey_was_down = false;
+#else
+Input::HotkeyLatch g_hud_key;
+#endif
+bool g_hud_applied = false;
+bool g_update_ready = false;
+bool g_layout_ready = false;
+bool g_uid_ready = false;
+bool g_hud_ready = false;
 
 constexpr char kHudCameraMaskOwner[] = "BetterEndfieldNext.HideHUD";
 
@@ -179,6 +191,7 @@ struct HiddenUidObject {
 
 std::mutex g_hidden_uid_mutex;
 std::vector<HiddenUidObject> g_hidden_uid_objects;
+std::atomic_bool g_have_hidden_uid{false};
 
 constexpr std::array<std::string_view, 4> kUidObjectNames{
     "uidpanelpanel",
@@ -357,6 +370,10 @@ MethodContract g_contracts[]{
         {"UnityEngine.CoreModule.dll", "UnityEngine", "Object", "get_name",
             nullptr, "System.String", 0},
         false},
+    {"object.alive",
+        {"UnityEngine.CoreModule.dll", "UnityEngine", "Object", "op_Implicit",
+            "UnityEngine.Object", "System.Boolean", 1},
+        false},
     {"game_object.find",
         {"UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "Find",
             "System.String", "UnityEngine.GameObject", 1},
@@ -388,12 +405,6 @@ MethodContract g_contracts[]{
         false},
 };
 
-void Log(const std::string& message) {
-    if (!g_host || !g_host->log) {
-        return;
-    }
-    g_host->log(g_host->context, kModuleId, message.c_str());
-}
 
 MethodContract* Contract(std::string_view key) {
     for (auto& contract : g_contracts) {
@@ -482,19 +493,36 @@ bool IsUidObject(void* instance) {
         kUidObjectNames.end();
 }
 
-void TrackHiddenUidObject(void* object) {
-    if (!object) {
-        return;
-    }
+bool StillAlive(void* object) {
+    const auto* contract = Contract("object.alive");
+    if (!contract || !contract->resolved) return true;
+    bool alive = false;
+    void* args[]{object};
+    return Unbox(Invoke(contract->method_info,nullptr,args),alive) && alive;
+}
+
+bool TrackHiddenUidObject(void* object) {
+    if (!object || !g_host || !g_host->gchandle_new || !g_host->gchandle_free) return false;
     std::lock_guard lock(g_hidden_uid_mutex);
     if (std::any_of(g_hidden_uid_objects.begin(), g_hidden_uid_objects.end(),
-            [object](const HiddenUidObject& item) { return item.object == object; })) {
-        return;
-    }
-    const uint32_t handle = g_host && g_host->gchandle_new
-        ? g_host->gchandle_new(g_host->context, object, 0)
-        : 0;
+            [object](const HiddenUidObject& item) { return item.object == object; })) return true;
+    const uint32_t handle = g_host->gchandle_new(g_host->context, object, 0);
+    if (!handle) return false;
     g_hidden_uid_objects.push_back({object, handle});
+    g_have_hidden_uid.store(true);
+    return true;
+}
+
+// A later game-side SetActive(false) relinquishes our right to turn it back on.
+void ForgetUidObject(void* object) {
+    if (!g_have_hidden_uid.load()) return;
+    std::lock_guard lock(g_hidden_uid_mutex);
+    const auto it = std::find_if(g_hidden_uid_objects.begin(),g_hidden_uid_objects.end(),
+        [object](const HiddenUidObject& item){return item.object == object;});
+    if (it == g_hidden_uid_objects.end()) return;
+    g_host->gchandle_free(g_host->context, it->root_handle);
+    g_hidden_uid_objects.erase(it);
+    g_have_hidden_uid.store(!g_hidden_uid_objects.empty());
 }
 
 void ReleaseHiddenUidRoots() {
@@ -507,6 +535,7 @@ void ReleaseHiddenUidRoots() {
         }
     }
     g_hidden_uid_objects.clear();
+    g_have_hidden_uid.store(false);
 }
 
 void RestoreHiddenUidObjects() {
@@ -514,15 +543,18 @@ void RestoreHiddenUidObjects() {
     {
         std::lock_guard lock(g_hidden_uid_mutex);
         objects.swap(g_hidden_uid_objects);
+        g_have_hidden_uid.store(false);
     }
 
     for (const auto& item : objects) {
         bool active = true;
         void* parameters[1]{&active};
         void* exception = nullptr;
-        if (g_host && g_host->runtime_invoke && g_game_object_set_active_method) {
+        if (g_host && g_host->runtime_invoke && g_game_object_set_active_method &&
+            StillAlive(item.object)) {
             g_host->runtime_invoke(g_host->context,
                 g_game_object_set_active_method, item.object, parameters, &exception);
+            if (exception) BE_LOG(Warn, "UID restore rejected by the game");
         }
         if (item.root_handle && g_host && g_host->gchandle_free) {
             g_host->gchandle_free(g_host->context, item.root_handle);
@@ -548,7 +580,7 @@ void FindAndHideUidObjects() {
             if (exception || !object) {
                 break;
             }
-            TrackHiddenUidObject(object);
+            if (!TrackHiddenUidObject(object)) break;
             g_original_game_object_set_active(object, false,
                 const_cast<void*>(g_game_object_set_active_method));
         }
@@ -613,33 +645,36 @@ bool CanvasEnabled(void* canvas, bool& enabled) {
         canvas, nullptr), enabled);
 }
 
-void SetCanvasEnabled(void* canvas, bool enabled) {
+bool SetCanvasEnabled(void* canvas, bool enabled) {
+    if (!g_host || !g_host->runtime_invoke || !g_behaviour_set_enabled_method) return false;
     void* parameters[1]{&enabled};
-    Invoke(g_behaviour_set_enabled_method, canvas, parameters);
+    void* exception = nullptr;
+    g_host->runtime_invoke(g_host->context, g_behaviour_set_enabled_method, canvas, parameters, &exception);
+    return !exception;
 }
 
-void TrackAndDisableHudCanvas(void* canvas) {
-    if (!canvas) {
-        return;
-    }
+bool TrackAndDisableHudCanvas(void* canvas) {
+    bool enabled = false;
+    if (!canvas || !g_host || !g_host->gchandle_new || !g_host->gchandle_free ||
+        !CanvasEnabled(canvas, enabled)) return false;
+    bool tracked;
     {
         std::lock_guard lock(g_hidden_hud_mutex);
-        const auto found = std::find_if(
-            g_hidden_hud_canvases.begin(), g_hidden_hud_canvases.end(),
-            [canvas](const HiddenHudCanvas& item) { return item.object == canvas; });
-        if (found == g_hidden_hud_canvases.end()) {
-            bool originally_enabled = false;
-            if (!CanvasEnabled(canvas, originally_enabled)) {
-                return;
-            }
-            const uint32_t handle = g_host && g_host->gchandle_new
-                ? g_host->gchandle_new(g_host->context, canvas, 0)
-                : 0;
-            g_hidden_hud_canvases.push_back(
-                {canvas, handle, originally_enabled});
-        }
+        tracked = std::any_of(g_hidden_hud_canvases.begin(),g_hidden_hud_canvases.end(),
+            [canvas](const HiddenHudCanvas& item){return item.object == canvas;});
     }
-    SetCanvasEnabled(canvas, false);
+    if (!enabled) return tracked;
+    const auto handle = tracked ? 0 : g_host->gchandle_new(g_host->context,canvas,0);
+    if (!tracked && !handle) return false;
+    if (!SetCanvasEnabled(canvas,false)) {
+        if (handle) g_host->gchandle_free(g_host->context,handle);
+        return false;
+    }
+    if (handle) {
+        std::lock_guard lock(g_hidden_hud_mutex);
+        g_hidden_hud_canvases.push_back({canvas,handle});
+    }
+    return CanvasEnabled(canvas,enabled) && !enabled;
 }
 
 int FindAndHideHudCanvases() {
@@ -666,11 +701,15 @@ int FindAndHideHudCanvases() {
         void* parameters[2]{component_type, &include_inactive};
         void* components = Invoke(
             g_game_object_get_components_method, root, parameters);
-        const int length = std::min(ManagedArrayLength(components), 2048);
-        for (int index = 0; index < length; ++index) {
-            TrackAndDisableHudCanvas(ManagedArrayValue(components, index));
-        }
-        return length;
+        const int total = ManagedArrayLength(components);
+        const int length = std::min(total, 2048);
+        int applied = 0;
+        for (int index = 0; index < length; ++index)
+            if (TrackAndDisableHudCanvas(ManagedArrayValue(components, index))) ++applied;
+        if (total > length && BE_LOG_ENABLED(Debug))
+            BE_LOG(Warn, "HUD component scan truncated: total=" + std::to_string(total) +
+                " checked=" + std::to_string(length) + " hidden=" + std::to_string(applied));
+        return applied;
     };
 
     // A disabled parent Canvas suppresses every child Graphic at once. The
@@ -689,7 +728,9 @@ void RestoreHudCanvases() {
         canvases.swap(g_hidden_hud_canvases);
     }
     for (const auto& item : canvases) {
-        SetCanvasEnabled(item.object, item.original_enabled);
+        bool enabled = false;
+        if (StillAlive(item.object) && CanvasEnabled(item.object, enabled) && !enabled &&
+            !SetCanvasEnabled(item.object, true)) BE_LOG(Warn, "HUD restore rejected by the game");
         if (item.root_handle && g_host && g_host->gchandle_free) {
             g_host->gchandle_free(g_host->context, item.root_handle);
         }
@@ -761,17 +802,24 @@ std::string HudVisibilityStatus(const HudVisibilityResult& result) {
 
 void PumpHudVisibility() {
     const bool allowed = g_hide_hud_enabled.load(std::memory_order_acquire);
+#if defined(__ANDROID__)
     const bool hotkey_down = allowed && BetterEndfieldNext::Input::IsDown(
         g_hide_hud_hotkey.load(std::memory_order_relaxed));
     const bool hotkey_pressed = hotkey_down && !g_hud_hotkey_was_down;
     g_hud_hotkey_was_down = hotkey_down;
+#else
+    const int binding = allowed ? g_hide_hud_hotkey.load() : 0;
+    if (Input::BaseKey(binding) != VK_RETURN) Input::enter_monitor.Attach(0);
+    const bool hotkey_pressed = g_hud_key.Pressed(binding);
+#endif
 
     if (!allowed) {
         if (g_hud_hidden) {
             const HudVisibilityResult action = ApplyGameHudVisibility(true);
             RestoreHudCanvases();
             g_hud_hidden = false;
-            Log(std::string("All-HUD hiding disabled; restored HUD: ") +
+            g_hud_applied = false;
+            BE_LOG(Info, std::string("All-HUD hiding disabled; restored HUD: ") +
                 HudVisibilityStatus(action));
         }
         return;
@@ -784,16 +832,18 @@ void PumpHudVisibility() {
             const int fallback_count = action.camera_mask
                 ? 0
                 : FindAndHideHudCanvases();
+            g_hud_applied = action.camera_mask || fallback_count > 0;
             g_next_hud_scan_tick.store(GetTickCount64() + 2000,
                 std::memory_order_release);
-            Log(std::string("All HUD hide requested by hotkey: ") +
+            BE_LOG(Info, std::string("All HUD hide requested by hotkey: ") +
                 HudVisibilityStatus(action) + ", camera_manager_contract=" +
                 (g_camera_manager_add_ui_mask_method ? "ready" : "unavailable") +
                 ", fallback_components=" + std::to_string(fallback_count));
         } else {
             const HudVisibilityResult action = ApplyGameHudVisibility(true);
             RestoreHudCanvases();
-            Log(std::string("All HUD restored by hotkey: ") +
+            g_hud_applied = false;
+            BE_LOG(Info, std::string("All HUD restored by hotkey: ") +
                 HudVisibilityStatus(action));
         }
     }
@@ -801,11 +851,8 @@ void PumpHudVisibility() {
     const uint64_t now = GetTickCount64();
     if (g_hud_hidden && now >= g_next_hud_scan_tick.load()) {
         const HudVisibilityResult action = ApplyGameHudVisibility(false);
-        if (action.camera_mask) {
-            RestoreHudCanvases();
-        } else {
-            FindAndHideHudCanvases();
-        }
+        g_hud_applied = action.camera_mask || FindAndHideHudCanvases() > 0;
+        if (action.camera_mask) RestoreHudCanvases();
         g_next_hud_scan_tick.store(now + 2000, std::memory_order_release);
     }
 }
@@ -1043,11 +1090,11 @@ void PumpInputType() {
     auto report_status = [&](const char* reason) {
         static thread_local uint32_t reported_generation = 0;
         static thread_local const char* reported_reason = nullptr;
-        if (!g_diagnostics_enabled.load(std::memory_order_relaxed) ||
+        if (!BE_LOG_ENABLED(Debug) ||
             (reported_generation == desired && reported_reason == reason)) return;
         reported_generation = desired;
         reported_reason = reason;
-        Log(std::string("UI layout request generation=") + std::to_string(desired) +
+        BE_LOG(Info, std::string("UI layout request generation=") + std::to_string(desired) +
             ", mode=" + (pc ? "Keyboard" : mobile ? "Touch" : "restore") + ": " + reason);
     };
     if (!g_host || !g_host->runtime_invoke || !g_change_input_type_method) {
@@ -1094,7 +1141,7 @@ void PumpInputType() {
         if (!active) g_restore_input_type.store(-1, std::memory_order_release);
     }
 
-    if (g_diagnostics_enabled.load(std::memory_order_relaxed)) {
+    if (BE_LOG_ENABLED(Debug)) {
         // Read back: the game can refuse a switch, so "sent" is not "applied".
         int32_t observed = -1;
         TryReadInputType(observed);
@@ -1116,7 +1163,7 @@ void PumpInputType() {
             active ? "true" : "false",
             observed == target ? "" : " [REJECTED]",
             exception ? " [managed exception]" : "");
-        Log(buffer);
+        BE_LOG(Info, buffer);
     }
 }
 
@@ -1153,9 +1200,10 @@ void __fastcall DetourEventSystemUpdate(void* instance, void* method) {
 
 void __fastcall DetourGameObjectSetActive(
     void* instance, bool active, void* method) {
-    if (active && g_hide_uid_enabled.load(std::memory_order_acquire) &&
-        IsUidObject(instance)) {
-        TrackHiddenUidObject(instance);
+    if (!active) {
+        ForgetUidObject(instance);
+    } else if (g_hide_uid_enabled.load(std::memory_order_acquire) &&
+        IsUidObject(instance) && TrackHiddenUidObject(instance)) {
         active = false;
     }
     if (g_original_game_object_set_active) {
@@ -1174,16 +1222,7 @@ std::string Trim(std::string_view value) {
 }
 
 bool ParseBoolean(std::string_view value, bool default_value = false) {
-    std::string text = Trim(value);
-    std::transform(text.begin(), text.end(), text.begin(),
-        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (text == "1" || text == "true" || text == "yes" || text == "on") {
-        return true;
-    }
-    if (text == "0" || text == "false" || text == "no" || text == "off") {
-        return false;
-    }
-    return default_value;
+    return Config::Boolean(value).value_or(default_value);
 }
 
 int ParseVirtualKey(std::string_view value, int fallback) {
@@ -1245,13 +1284,13 @@ UiConfiguration ParseConfigurationText(const char* raw_configuration) {
             config.hide_uid_enabled = ParseBoolean(value, config.hide_uid_enabled);
         } else if (key == "hide_hud_enabled") {
             config.hide_hud_enabled = ParseBoolean(value, config.hide_hud_enabled);
+        } else if (key == "pc_mouse_diagnostics") {
+            config.mouse_sampling = ParseBoolean(value, false);
         } else if (key == "hide_hud_hotkey") {
             config.hide_hud_hotkey = ParseVirtualKey(value, config.hide_hud_hotkey);
         } else if (key == "platform_spoof_enabled") {
             config.platform_spoof_enabled =
                 ParseBoolean(value, config.platform_spoof_enabled);
-        } else if (key == "diagnostics") {
-            config.diagnostics = ParseBoolean(value, config.diagnostics);
         }
     }
 
@@ -1322,10 +1361,10 @@ bool ResolveContracts() {
             } else if (std::string_view(contract.key) == "behaviour.set_enabled") {
                 g_behaviour_set_enabled_method = resolved.method_info;
             }
-            Log(std::string("Resolved method contract: ") + contract.key);
+            BE_LOG(Debug, std::string("Resolved method contract: ") + contract.key);
         } else {
             contract.resolved = false;
-            Log(std::string("Optional method not found: ") + contract.key);
+            BE_LOG(Warn, std::string("Optional method not found: ") + contract.key);
         }
     }
 
@@ -1341,17 +1380,17 @@ bool ResolveContracts() {
         BE_ResolvedFieldV1 action_resolved{};
         if (g_host->resolve_field(g_host->context, &action_field, &action_resolved) == BE_Result_Ok) {
             g_android_pc_binding_action_field = action_resolved.field_info;
-            Log("Resolved field contract: android_pc_mouse.binding_action");
+            BE_LOG(Info, "Resolved field contract: android_pc_mouse.binding_action");
         }
         const BE_FieldDescriptorV1 keyboard{"Common.Beyond.dll", "Beyond", "DeviceInfo/InputType", "Keyboard", nullptr};
         BE_ResolvedFieldV1 enum_field{};
         if (g_host->resolve_field(g_host->context, &keyboard, &enum_field) == BE_Result_Ok &&
             g_host->field_get_value_object &&
             Unbox(g_host->field_get_value_object(g_host->context, enum_field.field_info, nullptr), g_keyboard_input_type)) {
-            Log("Android PC layout: resolved InputType.Keyboard by metadata.");
+            BE_LOG(Info, "Android PC layout: resolved InputType.Keyboard by metadata.");
         } else {
             g_keyboard_input_type = -1;
-            Log("Android PC layout: Keyboard enum unavailable; leaving game layout unchanged.");
+            BE_LOG(Warn, "Android PC layout: Keyboard enum unavailable; leaving game layout unchanged.");
         }
 #endif
         const BE_FieldDescriptorV1 descriptor{
@@ -1362,9 +1401,9 @@ bool ResolveContracts() {
                 BE_Result_Ok &&
             field.field_info != nullptr) {
             g_input_type_field = field.field_info;
-            Log("Resolved field contract: device.input_type_backing");
+            BE_LOG(Info, "Resolved field contract: device.input_type_backing");
         } else {
-            Log("Optional field not found: device.input_type_backing");
+            BE_LOG(Warn, "Optional field not found: device.input_type_backing");
         }
 
     }
@@ -1373,19 +1412,19 @@ bool ResolveContracts() {
         g_host->resolve_class(g_host->context, "UnityEngine.UIModule.dll",
             "UnityEngine", "Canvas", &g_canvas_class) == BE_Result_Ok &&
         g_canvas_class.type_object) {
-        Log("Resolved class contract: unity.canvas");
+        BE_LOG(Info, "Resolved class contract: unity.canvas");
     } else {
         g_canvas_class = {};
-        Log("Optional class not found: unity.canvas");
+        BE_LOG(Warn, "Optional class not found: unity.canvas");
     }
     if (g_host->resolve_class &&
         g_host->resolve_class(g_host->context, "UnityEngine.UI.dll",
             "UnityEngine.UI", "Graphic", &g_graphic_class) == BE_Result_Ok &&
         g_graphic_class.type_object) {
-        Log("Resolved class contract: unity.ui.graphic");
+        BE_LOG(Info, "Resolved class contract: unity.ui.graphic");
     } else {
         g_graphic_class = {};
-        Log("Optional class not found: unity.ui.graphic");
+        BE_LOG(Warn, "Optional class not found: unity.ui.graphic");
     }
 
     return resolved_count > 0;
@@ -1515,7 +1554,7 @@ bool InstallHooks() {
             const BE_Result res = g_host->create_hook(
                 g_host->context, kModuleId, contract.pointer, detour, original);
             if (res != BE_Result_Ok) {
-                Log(std::string("Failed to install hook for: ") + contract.key);
+                BE_LOG(Error, std::string("Failed to install hook for: ") + contract.key);
             } else {
 #if defined(__ANDROID__)
                 if (key == "android_pc_mouse.cursor_toggle")
@@ -1523,15 +1562,34 @@ bool InstallHooks() {
                 if (key == "android_pc_mouse.get_axis")
                     g_android_pc_axis_hook_ready = g_original_android_pc_get_axis != nullptr;
 #endif
-                Log(std::string("Successfully hooked: ") + contract.key);
+                BE_LOG(Info, std::string("Successfully hooked: ") + contract.key);
             }
         }
     }
 
 #if defined(__ANDROID__)
     InstallAndroidPcMousePositionHook();
+    g_update_ready = true; // AndroidUiFrame is registered after this check
+#else
+    g_update_ready = g_original_ui_style_awake || g_original_ui_style_update ||
+        g_original_event_system_update;
 #endif
-    return true;
+    const bool roots = g_host->gchandle_new && g_host->gchandle_free;
+    const bool update = g_update_ready && g_host->runtime_invoke;
+    g_layout_ready = update && g_change_input_type_method && g_input_type_field &&
+        g_host->field_get_value_object && g_host->object_unbox;
+    g_uid_ready = update && roots && g_original_game_object_set_active && g_game_object_set_active_method &&
+        ((g_game_object_find_method && g_host->string_new) || (g_object_get_name && g_host->copy_managed_string));
+    const bool mask = g_camera_utils_get_manager_method && g_camera_manager_add_ui_mask_method &&
+        g_camera_manager_remove_ui_mask_method;
+    const bool canvas = roots && (g_canvas_class.type_object || g_graphic_class.type_object) &&
+        g_game_object_find_method && g_game_object_get_components_method && g_array_get_length_method &&
+        g_array_get_value_method && g_behaviour_get_enabled_method && g_behaviour_set_enabled_method;
+    g_hud_ready = update && g_host->object_unbox && g_host->string_new && (mask || canvas);
+    BE_LOG(Warn, std::string("UI capabilities layout=") + (g_layout_ready ? "ready" : "unavailable") +
+        " UID=" + (g_uid_ready ? "ready" : "unavailable") +
+        " HUD=" + (g_hud_ready ? "ready" : "unavailable"));
+    return g_layout_ready || g_uid_ready || g_hud_ready;
 }
 
 void StopHooks() {
@@ -1551,11 +1609,11 @@ void AndroidUiFrame(bool suspend) {
         PumpUidVisibility();
         PumpHudVisibility();
     }
-    betterendfieldnext::PublishAndroidHudState(g_hud_hidden);
+    betterendfieldnext::PublishAndroidHudState(g_hud_hidden && g_hud_applied);
 }
 #endif
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1) {
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2) {
         return BE_Result_InvalidArgument;
     }
     g_host = host;
@@ -1563,28 +1621,22 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
 
     if (!ResolveContracts()) {
         g_state.store(ModuleState::ContractMismatch);
-        Log("Module contract resolution failed for UI enhancements.");
+        BE_LOG(Error, "Module contract resolution failed for UI enhancements.");
         return BE_Result_ContractMismatch;
     }
 
     if (!InstallHooks()) {
+        StopHooks();
         g_state.store(ModuleState::Failed);
-        Log("Failed to install UI module hooks.");
+        BE_LOG(Error, "Failed to install UI module hooks.");
         return BE_Result_Failed;
     }
-
-    // The touch layout is unusable without a finger to drive it, so the input
-    // half starts with the module and stays gated on the same configuration.
-    TouchInput::Start([](const char* message) { Log(message); });
-#if !defined(__ANDROID__)
-    TouchPointerPolicy::Start(host, [](const char* message) { Log(message); });
-#endif
 
     g_state.store(ModuleState::Ready);
 #if defined(__ANDROID__)
     betterendfieldnext::SetAndroidFrameClient(betterendfieldnext::FrameClient::Ui, &AndroidUiFrame);
 #endif
-    Log("BetterEndfieldNext.UI module initialized successfully.");
+    BE_LOG(Info, "BetterEndfieldNext.UI module initialized successfully.");
     return BE_Result_Ok;
 }
 
@@ -1595,15 +1647,16 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
         g_configuration = config;
     }
 
-    const bool mobile_active = config.enabled && config.mobile_ui_enabled;
-    const bool uid_active = config.enabled && config.hide_uid_enabled;
-    const bool hud_active = config.enabled && config.hide_hud_enabled;
+    const bool mobile_active = config.enabled && config.mobile_ui_enabled && g_layout_ready;
+    const bool uid_active = config.enabled && config.hide_uid_enabled && g_uid_ready;
+    const bool hud_active = config.enabled && config.hide_hud_enabled && g_hud_ready;
 #if defined(__ANDROID__)
-    const bool pc_active = config.enabled && config.pc_ui_enabled && g_keyboard_input_type >= 0;
+    const bool pc_active = config.enabled && config.pc_ui_enabled && g_layout_ready && g_keyboard_input_type >= 0;
 #else
     const bool pc_active = false;
 #endif
     const bool active = mobile_active || pc_active || uid_active || hud_active;
+    g_mouse_sampling.store(config.mouse_sampling, std::memory_order_relaxed);
     g_pc_ui_enabled.store(pc_active, std::memory_order_release);
 #if defined(__ANDROID__)
     betterendfieldnext::PublishAndroidPcMouse(pc_active,
@@ -1616,16 +1669,20 @@ BE_Result BE_CALL ConfigurationChanged(const char* raw_configuration) {
     g_hide_hud_hotkey.store(config.hide_hud_hotkey, std::memory_order_release);
     g_platform_spoof_enabled.store(mobile_active && config.platform_spoof_enabled,
         std::memory_order_release);
-    g_diagnostics_enabled.store(config.diagnostics, std::memory_order_release);
 #if defined(__ANDROID__)
     g_android_pc_mouse_diagnostics_reset.store(true, std::memory_order_release);
 #endif
-    TouchInput::SetEnabled(mobile_active && config.mouse_to_touch_enabled);
 #if !defined(__ANDROID__)
+    if (mobile_active) TouchPointerPolicy::Start(g_host, [](const char* message) { BE_LOG(Info, message); });
     TouchPointerPolicy::SetEnabled(mobile_active);
+    if (mobile_active && config.mouse_to_touch_enabled) {
+        TouchInput::SetEnabled(TouchInput::Start([](const char* message) { BE_LOG(Info, message); }));
+    } else {
+        TouchInput::Stop();
+    }
 #endif
 
-    Log(std::string("UI Configuration applied: enabled=") + (config.enabled ? "true" : "false") +
+    BE_LOG(Info, std::string("UI Configuration applied: enabled=") + (config.enabled ? "true" : "false") +
         ", mobile_ui_enabled=" + (config.mobile_ui_enabled ? "true" : "false") +
         ", mouse_to_touch_enabled=" + (config.mouse_to_touch_enabled ? "true" : "false") +
         ", pc_ui_enabled=" + (config.pc_ui_enabled ? "true" : "false") +
@@ -1666,6 +1723,7 @@ void BE_CALL Shutdown() {
     TouchInput::Stop();
 #if !defined(__ANDROID__)
     TouchPointerPolicy::Stop();
+    Input::enter_monitor.Attach(0);
 #endif
     g_hide_uid_enabled.store(false, std::memory_order_release);
     g_hide_hud_enabled.store(false, std::memory_order_release);
@@ -1682,8 +1740,8 @@ void BE_CALL Shutdown() {
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
-    {kModuleId, "UI Enhancements", "3.2.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{
+    {kModuleId, "UI Enhancements", "3.2.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown};
@@ -1691,6 +1749,9 @@ const BE_ModuleApiV1 kApi{
 } // namespace
 } // namespace BetterEndfieldNext::UiModule
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &BetterEndfieldNext::UiModule::kApi;
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

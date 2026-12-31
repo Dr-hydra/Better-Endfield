@@ -128,6 +128,7 @@ try {
         "/DStageDir=$stagingDir" `
         "/DOutputDir=$outputDir" `
         "/DAppVersion=$Version" `
+        "/DFileVersion=$(($Version -split '[-+]', 2)[0]).0" `
         $installerScript
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup compilation failed with exit code $LASTEXITCODE."

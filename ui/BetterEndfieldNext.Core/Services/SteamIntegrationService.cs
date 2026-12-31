@@ -18,6 +18,8 @@ internal sealed class SteamInstallReceipt
     public DateTimeOffset UpdatedUtc { get; set; }
     [JsonPropertyName("Pending")]
     public bool Pending { get; set; }
+    [JsonPropertyName("LaunchOptionsPending")]
+    public bool LaunchOptionsPending { get; set; }
 }
 
 internal sealed class SteamMetadataCache
@@ -113,11 +115,34 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
         return receipt;
     }
 
-    public SteamMetadataCache? ReadCache() => File.Exists(CachePath)
-        ? JsonSerializer.Deserialize<SteamMetadataCache>(File.ReadAllText(CachePath), JsonOptions) : null;
+    public SteamMetadataCache? ReadCache() => ReadCache(out _);
 
-    public async Task<SteamMetadata> FetchLatestAsync(CancellationToken token = default)
+    internal SteamMetadataCache? ReadCache(out bool invalid)
     {
+        invalid = false;
+        if (!File.Exists(CachePath)) return null;
+        try
+        {
+            RequireNoReparsePoint(CachePath);
+            if (new FileInfo(CachePath).Length > 4 * 1024 * 1024) throw new SteamIntegrationException("invalid_metadata");
+            var cache = JsonSerializer.Deserialize<SteamMetadataCache>(File.ReadAllText(CachePath), JsonOptions);
+            if (cache?.Metadata is null) throw new SteamIntegrationException("invalid_metadata");
+            cache.Metadata.Validate();
+            return cache;
+        }
+        catch (Exception ex) when (ex is SteamIntegrationException or JsonException or IOException or UnauthorizedAccessException)
+        {
+            invalid = true;
+            return null;
+        }
+    }
+
+    public async Task<SteamMetadata> FetchLatestAsync(CancellationToken token = default, bool cache = true)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // ResponseHeadersRead stops HttpClient.Timeout at the headers.
+        deadline.CancelAfter(http.Timeout);
+        token = deadline.Token;
         using var response = await http.GetAsync("https://api.steamcmd.net/v1/info/" + SteamMetadata.EndfieldAppId, HttpCompletionOption.ResponseHeadersRead, token);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength > 4 * 1024 * 1024) throw new SteamIntegrationException("invalid_metadata");
@@ -131,7 +156,7 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
             bytes.Write(buffer, 0, length);
         }
         var metadata = SteamMetadata.Parse(Encoding.UTF8.GetString(bytes.ToArray()));
-        if (metadata.MissingFields.Count == 0) await CacheAsync(metadata, token);
+        if (cache && metadata.MissingFields.Count == 0) await CacheAsync(metadata, token);
         return metadata;
     }
 
@@ -139,7 +164,11 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
     {
         metadata.Validate();
         await _writeLock.WaitAsync(token);
-        try { AtomicWrite(CachePath, JsonSerializer.Serialize(new SteamMetadataCache(DateTimeOffset.UtcNow, metadata), JsonOptions)); }
+        try
+        {
+            using var operation = AcquireOperationLock();
+            AtomicWrite(CachePath, JsonSerializer.Serialize(new SteamMetadataCache(DateTimeOffset.UtcNow, metadata), JsonOptions));
+        }
         finally { _writeLock.Release(); }
     }
 
@@ -168,7 +197,9 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
         if (!File.Exists(helper) || !(name.Equals("BetterEndfieldNext.Launcher.exe", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("BetterEndfieldNext.Injector.exe", StringComparison.OrdinalIgnoreCase)))
             throw new SteamIntegrationException("invalid_launcher_path");
-        return "\"" + helper + "\" " + GameLaunchService.BuildArguments(gamePath, arguments) + " --steam-command %command%";
+        string command = "\"" + helper + "\" " + GameLaunchService.BuildArguments(gamePath, arguments) + " --steam-command %command%";
+        if (command.Length >= 32767) throw new SteamIntegrationException("invalid_launch_arguments");
+        return command;
     }
 
     public static string GenerateAcf(SteamMetadata metadata, string? previous = null)
@@ -212,7 +243,7 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
         return document.ToString();
     }
 
-    public async Task ApplyAsync(string libraryPath, string gamePath, SteamMetadata metadata, IEnumerable<string> knownLibraries, CancellationToken token = default)
+    public async Task ApplyAsync(string libraryPath, string gamePath, SteamMetadata metadata, IEnumerable<string> knownLibraries, CancellationToken token = default, bool configureOptions = false)
     {
         metadata.Validate();
         ValidateGamePath(gamePath);
@@ -254,7 +285,8 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
             var nextReceipt = new SteamInstallReceipt
             {
                 LibraryPath = library, Metadata = metadata, CreatedDirectories = created.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                UpdatedUtc = DateTimeOffset.UtcNow, Pending = true
+                UpdatedUtc = DateTimeOffset.UtcNow, Pending = true,
+                LaunchOptionsPending = configureOptions || receipt?.LaunchOptionsPending == true
             };
             // Journal ownership before touching Steam, including interrupted updates.
             AtomicWrite(ReceiptPath, JsonSerializer.Serialize(nextReceipt, JsonOptions));
@@ -320,7 +352,7 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
         return plan;
     }
 
-    public async Task ReplaceAsync(SteamReplacementPlan plan, CancellationToken token = default)
+    public async Task ReplaceAsync(SteamReplacementPlan plan, CancellationToken token = default, bool configureOptions = false)
     {
         ArgumentNullException.ThrowIfNull(plan);
         await _writeLock.WaitAsync(token);
@@ -348,7 +380,7 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
             {
                 LibraryPath = plan.Library, Metadata = plan.Metadata, UpdatedUtc = DateTimeOffset.UtcNow
             }, JsonOptions));
-            var pending = new SteamInstallReceipt { LibraryPath = plan.Library, Metadata = plan.Metadata, Pending = true, UpdatedUtc = DateTimeOffset.UtcNow };
+            var pending = new SteamInstallReceipt { LibraryPath = plan.Library, Metadata = plan.Metadata, Pending = true, LaunchOptionsPending = configureOptions, UpdatedUtc = DateTimeOffset.UtcNow };
             AtomicWrite(ReceiptPath, JsonSerializer.Serialize(pending, JsonOptions));
             // Delete only individually confirmed paths. An unconfirmed new
             // child makes non-recursive directory removal fail and survives.
@@ -573,6 +605,17 @@ internal sealed class SteamIntegrationService(string stateDirectory, HttpClient 
             File.Delete(ReceiptPath);
         }
         finally { _writeLock.Release(); }
+    }
+
+    public void CompleteLaunchOptions(string libraryPath)
+    {
+        using var operation = AcquireOperationLock();
+        var receipt = ReadReceipt();
+        if (receipt is null || receipt.Pending || !SamePath(receipt.LibraryPath, libraryPath))
+            throw new SteamIntegrationException("invalid_receipt");
+        if (!receipt.LaunchOptionsPending) return;
+        receipt.LaunchOptionsPending = false;
+        AtomicWrite(ReceiptPath, JsonSerializer.Serialize(receipt, JsonOptions));
     }
 
     private FileStream AcquireOperationLock()

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO.Pipes;
-using System.Text;
 using System.Text.Json;
 using BetterEndfieldNext.Core.Models;
 
@@ -12,9 +11,11 @@ public sealed class GachaSessionClient
 
     public async Task<GachaSession?> TryGetSessionAsync(CancellationToken cancellationToken = default)
     {
-        foreach (Process process in Process.GetProcessesByName("Endfield"))
+        string? failure = null;
+        var processes = Process.GetProcessesByName("Endfield");
+        try
         {
-            using (process)
+            foreach (Process process in processes)
             {
                 string pipe = $"BetterEndfieldNext.Gacha.{process.Id}";
                 try
@@ -22,35 +23,35 @@ public sealed class GachaSessionClient
                     await using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut,
                         PipeOptions.Asynchronous);
                     await client.ConnectAsync(250, cancellationToken);
-                    byte[] request = Encoding.ASCII.GetBytes("GET\n");
-                    await client.WriteAsync(request, cancellationToken);
-                    await client.FlushAsync(cancellationToken);
+                    using var response = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    response.CancelAfter(TimeSpan.FromSeconds(3));
+                    await client.WriteAsync("GET\n"u8.ToArray(), response.Token);
+                    await client.FlushAsync(response.Token);
                     byte[] lengthBytes = new byte[4];
-                    await ReadExactlyAsync(client, lengthBytes, cancellationToken);
+                    await client.ReadExactlyAsync(lengthBytes, response.Token);
                     int length = BitConverter.ToInt32(lengthBytes, 0);
-                    if (length <= 0 || length > 32 * 1024) continue;
+                    if (length <= 0 || length > 32 * 1024) throw new JsonException();
                     byte[] payload = new byte[length];
-                    await ReadExactlyAsync(client, payload, cancellationToken);
+                    await client.ReadExactlyAsync(payload, response.Token);
                     var session = JsonSerializer.Deserialize<GachaSession>(payload, Options);
                     if (session is { Ready: true, Token.Length: > 0 }) return session;
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                catch (TimeoutException) { }
-                catch (JsonException) { }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    failure = "寻访会话响应超时，请重新打开游戏内寻访记录页。";
+                }
+                catch (TimeoutException) { failure ??= "寻访管道尚未就绪，请稍后重试。"; }
+                catch (UnauthorizedAccessException) { failure = "无法访问游戏内寻访管道。"; }
+                catch (IOException) { failure = "寻访会话连接中断，请稍后重试。"; }
+                catch (JsonException) { failure = "寻访会话响应无效，请重新打开游戏内寻访记录页。"; }
             }
         }
-        return null;
-    }
-
-    private static async Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken token)
-    {
-        int offset = 0;
-        while (offset < buffer.Length)
+        finally
         {
-            int read = await stream.ReadAsync(buffer.AsMemory(offset), token);
-            if (read == 0) throw new EndOfStreamException();
-            offset += read;
+            foreach (var process in processes) process.Dispose();
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (failure is not null) throw new InvalidOperationException(failure);
+        return null;
     }
 }

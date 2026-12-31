@@ -13,6 +13,10 @@
 #define AppName "Better Endfield Next"
 #define Publisher "Dr.Hydra"
 
+#ifndef FileVersion
+  #define FileVersion AppVersion + ".0"
+#endif
+
 [Setup]
 AppId={{5E32B9A0-79D7-4870-B1C0-93021A7CA978}
 AppName={#AppName}
@@ -43,13 +47,15 @@ LicenseFile=..\LICENSE
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=force
+; Ask Restart Manager to close applications using installed files gracefully.
+; Do not force termination when a process still has unsaved work.
+CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#FileVersion}
 VersionInfoCompany={#Publisher}
 VersionInfoDescription=Better Endfield Next Installer
 VersionInfoProductName={#AppName}
-VersionInfoProductVersion={#AppVersion}.0
+VersionInfoProductVersion={#FileVersion}
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "DISCLAIMER.en.txt"

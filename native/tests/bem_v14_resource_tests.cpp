@@ -1,7 +1,7 @@
 #include "../modules/custom_model/bem.h"
 #include "../modules/custom_model/bem_rewrite.h"
 #include "../modules/custom_model/mod_registry.h"
-#include "../shared/third_party/nlohmann/json.hpp"
+#include "bem_fixture.h"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -26,6 +26,11 @@ int main(int argc,char** argv) {
         Require(argc==3,"Usage: BemV14ResourceTests <fixture directory> <rewrite output>");
         const auto root=std::filesystem::path(argv[1]); const auto valid=root/"multi-resource-valid.bem";
         const auto rewritten=std::filesystem::path(argv[2]); std::string error;
+        for(const char* name : {"multi-resource-valid.bem", "cross-resource-donor-invalid.bem",
+                                "downgraded-header-invalid.bem", "resource-lod-mismatch-invalid.bem"}) {
+            Require(std::filesystem::is_regular_file(root/name), std::string("Missing ")+name+
+                ". Generate with tools/CustomModel/examples/multi-resource/create_project.py <directory> --native-fixtures");
+        }
         BemPackageInfo info;
         Require(ReadBemManagementInfo(valid,info,error),"Management metadata: "+error);
         Require(info.minor==4 && info.target_kind=="character" && info.target_id=="chr_synthetic","Owner metadata differs");
@@ -66,7 +71,6 @@ int main(int argc,char** argv) {
             !info.resources.empty() && info.target_kind=="character",
             "Structure-based dispatch did not read the downgraded explicit target");
         const auto wrongLod=root/"resource-lod-mismatch-invalid.bem";
-        Require(std::filesystem::is_regular_file(wrongLod),"Missing receiver/resource LOD fixture");
         Require(!ReadBemPackageInfo(wrongLod,info,error) && error.find("LOD differs")!=error.npos,
             "Contradictory receiver/resource LOD accepted");
         Require(!ReadBemPackageInfo(wrongLod,info,error,true) && error.find("LOD differs")!=error.npos,
@@ -81,6 +85,7 @@ int main(int argc,char** argv) {
 #else
         Require(registry.enabled.size()==3 && registry.Match("ultimate"),"Windows resource registrations differ");
 #endif
+        const auto registrationCount=registry.enabled.size();
         const auto* body=registry.Match("body(Clone)#2"); const auto* weapon=registry.Match("weapon");
         Require(body && weapon && body->selection_key!=weapon->selection_key,"Resource cache identity collided");
         Require(body->adapter->explicit_resource && body->adapter->components.size()==1 &&
@@ -95,7 +100,7 @@ int main(int argc,char** argv) {
         Require(body->drivers.empty() && weapon->drivers.empty(),"Registry driver override shifted");
         const auto withDrivers=Config("multi-resource-valid.bem")+"drivers=spin:play\n";
         Require(ParseModRegistry(withDrivers,root,registry,error),"Registry driver parsing: "+error);
-        Require(registry.enabled.size()==3,"Driver override changed the registration count");
+        Require(registry.enabled.size()==registrationCount,"Driver override changed the registration count");
         for(const auto& mod:registry.enabled) Require(mod.drivers=="spin:play" &&
             mod.package_id=="synthetic.multi-resource" &&
             (mod.resource_id=="body" || mod.resource_id=="ultimate" || mod.resource_id=="weapon"),
@@ -104,7 +109,13 @@ int main(int argc,char** argv) {
         const std::string duplicate=Config("multi-resource-valid.bem")+"[Mod.two]\nenabled=true\npackage=multi-resource-valid.bem\n";
         Require(ParseModRegistry(duplicate,root,registry,error) && registry.enabled.empty(),"Duplicate package entries were enabled");
         std::string report;
-        Require(RewriteBemTextures(valid,rewritten,[](const BemJson&,BemJson&,std::vector<uint8_t>&){},[] {},report,error),"Rewrite: "+error);
+        Require(!std::filesystem::exists(rewritten),"Choose an unused scratch path for rewritten output");
+        const bool written=RewriteBemTextures(valid,rewritten,
+            [](const BemJson&,BemJson&,std::vector<uint8_t>&){},[] {},report,error);
+        Require(written,"Rewrite: "+error);
+        // Own the output only after successful exclusive creation. Repeated
+        // CTest runs must start clean without removing any supplied input.
+        const BemFixture::File scratch{rewritten};
         const auto metadata=nlohmann::json::parse(report);
         Require(metadata.at("target_kind")=="character" && metadata.at("resource_keys").size()==5,"Rewrite lost target identities");
         BemPocData after;

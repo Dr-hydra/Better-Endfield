@@ -103,29 +103,29 @@ add_library(betterendfieldnext_desktop_features STATIC
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/weapon_appearance/mapping.cpp"
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/weapon_appearance/module.cpp")
 
-# Each desktop module exports the same BetterEndfieldNext_GetModuleApiV1 entry point
+# Each desktop module exports the same BetterEndfieldNext_GetModuleApiV2 entry point
 # because on Windows each one is its own DLL. Renaming per translation unit keeps
 # all three in one shared library, the way the custom-model source already is.
 set_source_files_properties(
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/ui/module.cpp"
     PROPERTIES COMPILE_DEFINITIONS
-    "BetterEndfieldNext_GetModuleApiV1=BetterEndfieldNext_GetUiModuleApiV1")
+    "BetterEndfieldNext_GetModuleApiV2=BetterEndfieldNext_GetUiModuleApiV2")
 set_source_files_properties(
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/camera/module.cpp"
     PROPERTIES COMPILE_DEFINITIONS
-    "BetterEndfieldNext_GetModuleApiV1=BetterEndfieldNext_GetCameraModuleApiV1")
+    "BetterEndfieldNext_GetModuleApiV2=BetterEndfieldNext_GetCameraModuleApiV2")
 set_source_files_properties(
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/actions/module.cpp"
     PROPERTIES COMPILE_DEFINITIONS
-    "BetterEndfieldNext_GetModuleApiV1=BetterEndfieldNext_GetActionsModuleApiV1")
+    "BetterEndfieldNext_GetModuleApiV2=BetterEndfieldNext_GetActionsModuleApiV2")
 set_source_files_properties(
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/media_screen/module.cpp"
     PROPERTIES COMPILE_DEFINITIONS
-    "BetterEndfieldNext_GetModuleApiV1=BetterEndfieldNext_GetMediaScreenModuleApiV1")
+    "BetterEndfieldNext_GetModuleApiV2=BetterEndfieldNext_GetMediaScreenModuleApiV2")
 set_source_files_properties(
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/weapon_appearance/module.cpp"
     PROPERTIES COMPILE_DEFINITIONS
-    "BetterEndfieldNext_GetModuleApiV1=BetterEndfieldNext_GetWeaponAppearanceModuleApiV1")
+    "BetterEndfieldNext_GetModuleApiV2=BetterEndfieldNext_GetWeaponAppearanceModuleApiV2")
 
 target_include_directories(betterendfieldnext_desktop_features PRIVATE
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/shared/android_compat/include"
@@ -154,6 +154,7 @@ add_library(betterendfieldnext_android SHARED
     native_bridge.cpp
     core/hook_broker.cpp
     core/log.cpp
+    "${BETTER_ENDFIELD_NEXT_ROOT}/native/shared/host/logging.cpp"
     core/local_music_android.cpp
     core/runtime.cpp
     core/command_pump.cpp
@@ -180,7 +181,7 @@ set_source_files_properties(
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/custom_model/animation_driver.cpp"
     "${BETTER_ENDFIELD_NEXT_ROOT}/native/modules/custom_model/driver_audio_android.cpp"
     PROPERTIES COMPILE_DEFINITIONS
-    "BetterEndfieldNext_GetModuleApiV1=BetterEndfieldNext_GetCustomModelModuleApiV1")
+    "BetterEndfieldNext_GetModuleApiV2=BetterEndfieldNext_GetCustomModelModuleApiV2")
 
 target_include_directories(betterendfieldnext_android PRIVATE
     .

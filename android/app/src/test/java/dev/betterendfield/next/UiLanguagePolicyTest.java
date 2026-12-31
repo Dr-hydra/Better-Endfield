@@ -14,7 +14,10 @@ public final class UiLanguagePolicyTest {
         check("en", "invalid", "fr");
         if (!"system".equals(UiLanguagePolicy.normalize(null))) throw new AssertionError();
         if (!"system".equals(UiLanguagePolicy.normalize("invalid"))) throw new AssertionError();
-        System.out.println("UiLanguagePolicyTest: 12 checks passed");
+        if (!"en".equals(UiLanguagePolicy.read("zh-CN", () -> "en"))) throw new AssertionError("valid preference lost");
+        if (!"en".equals(UiLanguagePolicy.read("en", () -> { throw new ClassCastException(); }))) throw new AssertionError("bad type");
+        if (!"system".equals(UiLanguagePolicy.read("system", () -> { throw new IllegalStateException(); }))) throw new AssertionError("offline");
+        System.out.println("PASS language preference, locale and read failures");
     }
 
     private static void check(String expected, String preference, String systemLanguage) {

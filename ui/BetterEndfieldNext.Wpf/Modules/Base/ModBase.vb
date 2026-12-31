@@ -486,10 +486,13 @@ Public Module ModBase
     ''' <summary>
     ''' 读取注册表键。如果失败则返回默认值。
     ''' </summary>
-    Public Function ReadReg(Key As String, Optional DefaultValue As String = "") As String
+    Public Function ReadReg(Key As String, Optional DefaultValue As String = "", Optional ThrowException As Boolean = False) As String
         Try
-            Return If(Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Software\" & RegFolder, False)?.GetValue(Key), DefaultValue)
+            Using entry = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Software\" & RegFolder, False)
+                Return If(entry?.GetValue(Key), DefaultValue)
+            End Using
         Catch ex As Exception
+            If ThrowException Then Throw
             Logger.Error(ex, $"读取注册表出错：{Key}", LogBehavior.Toast)
             Return DefaultValue
         End Try
@@ -499,9 +502,9 @@ Public Module ModBase
     ''' </summary>
     Public Sub WriteReg(Key As String, Value As String, Optional ThrowException As Boolean = False)
         Try
-            Dim SubKey As Microsoft.Win32.RegistryKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Software\" & RegFolder, True)
-            If SubKey Is Nothing Then SubKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey("Software\" & RegFolder) '如果不存在就创建
-            SubKey.SetValue(Key, Value)
+            Using SubKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey("Software\" & RegFolder)
+                SubKey.SetValue(Key, Value)
+            End Using
         Catch ex As Exception
             Logger.Warn(ex, $"写入注册表出错：{Key}", If(ThrowException, LogBehavior.Toast, LogBehavior.ToastIfDebug))
             If ThrowException Then Throw
@@ -518,9 +521,9 @@ Public Module ModBase
     ''' </summary>
     Public Sub DeleteReg(Key As String, Optional ThrowException As Boolean = False)
         Try
-            Dim SubKey As Microsoft.Win32.RegistryKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Software\" & RegFolder, True)
-            If SubKey?.GetValue(Key) Is Nothing Then Return
-            SubKey.DeleteValue(Key)
+            Using SubKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Software\" & RegFolder, True)
+                SubKey?.DeleteValue(Key, throwOnMissingValue:=False)
+            End Using
         Catch ex As Exception
             Logger.Warn(ex, $"删除注册表出错：{Key}", If(ThrowException, LogBehavior.Toast, LogBehavior.ToastIfDebug))
             If ThrowException Then Throw
@@ -545,15 +548,15 @@ Public Module ModBase
     ''' 在文件不存在或读取失败时返回 Nothing。
     ''' </summary>
     ''' <param name="FileName">文件完整路径或简写文件名。简写将会使用“ApplicationName\文件名.ini”作为路径。</param>
-    Private Function IniGetContent(FileName As String) As ConcurrentDictionary(Of String, String)
+    Private Function IniGetContent(FileName As String, Optional Strict As Boolean = False, Optional Refresh As Boolean = False) As ConcurrentDictionary(Of String, String)
         Try
             '还原文件路径
             If Not FileName.Contains(":\") Then FileName = $"{PathExeFolder}BetterEndfieldNext\{FileName}.ini"
             '检索缓存
             Dim Cache As ConcurrentDictionary(Of String, String) = Nothing
-            If IniCache.TryGetValue(FileName, Cache) Then Return Cache
-            '读取文件
-            If Not FileUtils.Exists(FileName) Then Return Nothing
+            If Not Refresh AndAlso IniCache.TryGetValue(FileName, Cache) Then Return Cache
+            ' Distinguish absence immediately from access errors.
+            If Not IO.File.Exists(FileName) Then IO.File.GetAttributes(FileName)
             Dim Ini As New ConcurrentDictionary(Of String, String)
             For Each Line In FileUtils.ReadAsLines(FileName, True)
                 Dim Index As Integer = Line.IndexOfF(":")
@@ -561,7 +564,10 @@ Public Module ModBase
             Next
             IniCache(FileName) = Ini
             Return Ini
+        Catch ex As Exception When TypeOf ex Is IO.FileNotFoundException OrElse TypeOf ex Is IO.DirectoryNotFoundException
+            Return Nothing
         Catch ex As Exception
+            If Strict Then Throw
             Logger.Error(ex, $"生成 ini 文件缓存失败（{FileName}）", LogBehavior.Toast)
             Return Nothing
         End Try
@@ -572,8 +578,8 @@ Public Module ModBase
     ''' <param name="FileName">文件完整路径或简写文件名。简写将会使用“ApplicationName\文件名.ini”作为路径。</param>
     ''' <param name="Key">键。</param>
     ''' <param name="DefaultValue">没有找到键时返回的默认值。</param>
-    Public Function ReadIni(FileName As String, Key As String, Optional DefaultValue As String = "") As String
-        Dim Content = IniGetContent(FileName)
+    Public Function ReadIni(FileName As String, Key As String, Optional DefaultValue As String = "", Optional Strict As Boolean = False) As String
+        Dim Content = IniGetContent(FileName, Strict)
         If Content Is Nothing Then Return DefaultValue
         Return Content.GetOrDefault(Key, DefaultValue)
     End Function
@@ -598,37 +604,32 @@ Public Module ModBase
     ''' <param name="Key">键。</param>
     ''' <param name="Value">值。</param>
     Public Sub WriteIni(FileName As String, Key As String, Value As String)
-        Try
-            '预处理
-            If Key.Contains(":") Then Throw New Exception($"尝试写入 ini 文件 {FileName} 的键名中包含了冒号：{Key}")
-            Key = Key.ReplaceLineEndings("")
-            Value = Value?.ReplaceLineEndings("")
-            '获取目前文件
-            Dim Content = IniGetContent(FileName)
-            If Content Is Nothing Then Content = New ConcurrentDictionary(Of String, String)
-            '更新值
-            If Value Is Nothing Then
-                If Not Content.Remove(Key) Then Return '无需处理
-            Else
-                Dim ExistingValue As String = Nothing
-                If Content.TryGetValue(Key, ExistingValue) AndAlso ExistingValue = Value Then Return '无需处理
-                Content(Key) = Value
-            End If
-            '写入文件
-            Dim FileContent As New StringBuilder
-            For Each Pair In Content
-                FileContent.Append(Pair.Key)
-                FileContent.Append(":")
-                FileContent.Append(Pair.Value)
-                FileContent.Append(vbCrLf)
-            Next
-            If Not FileName.Contains(":\") Then FileName = $"{PathExeFolder}BetterEndfieldNext\{FileName}.ini"
-            '处理相对路径
-            FileName = If(FileName.Contains(":\"), FileName, PathExeFolder & FileName)
-            FileUtils.Write(FileName, FileContent.ToString)
-        Catch ex As Exception
-            Logger.Error(ex, $"写入文件失败（{FileName} → {Key}:{Value}）", LogBehavior.Toast)
-        End Try
+        If Key.Contains(":") Then Throw New ArgumentException("设置项不能包含冒号。")
+        Key = Key.ReplaceLineEndings("")
+        Value = Value?.ReplaceLineEndings("")
+        If Not FileName.Contains(":\") Then FileName = $"{PathExeFolder}BetterEndfieldNext\{FileName}.ini"
+        SyncLock IniCache
+            DirectoryUtils.Create(PathUtils.RemoveLastPart(FileName))
+            Using lease As New IO.FileStream(FileName & ".lock", IO.FileMode.OpenOrCreate, IO.FileAccess.ReadWrite,
+                                            IO.FileShare.None, 1, IO.FileOptions.DeleteOnClose)
+                Dim original = IniGetContent(FileName, Strict:=True, Refresh:=True)
+                Dim content = If(original Is Nothing, New ConcurrentDictionary(Of String, String),
+                                 New ConcurrentDictionary(Of String, String)(original))
+                If Value Is Nothing Then
+                    If Not content.Remove(Key) Then Return
+                Else
+                    Dim existing As String = Nothing
+                    If content.TryGetValue(Key, existing) AndAlso existing = Value Then Return
+                    content(Key) = Value
+                End If
+                Dim text As New StringBuilder
+                For Each pair In content
+                    text.Append(pair.Key).Append(":").Append(pair.Value).Append(vbCrLf)
+                Next
+                FileUtils.Write(FileName, text.ToString())
+                IniCache(FileName) = content
+            End Using
+        End SyncLock
     End Sub
 
     '文件校验
@@ -967,22 +968,6 @@ Public Module ModBase
     End Sub
 
     ''' <summary>
-    ''' 可用于临时存放文件的，不含任何特殊字符的文件夹路径，以“\”结尾。
-    ''' </summary>
-    Public PathPure As String = GetPureASCIIDir()
-    Private Function GetPureASCIIDir() As String
-        If (PathExeFolder & "BetterEndfieldNext").IsAsciiOnly() Then
-            Return PathExeFolder & "BetterEndfieldNext\"
-        ElseIf PathAppdata.IsAsciiOnly() Then
-            Return PathAppdata
-        ElseIf PathTemp.IsAsciiOnly() Then
-            Return PathTemp
-        Else
-            Return OsDrive & "ProgramData\BetterEndfieldNext\"
-        End If
-    End Function
-
-    ''' <summary>
     ''' 指示接取到这个异常的函数进行重试。
     ''' </summary>
     Public Class RestartException
@@ -1159,42 +1144,6 @@ Public Module ModBase
         Logger.Info($"启动进程：{StartInfo.FileName} {StartInfo.Arguments}")
         Return Process.Start(StartInfo)
     End Function
-    ''' <summary>
-    ''' 静默运行文件并返回输出流字符串。执行失败会抛出异常。
-    ''' </summary>
-    ''' <param name="FileName">文件名。可以为“notepad”等缩写。</param>
-    ''' <param name="Arguments">运行参数。</param>
-    ''' <param name="Timeout">等待该程序结束的最长时间（毫秒）。超时会抛出错误。</param>
-    Public Function StartProcessAndGetOutput(FileName As String, Optional Arguments As String = "", Optional Timeout As Integer = 1000000,
-        Optional WorkingDirectory As String = Nothing, Optional Encoding As Encoding = Nothing, Optional PrintLog As Boolean = True) As String
-        Dim Info = New ProcessStartInfo With {
-            .Arguments = Arguments,
-            .FileName = PathUtils.ToShortPath(FileName),
-            .UseShellExecute = False,
-            .CreateNoWindow = True,
-            .RedirectStandardError = True,
-            .RedirectStandardOutput = True,
-            .WorkingDirectory = PathUtils.ToShortPath(If(WorkingDirectory, PathExeFolder.TrimEnd("\"c))),
-            .StandardErrorEncoding = Encoding,
-            .StandardOutputEncoding = Encoding
-        }
-        If WorkingDirectory IsNot Nothing Then
-            If Info.EnvironmentVariables.ContainsKey("appdata") Then
-                Info.EnvironmentVariables("appdata") = WorkingDirectory
-            Else
-                Info.EnvironmentVariables.Add("appdata", WorkingDirectory)
-            End If
-        End If
-        If PrintLog Then Logger.Info($"执行命令并等待返回结果：{FileName} {Arguments}")
-        Using Program As New Process With {.StartInfo = Info}
-            Program.Start()
-            Dim Result As String = Program.StandardOutput.ReadToEnd & Program.StandardError.ReadToEnd
-            Program.WaitForExit(Timeout)
-            If Not Program.HasExited Then Program.Kill()
-            Return Result
-        End Using
-    End Function
-
     ''' <summary>
     ''' 在新的工作线程中执行代码。
     ''' </summary>

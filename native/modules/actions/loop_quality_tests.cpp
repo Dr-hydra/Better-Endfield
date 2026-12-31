@@ -203,8 +203,8 @@ int BE_CALL CopyStringFake(void*, const void* value, char* output, size_t capaci
 }
 uint32_t BE_CALL PinFake(void*, void*, int) { return ++pins; }
 void BE_CALL FreeFake(void*, uint32_t) { ++frees; }
-void BE_CALL LogFake(void*, const char*, const char* text) { logs.emplace_back(text); }
-void* StringNewFake(const char* text) { strings.emplace_back(text); return strings.back().data(); }
+void BE_CALL LogFake(void*, const char*, BE_LogLevel, const char* text) { logs.emplace_back(text); }
+void* BE_CALL StringNewFake(void*,const char* text) { strings.emplace_back(text); return strings.back().data(); }
 void* ClassFake(void* object) { return object; }
 const void* MethodFake(void*, const char* name, int) {
     if (std::strcmp(name, "get_Item") == 0) return kGetItem;
@@ -837,17 +837,28 @@ void ConfigurationAndProfile() {
     CHECK(!parse("schema_version=3\nenabled=true\n")->jsspsi_quality);
     CHECK(parse("schema_version=3\nenabled=true\njsspsi_quality=1\n")->jsspsi_quality);
     CHECK(parse("schema_version=3\nenabled=true\njsspsi_quality=0\n")->enabled);
-    CHECK(!parse("schema_version=3\nenabled=true\njsspsi_quality=yes\n")->enabled);
+    CHECK(parse("schema_version=3\nenabled=true\njsspsi_quality=yes\n")->jsspsi_quality);
+    auto bad_quality=parse("schema_version=3\nenabled=true\ncharacters=jsspsi\njsspsi_quality=bad\n");
+    CHECK(bad_quality->enabled && !bad_quality->jsspsi_quality && bad_quality->characters==4);
+    for (const char* legacy : {"enabled=true\n", "schema_version=1\nenabled=true\ncharacters=jsspsi\n",
+            "schema_version=2\nenabled=on\ncharacters=\n", "schema_version=3\nenabled=TRUE\n"}) {
+        const auto cfg=parse(legacy);CHECK(cfg->enabled && cfg->characters==3);
+    }
+    CHECK(parse("schema_version=3\nenabled=true\ncharacters=\n")->characters==0);
+    CHECK(parse("characters=Liino,jsspsi,unknown\nschema_version=3\nenabled=true\n")->characters==6);
+    CHECK(!parse("schema_version=4\nenabled=true\n")->enabled);
+    CHECK(!parse("schema_version=3\nenabled=bad\n")->enabled);
+    CHECK(!parse("schema_version=3\nenabled=true\nbroken\n")->enabled);
     CHECK(kCharacters[2].quality == &JsspsiQuality::kData && kCharacters[2].start_sound_event == 1063030539u);
     CHECK(!kCharacters[0].quality && !kCharacters[1].quality && !kCharacters[0].start_sound_event);
-    CHECK(std::strcmp(g_methods[JsspsiAudioObjectId].desc.method_name, "GetAudioObjectId") == 0 && JsspsiAudioObjectId > JsspsiTmpAnimator);
-    CHECK(std::strcmp(g_methods[JsspsiStopSound].desc.method_name, "ExecuteActionOnEvent") == 0 && JsspsiStopSound > JsspsiTmpAnimator);
+    CHECK(std::strcmp(g_methods[JsspsiAudioObjectId].desc.method_name, "GetAudioObjectId") == 0);
+    CHECK(std::strcmp(g_methods[JsspsiStopSound].desc.method_name, "ExecuteActionOnEvent") == 0);
 }
 }
 int main(int argc, char** argv) {
     Motion::PoseLeaseRegistry leases;
     registry = &leases;
-    BE_HostApiV1 host{};
+    BE_HostApiV2 host{};
     host.runtime_invoke = &InvokeFake;
     host.object_unbox = &UnboxFake;
     host.copy_managed_string = &CopyStringFake;
@@ -865,7 +876,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < FieldCount; ++i)
         g_fields[i].resolved.field_info = reinterpret_cast<void*>(static_cast<uintptr_t>(i + 1));
     g_object_class = ClassFake; g_class_method = MethodFake; g_class_parent = ParentFake;
-    g_quality_string_new = StringNewFake;
+    host.string_new = StringNewFake;
     g_start = StartFake; g_pre_late = TickFake; g_pose_tail = TickFake; g_interrupt = InterruptFake;
     g_audio_mono = MonoPostFake; g_audio_entity = EntityPostFake;
     g_effect_duration = DurationFake;

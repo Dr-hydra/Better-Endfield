@@ -1,4 +1,4 @@
-using System.Reflection;
+using BetterEndfieldNext.Core.Services;
 using System.Text.Json;
 
 namespace BetterEndfieldNext.Core.Models;
@@ -59,8 +59,14 @@ internal sealed class CharacterPresetCatalog
 // Read names without initializing the animation or combat catalogs in the WPF process.
 public static class CharacterNameCatalog
 {
-    public static IReadOnlyDictionary<string, string> Chinese { get; } = Load("model/character-names.json");
-    public static IReadOnlyDictionary<string, string> English { get; } = Load("model/character-names-en.json");
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, string>> Zh =
+        new(() => Load("model/character-names.json"), names => names.Count != 0);
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, string>> En =
+        new(() => Load("model/character-names-en.json"), names => names.Count != 0);
+    public static IReadOnlyDictionary<string, string> Chinese => Zh.Value;
+    public static IReadOnlyDictionary<string, string> English => En.Value;
+
+    public static void Refresh() => GameResourceStore.RefreshCore();
 
     private static IReadOnlyDictionary<string, string> Load(string path)
     {
@@ -84,43 +90,27 @@ public static class CharacterNameCatalog
 
 internal static class PresetOptions
 {
-    private const string CatalogResourceName =
-        "BetterEndfieldNext.Core.Assets.model.character-presets.json";
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, string>> Chinese =
+        new(LoadChineseCharacterNames, names => names.Count != 0);
+    private static readonly GameResourceStore.Cache<IReadOnlyList<CharacterOption>> Presets =
+        new(LoadCharacters, items => items.Count != 0);
+    private static readonly GameResourceStore.Cache<JsonElement> Dictionary = new(LoadCombatDictionary, doc => doc.ValueKind == JsonValueKind.Object);
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, string>> Dungeons = new(LoadDungeonNames, names => names.Count != 0);
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, string>> Weapons = new(() => LoadCategoryNames("weapons"), names => names.Count != 0);
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, string>> Suits = new(() => LoadCategoryNames("suits"), names => names.Count != 0);
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, string>> Skills = new(() => LoadCategoryNames("skills"), names => names.Count != 0);
+    private static readonly GameResourceStore.Cache<IReadOnlyDictionary<string, int>> Categories = new(LoadSkillCategories, map => map.Count != 0);
 
-    private const string CombatDictionaryResourceName =
-        "BetterEndfieldNext.Core.Assets.combat.combat-dictionary.json";
-
-    private const string ChineseNamesResourceName =
-        "BetterEndfieldNext.Core.Assets.model.character-names.json";
-
-    private const string EnglishNamesResourceName =
-        "BetterEndfieldNext.Core.Assets.model.character-names-en.json";
-
-    public static IReadOnlyDictionary<string, string> CharacterNamesZh { get; } =
-        LoadChineseCharacterNames();
-
-    public static IReadOnlyDictionary<string, string> CharacterNamesEn { get; } =
-        CharacterNameCatalog.English;
-
+    public static IReadOnlyDictionary<string, string> CharacterNamesZh => Chinese.Value;
+    public static IReadOnlyDictionary<string, string> CharacterNamesEn => CharacterNameCatalog.English;
     public static IReadOnlyDictionary<string, string> CharacterNames =>
-        Services.LocalizationService.Instance.IsChinese ? CharacterNamesZh : CharacterNamesEn;
-
-    public static IReadOnlyDictionary<string, string> DungeonNames { get; } =
-        LoadDungeonNames();
-
-    public static IReadOnlyDictionary<string, string> WeaponNames { get; } =
-        LoadWeaponNames();
-
-    public static IReadOnlyDictionary<string, string> SuitNames { get; } =
-        LoadSuitNames();
-
-    public static IReadOnlyDictionary<string, string> SkillNames { get; } =
-        LoadSkillNames();
-
-    public static IReadOnlyDictionary<string, int> SkillCategories { get; } =
-        LoadSkillCategories();
-
-    public static IReadOnlyList<CharacterOption> Characters { get; } = LoadCharacters();
+        LocalizationService.Instance.IsChinese ? CharacterNamesZh : CharacterNamesEn;
+    public static IReadOnlyDictionary<string, string> DungeonNames => Dungeons.Value;
+    public static IReadOnlyDictionary<string, string> WeaponNames => Weapons.Value;
+    public static IReadOnlyDictionary<string, string> SuitNames => Suits.Value;
+    public static IReadOnlyDictionary<string, string> SkillNames => Skills.Value;
+    public static IReadOnlyDictionary<string, int> SkillCategories => Categories.Value;
+    public static IReadOnlyList<CharacterOption> Characters => Presets.Value;
 
     public static string GetCharacterName(string? characterId)
     {
@@ -149,13 +139,7 @@ internal static class PresetOptions
         return characterId;
     }
 
-    public static void RefreshCharacterDisplayNames()
-    {
-        foreach (CharacterOption character in Characters)
-        {
-            character.DisplayName = GetCharacterName(character.Id);
-        }
-    }
+    public static void RefreshCharacterDisplayNames() => Presets.Invalidate();
 
     public static string? FormatDungeonName(string? id, string? name)
     {
@@ -237,21 +221,27 @@ internal static class PresetOptions
         return catalog.Characters;
     }
 
-    private static JsonDocument? LoadCombatDictionaryDocument()
+    private static JsonElement LoadCombatDictionary()
     {
-        Stream? stream = BetterEndfieldNext.Core.Services.GameResourceStore.OpenCore("combat/combat-dictionary.json");
-        if (stream == null) return null;
-        using (stream)
+        try
         {
-            return JsonDocument.Parse(stream);
+            using var stream = GameResourceStore.OpenCore("combat/combat-dictionary.json");
+            if (stream is null) return default;
+            using var document = JsonDocument.Parse(stream);
+            return document.RootElement.Clone();
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Cannot read combat dictionary: {0}", ex.Message);
+            return default;
         }
     }
 
     private static IReadOnlyDictionary<string, string> LoadCategoryNames(string categoryKey)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        using JsonDocument? doc = LoadCombatDictionaryDocument();
-        if (doc != null && doc.RootElement.TryGetProperty(categoryKey, out JsonElement catEl) &&
+        var doc = Dictionary.Value;
+        if (doc.ValueKind == JsonValueKind.Object && doc.TryGetProperty(categoryKey, out JsonElement catEl) &&
             catEl.ValueKind == JsonValueKind.Object)
         {
             foreach (JsonProperty prop in catEl.EnumerateObject())
@@ -259,7 +249,7 @@ internal static class PresetOptions
                 string key = prop.Name;
                 string name = string.Empty;
                 if (prop.Value.ValueKind == JsonValueKind.Object &&
-                    prop.Value.TryGetProperty("name", out JsonElement nameEl))
+                    prop.Value.TryGetProperty("name", out JsonElement nameEl) && nameEl.ValueKind == JsonValueKind.String)
                 {
                     name = nameEl.GetString() ?? string.Empty;
                 }
@@ -293,9 +283,9 @@ internal static class PresetOptions
     private static IReadOnlyDictionary<string, int> LoadSkillCategories()
     {
         var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        using JsonDocument? doc = LoadCombatDictionaryDocument();
-        if (doc == null ||
-            !doc.RootElement.TryGetProperty("skills", out JsonElement skills) ||
+        var doc = Dictionary.Value;
+        if (doc.ValueKind != JsonValueKind.Object ||
+            !doc.TryGetProperty("skills", out JsonElement skills) ||
             skills.ValueKind != JsonValueKind.Object)
         {
             return result;
@@ -336,8 +326,8 @@ internal static class PresetOptions
     private static IReadOnlyDictionary<string, string> LoadDungeonNames()
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        using JsonDocument? doc = LoadCombatDictionaryDocument();
-        if (doc != null && doc.RootElement.TryGetProperty("dungeons", out JsonElement dungsEl) &&
+        var doc = Dictionary.Value;
+        if (doc.ValueKind == JsonValueKind.Object && doc.TryGetProperty("dungeons", out JsonElement dungsEl) &&
             dungsEl.ValueKind == JsonValueKind.Object)
         {
             foreach (JsonProperty prop in dungsEl.EnumerateObject())
@@ -345,10 +335,10 @@ internal static class PresetOptions
                 string id = prop.Name;
                 if (prop.Value.ValueKind == JsonValueKind.Object)
                 {
-                    string name = prop.Value.TryGetProperty("name", out JsonElement nameEl)
+                    string name = prop.Value.TryGetProperty("name", out JsonElement nameEl) && nameEl.ValueKind == JsonValueKind.String
                         ? (nameEl.GetString() ?? string.Empty)
                         : string.Empty;
-                    string seriesName = prop.Value.TryGetProperty("seriesName", out JsonElement sEl)
+                    string seriesName = prop.Value.TryGetProperty("seriesName", out JsonElement sEl) && sEl.ValueKind == JsonValueKind.String
                         ? (sEl.GetString() ?? string.Empty)
                         : string.Empty;
 
@@ -363,13 +353,4 @@ internal static class PresetOptions
         }
         return result;
     }
-
-    private static IReadOnlyDictionary<string, string> LoadWeaponNames() =>
-        LoadCategoryNames("weapons");
-
-    private static IReadOnlyDictionary<string, string> LoadSuitNames() =>
-        LoadCategoryNames("suits");
-
-    private static IReadOnlyDictionary<string, string> LoadSkillNames() =>
-        LoadCategoryNames("skills");
 }

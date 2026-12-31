@@ -20,7 +20,10 @@ class WorkspaceTests(unittest.TestCase):
         self.root=Path(self.temp.name)
         (self.root/'config').mkdir()
         source=Path(__file__).resolve().parents[2]/'config/workspace.defaults.json'
-        (self.root/'config/workspace.defaults.json').write_bytes(source.read_bytes())
+        self.defaults=json.loads(source.read_text(encoding='utf-8'))
+        self.defaults['game']['version']='fixture-version'
+        self.defaults['resource_update']['input_root']='inputs/fixture-version/platform'
+        (self.root/'config/workspace.defaults.json').write_text(json.dumps(self.defaults),encoding='utf-8')
         self.env=patch.dict(os.environ,{'BE_WORKSPACE_CONFIG':''})
         self.env.start();self.addCleanup(self.env.stop)
 
@@ -30,13 +33,13 @@ class WorkspaceTests(unittest.TestCase):
     def test_relative_paths_follow_checkout(self):
         ws=load_workspace(repo_root=self.root)
         self.assertEqual(ws.path('paths.inputs'),self.root/'inputs')
-        self.assertEqual(ws.path('resource_update.input_root'),self.root/'inputs/1.5.3/Windows/baseline')
+        self.assertEqual(ws.path('resource_update.input_root'),self.root/'inputs/fixture-version/platform')
 
     def test_local_override_merges_without_dropping_defaults(self):
         self.local({'paths':{'build':'scratch/compiled'}})
         ws=load_workspace(repo_root=self.root)
         self.assertEqual(ws.path('paths.build'),self.root/'scratch/compiled')
-        self.assertEqual(ws.get('game.version'),'1.5.3')
+        self.assertEqual(ws.get('game.version'),'fixture-version')
 
     def test_explicit_configuration_wins_over_environment(self):
         first=self.root/'first.json';second=self.root/'second.json'

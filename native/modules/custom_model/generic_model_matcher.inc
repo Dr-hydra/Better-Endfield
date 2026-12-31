@@ -41,7 +41,7 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
     resource=std::string(ResourceBaseName(resource));
     if (!asset || !renderers || count<=0 || count>4096 ||
         (resource!=adapter.ui_resource && resource!=adapter.world_resource)) {
-        Log("BuildGenericRendererIndex reject: resource=" + resource + " world=" + std::string(adapter.world_resource) + " count=" + std::to_string(count));
+        BE_LOG(Warn, "BuildGenericRendererIndex reject: resource=" + resource + " world=" + std::string(adapter.world_resource) + " count=" + std::to_string(count));
         return false;
     }
     std::unordered_map<std::string,void*> paths;
@@ -51,7 +51,7 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
         if (!IsModelRenderer(c.renderer) || (!adapter.explicit_resource && IsStaticRenderer(c.renderer))) continue;
         if (!IsNativeObjectAlive(c.renderer) || !ResourceRelativePath(asset,c.renderer,path) || (!adapter.explicit_resource && path.empty()) ||
             !paths.emplace(path,c.renderer).second) {
-            Log("BuildGenericRendererIndex path/alive reject: path=" + path);
+            BE_LOG(Warn, "BuildGenericRendererIndex path/alive reject: path=" + path);
             return false;
         }
         if (adapter.explicit_resource &&
@@ -68,7 +68,7 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
             }
             return false;
         })) {
-            if (diagnostics) Log("BuildGenericRendererIndex path not declared: "+path);
+            if (diagnostics) BE_LOG(Debug, "BuildGenericRendererIndex path not declared: "+path);
             continue;
         }
         c.key={adapter.id,resource,path,adapter.explicit_resource?GenericMatching::Region::Explicit:GenericMatching::ClassifyReceiver(path)};
@@ -76,15 +76,15 @@ bool BuildGenericRendererIndex(const CharacterAdapter& adapter,void* asset,void*
         c.materials=Invoke(Contract("renderer.get_shared_materials"),c.renderer,nullptr);
         c.bones=GetRendererBones(c.renderer);
         if (!GetRendererEnabled(c.renderer,c.enabled)) {
-            Log("BuildGenericRendererIndex GetRendererEnabled failed for " + path);
+            BE_LOG(Error, "BuildGenericRendererIndex GetRendererEnabled failed for " + path);
             return false;
         }
         if (diagnostics)
-            Log("BuildGenericRendererIndex candidate accepted: path="+path+" mesh="+ObjectName(c.mesh));
+            BE_LOG(Debug, "BuildGenericRendererIndex candidate accepted: path="+path+" mesh="+ObjectName(c.mesh));
         candidates.push_back(std::move(c));
     }
     if (candidates.empty()) {
-        Log("BuildGenericRendererIndex: zero candidates matched for " + resource);
+        BE_LOG(Info, "BuildGenericRendererIndex: zero candidates matched for " + resource);
     }
     return true;
 }

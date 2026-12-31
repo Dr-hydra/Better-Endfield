@@ -8,9 +8,15 @@ final class GlobalFovUpdater {
     static void start(Supplier<SharedPreferences> preferences) {
         Thread worker = new Thread(() -> {
             String applied = "";
+            boolean ready = false;
             while (!Thread.currentThread().isInterrupted()) {
                 try {
-                    if (RuntimeBootstrap.loaded()) {
+                    if (!ready && RuntimeBootstrap.loaded()) {
+                        RuntimeSnapshot state = RuntimeSnapshot.parse(NativeCommandBridge.runtimeStatus());
+                        if (state.globalFovUnavailable()) return;
+                        ready = state.globalFovReady();
+                    }
+                    if (ready) {
                         SharedPreferences prefs = preferences.get();
                         boolean enabled = prefs.getBoolean(ModuleSettings.CAMERA_GLOBAL_FOV_ENABLED, false);
                         float value = (float) ModuleSettings.parse(prefs.getString(ModuleSettings.CAMERA_GLOBAL_FOV, "60"), 60);

@@ -64,11 +64,12 @@ public final class OverlayWritePolicyTest {
         var options = BemOptions.parse(next.getJSONObject(0), "body:off");
         check(BemParameters.effective(next.getJSONObject(0), shape, options).get("shape") == 0, "hidden shape not neutral");
         final JSONArray current = next;
+        String latest = current.toString();
         rejected(() -> apply(current, A, "parameters", "shape:701"));
         rejected(() -> apply(current, A, "options", "body:removed"));
         rejected(() -> apply(current, "44444444-4444-4444-8444-444444444444", "enabled", true));
         rejected(() -> apply(current, A, "appearance", "default"));
-        String latest = current.toString();
+        check(latest.equals(current.toString()), "rejected patch mutated the original state");
         rejected(() -> OverlayWritePolicy.requireRevision(OverlayWritePolicy.revision(before), latest));
         // A batch fails before the installer reaches commitIndex, retaining all package states.
         rejected(() -> OverlayWritePolicy.apply(current, new JSONArray().put(new JSONObject().put("generation", B).put("enabled", true))
@@ -132,7 +133,7 @@ public final class OverlayWritePolicyTest {
         return OverlayWritePolicy.apply(entries, new JSONArray().put(OverlayWritePolicy.patch(patch.toString(), false)));
     }
     private static void rejected(Attempt attempt) throws Exception {
-        try { attempt.run(); } catch (Exception expected) { return; }
+        try { attempt.run(); } catch (java.io.IOException expected) { return; }
         throw new AssertionError("Unsafe/stale request was accepted");
     }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }

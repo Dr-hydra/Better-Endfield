@@ -33,7 +33,7 @@ internal static class GameLaunchService
 
     public static bool AreArgumentsValid(string arguments)
     {
-        if (arguments.Length > 2048 || arguments.Any(c => c is '\0' or '\r' or '\n') ||
+        if (arguments.Length >= 32767 || arguments.Any(c => char.IsControl(c) && c != '\t') ||
             Regex.IsMatch(arguments, "(^|[\\s\"])--steam-command($|[\\s\"])", RegexOptions.IgnoreCase)) return false;
         // An unfinished quoted argument would swallow the Steam separator.
         bool quoted = false;
@@ -92,6 +92,9 @@ internal static class GameLaunchService
         string executable = Path.GetFullPath(helperPath.Trim());
         if (!File.Exists(executable))
             throw new FileNotFoundException("启动组件缺失，请重新解压完整的 Better Endfield Next。", executable);
+        // Windows counts the quoted executable, separator and terminating NUL.
+        if (executable.Length + 3 + arguments.Length >= 32767)
+            throw new ArgumentException("启动命令过长，请缩短游戏参数或路径。");
         return new ProcessStartInfo
         {
             FileName = executable,

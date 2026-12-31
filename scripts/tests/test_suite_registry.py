@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_workspace_tests as runner
-from run_python_suite import summarize
+from run_python_suite import ValidatorLoader, summarize
 from workspace_config import load_workspace
 
 
@@ -89,14 +90,59 @@ class RegistryBoundaryTests(unittest.TestCase):
     def test_catalog_is_unique_and_all_original_creator_modules_are_registered(self):
         data = json.loads((ROOT / "config/test-suites.json").read_text(encoding="utf-8"))
         items = runner.validate_registry(data, ROOT)
-        registered = {source for item in items for source in item["entry"].get("sources", [])}
-        # This is a bounded one-directory inventory; adding an existing test must
-        # not silently remove it from the formal suite catalog.
-        original = {path.relative_to(ROOT).as_posix() for path in (ROOT / "tools/CustomModel").glob("test_*.py")}
-        self.assertTrue(original)
-        self.assertEqual(original - registered, set())
+        registered = set()
+        for item in items:
+            entry = item["entry"]
+            if entry["type"] == "python_unittest":
+                discovered = {(Path(entry["cwd"]) / (name.replace(".", "/") + ".py")).as_posix()
+                              for name in entry["modules"]}
+                self.assertEqual(discovered, {p for p in entry["sources"] if Path(p).name.startswith("test_")
+                                              or p.endswith("_test.py")}, item["id"])
+                self.assertTrue(all((ROOT / path).is_file() for path in discovered))
+                if not entry.get("validator_only"):
+                    self.assertFalse(discovered & registered, item["id"])
+                    registered.update(discovered)
+            if entry.get("receipt"):
+                self.assertTrue(entry.get("project") or entry.get("cmake_source"), item["id"])
+                self.assertTrue(entry.get("configuration"), item["id"])
+        for folder in ("tools/CustomModel", "scripts/tests"):
+            original = {path.relative_to(ROOT).as_posix() for path in (ROOT / folder).glob("test_*.py")}
+            self.assertTrue(original)
+            self.assertEqual(original - registered, set())
         for relationship in data.get("validation_catalog", []):
             self.assertTrue(set(relationship["replaced_by"]).issubset({item["id"] for item in items}))
+
+    def test_camera_registry_matches_windows_ctest_targets(self):
+        catalog = json.loads((ROOT / "config/test-suites.json").read_text(encoding="utf-8"))
+        entry = next(s["entry"] for s in catalog["suites"] if s["id"] == "camera.playback")
+        cmake = (ROOT / entry["cmake_source"] / "CMakeLists.txt").read_text(encoding="utf-8")
+        names = re.findall(r"(?:set\(|list\(APPEND )camera_test_names\s+([^)]+)\)", cmake)
+        windows = {"camera_" + name for row in names for name in row.split()}
+        self.assertTrue(windows)
+        self.assertEqual(windows, {Path(p).stem.removesuffix("_tests") for p in entry["artifacts"]})
+        for name in windows:
+            self.assertRegex(name, entry["test_regex"])
+
+    def test_build_revision_tracks_inline_sources_and_root_props_without_script_noise(self):
+        entry = {**self.entry, "cmake_source": "native"}
+        def revision(name):
+            source = {**self.source, "revision_scheme": "test", "changes": [{"path": name, "sha256": "x"}]}
+            return runner.build_revision(suite(entry), source)
+        baseline = revision("scripts/helper.py")
+        for name in ("native/shared/body.inc", "native/host/helper.inl", "Directory.Build.props",
+                     "android/app/src/main/cpp/modules/runtime.cpp"):
+            self.assertNotEqual(revision(name), baseline)
+            self.assertIn(Path(name).suffix, runner.SOURCE_SUFFIXES)
+        self.assertIn(".kt", runner.SOURCE_SUFFIXES)
+        self.assertEqual(revision("scripts/tests/test_other.py"), baseline)
+
+    def test_validator_filter_does_not_repeat_unrelated_methods(self):
+        class Checks(unittest.TestCase):
+            def test_format(self): pass
+            def test_cross_check(self): pass
+            test_cross_check.uses_bem_validator = True
+        self.assertEqual(ValidatorLoader().getTestCaseNames(Checks), ["test_cross_check"])
+        self.assertEqual(unittest.TestLoader().loadTestsFromTestCase(Checks).countTestCases(), 2)
 
     def test_duplicate_id_and_replacement_cycle_are_rejected(self):
         a = suite()
@@ -124,19 +170,36 @@ class RegistryBoundaryTests(unittest.TestCase):
                 result = runner.execute_suite(self.ws, suite(kind=kind), item, self.ws.path("paths.build", "fixture-run"), self.source)
                 self.assertEqual(result["status"], "blocked")
 
-    def test_device_requires_install_target_and_explicit_serial_even_with_opt_in(self):
+    def test_device_only_needs_explicit_serial_both_targets_check_install(self):
         target = suite(kind="device", platform=["Android"])
-        item = runner.plan_suite(self.ws, target, self.source, allow_game=True)
-        self.assertIn("test.be_install_dir", item["reason"])
-        self.ws.values["test"]["be_install_dir"] = str(self.ws.root.parent / "fixture-install")
-        (self.ws.root.parent / "fixture-install").mkdir()
         item = runner.plan_suite(self.ws, target, self.source, allow_game=True)
         self.assertIn("test.android_serial", item["reason"])
         self.ws.values["test"]["android_serial"] = "fixture-device"
         item = runner.plan_suite(self.ws, target, self.source, allow_game=True)
         self.assertEqual(item["android_serial"], "fixture-device")
-        self.assertEqual(item["game_target"], str(self.ws.root.parent / "fixture-install"))
+        self.assertNotIn("game_target", item)
+        self.assertTrue(item["ready"])
+        target["target"] = "both"
+        item = runner.plan_suite(self.ws, target, self.source, allow_game=True)
+        self.assertIn("test.be_install_dir", item["reason"])
+        install = self.ws.root.parent / "fixture-install"
+        install.mkdir()
+        self.ws.values["test"]["be_install_dir"] = str(install)
+        item = runner.plan_suite(self.ws, target, self.source, allow_game=True)
+        self.assertEqual(item["game_target"], str(install))
+        self.assertEqual(item["android_serial"], "fixture-device")
         self.assertEqual(item["status"], "not_run")
+
+    def test_unconnected_suites_and_version_limits_are_not_default_failures(self):
+        target = suite({"type": "catalog_only", "blocked_reason": "manual"})
+        self.assertTrue(runner.catalog_only(target))
+        self.assertEqual(runner.plan_suite(self.ws, target, self.source, explicit=False)["status"], "not_run")
+        self.assertEqual(runner.plan_suite(self.ws, target, self.source)["status"], "blocked")
+        target.update(status="version_limited", game_version=["older"])
+        self.assertEqual(runner.plan_suite(self.ws, target, self.source, explicit=False)["status"], "skipped")
+        self.assertIn("game.version", runner.plan_suite(self.ws, target, self.source)["reason"])
+        missing = suite(self.entry)
+        self.assertEqual(runner.plan_suite(self.ws, missing, self.source, explicit=False)["status"], "blocked")
 
     def test_game_target_cannot_be_source_or_legacy(self):
         for value in (str(self.ws.root), str(self.ws.path("legacy.root"))):
@@ -159,6 +222,44 @@ class RegistryBoundaryTests(unittest.TestCase):
         binary.write_bytes(b"old binary")
         _, error = runner.receipt_check(self.ws, suite(self.entry), self.source)
         self.assertIn("Missing build receipt", error)
+
+    def test_system_temp_is_explicit_and_does_not_redirect_results_or_device_work(self):
+        target = suite()
+        run_dir = self.ws.path("paths.build", "tests", "run")
+        run_dir.mkdir(parents=True)
+        self.assertFalse(runner.plan_suite(self.ws, target, self.source)["system_temp"])
+        item = runner.plan_suite(self.ws, target, self.source, system_temp=True, result_dir=run_dir)
+        def check_launch(command, **kwargs):
+            env = kwargs["env"]
+            self.assertTrue(Path(env["TEMP"]).is_dir())
+            self.assertEqual(env["TEMP"], env["TMPDIR"])
+            self.assertEqual(env["TEMP"], item["temporary_directory"])
+            self.assertEqual(Path(item["case_result"]).parent, run_dir)
+            Path(item["case_result"]).write_text('{"status":"passed","tests_run":1}')
+            return runner.subprocess.CompletedProcess(command, 0)
+        with patch.object(self.ws, "env", return_value={}), patch.object(runner.subprocess, "run", side_effect=check_launch):
+            result = runner.execute_suite(self.ws, target, item, run_dir, self.source)
+        self.assertEqual(result["status"], "passed")
+        self.assertFalse(Path(result["temporary_directory"]).exists())
+        self.ws.values["test"]["android_serial"] = "fixture"
+        device = runner.plan_suite(self.ws, suite(kind="device"), self.source, system_temp=True, allow_game=True)
+        self.assertFalse(device["system_temp"])
+
+    def test_offline_local_build_is_explicit_and_cannot_enable_a_device(self):
+        target = suite(self.entry)
+        item = runner.plan_suite(self.ws, target, self.source, local_build=True)
+        self.assertIn("Missing local artifact", item["reason"])
+        binary = self.ws.path("paths.build", "native/fixture.exe")
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+        ready = runner.plan_suite(self.ws, target, self.source, local_build=True)
+        self.assertTrue(ready["ready"])
+        self.assertTrue(ready["local_build"])
+        self.assertIsNone(ready["receipt"])
+        target["kind"] = "device"
+        self.ws.values["test"]["android_serial"] = "fixture"
+        result = runner.plan_suite(self.ws, target, self.source, local_build=True, allow_game=True)
+        self.assertIn("Missing build receipt", result["reason"])
 
     def test_native_receipt_requires_exact_commit_dirty_revision_and_artifacts(self):
         path, receipt, _ = self.make_receipt()
@@ -221,6 +322,14 @@ class RegistryBoundaryTests(unittest.TestCase):
                       [{"command": [str(binary), "--unregistered-argument"]}]):
             with self.subTest(tests=tests), self.assertRaises(ValueError):
                 runner.validate_ctest_discovery({"tests": tests}, [binary])
+
+    def test_ctest_arguments_must_use_the_approved_fixture_paths(self):
+        binary = self.ws.path("paths.build", "native/fixture.exe")
+        fixture = self.ws.path("paths.build", "native/fixture")
+        document = {"tests": [{"command": [str(binary), str(fixture)]}]}
+        runner.validate_ctest_discovery(document, [binary], [fixture])
+        with self.assertRaises(ValueError):
+            runner.validate_ctest_discovery(document, [binary], [fixture.parent / "other"])
 
     def test_current_and_old_game_versions_are_distinct_from_bem_formats(self):
         item = runner.plan_suite(self.ws, suite(status="version_limited", game_version=["pre-1.5.3"]), self.source)

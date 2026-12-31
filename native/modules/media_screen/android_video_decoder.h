@@ -1,5 +1,6 @@
 #pragma once
 #ifdef __ANDROID__
+#include "video_frame_layout.h"
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaExtractor.h>
 #include <media/NdkMediaFormat.h>
@@ -87,6 +88,11 @@ public:
         slice_height_ = height_;
         color_format_ = 0;
 
+        if (width_ > 0 && height_ > 0 && !VideoFrameLayout::Fits(width_,height_)) {
+            AMediaFormat_delete(track_format);
+            Close();
+            throw std::runtime_error("Video exceeds the supported pixel budget");
+        }
         codec_ = AMediaCodec_createDecoderByType(mime);
         if (!codec_) {
             AMediaFormat_delete(track_format);
@@ -107,9 +113,6 @@ public:
             return false;
         }
 
-        if (crop_width_ > 0 && crop_height_ > 0) {
-            rgba_buffer_.assign(static_cast<size_t>(crop_width_) * crop_height_ * 4, 0);
-        }
         current_pts_us_ = -1;
         input_eos_ = false;
         output_eos_ = false;
@@ -164,7 +167,7 @@ public:
 
         int64_t target_us = static_cast<int64_t>(std::max(0.0, target_seconds) * 1000000.0);
 
-        if (current_pts_us_ >= 0 && (target_us < current_pts_us_ - 200000 || target_us > current_pts_us_ + 2000000)) {
+        if (current_pts_us_ >= 0 && target_us > current_pts_us_ + 2000000) {
             Seek(target_seconds);
         }
 
@@ -194,7 +197,7 @@ public:
         AMediaCodecBufferInfo info{};
         bool updated = false;
         for (int drain_iter = 0; drain_iter < 8; ++drain_iter) {
-            if (current_pts_us_ >= target_us && (current_pts_us_ - target_us) < 33000) {
+            if (current_pts_us_ >= target_us) {
                 break;
             }
 
@@ -204,8 +207,13 @@ public:
             }
             if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
                 AMediaFormat* out_fmt = AMediaCodec_getOutputFormat(codec_);
-                UpdateFormat(out_fmt);
+                if (!out_fmt) throw std::runtime_error("Missing decoder format");
+                try { UpdateFormat(out_fmt); }
+                catch (...) { AMediaFormat_delete(out_fmt); throw; }
                 AMediaFormat_delete(out_fmt);
+                // Never return a buffer sized for the preceding format.
+                updated = false;
+                current_pts_us_ = -1;
                 continue;
             }
             if (out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
@@ -218,13 +226,22 @@ public:
                 if (info.size > 0) {
                     size_t out_size = 0;
                     uint8_t* out_buf = AMediaCodec_getOutputBuffer(codec_, out_idx, &out_size);
-                    if (out_buf) {
-                        bool skip_convert = (info.presentationTimeUs + 40000 < target_us) && (drain_iter < 7);
-                        if (!skip_convert) {
-                            ConvertFrame(out_buf, info);
+                    try {
+                        if (!out_buf || info.offset < 0 || size_t(info.offset) > out_size ||
+                            size_t(info.size) > out_size - size_t(info.offset))
+                            throw std::runtime_error("Invalid decoder buffer range");
+                        const bool skip = !output_eos_ && info.presentationTimeUs + 40000 < target_us &&
+                            drain_iter < 7 && current_pts_us_ >= 0;
+                        if (!skip) {
+                            const VideoFrameLayout layout{width_,height_,stride_,slice_height_,crop_left_,crop_top_,
+                                crop_width_,crop_height_,color_format_};
+                            layout.Convert(out_buf + info.offset, size_t(info.size), rgba_buffer_);
                             current_pts_us_ = info.presentationTimeUs;
                             updated = true;
                         }
+                    } catch (...) {
+                        AMediaCodec_releaseOutputBuffer(codec_, out_idx, false);
+                        throw;
                     }
                 }
                 AMediaCodec_releaseOutputBuffer(codec_, out_idx, false);
@@ -253,6 +270,7 @@ public:
     int32_t CropHeight() const { return crop_height_ > 0 ? crop_height_ : height_; }
     double Duration() const { return duration_us_ > 0 ? static_cast<double>(duration_us_) / 1000000.0 : 0.0; }
     bool IsOpened() const { return opened_; }
+    bool Ended() const { return output_eos_; }
 
 private:
     void UpdateFormat(AMediaFormat* fmt) {
@@ -265,17 +283,17 @@ private:
         slice_height_ = height_;
         if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_STRIDE, &val) && val > 0) stride_ = val;
         if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_SLICE_HEIGHT, &val) && val > 0) slice_height_ = val;
-        if (stride_ < width_) stride_ = width_;
-        if (slice_height_ < height_) slice_height_ = height_;
 
-        if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &val)) color_format_ = val;
+        color_format_ = AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &val) ? val : 0;
 
         int32_t c_left = 0, c_top = 0, c_right = 0, c_bottom = 0;
         bool has_crop = AMediaFormat_getInt32(fmt, "crop-left", &c_left) &&
                         AMediaFormat_getInt32(fmt, "crop-top", &c_top) &&
                         AMediaFormat_getInt32(fmt, "crop-right", &c_right) &&
                         AMediaFormat_getInt32(fmt, "crop-bottom", &c_bottom);
-        if (has_crop && c_right > c_left && c_bottom > c_top) {
+        if (has_crop) {
+            if (c_left < 0 || c_top < 0 || c_right < c_left || c_bottom < c_top ||
+                c_right >= width_ || c_bottom >= height_) throw std::runtime_error("Invalid decoder crop");
             crop_left_ = c_left;
             crop_top_ = c_top;
             crop_width_ = c_right - c_left + 1;
@@ -287,75 +305,6 @@ private:
             crop_height_ = height_;
         }
 
-        if (crop_width_ > 0 && crop_height_ > 0) {
-            rgba_buffer_.resize(static_cast<size_t>(crop_width_) * crop_height_ * 4);
-        }
-    }
-
-    void ConvertFrame(const uint8_t* src, const AMediaCodecBufferInfo& info) {
-        const int w = crop_width_ > 0 ? crop_width_ : width_;
-        const int h = crop_height_ > 0 ? crop_height_ : height_;
-        if (w <= 0 || h <= 0) return;
-
-        size_t required = static_cast<size_t>(w) * h * 4;
-        if (rgba_buffer_.size() != required) {
-            rgba_buffer_.resize(required);
-        }
-
-        const uint8_t* y_plane = src + info.offset;
-        const uint8_t* uv_plane = y_plane + (stride_ * slice_height_);
-
-        bool is_nv21 = (color_format_ == 0x11);
-        bool is_i420 = (color_format_ == 19 || color_format_ == 20);
-
-        for (int y = 0; y < h; ++y) {
-            int src_y = crop_top_ + y;
-            // 垂直翻转适配 Unity Texture2D 坐标系（原点在左下角）
-            int dst_y = h - 1 - y;
-
-            const uint8_t* py = y_plane + (src_y * stride_) + crop_left_;
-            uint8_t* pdst = rgba_buffer_.data() + (static_cast<size_t>(dst_y) * w * 4);
-
-            int uv_y = src_y / 2;
-            if (is_i420) {
-                int u_stride = (stride_ + 1) / 2;
-                const uint8_t* pu = uv_plane + (uv_y * u_stride) + (crop_left_ / 2);
-                const uint8_t* pv = pu + ((stride_ / 2) * (slice_height_ / 2));
-                for (int x = 0; x < w; ++x) {
-                    int Y = py[x];
-                    int U = pu[x / 2];
-                    int V = pv[x / 2];
-
-                    int c = Y - 16;
-                    if (c < 0) c = 0;
-                    int d = U - 128;
-                    int e = V - 128;
-
-                    pdst[x * 4 + 0] = static_cast<uint8_t>(std::clamp((298 * c + 409 * e + 128) >> 8, 0, 255));
-                    pdst[x * 4 + 1] = static_cast<uint8_t>(std::clamp((298 * c - 100 * d - 208 * e + 128) >> 8, 0, 255));
-                    pdst[x * 4 + 2] = static_cast<uint8_t>(std::clamp((298 * c + 516 * d + 128) >> 8, 0, 255));
-                    pdst[x * 4 + 3] = 255;
-                }
-            } else {
-                const uint8_t* puv = uv_plane + (uv_y * stride_) + (crop_left_ & ~1);
-                for (int x = 0; x < w; ++x) {
-                    int Y = py[x];
-                    int u_idx = (x / 2) * 2;
-                    int U = is_nv21 ? puv[u_idx + 1] : puv[u_idx];
-                    int V = is_nv21 ? puv[u_idx] : puv[u_idx + 1];
-
-                    int c = Y - 16;
-                    if (c < 0) c = 0;
-                    int d = U - 128;
-                    int e = V - 128;
-
-                    pdst[x * 4 + 0] = static_cast<uint8_t>(std::clamp((298 * c + 409 * e + 128) >> 8, 0, 255));
-                    pdst[x * 4 + 1] = static_cast<uint8_t>(std::clamp((298 * c - 100 * d - 208 * e + 128) >> 8, 0, 255));
-                    pdst[x * 4 + 2] = static_cast<uint8_t>(std::clamp((298 * c + 516 * d + 128) >> 8, 0, 255));
-                    pdst[x * 4 + 3] = 255;
-                }
-            }
-        }
     }
 
     int fd_ = -1;

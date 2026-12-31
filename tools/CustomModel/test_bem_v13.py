@@ -3,9 +3,7 @@ import copy
 import importlib.util
 import io
 import json
-import os
 import struct
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +12,7 @@ import bem_v1 as bem
 import bem_v11
 import bem_v13
 import bem_tasks
+from bem_test_support import uses_validator, validate
 from bem_tool import check_geometry, main
 from efmi_shapes import decode_official, decode_binding, require_shape_binding
 from test_bem_v11 import fixture as old_fixture
@@ -40,15 +39,10 @@ class Bem13Tests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name); self.b = fixture(); self.path = self.root / 'shape.bem'
 
-    def native(self, path=None):
-        validator = os.environ.get('BEM_VALIDATOR')
-        if validator:
-            result = subprocess.run([validator, str(path or self.path)], capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
+    @uses_validator
     def test_roundtrip_lazy_interpolation_neutral_and_tbn(self):
         self.b.write(self.path); self.assertEqual(bem.package_minor(self.path), 3)
-        m, p = bem.read_package(self.path); check_geometry(m, p, 3); self.native()
+        m, p = bem.read_package(self.path); check_geometry(m, p, 3); validate(self, self.path)
         result = bem_v13.morph_streams(m, p, 0, {'body': 500})
         base = p[m['meshes'][0]['streams'][0]['payload']]
         self.assertEqual(struct.unpack_from('<3f', result[0]), (1, 2, -1))
@@ -61,12 +55,13 @@ class Bem13Tests(unittest.TestCase):
         _, plan, decoded = bem_v11.read_selected_payloads(self.path, parameters={'body': 501})
         self.assertIn(delta_id, decoded); self.assertEqual(plan['parameters']['body'], 501)
 
+    @uses_validator
     def test_multiple_parameters_sum_absolute_deltas(self):
         m = self.b.m; second = copy.deepcopy(m['parameters'][0]); second['id'] = 'height'; m['parameters'].append(second)
         channel = copy.deepcopy(m['mesh_deformations'][0]); channel['parameter'] = 'height'; m['mesh_deformations'].append(channel)
         result = bem_v13.morph_streams(m, self.b.payloads, 0, {'body': 500, 'height': 250})
         self.assertEqual(struct.unpack_from('<3f', result[0]), (1.5, 3, -1.5))
-        bem.validate_manifest(m, len(self.b.payloads)); self.b.write(self.path); self.native()
+        bem.validate_manifest(m, len(self.b.payloads)); self.b.write(self.path); validate(self, self.path)
 
     def test_unavailable_parameter_uses_neutral_but_preserves_saved_value(self):
         self.b.m['parameters'][0]['available_when'] = {'eq': ['outfit', 'b']}
@@ -136,6 +131,7 @@ class Bem13Tests(unittest.TestCase):
         bad = bytearray(buffers[0]); struct.pack_into('<I', bad, 48, 1)
         with self.assertRaises(ValueError): decode_official(bytes(bad), buffers[1], buffers[2], 1, 3)
 
+    @uses_validator
     def test_official_buffer_to_existing_task_end_to_end(self):
         mod = self.root / 'efmi'; mod.mkdir(); texts = []
         for suffix, raw, fmt in zip(('ShapeKeyBatchConfigs', 'ShapeKeyVertexIds', 'ShapeKeyVertexOffsets'),
@@ -155,25 +151,28 @@ class Bem13Tests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<3f', bem_v13.morph_streams(m, payloads, 0, {'body': 500})[0], 16), (1.25, 0, 0))
         report = bem.load_json(task.parent / 'reports/build.json')
         self.assertEqual(report['deformations']['efmi_bindings'][0]['shape_key'], 1)
-        self.native(output)
+        validate(self, output)
 
+    @uses_validator
     def test_slider_only_manifest_empty_finite_groups(self):
         m = self.b.m; m['option_groups'] = []
         for draw in m['meshes'][0]['draws']: draw.pop('when', None)
         m['component_rules'][1]['candidates'] = [dict(operation='keep')]
-        self.b.write(self.path); check_geometry(*bem.read_package(self.path), 3); self.native()
+        self.b.write(self.path); check_geometry(*bem.read_package(self.path), 3); validate(self, self.path)
 
+    @uses_validator
     def test_empty_non_neutral_frame_roundtrip(self):
         m = self.b.m; empty = self.b.payload(bem_v13.encode_deltas([], 3))
         m['mesh_deformations'][0]['frames'][1].update(payload=empty, count=0)
-        self.b.write(self.path); check_geometry(*bem.read_package(self.path), 3); self.native()
+        self.b.write(self.path); check_geometry(*bem.read_package(self.path), 3); validate(self, self.path)
 
+    @uses_validator
     def test_end_to_end_existing_export_task_target_positions_and_roundtrip(self):
         demo = Path(__file__).parent / 'examples/body-slider/create_project.py'
         module = importlib.util.spec_from_file_location('body_slider_demo', demo); loaded = importlib.util.module_from_spec(module); module.loader.exec_module(loaded)
         task_path = loaded.create(self.root / 'demo')
         with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(main(['build', str(task_path)]), 0)
-        output = task_path.parent / 'dist/synthetic.bem'; self.assertEqual(bem.package_minor(output), 3); self.native(output)
+        output = task_path.parent / 'dist/synthetic.bem'; self.assertEqual(bem.package_minor(output), 3); validate(self, output)
         m, p = bem.read_package(output); stream = bem_v13.morph_streams(m, p, 0, {'body': 500})[0]
         self.assertEqual(struct.unpack_from('<3f', stream, 16), (1.25, 0, 0))
         task = bem_tasks.load_task(task_path); task['output'] = task['deformations']

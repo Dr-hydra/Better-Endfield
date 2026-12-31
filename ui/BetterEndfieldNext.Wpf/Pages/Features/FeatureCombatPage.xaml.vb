@@ -9,6 +9,7 @@ Partial Public Class FeatureCombatPage
     Private ReadOnly Filters As MyComboBox()
     Private ReadOnly Expanded As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
     Private Sessions As CombatHistoryEntry() = {}
+    Private HistoryWarnings As String = ""
     Private RefreshVersion As Integer
     Private Loading As Boolean
     Private UpdatingFilters As Boolean
@@ -108,9 +109,20 @@ Partial Public Class FeatureCombatPage
         Dim request = RefreshVersion
         HistoryStatus.Text = Tr("Combat.Loading")
         Try
-            Dim result = Await Backend.CallAsync("combat.list", New With {.useRdps = RdpsToggle.Checked})
-            If request <> RefreshVersion Then Return
-            Sessions = result.Deserialize(Of CombatHistoryEntry())(DesktopRpc.JsonOptions)
+            Dim items As New List(Of CombatHistoryEntry)
+            Dim cursor As String = ""
+            Do
+                Dim result = Await Backend.CallAsync("combat.listPage", New With {.useRdps = RdpsToggle.Checked, .cursor = cursor})
+                If request <> RefreshVersion Then Return
+                items.AddRange(DesktopRpc.Field(result, "entries").Deserialize(Of CombatHistoryEntry())(DesktopRpc.JsonOptions))
+                Dim unreadable = DesktopRpc.Field(result, "unreadable").GetInt32()
+                Dim invalid = DesktopRpc.Field(result, "invalid").GetInt32()
+                Dim unsupported = DesktopRpc.Field(result, "unsupported").GetInt32()
+                HistoryWarnings = If(unreadable + invalid + unsupported > 0,
+                                     " · " & TrFormat("Combat.Skipped", unreadable, invalid, unsupported), "")
+                cursor = DesktopRpc.ValueText(result, "cursor")
+            Loop While Not String.IsNullOrEmpty(cursor)
+            Sessions = items.ToArray()
             Expanded.IntersectWith(Sessions.Select(Function(entry) entry.Id))
             BuildFilters()
             ApplyFilters()
@@ -203,6 +215,7 @@ Partial Public Class FeatureCombatPage
         HistoryStatus.Text = If(firstDay > lastDay, Tr("Combat.DateOrder"),
             If(Sessions.Length = 0, Tr("Combat.Empty"), If(matches.Length = 0, Tr("Combat.NoMatch"),
                TrFormat("Combat.Count", matches.Length, If(RdpsToggle.Checked, "rDPS", "DPS")))))
+        HistoryStatus.Text &= HistoryWarnings
         Const preview = 3
         ExpandButton.Visibility = If(matches.Length > preview, Visibility.Visible, Visibility.Collapsed)
         ExpandButton.Content = If(ShowAll, Tr("Combat.Less"), TrFormat("Combat.More", Math.Max(0, matches.Length - preview)))

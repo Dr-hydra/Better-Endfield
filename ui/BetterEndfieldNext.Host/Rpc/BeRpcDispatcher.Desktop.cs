@@ -28,32 +28,48 @@ public sealed partial class BeRpcDispatcher
     internal async Task RunMediaCaptureAsync(CancellationToken ct)
     {
         using var service = new MediaCaptureService();
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        var file = new FileInfo(ConfigurationService.GetNativeConfigurationPath(_injectorPath));
+        (DateTime Time, long Length)? stamp = null;
+        MediaScreenConfiguration? screen = null;
         try
         {
-            do
+            while (!ct.IsCancellationRequested)
             {
-                await _configurationGate.WaitAsync(ct);
                 try
                 {
-                    var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-                    service.Configure(mod.MediaScreen);
+                    file.Refresh();
+                    var next = (file.LastWriteTimeUtc, file.Exists ? file.Length : 0);
+                    if (next != stamp || screen is null)
+                    {
+                        screen = (await ConfigurationService.LoadModConfigurationAsync(_injectorPath)).MediaScreen;
+                        stamp = next;
+                    }
+                    service.Configure(screen);
                 }
-                catch (IOException error) { Trace.TraceWarning(error.Message); }
-                catch (UnauthorizedAccessException error) { Trace.TraceWarning(error.Message); }
-                finally { _configurationGate.Release(); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+                {
+                    Trace.TraceWarning(error.Message);
+                }
+                if (await _mediaChanged.WaitAsync(TimeSpan.FromSeconds(10), ct)) stamp = null;
             }
-            while (await timer.WaitForNextTickAsync(ct));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
+
+    private readonly SemaphoreSlim _mediaChanged = new(0, 1);
 
     private static JsonElement GetCapabilities() => DesktopResult(new
     {
         protocolVersion = 1,
         multipleClients = true,
         configurationSnapshot = true,
-        explicitOutlineSlot = true
+        explicitOutlineSlot = true,
+        combatPaging = true,
+        actionRun = new[] { "display.install", "display.apply", "display.uninstall", "paths.scan",
+            "paths.removeGame", "paths.removeLauncher", "gacha.export", "mmd.openFolder", "mods.openFolder",
+            "creator.openTerminal", "xinput.install", "xinput.uninstall" },
+        desktopActions = new[] { "steam.launch", "steam.getStatus", "game.createShortcut", "gacha.sync",
+            "mmd.import", "mmd.list", "model.listPackages", "omnimix.unregister" }
     });
 
     private async Task<JsonElement> DispatchDesktopAsync(RpcRequest request, RpcSession session, CancellationToken ct)
@@ -137,26 +153,35 @@ public sealed partial class BeRpcDispatcher
             case "voice.removePack":
                 return await ManageVoicePacksAsync(request.Method, parameters, ct);
             case "voice.prepareCatalog":
-                await _configurationGate.WaitAsync(ct);
+                await _voiceGate.WaitAsync(ct);
                 try
                 {
                     var app = await ConfigurationService.LoadAppSettingsAsync();
                     var requests = RequiredParameter(parameters, "requests").Deserialize<VoiceCatalogRequest[]>(DesktopJson)
                         ?? throw new ArgumentException("缺少配音目录请求。");
-                    var catalog = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, requests, ct);
-                    await VoiceCatalogService.CommitAsync(catalog, ct);
-                    return DesktopResult(catalog);
+                    using var catalog = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, requests, ct);
+                    await _configurationGate.WaitAsync(ct);
+                    try
+                    {
+                        if (!string.Equals(app.GameExecutablePath, (await ConfigurationService.LoadAppSettingsAsync()).GameExecutablePath,
+                            StringComparison.OrdinalIgnoreCase)) throw new IOException("游戏路径已修改，请重试。");
+                        await VoiceCatalogService.CommitAsync(catalog, ct);
+                        return DesktopResult(catalog);
+                    }
+                    finally { _configurationGate.Release(); }
                 }
-                finally { _configurationGate.Release(); }
+                finally { _voiceGate.Release(); }
             case "updates.check":
                 return DesktopResult(await UpdateService.CheckAsync(ct, OptionalFlag(parameters, "refresh")));
             case "resources.getStatus":
             {
                 var core = GameResourceStore.Resolve("core");
+                var local = DistributionService.LocalStatus(core);
                 return DesktopResult(new
                 {
                     root = GameResourceStore.Root,
                     coreVersion = core?.Version,
+                    coreStatus = local.Status, coreSelected = local.Selected,
                     corePinned = DistributionService.IsPinned("core")
                 });
             }
@@ -181,12 +206,6 @@ public sealed partial class BeRpcDispatcher
                     var registration = request.Method == "omnimix.register"
                         ? await OmniMixRegistrationService.RegisterAsync(RequiredText(parameters, "backendPath"))
                         : await OmniMixRegistrationService.UnregisterAsync();
-                    var app = await ConfigurationService.LoadAppSettingsAsync();
-                    var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-                    mod.OmniMixBackendExe = registration.BackendExe;
-                    mod.OmniMixClientId = registration.ClientId;
-                    if (!registration.Registered) mod.MusicReplacementEnabled = false;
-                    await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
                     EmitConfigChanged("mod.OmniMixBackendExe");
                     return DesktopResult(registration);
                 }
@@ -256,17 +275,46 @@ public sealed partial class BeRpcDispatcher
                 });
             }
             case "combat.list":
+            case "combat.listPage":
             {
-                // 列表和行内明细共用一次解析。队伍还包括没有造成伤害的角色。
-                var records = CombatHistoryService.Load(CombatDirectory,
-                    OptionalFlag(parameters, "useRdps"), summaryOnly: true);
-                return DesktopResult(records.Select(record => new CombatHistoryEntry(
+                string? cursor = OptionalText(parameters, "cursor");
+                bool paged = request.Method == "combat.listPage";
+                bool resume = paged && !string.IsNullOrEmpty(cursor);
+                if (resume && (session.History is null || session.HistoryCursor != cursor))
+                    throw new ArgumentException("战斗历史分页已失效，请重新读取。");
+                var history = resume ? session.History! :
+                    CombatHistoryService.Load(CombatDirectory, OptionalFlag(parameters, "useRdps"), ct);
+                int offset = resume ? session.HistoryOffset : 0;
+                int limit = paged && parameters?.TryGetProperty("limit", out var count) == true
+                    ? Math.Clamp(count.GetInt32(), 1, 256) : paged ? 128 : history.Records.Count;
+                var entries = history.Records.Skip(offset).Take(limit).Select(record => new CombatHistoryEntry(
                     record.FileName, record.Path, record.StartedAt, record.DurationSeconds,
                     record.TotalDamage, record.Dps, record.UsesRdps, record.DungeonDisplayName,
                     record.Squad.Select(member => member.CharId).ToArray(),
                     record.Characters.Select(character => new CombatRankingEntry(
                         character.Id, character.DisplayName, character.Damage, character.Hits,
-                        character.CriticalHits, character.DamageByCategory)).ToArray())).ToArray());
+                        character.CriticalHits, character.DamageByCategory)).ToArray())
+                    { Completeness = record.Completeness, HasRdpsData = record.HasRdpsData }).ToArray();
+                if (!paged) return DesktopResult(entries);
+                bool more = offset + entries.Length < history.Records.Count;
+                session.History = more ? history : null;
+                session.HistoryCursor = more ? Guid.NewGuid().ToString("N") : null;
+                session.HistoryOffset = offset + entries.Length;
+                return DesktopResult(new { entries, cursor = session.HistoryCursor, history.Unreadable, history.Invalid, history.Unsupported });
+            }
+            case "combat.readChunk":
+            {
+                string path = GetCombatRecordPath(parameters);
+                await using var file = File.OpenRead(path);
+                long position = parameters?.TryGetProperty("offset", out var field) == true ? field.GetInt64() : 0;
+                if (position < 0 || position > file.Length) throw new ArgumentException("无效的战报文件偏移。");
+                string version = $"{file.Length}-{File.GetLastWriteTimeUtc(path).Ticks}";
+                if (position != 0 && OptionalText(parameters, "version") != version)
+                    throw new ArgumentException("战报文件发生变化，请重新读取。");
+                file.Position = position;
+                byte[] chunk = new byte[Math.Min(file.Length - position, 1024 * 1024)];
+                await file.ReadExactlyAsync(chunk, ct);
+                return DesktopResult(new { chunk, nextOffset = file.Position, length = file.Length, version });
             }
             case "combat.get":
                 string record = GetCombatRecordPath(parameters);
@@ -346,7 +394,9 @@ public sealed partial class BeRpcDispatcher
             }
             if (method == "resources.import")
             {
-                var imported = await Task.Run(() => DistributionService.ImportAsync(RequiredText(parameters, "path"), token), token);
+                var imported = await Task.Run(() => DistributionService.ImportAsync(RequiredText(parameters, "path"), token,
+                    OptionalFlag(parameters, "repair")), token);
+                NotificationProduced?.Invoke(new RpcNotification { Method = "event.resourcesChanged" });
                 return DesktopResult(new { result = imported });
             }
             var results = await DistributionService.UpdatePackagesAsync(type,
@@ -356,6 +406,8 @@ public sealed partial class BeRpcDispatcher
                         Method = "event.resourceProgress",
                         Params = DesktopResult(new { packageType, received, total })
                     }));
+            if (results.Any(item => item.Status == "updated"))
+                NotificationProduced?.Invoke(new RpcNotification { Method = "event.resourcesChanged" });
             return DesktopResult(new { result = DistributionService.Describe(results), packages = results });
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
@@ -400,6 +452,31 @@ public sealed partial class BeRpcDispatcher
         return DesktopResult(new { report });
     }
 
+    private sealed class XInputNotReadyException(InvalidOperationException cause) : InvalidOperationException(cause.Message, cause);
+
+    private async Task CheckLoaderAsync(AppSettings app)
+    {
+        if (app.LoaderMode.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+            (await ReadModSnapshotAsync()).RequiresInjection())
+        {
+            EmitToast("本次按“不注入”启动，已开启的游戏内增强功能不会生效。");
+            NotificationProduced?.Invoke(new RpcNotification { Method = "event.launchWarning" });
+        }
+        XInputDeploymentState? observed = null;
+        try
+        {
+            await GameLaunchService.EnsureLoaderReadyAsync(app.LoaderMode, app.GameExecutablePath, async () =>
+            {
+                observed = (await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath)).State;
+                return observed == XInputDeploymentState.Installed;
+            });
+        }
+        catch (InvalidOperationException error) when (observed is XInputDeploymentState.NotInstalled or XInputDeploymentState.UpdateAvailable)
+        {
+            throw new XInputNotReadyException(error);
+        }
+    }
+
     private async Task<JsonElement> LaunchGameAsync(CancellationToken ct)
     {
         await _configurationGate.WaitAsync(ct);
@@ -407,15 +484,10 @@ public sealed partial class BeRpcDispatcher
         {
             if (IsGameRunning()) throw new InvalidOperationException("游戏已经在运行。");
             var app = await ConfigurationService.LoadAppSettingsAsync();
-            var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-            if (app.LoaderMode.Equals("none", StringComparison.OrdinalIgnoreCase) && mod.RequiresInjection())
-                throw new InvalidOperationException("当前配置需要选择加载方式。");
+            await CheckLoaderAsync(app);
             var startInfo = GameLaunchService.CreateStartInfo(app.LoaderMode, _injectorPath, LauncherPath,
                 app.GameExecutablePath, app.GameLaunchArguments, app.OfficialLauncherPath,
                 bypassOfficialLauncher: app.BypassOfficialLauncher);
-            await GameLaunchService.EnsureLoaderReadyAsync(app.LoaderMode, app.GameExecutablePath, async () =>
-                (await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath)).State
-                    == XInputDeploymentState.Installed);
             using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动游戏。");
             return DesktopResult(new { pid = process.Id });
         }
@@ -472,7 +544,8 @@ public sealed partial class BeRpcDispatcher
                 mod.ForceLoop = false;
                 mod.UseCrossfade = false;
             }
-            await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
+            mod.ValidateReplacement();
+            await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app, mod);
             EmitConfigChanged("mod.Character");
             EmitModuleStateChanged(app, mod, await ConfigurationService.LoadDisplayConfigurationAsync());
             return DesktopResult(new { characterId, actionId });
@@ -480,8 +553,54 @@ public sealed partial class BeRpcDispatcher
         finally { _configurationGate.Release(); }
     }
 
+    private readonly SemaphoreSlim _steamMetadataGate = new(1, 1);
+
+    private async Task<JsonElement> HandleSteamMetadataAsync(string method, JsonElement? parameters, CancellationToken ct)
+    {
+        await _steamMetadataGate.WaitAsync(ct);
+        try
+        {
+            var before = await ConfigurationService.LoadAppSettingsAsync();
+            string directory = Path.Combine(ConfigurationService.SettingsDirectory, "steam");
+            var service = new SteamIntegrationService(directory, SteamHttp, SteamEnvironment.IsRunning, IsGameRunning,
+                ConfigurationService.TryGetInstallRoot());
+            string? cache = service.ReadCache()?.Metadata.Identity();
+            SteamMetadata metadata;
+            if (method == "steam.fetchMetadata")
+            {
+                try { metadata = await service.FetchLatestAsync(ct, cache: false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new SteamIntegrationException("metadata_timeout");
+                }
+            }
+            else
+            {
+                string path = RequiredText(parameters, "path");
+                if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new SteamIntegrationException("invalid_metadata");
+                metadata = SteamMetadata.Parse(await File.ReadAllTextAsync(path, ct));
+            }
+            metadata.Validate();
+            await _configurationGate.WaitAsync(ct);
+            try
+            {
+                var current = await ConfigurationService.LoadAppSettingsAsync();
+                if (current.SteamIntegration.SteamExecutablePath != before.SteamIntegration.SteamExecutablePath ||
+                    current.SteamIntegration.AutoUpdateMetadata != before.SteamIntegration.AutoUpdateMetadata ||
+                    service.ReadCache()?.Metadata.Identity() != cache)
+                    throw new SteamIntegrationException("metadata_changed");
+                await service.CacheAsync(metadata, ct);
+                return DesktopResult(metadata);
+            }
+            finally { _configurationGate.Release(); }
+        }
+        finally { _steamMetadataGate.Release(); }
+    }
+
     private async Task<JsonElement> HandleSteamAsync(string method, JsonElement? parameters, RpcSession session, CancellationToken ct)
     {
+        if (method is "steam.fetchMetadata" or "steam.importMetadata")
+            return await HandleSteamMetadataAsync(method, parameters, ct);
         await _configurationGate.WaitAsync(ct);
         try
         {
@@ -504,13 +623,20 @@ public sealed partial class BeRpcDispatcher
             switch (method)
             {
                 case "steam.getStatus":
-                    var receipt = service.ReadReceipt();
-                    var cache = service.ReadCache();
+                    SteamInstallReceipt? receipt = null;
+                    bool invalidReceipt = false;
+                    try { receipt = service.ReadReceipt(); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or SteamIntegrationException or ArgumentException)
+                    {
+                        invalidReceipt = true;
+                    }
+                    var cache = service.ReadCache(out bool invalidCache);
+                    var libraries = SteamEnvironment.DiscoverLibraries(steamPath, strict: false, out bool incompleteLibraries);
                     return DesktopResult(new
                     {
                         steamPath,
                         running = SteamEnvironment.IsRunning(),
-                        libraries = SteamEnvironment.DiscoverLibraries(steamPath),
+                        libraries, invalidCache, invalidReceipt, incompleteLibraries,
                         app.SteamIntegration.LibraryPath,
                         app.SteamIntegration.LaunchAsAdministrator,
                         app.SteamIntegration.AutoUpdateMetadata,
@@ -518,20 +644,6 @@ public sealed partial class BeRpcDispatcher
                         updatePending = receipt != null && (receipt.Pending ||
                             cache != null && receipt.Metadata.Identity() != cache.Metadata.Identity())
                     });
-                case "steam.fetchMetadata":
-                    var metadata = await service.FetchLatestAsync(ct);
-                    metadata.Validate();
-                    return DesktopResult(metadata);
-                case "steam.importMetadata":
-                {
-                    //与 WinUI3 的 Import_Click 等价：读本地 JSON → 解析 → 校验 → 写缓存。
-                    string path = RequiredText(parameters, "path");
-                    if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new SteamIntegrationException("invalid_metadata");
-                    var imported = SteamMetadata.Parse(await File.ReadAllTextAsync(path, ct));
-                    imported.Validate();
-                    await service.CacheAsync(imported, ct);
-                    return DesktopResult(imported);
-                }
                 case "steam.copyLaunchCommand":
                     //备用手段：把当前加载方式拼出的启动命令给用户，让他在 Steam 游戏属性里手动粘贴。
                     return DesktopResult(new { command = LaunchCommand() });
@@ -549,8 +661,9 @@ public sealed partial class BeRpcDispatcher
                         throw new ArgumentException("游戏路径已更改，请重新预览 Steam 替换内容。");
                     string replacementCommand = LaunchCommand();
                     options.ValidateCanConfigure(steamPath, replacementCommand);
-                    await service.ReplaceAsync(plan, ct);
+                    await service.ReplaceAsync(plan, ct, configureOptions: true);
                     options.EnsureConfigured(steamPath, replacementCommand);
+                    service.CompleteLaunchOptions(plan.Library);
                     app.SteamIntegration.LibraryPath = plan.Library;
                     await ConfigurationService.SaveAppSettingsAsync(app);
                     EmitConfigChanged("app.SteamIntegration.LibraryPath");
@@ -569,23 +682,20 @@ public sealed partial class BeRpcDispatcher
                     string command = LaunchCommand();
                     options.ValidateCanConfigure(steamPath, command);
                     await service.ApplyAsync(library, app.GameExecutablePath, Metadata(),
-                        SteamEnvironment.DiscoverLibraries(steamPath), ct);
+                        SteamEnvironment.DiscoverLibraries(steamPath), ct, configureOptions: true);
                     options.EnsureConfigured(steamPath, command);
+                    service.CompleteLaunchOptions(library);
                     app.SteamIntegration.LibraryPath = library;
                     await ConfigurationService.SaveAppSettingsAsync(app);
                     EmitConfigChanged("app.SteamIntegration.LibraryPath");
                     break;
                 case "steam.launch":
                     if (IsGameRunning()) throw new InvalidOperationException("游戏已经在运行。");
-                    if (service.ReadReceipt() is not { Pending: false })
+                    if (service.ReadReceipt() is not { Pending: false } installedReceipt)
                         throw new InvalidOperationException("请先完成 Steam 配置。");
-                    var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-                    if (app.LoaderMode.Equals("none", StringComparison.OrdinalIgnoreCase) && mod.RequiresInjection())
-                        throw new InvalidOperationException("当前配置需要选择加载方式。");
-                    await GameLaunchService.EnsureLoaderReadyAsync(app.LoaderMode, app.GameExecutablePath, async () =>
-                        (await XInputDeploymentService.InspectAsync(app.GameExecutablePath, _injectorPath)).State
-                            == XInputDeploymentState.Installed);
+                    await CheckLoaderAsync(app);
                     options.EnsureConfigured(steamPath, LaunchCommand());
+                    if (installedReceipt.LaunchOptionsPending) service.CompleteLaunchOptions(installedReceipt.LibraryPath);
                     SteamEnvironment.Launch(steamPath, app.SteamIntegration.LaunchAsAdministrator, game: true);
                     break;
                 case "steam.syncAdministrator":
@@ -611,14 +721,8 @@ public sealed partial class BeRpcDispatcher
         try
         {
             var imported = await _gachaStore.ImportAsync(path);
-            var records = (await _gachaStore.LoadAsync()).Concat(imported.Records.Where(record => !string.IsNullOrWhiteSpace(record.SeqId)))
-                .DistinctBy(record => record.SeqId).ToArray();
-            var pools = (await _gachaStore.LoadPoolInfosAsync()).Values.Concat(imported.Pools)
-                .Where(pool => !string.IsNullOrWhiteSpace(pool.PoolId))
-                .GroupBy(pool => pool.PoolId, StringComparer.Ordinal).Select(group => group.Last());
-            await _gachaStore.SavePoolInfosAsync(pools);
-            await _gachaStore.SaveAsync(records);
-            return DesktopResult(new { totalCount = records.Length });
+            int totalCount = await _gachaStore.MergeImportAsync(imported);
+            return DesktopResult(new { totalCount });
         }
         finally { _gachaGate.Release(); }
     }
@@ -658,7 +762,7 @@ public sealed partial class BeRpcDispatcher
             var work = MmdLibraryService.List().FirstOrDefault(item => item.Folder.Equals(folder, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ArgumentException("MMD 作品不存在。");
             if (method == "mmd.setAudioOffset")
-                MmdLibraryService.UpdateOffset(work, RequiredParameter(parameters, "audioOffset").GetDouble());
+                await MmdLibraryService.UpdateOffsetAsync(work, RequiredParameter(parameters, "audioOffset").GetDouble());
             else
             {
                 MmdLibraryService.Delete(work);
@@ -674,13 +778,7 @@ public sealed partial class BeRpcDispatcher
         await _configurationGate.WaitAsync();
         try
         {
-            var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-            if (!string.Equals(mod.FreeCameraExtras.MmdWork, expected, StringComparison.OrdinalIgnoreCase)) return;
-            mod.FreeCameraExtras.MmdWork = replacement;
-            await ConfigurationService.SaveCameraEnhancementConfigurationAsync(
-                mod.FreeCameraEnabled, mod.DisableDitherEnabled, mod.PauseGameInFreeCamera,
-                mod.FreeCameraToggleHotkey, mod.WorldPauseToggleHotkey, mod.FreeCameraMovementSpeed,
-                mod.FreeCameraFieldOfView, mod.FreeCameraExtras);
+            if (!await ConfigurationService.SetDefaultMmdWorkAsync(expected, replacement)) return;
             EmitConfigChanged("mod.FreeCameraExtras.MmdWork");
         }
         finally { _configurationGate.Release(); }
@@ -1173,7 +1271,8 @@ public sealed partial class BeRpcDispatcher
             !id.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("无效的战斗记录编号。");
         string path = Path.Combine(CombatDirectory, id);
-        if (!File.Exists(path)) throw new ArgumentException("战斗记录不存在。");
+        if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new ArgumentException("战斗记录不存在或指向外部文件。");
         return path;
     }
 
@@ -1224,27 +1323,37 @@ public sealed partial class BeRpcDispatcher
 
     private async Task<JsonElement> ManageVoicePacksAsync(string method, JsonElement? parameters, CancellationToken ct)
     {
-        await _configurationGate.WaitAsync(ct);
+        await _voiceGate.WaitAsync(ct);
         try
         {
+            bool cleanupPending = false;
             if (method != "voice.listPacks")
             {
-                var app = await ConfigurationService.LoadAppSettingsAsync();
-                var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-                ConfigurationService.ResolveInstallRoot(_injectorPath, app.LoaderMode);
+                (AppSettings App, ModConfiguration Mod)? saved = null;
+                using var lease = VoicePublication.Acquire(ConfigurationService.SettingsDirectory, ".voice-packs.lock");
                 async Task SaveAsync(bool enabled)
                 {
-                    if (enabled == mod.VoiceCustomReplacementsEnabled) return;
-                    mod.VoiceCustomReplacementsEnabled = enabled;
-                    await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app.LoaderMode, mod);
+                    await _configurationGate.WaitAsync(ct);
+                    try
+                    {
+                        var app = await ConfigurationService.LoadAppSettingsAsync();
+                        var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+                        if (enabled != mod.VoiceCustomReplacementsEnabled)
+                        {
+                            mod.VoiceCustomReplacementsEnabled = enabled;
+                            await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app, mod);
+                        }
+                        saved = (app, mod);
+                    }
+                    finally { _configurationGate.Release(); }
                 }
                 switch (method)
                 {
                     case "voice.importPack":
-                        await VoiceReplacementPackageService.ImportAsync(RequiredText(parameters, "path"), ct, SaveAsync);
+                        cleanupPending = await VoiceReplacementPackageService.ImportAsync(RequiredText(parameters, "path"), ct, SaveAsync);
                         break;
                     case "voice.removePack":
-                        await VoiceReplacementPackageService.RemoveAsync(RequiredText(parameters, "id"), ct, SaveAsync);
+                        cleanupPending = await VoiceReplacementPackageService.RemoveAsync(RequiredText(parameters, "id"), ct, SaveAsync);
                         break;
                     case "voice.setPackEnabled":
                         await VoiceReplacementPackageService.ChangeAsync(RequiredText(parameters, "id"),
@@ -1255,29 +1364,24 @@ public sealed partial class BeRpcDispatcher
                             null, RequiredParameter(parameters, "shift").GetInt32(), ct, SaveAsync);
                         break;
                 }
-                EmitConfigChanged("mod.VoiceCustomReplacementsEnabled");
-                EmitModuleStateChanged(app, mod, await ConfigurationService.LoadDisplayConfigurationAsync());
+                // A notification failure after INI publication must never roll
+                // back the pack and catalog independently from the saved flag.
+                if (saved is { } state)
+                {
+                    EmitConfigChanged("mod.VoiceCustomReplacementsEnabled");
+                    EmitModuleStateChanged(state.App, state.Mod, await ConfigurationService.LoadDisplayConfigurationAsync());
+                }
             }
-            return DesktopResult(new { packs = VoiceReplacementPackageService.List() });
+            return DesktopResult(new { packs = VoiceReplacementPackageService.List(), cleanupPending });
         }
-        finally { _configurationGate.Release(); }
+        finally { _voiceGate.Release(); }
     }
 
     private static IEnumerable<VoiceCatalogRequest> VoiceRequests(ModConfiguration mod)
     {
         if (!mod.VoiceRouterEnabled) yield break;
-        foreach (string rule in mod.VoiceLanguageRules.Split(['\r', '\n', ',', ';'],
-                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var (speaker, language) in ModConfiguration.ParseVoiceRules(mod.VoiceLanguageRules))
         {
-            int separator = rule.IndexOfAny([':', '=']);
-            if (separator <= 0) throw new ArgumentException($"配音规则格式错误：{rule}");
-            string speaker = rule[..separator].Trim();
-            string language = rule[(separator + 1)..].Trim();
-            language = language.ToUpperInvariant() switch
-            {
-                "CN" or "ZH" => "Chinese", "EN" => "English", "JP" or "JA" => "Japanese",
-                "KO" or "KR" => "Korean", "GLOBAL" or "DEFAULT" => "FollowGlobal", _ => language
-            };
             if (language.Equals("FollowGlobal", StringComparison.OrdinalIgnoreCase)) continue;
             string? id = speaker == "*" ? null : PresetOptions.CharacterNamesZh.Keys
                 .Order(StringComparer.OrdinalIgnoreCase)

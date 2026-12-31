@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using BetterEndfieldNext.Core.Models;
 
@@ -34,28 +33,23 @@ internal static class CombatHistoryService
 
     private const double RankingBarWidth = 360.0;
 
-    public static IReadOnlyList<CombatSessionRecord> Load(
-        string directory, bool useRdps = false, bool summaryOnly = false)
+    internal sealed record History(IReadOnlyList<CombatSessionRecord> Records, int Unreadable, int Invalid, int Unsupported);
+
+    public static History Load(string directory, bool useRdps = false, CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(directory)) return [];
+        if (!Directory.Exists(directory)) return new([], 0, 0, 0);
         var records = new List<CombatSessionRecord>();
+        int unreadable = 0, invalid = 0, unsupported = 0;
         foreach (string path in Directory.EnumerateFiles(directory, "combat-*.json"))
         {
-            try
-            {
-                records.Add(Parse(path, useRdps, summaryOnly));
-            }
-            catch (IOException)
-            {
-            }
-            catch (JsonException)
-            {
-            }
-            catch (InvalidOperationException)
-            {
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            try { records.Add(Parse(path, useRdps, summaryOnly: true)); }
+            catch (NotSupportedException) { unsupported++; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable++; }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException) { invalid++; }
         }
-        return records.OrderByDescending(record => record.StartedAt).ToArray();
+        return new(records.OrderByDescending(record => record.StartedAt)
+            .ThenBy(record => record.FileName, StringComparer.Ordinal).ToArray(), unreadable, invalid, unsupported);
     }
 
     public static string CategoryName(int category, bool rdps = false)
@@ -68,7 +62,8 @@ internal static class CombatHistoryService
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
         JsonElement root = document.RootElement;
-        int schemaVersion = (int)Integer(root, "schemaVersion");
+        long schemaVersion = Integer(root, "schemaVersion");
+        if (schemaVersion == 0) throw new InvalidOperationException("缺少战报版本。");
         // schema 15 (2026-09-06): adds statusApply.nominalEffects, the
         // magnitude a buff is configured for, next to the measured multiplier.
         // 14 brought the per-hit ledger / contributors, the 13-category
@@ -76,7 +71,7 @@ internal static class CombatHistoryService
         // are not read.
         if (schemaVersion != 15)
         {
-            throw new InvalidOperationException("仅支持 schema 15");
+            throw new NotSupportedException("仅支持 schema 15");
         }
         if (!root.TryGetProperty("battle", out JsonElement battle) ||
             battle.ValueKind != JsonValueKind.Object ||
@@ -86,9 +81,21 @@ internal static class CombatHistoryService
             throw new InvalidOperationException("schema 15 结构不完整");
         }
         double duration = Number(battle, "durationSeconds");
-        if (duration <= 0) throw new InvalidOperationException("战斗时长无效");
-        DerivedRecord derived = DeriveRecord(root, useRdps, duration, summaryOnly);
-        bool usesRdps = useRdps;
+        if (duration <= 0 || duration > TimeSpan.MaxValue.TotalSeconds)
+            throw new InvalidOperationException("战斗时长无效");
+        double? rdps = NullableNumber(summary, "rdps");
+        bool usesRdps = useRdps && rdps.HasValue;
+        DerivedRecord derived = DeriveRecord(root, usesRdps, duration, summaryOnly);
+        root.TryGetProperty("completeness", out var coverage);
+        var completeness = new CombatCompleteness(
+            Integer(coverage, "queued"), Integer(coverage, "dropped"), Integer(coverage, "omittedDamage"),
+            Integer(coverage, "omittedActions"), Integer(coverage, "omittedStatuses"), Integer(coverage, "truncatedAttribution"));
+        if (completeness.OmittedDamage > 0)
+        {
+            derived.TotalDamage = Math.Max(derived.TotalDamage, Number(summary, "totalDamage"));
+            derived.Hits = Math.Max(derived.Hits, Integer(summary, "hitCount"));
+            derived.CriticalHits = Math.Max(derived.CriticalHits, Integer(summary, "criticalCount"));
+        }
         if (!summaryOnly) BuildSegments(derived.Characters, usesRdps);
         JsonElement dictionary = root.TryGetProperty(
             "dictionary", out JsonElement dictionaryValue) ? dictionaryValue : default;
@@ -102,10 +109,10 @@ internal static class CombatHistoryService
             StartedAt = ParseStartedAt(root, path),
             DurationSeconds = duration,
             TotalDamage = derived.TotalDamage,
-            Dps = useRdps ? Number(summary, "rdps") :
-                derived.TotalDamage / duration,
+            Dps = usesRdps ? rdps!.Value : derived.TotalDamage / duration,
             UsesRdps = usesRdps,
-            HasRdpsData = true,
+            HasRdpsData = rdps.HasValue,
+            Completeness = completeness,
             HitCount = derived.Hits,
             CriticalCount = derived.CriticalHits,
             Characters = derived.Characters,
@@ -164,10 +171,14 @@ internal static class CombatHistoryService
             {
                 string actor = NormalizeCharacterId(Text(effect, "sourceId"));
                 if (string.IsNullOrWhiteSpace(actor)) actor = "<unknown>";
-                string skill = Text(effect, "skillId");
                 double amount = Math.Abs(Number(effect, "value"));
                 bool critical = Boolean(effect, "critical");
-                int category = SkillCategory(skill);
+                int category = Text(effect, "category") switch
+                {
+                    "basic_attack" => 0, "skill" => 1, "ultimate" => 2,
+                    "combo" => 3, "passive" => 4, "other" => 5,
+                    _ => LegacySkillCategory(effect)
+                };
                 result.TotalDamage += amount;
                 result.Hits++;
                 if (critical) result.CriticalHits++;
@@ -242,7 +253,7 @@ internal static class CombatHistoryService
             if (string.IsNullOrWhiteSpace(instanceId)) continue;
             if (type is "statusApply" or "statusRefresh")
             {
-                openStatuses[instanceId] = effect;
+                openStatuses.TryAdd(instanceId, effect);
             }
             else if (type == "statusRemove" && openStatuses.Remove(instanceId, out JsonElement start))
             {
@@ -278,6 +289,8 @@ internal static class CombatHistoryService
         result.Actions.Sort((left, right) => left.StartTime.CompareTo(right.StartTime));
         result.Buffs.Sort((left, right) => left.StartTime.CompareTo(right.StartTime));
         result.Staggers.Sort((left, right) => left.StartTime.CompareTo(right.StartTime));
+        if (!double.IsFinite(result.TotalDamage) || !double.IsFinite(result.TotalDamage / duration))
+            throw new InvalidOperationException("战报伤害数据超出范围。");
         return result;
     }
 
@@ -340,34 +353,6 @@ internal static class CombatHistoryService
         });
     }
 
-    private static IReadOnlyList<CombatStaggerInterval> ParseStaggerIntervals(JsonElement root)
-    {
-        if (!root.TryGetProperty("staggerIntervals", out JsonElement staggers) ||
-            staggers.ValueKind != JsonValueKind.Array)
-        {
-            return [];
-        }
-        var result = new List<CombatStaggerInterval>();
-        foreach (JsonElement item in staggers.EnumerateArray())
-        {
-            string targetId = Text(item, "targetId");
-            double start = Number(item, "start");
-            double end = Number(item, "end");
-            string buffId = Text(item, "buffId");
-            if (end > start)
-            {
-                result.Add(new CombatStaggerInterval
-                {
-                    TargetId = targetId,
-                    StartTime = start,
-                    EndTime = end,
-                    BuffId = buffId
-                });
-            }
-        }
-        return result;
-    }
-
     private static IReadOnlyList<CombatSquadMember> ParseSquad(JsonElement root)
     {
         if (!root.TryGetProperty("squad", out JsonElement squad) ||
@@ -392,195 +377,6 @@ internal static class CombatHistoryService
             });
         }
         return result;
-    }
-
-    private static IReadOnlyList<CombatSemanticAuditItem> ParseUnresolvedSemantics(
-        JsonElement root)
-    {
-        if (!root.TryGetProperty("unresolvedSemantics", out JsonElement values) ||
-            values.ValueKind != JsonValueKind.Array)
-        {
-            return [];
-        }
-        var result = new List<CombatSemanticAuditItem>();
-        foreach (JsonElement value in values.EnumerateArray())
-        {
-            string buffId = Text(value, "buffId");
-            if (string.IsNullOrWhiteSpace(buffId)) continue;
-            result.Add(new CombatSemanticAuditItem
-            {
-                BuffId = buffId,
-                Status = Text(value, "status"),
-                ObservedZone = Text(value, "observedZone"),
-                Count = Integer(value, "count"),
-                ElementMismatch = Boolean(value, "elementMismatch")
-            });
-        }
-        return result;
-    }
-
-    private static List<CombatCharacterDamage> ParseCharacters(
-        JsonElement root, string propertyName, bool useRdps, int schemaVersion)
-    {
-        var result = new List<CombatCharacterDamage>();
-        Dictionary<string, double[]> legacyCategories = ParseLegacySkillCategories(root);
-        if (!root.TryGetProperty(propertyName, out JsonElement map) ||
-            map.ValueKind != JsonValueKind.Object)
-        {
-            return result;
-        }
-        foreach (JsonProperty property in map.EnumerateObject())
-        {
-            JsonElement value = property.Value;
-            string id = NormalizeCharacterId(property.Name);
-            int categoryCount = useRdps
-                ? CombatRdpsCategories.Count : CombatSkillCategories.Count;
-            double[] damageByCategory = new double[categoryCount];
-            string categoryProperty = useRdps
-                ? "rdpsByContribution" : "damageByCategory";
-            if (value.TryGetProperty(categoryProperty, out JsonElement categories) &&
-                categories.ValueKind == JsonValueKind.Array)
-            {
-                int index = 0;
-                foreach (JsonElement amount in categories.EnumerateArray())
-                {
-                    int destination = index;
-                    if (destination >= damageByCategory.Length) break;
-                    if (amount.TryGetDouble(out double parsed))
-                        damageByCategory[destination] += parsed;
-                    ++index;
-                }
-            }
-            else if (!useRdps && legacyCategories.TryGetValue(id, out double[]? legacy))
-            {
-                Array.Copy(legacy, damageByCategory, damageByCategory.Length);
-            }
-            double characterDamage = Number(value, "damage");
-            if (damageByCategory.Sum() <= 0 && characterDamage > 0)
-                damageByCategory[useRdps ? 0 : damageByCategory.Length - 1] = characterDamage;
-            result.Add(new CombatCharacterDamage
-            {
-                Id = id,
-                DisplayName = id == "<unknown>"
-                    ? (LocalizationService.Instance.IsChinese ? "未知来源" : "Unknown Source")
-                    : PresetOptions.GetCharacterName(id),
-                Damage = characterDamage,
-                Hits = (ulong)Math.Max(0, Integer(value, "hits")),
-                CriticalHits = (ulong)Math.Max(0, Integer(value, "criticalHits")),
-                DamageByCategory = damageByCategory
-            });
-        }
-        return result.OrderByDescending(character => character.Damage).ToList();
-    }
-
-    private static Dictionary<string, double[]> ParseLegacySkillCategories(JsonElement root)
-    {
-        var result = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
-        if (!root.TryGetProperty("skills", out JsonElement skills) ||
-            skills.ValueKind != JsonValueKind.Object)
-        {
-            return result;
-        }
-        foreach (JsonProperty property in skills.EnumerateObject())
-        {
-            string? characterId = CharacterIdFromSkill(property.Name);
-            if (characterId is null) continue;
-            if (!result.TryGetValue(characterId, out double[]? categories))
-            {
-                categories = new double[CombatSkillCategories.Count];
-                result[characterId] = categories;
-            }
-            categories[SkillCategory(property.Name)] += Number(property.Value, "damage");
-        }
-        return result;
-    }
-
-    private static IReadOnlyList<CombatTimelinePoint> ParseTimeline(
-        JsonElement root, bool useRdps, int schemaVersion)
-    {
-        if (!root.TryGetProperty("timeline", out JsonElement timeline) ||
-            timeline.ValueKind != JsonValueKind.Array)
-        {
-            return [];
-        }
-        var result = new List<CombatTimelinePoint>();
-        foreach (JsonElement item in timeline.EnumerateArray())
-        {
-            int categoryCount = useRdps
-                ? CombatRdpsCategories.Count : CombatSkillCategories.Count;
-            double[] values = new double[categoryCount];
-            string categoryProperty = useRdps
-                ? "rdpsByContribution" : "damageByCategory";
-            if (item.TryGetProperty(categoryProperty, out JsonElement categories) &&
-                categories.ValueKind == JsonValueKind.Array)
-            {
-                int index = 0;
-                foreach (JsonElement amount in categories.EnumerateArray())
-                {
-                    int destination = index;
-                    if (destination >= values.Length) break;
-                    if (amount.TryGetDouble(out double parsed)) values[destination] += parsed;
-                    ++index;
-                }
-            }
-            else if (!useRdps && item.TryGetProperty("damageByType", out JsonElement legacyTypes) &&
-                legacyTypes.ValueKind == JsonValueKind.Array)
-            {
-                values[^1] = legacyTypes.EnumerateArray()
-                    .Where(amount => amount.ValueKind == JsonValueKind.Number)
-                    .Sum(amount => amount.GetDouble());
-            }
-            var byCharacter = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            string characterProperty = useRdps ? "rdpsByCharacter" : "damageByCharacter";
-            if (item.TryGetProperty(characterProperty, out JsonElement characters) &&
-                characters.ValueKind == JsonValueKind.Object)
-            {
-                foreach (JsonProperty character in characters.EnumerateObject())
-                    byCharacter[NormalizeCharacterId(character.Name)] = character.Value.GetDouble();
-            }
-            if (useRdps && values.Sum() <= 0 && byCharacter.Count > 0)
-                values[0] = byCharacter.Values.Sum();
-            result.Add(new CombatTimelinePoint
-            {
-                Time = Number(item, "time"),
-                DamageByCategory = values,
-                DamageByCharacter = byCharacter
-            });
-        }
-        return result.OrderBy(point => point.Time).ToArray();
-    }
-
-    private static IReadOnlyList<CombatBuffInterval> ParseBuffIntervals(
-        JsonElement root, int schemaVersion)
-    {
-        if (!root.TryGetProperty("buffIntervals", out JsonElement intervals) ||
-            intervals.ValueKind != JsonValueKind.Array)
-        {
-            return [];
-        }
-        var result = new List<CombatBuffInterval>();
-        foreach (JsonElement item in intervals.EnumerateArray())
-        {
-            double start = Number(item, "start");
-            double end = Number(item, "end");
-            string source = Text(item, "sourceId");
-            if (end <= start || string.IsNullOrWhiteSpace(source)) continue;
-            result.Add(new CombatBuffInterval
-            {
-                StartTime = start,
-                EndTime = end,
-                BuffId = Text(item, "buffId"),
-                SourceId = NormalizeCharacterId(source),
-                TargetId = NormalizeCharacterId(Text(item, "targetId")),
-                OriginSkillId = Text(item, "originSkillId"),
-                ContributionType = (int)Math.Clamp(Integer(item, "contributionType"), 0,
-                    CombatRdpsCategories.Count - 1),
-                EffectKind = (int)Math.Clamp(Integer(item, "effectKind"), 0, 2),
-                EffectMin = Number(item, "effectMin"),
-                EffectMax = Number(item, "effectMax")
-            });
-        }
-        return result.OrderBy(interval => interval.StartTime).ToArray();
     }
 
     private static void BuildSegments(
@@ -626,22 +422,30 @@ internal static class CombatHistoryService
             : value;
     }
 
-    private static string? CharacterIdFromSkill(string skill)
+    // Older schema-15 events predate category. Match the producer's precedence
+    // in native/modules/combat_stats/damage_category.h, then consult the local
+    // dictionary only when neither the origin id nor the runtime mask resolved it.
+    private static int LegacySkillCategory(JsonElement effect)
     {
-        System.Text.RegularExpressions.Match match =
-            System.Text.RegularExpressions.Regex.Match(
-                skill,
-                @"^((?:chr|eny)_\d{4}_[^_]+)_",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase |
-                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        return match.Success ? NormalizeCharacterId(match.Groups[1].Value) : null;
-    }
+        string skill = Text(effect, "skillId");
+        if (skill.Contains("_combo_skill", StringComparison.Ordinal)) return 3;
+        bool attack = skill.Contains("_attack", StringComparison.Ordinal);
+        if (skill.Contains("_ultimate", StringComparison.Ordinal) ||
+            attack && skill.EndsWith("_ult", StringComparison.Ordinal)) return 2;
+        if (skill.Contains("_talent", StringComparison.Ordinal) || skill.Contains("passive", StringComparison.Ordinal)) return 4;
 
-    private static int SkillCategory(string skill)
-    {
-        return PresetOptions.SkillCategories.TryGetValue(skill, out int category)
-            ? category
-            : 5;
+        if (effect.TryGetProperty("decorateMask", out var value) &&
+            value.ValueKind == JsonValueKind.Number && value.TryGetUInt64(out ulong mask))
+        {
+            if ((mask & (1UL << 13)) != 0) return 3; // combo
+            if ((mask & (1UL << 9)) != 0) return 2;  // ultimate
+            if ((mask & (1UL << 8)) != 0) return 1;  // skill
+            if ((mask & (1UL << 7)) != 0) return 0;  // normal attack
+            if ((mask & (1UL << 29)) != 0) return 4; // talent
+        }
+        if (skill.Contains("_normal_skill", StringComparison.Ordinal)) return 1;
+        if (attack) return 0; // Includes _power_attack and _plunging_attack.
+        return PresetOptions.SkillCategories.GetValueOrDefault(skill, 5);
     }
 
     private static DateTimeOffset ParseStartedAt(JsonElement root, string path)
@@ -665,21 +469,18 @@ internal static class CombatHistoryService
     }
 
     private static double Number(JsonElement element, string property, double fallback = 0) =>
-        element.ValueKind == JsonValueKind.Object &&
-        element.TryGetProperty(property, out JsonElement value) && value.TryGetDouble(out double result)
-            ? result
-            : fallback;
+        NullableNumber(element, property) ?? fallback;
 
     private static double? NullableNumber(JsonElement element, string property) =>
         element.ValueKind == JsonValueKind.Object &&
         element.TryGetProperty(property, out JsonElement value) &&
-        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double result)
+        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double result) && double.IsFinite(result)
             ? result
             : null;
 
     private static long Integer(JsonElement element, string property) =>
         element.ValueKind == JsonValueKind.Object &&
-        element.TryGetProperty(property, out JsonElement value) && value.TryGetInt64(out long result)
+        element.TryGetProperty(property, out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long result)
             ? result
             : 0;
 

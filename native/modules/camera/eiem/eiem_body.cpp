@@ -28,28 +28,29 @@ namespace BetterEndfieldNext::EiemBody {
 namespace {
 using EiemSlot::Api;
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 constexpr char kModuleId[] = "betterendfieldnext.camera";
-bool g_initialized = false;
+EiemSlot::HookTargets g_hook_targets;
+bool g_slot_initialized = false;
 bool g_available = false;
-std::wstring g_log_path;
 Options g_options;
 const Api* g_slots[kMaxActors]{};
 bool g_tried[kMaxActors]{};
 std::atomic<bool> g_ready[kMaxActors]{};
 EiemSlot::Originals g_originals;
-bool g_face_tried = false, g_face_hooked = false;
+bool g_face_hooked = false;
 
 // SkeletalMorphCore -> actor (-1: none). Filled on the main thread by
 // SkeletalMorphCore.Update; the morph jobs only read it.
 std::shared_mutex g_smc_mutex;
 std::unordered_map<void*, int> g_smc_owner;
 
-void HostLog(const std::string& message) {
-    if (g_host && g_host->log) g_host->log(g_host->context, kModuleId, ("EIEM body: " + message).c_str());
+void HostLog(const std::string& message, BE_LogLevel level=BE_Log_Warn) {
+    if (g_host && g_host->log) g_host->log(g_host->context, kModuleId, level, ("EIEM body: " + message).c_str());
 }
 
 bool CreateHook(void* target, const char* label, void* detour, void** original) {
+    if (*original) return true; // already installed on a previous partial attempt
     if (!target) {
         HostLog(std::string("hook target missing: ") + label);
         return false;
@@ -200,14 +201,6 @@ void __fastcall SpecialJob(void* self, void* smc, void* data, void* method) {
 }
 
 // --- setup ---------------------------------------------------------------------
-std::wstring LogPath(int actor) {
-    if (g_log_path.empty() || actor == 0) return g_log_path;
-    std::wstring path = g_log_path;
-    const size_t dot = path.rfind(L'.');
-    const std::wstring suffix = L"." + std::to_wstring(actor + 1);
-    return dot == std::wstring::npos ? path + suffix : path.insert(dot, suffix);
-}
-
 // What slots call as "the original". Grounder support needs both callbacks.
 EiemSlot::Originals SlotOriginals() {
     EiemSlot::Originals originals = g_originals;
@@ -217,8 +210,7 @@ EiemSlot::Originals SlotOriginals() {
 }
 
 void InstallFaceHooks() {
-    if (g_face_tried || !g_available) return;
-    g_face_tried = true;
+    if (g_face_hooked || !g_available) return;
 #if defined(__ANDROID__)
     // SMC.SetPose owns a paused/overridden tracker and completes managed jobs.
     // There are no native morph job detours or nullable hook targets here.
@@ -230,16 +222,13 @@ void InstallFaceHooks() {
 #else
     EiemSlot::FaceTargets targets;
     if (!g_slots[0]->prepare_face(&targets)) return;
-    void* update = nullptr;
-    void* job = nullptr;
-    void* special = nullptr;
+    auto& update = g_originals.smc_update;
+    auto& job = g_originals.morph_job;
+    auto& special = g_originals.special_job;
     const bool ok = CreateHook(targets.smc_update, "SkeletalMorphCore.Update", reinterpret_cast<void*>(&SmcUpdate), &update) &&
         CreateHook(targets.morph_job, "DoEvaluateMorphToBoneJob", reinterpret_cast<void*>(&MorphJob), &job) &&
         CreateHook(targets.special_job, "DoEvaluateSpecialMorphToBoneJob", reinterpret_cast<void*>(&SpecialJob), &special);
     // Trampolines are published before any slot can claim an SMC.
-    g_originals.smc_update = update;
-    g_originals.morph_job = job;
-    g_originals.special_job = special;
     ForEachReady([](const Api& slot) { slot.set_originals(SlotOriginals()); });
     if (!ok) {
         HostLog("VMD facial morphs unavailable (SkeletalMorphCore hooks incomplete)");
@@ -256,25 +245,23 @@ bool ValidActor(int actor) {
 }
 } // namespace
 
-bool Initialize(const BE_HostApiV1* host, const std::wstring& log_path) {
-    if (g_initialized) return g_available;
-    g_initialized = true;
+bool Initialize(const BE_HostApiV2* host) {
+    if (g_available) return true;
     g_host = host;
-    g_log_path = log_path;
     g_slots[0] = EiemSlot::Slot0();
     g_slots[1] = EiemSlot::Slot1();
     g_slots[2] = EiemSlot::Slot2();
     g_slots[3] = EiemSlot::Slot3();
-#if defined(__ANDROID__)
     if (!host || !host->create_hook) return false;
-#else
-    if (!host || !host->create_hook) return false;
-#endif
-    EiemSlot::HookTargets targets;
-    g_tried[0] = true;
-    if (!g_slots[0]->initialize(host, LogPath(0), &targets)) {
-        HostLog("DirectVmd unavailable; character motion disabled");
-        return false;
+    auto& targets = g_hook_targets;
+    if (!g_slot_initialized) {
+        targets = {};
+        g_tried[0] = true;
+        if (!g_slots[0]->initialize(host, &targets)) {
+            HostLog("DirectVmd unavailable; character motion disabled");
+            return false;
+        }
+        g_slot_initialized = true;
     }
 #if defined(__ANDROID__)
     // Only the actor-owned BipedIK solve is suspended. The adapter's POD IK
@@ -325,7 +312,7 @@ bool Initialize(const BE_HostApiV1* host, const std::wstring& log_path) {
 #if defined(__ANDROID__)
     HostLog("DirectVmd managed adapter ready; independent IK/knee/twist/SMC/cloth/terrain are metadata-gated; owned FinalIK solve suspended");
 #else
-    HostLog("DirectVmd ready (diagnostics: BetterEndfieldNext.EiemBody.log)");
+    HostLog("DirectVmd ready", BE_Log_Info);
 #endif
     return true;
 }
@@ -343,10 +330,9 @@ std::string TerrainUnavailableReason(int actor) {
 bool EnsureActor(int actor) {
     if (!g_available || actor < 0 || actor >= kMaxActors) return false;
     if (g_ready[actor].load(std::memory_order_acquire)) return true;
-    if (g_tried[actor]) return false;
     g_tried[actor] = true;
     const Api& slot = *g_slots[actor];
-    if (!slot.initialize(g_host, LogPath(actor), nullptr)) {
+    if (!slot.initialize(g_host, nullptr)) {
         HostLog("DirectVmd actor " + std::to_string(actor + 1) + " unavailable");
         return false;
     }
@@ -365,7 +351,6 @@ void SetOptions(const Options& options) {
 
 void Load(int actor, const std::string& motion_utf8, const std::string& face_utf8) {
     if (!EnsureActor(actor)) return;
-    if (g_options.face) InstallFaceHooks();
     g_slots[actor]->load(motion_utf8, face_utf8);
 }
 
@@ -375,6 +360,10 @@ LoadState LoadStatus(int actor) {
 
 double DurationSeconds(int actor) {
     return ValidActor(actor) ? g_slots[actor]->duration_seconds() : 0.0;
+}
+
+bool FaceFallback(int actor) {
+    return ValidActor(actor) && g_slots[actor]->face_fallback();
 }
 
 void SetTarget(int actor, void* entity, void* animator, void* movement) {

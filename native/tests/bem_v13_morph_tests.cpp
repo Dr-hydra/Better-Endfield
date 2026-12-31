@@ -1,7 +1,6 @@
 #include "../modules/custom_model/bem.h"
 #include "../modules/custom_model/mod_registry.h"
-#include "../shared/third_party/nlohmann/json.hpp"
-#include <chrono>
+#include "bem_fixture.h"
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -14,10 +13,7 @@ using J=nlohmann::json;
 namespace {
 size_t checks=0;
 void Check(bool condition,const std::string& reason) {++checks;if(!condition) throw std::runtime_error(reason);}
-#pragma pack(push,1)
-struct Header {char magic[8];uint16_t major,minor;uint32_t size;uint64_t file,manifest;uint32_t count,flags;};
-struct Entry {uint32_t codec,reserved;uint64_t offset,stored,decoded;};
-#pragma pack(pop)
+using Temp = BemFixture::File;
 template<class T> std::vector<uint8_t> Bytes(const std::vector<T>& values) {
     std::vector<uint8_t> result(values.size()*sizeof(T));std::memcpy(result.data(),values.data(),result.size());return result;
 }
@@ -55,19 +51,8 @@ struct Fixture {
                 {{"mesh",0},{"parameter","height"},{"frames",J::array({frame(0,6),{{"value",500},{"neutral",true}},frame(1000,7)})}}})}};
     }
     std::vector<uint8_t> Pack(uint16_t minor=3) const {
-        const auto json=manifest.dump();Header header{};std::memcpy(header.magic,"BEM\0PKG\0",8);header.major=1;header.minor=minor;
-        header.size=sizeof(Header);header.manifest=json.size();header.count=static_cast<uint32_t>(payloads.size());
-        uint64_t offset=sizeof(Header)+json.size()+payloads.size()*sizeof(Entry);std::vector<Entry> entries;
-        for(const auto& bytes:payloads) {entries.push_back({0,0,offset,bytes.size(),bytes.size()});offset+=bytes.size();}header.file=offset;
-        std::vector<uint8_t> result(static_cast<size_t>(offset));std::memcpy(result.data(),&header,sizeof(header));
-        std::memcpy(result.data()+sizeof(header),json.data(),json.size());std::memcpy(result.data()+sizeof(header)+json.size(),entries.data(),entries.size()*sizeof(Entry));
-        for(size_t i=0;i<payloads.size();++i) std::memcpy(result.data()+entries[i].offset,payloads[i].data(),payloads[i].size());return result;
+        return BemFixture::Pack(manifest, minor, payloads);
     }
-};
-struct Temp {
-    std::filesystem::path path=std::filesystem::temp_directory_path()/("bem13-morph-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".bem");
-    ~Temp(){std::error_code ignored;std::filesystem::remove(path,ignored);}
-    void Write(const std::vector<uint8_t>& bytes){std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());Check(bool(out),"Fixture write failed");}
 };
 void Position(const BemPocData& data,float x,float y,float z) {
     float xyz[3];std::memcpy(xyz,data.components.at(0).streams[0].data(),12);

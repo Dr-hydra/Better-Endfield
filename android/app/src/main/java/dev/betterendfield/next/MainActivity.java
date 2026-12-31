@@ -1,5 +1,7 @@
 package dev.betterendfield.next;
 
+import static dev.betterendfield.next.MainPageRoute.*;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.widget.Toast;
@@ -67,13 +69,6 @@ import dev.betterendfield.next.ui.BemText;
 
 public final class MainActivity extends ModuleActivity {
     static final String EXTRA_PAGE = "settings_page";
-    // The home page is an overview; every settings page lives one level below it.
-    private static final int HOME_PAGE = 0;
-    private static final int ENHANCEMENT_PAGE = 1;
-    private static final int MODEL_PAGE = 2;
-    private static final int CUSTOM_MODEL_PAGE = 3;
-    private static final int VOICE_PAGE = 4;
-    private static final int ABOUT_PAGE = 5;
     private static final int VOICE_PACKAGE_PICK = 7413;
     private static final int[] SUB_PAGE_SECTIONS = {
             R.id.model_section, R.id.custom_model_section, R.id.voice_section
@@ -175,16 +170,8 @@ public final class MainActivity extends ModuleActivity {
             }
         });
         setContentView(R.layout.activity_main);
-        String requestedPage = getIntent().getStringExtra(EXTRA_PAGE);
-        currentPage = savedInstanceState == null
-                ? ("custom_model".equals(requestedPage) ? CUSTOM_MODEL_PAGE
-                        : ("enhancement".equals(requestedPage) ? ENHANCEMENT_PAGE
-                                : ("model".equals(requestedPage) ? MODEL_PAGE
-                                        : ("voice".equals(requestedPage) ? VOICE_PAGE
-                                                : ("about".equals(requestedPage) ? ABOUT_PAGE : HOME_PAGE)))))
-                : savedInstanceState.getInt("page", HOME_PAGE);
-        // Bound restored navigation to the pages exposed by this product.
-        if (currentPage < HOME_PAGE || currentPage > ABOUT_PAGE) currentPage = HOME_PAGE;
+        currentPage = MainPageRoute.resolve(getIntent().getStringExtra(EXTRA_PAGE),
+                savedInstanceState == null ? null : savedInstanceState.getInt("page", HOME_PAGE));
 
         View bemContent = findViewById(R.id.bem_content);
         bemContent.setPadding(0, 0, 0, 0);
@@ -642,7 +629,11 @@ public final class MainActivity extends ModuleActivity {
         }
         loadModelSettings();
         initializingModel = false;
-        renderModelPage();
+        if (modelEnabled && originalGender == TitleScreenPreference.CUSTOM && selectedAction() != null
+                && !FrameworkSettings.open(this).getString(ModuleSettings.MODEL_CONFIGURATION, "")
+                        .contains("model_replacement_enabled=true")) {
+            saveModelSettings();
+        } else renderModelPage();
     }
 
     private void loadModelSettings() {
@@ -656,7 +647,7 @@ public final class MainActivity extends ModuleActivity {
         modelCrossfade = ModuleSettings.isModelCrossfade(this);
         if (modelCrossfade) modelFinalLoop = true;
         logoEnabled = ModuleSettings.isLogoEnabled(this);
-        modelScaleField.setText(ModuleSettings.getModelScale(this));
+        modelScaleField.setText(number(LoginModelValues.savedScale(ModuleSettings.getModelScale(this))));
         modelLoopStartField.setText(ModuleSettings.getModelLoopStart(this));
         modelLoopEndField.setText(ModuleSettings.getModelLoopEnd(this));
         modelCrossfadeField.setText(ModuleSettings.getModelCrossfadeDuration(this));
@@ -665,11 +656,12 @@ public final class MainActivity extends ModuleActivity {
         modelLoopError = "";
         modelColorError = "";
         if (modelIndex != null) {
-            modelCharacterId = modelIndex.characters()
-                    .get(findCharacterPosition(modelCharacterId)).id();
+            if (modelCharacterId.isEmpty()) {
+                ModelPresetIndex.Character first = modelIndex.findCharacter("chr_0013_aglina");
+                modelCharacterId = (first == null ? modelIndex.characters().get(0) : first).id();
+            }
             ModelPresetIndex.Character character = selectedCharacter();
-            ModelPresetIndex.Action action = character.findAction(modelActionId);
-            modelActionId = action == null ? character.defaultActionId() : action.id();
+            if (character != null && modelActionId.isEmpty()) modelActionId = defaultActionId(character);
         }
         initializingModel = false;
     }
@@ -678,23 +670,24 @@ public final class MainActivity extends ModuleActivity {
         if (modelState == null) return;
         List<BemRow> rows = new ArrayList<>();
         boolean original = originalGender != TitleScreenPreference.CUSTOM;
-        boolean ready = modelIndex != null || original;
-        if (!ready) rows.add(new BemText("model_error",
-                modelLoadError == null ? getString(R.string.model_table_failed, "") : modelLoadError));
+        boolean ready = original || selectedAction() != null;
+        if (!ready) rows.add(new BemText("model_error", modelIndex == null
+                ? (modelLoadError == null ? getString(R.string.model_table_failed, "") : modelLoadError)
+                : Text.of("所选开屏角色或动作暂不可用")));
 
-        rows.add(new BemToggle("model_enabled", getString(R.string.model_enable), modelEnabled, ready,
+        rows.add(new BemToggle("model_enabled", getString(R.string.model_enable), modelEnabled, modelEnabled || ready,
                 checked -> {
                     modelEnabled = checked;
                     saveModelSettings();
                 }));
         ModelPresetIndex.Character character = selectedCharacter();
         rows.add(new BemChoice("model_character", getString(R.string.model_character),
-                original ? originalTitleName(originalGender) : character == null ? "" : character.displayName(),
+                original ? originalTitleName(originalGender) : character == null ? modelCharacterId : character.displayName(),
                 this::pickModelCharacter, true));
-        if (!original && modelIndex != null) addModelMotionRows(rows);
+        if (!original && character != null) addModelMotionRows(rows);
 
         rows.add(new BemCaption("theme_caption", getString(R.string.model_theme_section)));
-        rows.add(new BemToggle("logo_enabled", getString(R.string.logo_enable), logoEnabled, ready,
+        rows.add(new BemToggle("logo_enabled", getString(R.string.logo_enable), logoEnabled, true,
                 checked -> {
                     logoEnabled = checked;
                     saveModelSettings();
@@ -722,7 +715,7 @@ public final class MainActivity extends ModuleActivity {
     private void addModelMotionRows(List<BemRow> rows) {
         ModelPresetIndex.Action action = selectedAction();
         rows.add(new BemChoice("model_action", getString(R.string.model_action),
-                action == null ? "" : action.name().title(), this::pickModelAction, true));
+                action == null ? modelActionId : action.name().title(), this::pickModelAction, true));
         rows.add(new BemToggle("model_final_loop", getString(R.string.model_final_loop),
                 modelFinalLoop, true, checked -> {
                     modelFinalLoop = checked;
@@ -782,7 +775,7 @@ public final class MainActivity extends ModuleActivity {
                 ModelPresetIndex.Character character = characters.get(which - offset);
                 if (!character.id().equalsIgnoreCase(modelCharacterId)) {
                     modelCharacterId = character.id();
-                    modelActionId = character.defaultActionId();
+                    modelActionId = defaultActionId(character);
                 }
             }
             saveModelSettings();
@@ -805,15 +798,10 @@ public final class MainActivity extends ModuleActivity {
         });
     }
 
-    private int findCharacterPosition(String id) {
-        List<ModelPresetIndex.Character> characters = modelIndex.characters();
-        for (int index = 0; index < characters.size(); ++index) {
-            if (characters.get(index).id().equalsIgnoreCase(id)) return index;
-        }
-        for (int index = 0; index < characters.size(); ++index) {
-            if ("chr_0013_aglina".equalsIgnoreCase(characters.get(index).id())) return index;
-        }
-        return 0;
+    private static String defaultActionId(ModelPresetIndex.Character character) {
+        ModelPresetIndex.Action action = character.findAction(character.defaultActionId());
+        if (action == null && !character.actions().isEmpty()) action = character.actions().get(0);
+        return action == null ? "" : action.id();
     }
 
     private ModelPresetIndex.Character selectedCharacter() {
@@ -822,9 +810,7 @@ public final class MainActivity extends ModuleActivity {
 
     private ModelPresetIndex.Action selectedAction() {
         ModelPresetIndex.Character character = selectedCharacter();
-        if (character == null || character.actions().isEmpty()) return null;
-        ModelPresetIndex.Action action = character.findAction(modelActionId);
-        return action == null ? character.actions().get(0) : action;
+        return character == null ? null : character.findAction(modelActionId);
     }
 
     private void saveModelSettings() {
@@ -833,49 +819,22 @@ public final class MainActivity extends ModuleActivity {
         pendingModelSave = false;
         ModelPresetIndex.Character character = selectedCharacter();
         ModelPresetIndex.Action action = selectedAction();
-        boolean custom = modelEnabled && originalGender == TitleScreenPreference.CUSTOM;
-        if (custom && (character == null || action == null)) return;
-
-        double scale;
-        try {
-            scale = Double.parseDouble(modelScaleField.getText().trim());
-            if (!Double.isFinite(scale) || scale < 0.05 || scale > 20.0) {
-                throw new NumberFormatException(Text.of("\u8303\u56f4 0.05\u201320"));
-            }
-            modelScaleError = "";
-        } catch (NumberFormatException error) {
-            modelScaleError = Text.of("\u6a21\u578b\u7f29\u653e\u5e94\u4e3a 0.05\u201320\uff1b\u4fdd\u7559\u4e0a\u6b21\u6709\u6548\u503c");
-            scale = ModuleSettings.parse(ModuleSettings.getModelScale(this), 1);
-        }
-
-        double loopStart;
-        double loopEnd;
-        double crossfadeDuration;
-        try {
-            loopStart = Double.parseDouble(modelLoopStartField.getText().trim());
-            loopEnd = Double.parseDouble(modelLoopEndField.getText().trim());
-            crossfadeDuration = Double.parseDouble(modelCrossfadeField.getText().trim());
-            if (!Double.isFinite(loopStart) || loopStart < 0.0 || loopStart > 30.0 ||
-                    !Double.isFinite(loopEnd) || loopEnd < 0.05 || loopEnd > 60.0 ||
-                    loopEnd < loopStart + 0.05 ||
-                    !Double.isFinite(crossfadeDuration) ||
-                    crossfadeDuration < 0.01 || crossfadeDuration > 10.0 ||
-                    crossfadeDuration > (loopEnd - loopStart) * 0.5) {
-                throw new NumberFormatException();
-            }
-            modelLoopError = "";
-        } catch (NumberFormatException error) {
-            modelLoopError = Text.of("\u5faa\u73af\u533a\u95f4\u6216\u6df7\u5408\u65f6\u957f\u65e0\u6548\uff1b\u4fdd\u7559\u4e0a\u6b21\u6709\u6548\u503c");
-            loopStart = ModuleSettings.parse(ModuleSettings.getModelLoopStart(this), 0.968);
-            loopEnd = ModuleSettings.parse(ModuleSettings.getModelLoopEnd(this), 2.3760002);
-            crossfadeDuration = ModuleSettings.parse(
-                    ModuleSettings.getModelCrossfadeDuration(this), 0.2);
-        }
+        boolean custom = modelEnabled && originalGender == TitleScreenPreference.CUSTOM && action != null;
+        LoginModelValues previous = LoginModelValues.DEFAULT.edit(
+                number(LoginModelValues.savedScale(ModuleSettings.getModelScale(this))),
+                ModuleSettings.getModelLoopStart(this), ModuleSettings.getModelLoopEnd(this),
+                ModuleSettings.getModelCrossfadeDuration(this), ModuleSettings.isModelCrossfade(this));
+        LoginModelValues next = previous.edit(modelScaleField.getText(), modelLoopStartField.getText(),
+                modelLoopEndField.getText(), modelCrossfadeField.getText(), modelCrossfade);
+        modelScaleError = next.invalidScale() ? Text.of("模型缩放应为 0.05–10，保留上次有效值") : "";
+        modelLoopError = next.invalidLoop() ? Text.of("循环区间或混合时长无效；保留上次有效值") : "";
+        double scale = next.scale(), loopStart = next.start(), loopEnd = next.end(), crossfadeDuration = next.fade();
 
         String color = logoColorField.getText().trim().toUpperCase(Locale.ROOT);
         if (!color.matches("#[0-9A-F]{6}")) {
             modelColorError = Text.of("\u4e3b\u9898\u8272\u5e94\u4e3a #RRGGBB\uff1b\u4fdd\u7559\u4e0a\u6b21\u6709\u6548\u503c");
             color = ModuleSettings.getLogoColor(this);
+            if (!color.matches("#[0-9A-Fa-f]{6}")) color = "#FFC928";
         } else {
             modelColorError = "";
         }
@@ -884,7 +843,7 @@ public final class MainActivity extends ModuleActivity {
                 ? buildModelConfiguration(custom, character, action, scale, color,
                         loopStart, loopEnd, crossfadeDuration)
                 : "";
-        ModuleSettings.setModelSettings(
+        if (!ModuleSettings.setModelSettings(
                 this,
                 modelEnabled,
                 originalGender,
@@ -899,7 +858,10 @@ public final class MainActivity extends ModuleActivity {
                 number(scale),
                 logoEnabled,
                 color,
-                configuration);
+                configuration)) {
+            loadModelSettings();
+            Toast.makeText(this, Text.of("设置保存失败"), Toast.LENGTH_SHORT).show();
+        }
         renderModelPage();
     }
 
@@ -918,7 +880,6 @@ public final class MainActivity extends ModuleActivity {
         append(text, "model_replacement_enabled=" + custom);
         append(text, "logo_theme_enabled=" + logoEnabled);
         append(text, "logo_theme_color=" + color);
-        append(text, "diagnostics=true");
         if (!custom) return text.toString();
         append(text, "character=" + character.id());
         append(text, "final_action=" + action.id());
@@ -1028,13 +989,13 @@ public final class MainActivity extends ModuleActivity {
                     Text.of("已启用 %d/%d · 重复语音以上方为准"), enabled, voicePacks.size())));
             for (int position = 0; position < voicePacks.size(); ++position) {
                 var pack = voicePacks.get(position);
-                String detail = pack.enabled()
+                String detail = !pack.error().isEmpty() ? Text.of("语音包不可用：") + pack.error() : pack.enabled()
                         ? String.format(Locale.getDefault(), Text.of("生效 %d/%d 条"),
                                 pack.effectiveCount(), pack.entryCount())
                         : getResources().getQuantityString(R.plurals.voice_pack_disabled,
                                 pack.entryCount(), pack.entryCount());
                 rows.add(new BemVoicePack("replacement:" + pack.id(), position + 1, pack.name(),
-                        pack.version() + "  ·  " + detail, pack.enabled(), !voicePacksBusy,
+                        pack.version().isEmpty() ? detail : pack.version() + "  ·  " + detail, pack.enabled(), !voicePacksBusy,
                         value -> updateVoicePacks(() ->
                                 VoiceReplacementPackageService.setEnabled(this, pack.id(), value)),
                         position + 1 < voicePacks.size(),
@@ -1187,9 +1148,10 @@ public final class MainActivity extends ModuleActivity {
         }
         Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
         if (voicePickLanguage <= 0) {
-            // The Android runtime only routes the four real language packs, so
-            // "follow the game" is expressed by having no rule at all.
-            rules.remove(voicePickCharacter);
+            // Removing a rule inherits the wildcard. An explicit choice to use
+            // game audio must survive subsequent changes to that wildcard.
+            if ("*".equals(voicePickCharacter)) rules.remove("*");
+            else rules.put(voicePickCharacter, "FollowGlobal");
             voiceStatus = voiceCharacterName() + Text.of(" 已恢复跟随游戏全局语言。");
         } else {
             rules.put(voicePickCharacter, LANGUAGE_VALUES[voicePickLanguage]);
@@ -1328,6 +1290,9 @@ public final class MainActivity extends ModuleActivity {
                 labels(R.string.skin_section, R.string.wallpaper_section, R.string.skin_intro),
                 "个性化 界面主题 皮肤 壁纸 背景 启动动画 深色 浅色 夜间模式 personalization theme skin wallpaper background intro dark light",
                 () -> startActivity(new Intent(this, PersonalizationActivity.class))));
+        targets.add(new FeatureSearch(Text.of("日志与诊断"), Text.of("全局日志级别"),
+                "日志级别 日志分级 模块 追踪 调试 输出 log level debug trace logging",
+                () -> { goTo(ABOUT_PAGE); aboutPage.showLogLevel(null); }));
         targets.add(new FeatureSearch(getString(R.string.about_page),
                 String.join(" · ", Text.of("界面语言"), Text.of("软件更新"), Text.of("资源更新"), Text.of("诊断日志")),
                 "关于 设置 语言 版本 软件更新 检查更新 资源包 诊断日志 导出日志 反馈 about settings language version update resources diagnostics logs github discord",
@@ -1338,7 +1303,6 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void setupEnhancementPage() {
-        ModuleSettings.republishConfigurations(this);
         LinearLayout page = findViewById(R.id.enhancement_section);
         if (page == null) return;
         page.removeAllViews();

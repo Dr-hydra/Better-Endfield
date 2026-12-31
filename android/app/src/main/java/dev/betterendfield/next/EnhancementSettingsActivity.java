@@ -83,6 +83,14 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     }
 
     @Override protected void onPause() {
+        if (pendingResolution != null) {
+            displayCommit.removeCallbacks(pendingResolution);
+            pendingResolution.run();
+        }
+        if (pendingFrameRate != null) {
+            displayCommit.removeCallbacks(pendingFrameRate);
+            pendingFrameRate.run();
+        }
         removeOverlayPreview();
         super.onPause();
     }
@@ -189,6 +197,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     private void scheduleResolutionCommit() {
         if (pendingResolution != null) displayCommit.removeCallbacks(pendingResolution);
         pendingResolution = () -> {
+            pendingResolution = null;
             String width = resolutionWidth.getText().trim();
             String height = resolutionHeight.getText().trim();
             if (width.isEmpty() && height.isEmpty()) {
@@ -207,7 +216,10 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     private void scheduleFrameRateCommit() {
         if (pendingFrameRate != null) displayCommit.removeCallbacks(pendingFrameRate);
         pendingFrameRate = () -> {
+            pendingFrameRate = null;
             String value = frameRate.getText().trim();
+            double rate = ModuleSettings.parse(value, -1);
+            if (!value.isEmpty() && (rate < 0 || rate > Integer.MAX_VALUE)) return;
             ModuleSettings.setDisplayFrameRate(this,
                     value.isEmpty() ? ModuleSettings.DISPLAY_OFF : value);
             render();

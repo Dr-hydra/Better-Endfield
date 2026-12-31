@@ -1,0 +1,20 @@
+{
+  "Version": "fixture",
+  "Files": [
+    {
+      "Source": "OptiScaler.dll",
+      "Target": "dxgi.dll",
+      "Sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    },
+    {
+      "Source": "OptiScaler.ini",
+      "Target": "OptiScaler.ini",
+      "Sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    },
+    {
+      "Source": "helper.dll",
+      "Target": "helper.dll",
+      "Sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    }
+  ]
+}

@@ -45,7 +45,7 @@ internal static class BePageSchemaBuilder
                 0 => "原版 · 未选择性别",
                 _ => $"角色: {mod.Character}"
             }, "需重启");
-        Add("gacha", "寻访查询", app.GachaEnabled || mod.GachaEnabled, "寻访管道监听已启用", "实时");
+        Add("gacha", "寻访查询", app.GachaEnabled, "寻访管道监听已启用", "实时");
         Add("media-screen", "媒体屏", mod.MediaScreen.Enabled, "会客室媒体屏已启用", "实时");
         Add("weapon-appearance", "管理员外观", mod.WeaponAppearance.Enabled, "外观替换已启用", "实时");
         return list;
@@ -78,18 +78,12 @@ internal static class BePageSchemaBuilder
             "settings" => BuildSettingsPage(app),
             "media-screen" => BuildMediaScreenPage(mod),
             "weapon-appearance" => BuildWeaponAppearancePage(mod),
-            "gacha" => BuildGachaPage(app, mod),
+            "gacha" => BuildGachaPage(app),
             "combat" => BuildCombatPage(mod),
             "workshop" => BuildWorkshopPage(),
             "custom-model" => BuildCustomModelPage(),
             "about" => BuildAboutPage(app),
-            _ => new HudPageSchema
-            {
-                ModuleId = moduleId,
-                ModuleCode = "BE-MOD",
-                Title = moduleId,
-                Breadcrumb = $"// BE / {moduleId.ToUpperInvariant()}"
-            }
+            _ => throw new ArgumentException($"未知模块：{moduleId}")
         };
     }
 
@@ -451,7 +445,6 @@ internal static class BePageSchemaBuilder
                             new HudFieldSchema { Key = "mod.MusicTargetLatency", Label = "OmniMix 目标延迟 (秒)", Type = "slider", Value = J(mod.MusicTargetLatency), Min = 0.1, Max = 2, Step = 0.05, Unit = "s" },
                             new HudFieldSchema { Key = "mod.MusicPrebufferMilliseconds", Label = "本地预缓冲 (毫秒)", Type = "slider", Value = J(mod.MusicPrebufferMilliseconds), Min = 50, Max = 1000, Step = 25, Unit = "ms" },
                             new HudFieldSchema { Key = "mod.FallbackToNativeMusic", Label = "故障时恢复原游戏音乐", Type = "toggle", Value = J(mod.FallbackToNativeMusic) },
-                            new HudFieldSchema { Key = "mod.MusicDiagnostics", Label = "详细诊断日志", Type = "toggle", Value = J(mod.MusicDiagnostics) },
                         ]
                     }
                 ]
@@ -882,7 +875,7 @@ internal static class BePageSchemaBuilder
         };
     }
 
-    private static HudPageSchema BuildGachaPage(AppSettings app, ModConfiguration mod) => new()
+    private static HudPageSchema BuildGachaPage(AppSettings app) => new()
     {
         ModuleId = "gacha",
         ModuleCode = "BE-GCH",
@@ -909,7 +902,7 @@ internal static class BePageSchemaBuilder
                         Title = "同步与管道",
                         Fields =
                         [
-                            new HudFieldSchema { Key = "app.GachaEnabled", Label = "启用寻访管道监听", Type = "toggle", Value = J(app.GachaEnabled || mod.GachaEnabled), Pills = ["实时"] },
+                            new HudFieldSchema { Key = "app.GachaEnabled", Label = "启用寻访管道监听", Type = "toggle", Value = J(app.GachaEnabled), Pills = ["实时"] },
                             new HudFieldSchema { Key = "action.gacha.sync", Label = "立即同步寻访记录", Type = "button", Value = J(""), ActionId = "gacha.sync" },
                             new HudFieldSchema { Key = "action.gacha.export", Label = "导出本地寻访记录", Type = "button", Value = J(""), ActionId = "gacha.export" }
                         ]

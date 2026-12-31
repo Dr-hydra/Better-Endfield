@@ -39,7 +39,11 @@ public static class CombatPalette
 public sealed record CombatHistoryEntry(
     string Id, string Path, DateTimeOffset StartedAt, double DurationSeconds,
     double TotalDamage, double Dps, bool UsesRdps, string? DungeonName,
-    string[] Squad, CombatRankingEntry[] Characters);
+    string[] Squad, CombatRankingEntry[] Characters)
+{
+    public Models.CombatCompleteness? Completeness { get; init; }
+    public bool HasRdpsData { get; init; }
+}
 
 public sealed record CombatRankingEntry(
     string Id, string DisplayName, double Damage, ulong Hits, ulong CriticalHits, double[] DamageByCategory);

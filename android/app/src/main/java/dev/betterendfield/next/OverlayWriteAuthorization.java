@@ -23,7 +23,11 @@ final class OverlayWriteAuthorization {
         File path = new File(module.getFilesDir(), "overlay-write-authorization");
         AtomicFile file = new AtomicFile(path);
         if (path.exists() || new File(path.getPath() + ".bak").exists()) {
-            token = read(file); return;
+            try { token = read(file); return; }
+            catch (InvalidToken damaged) {
+                // Only the verified owner can replace confirmed corrupt bytes.
+                // I/O errors propagate without creating a different identity.
+            }
         }
         String created = OverlayWritePolicy.newToken();
         FileOutputStream stream = null;
@@ -37,6 +41,10 @@ final class OverlayWriteAuthorization {
     }
     static String ownerToken() { return token; }
 
+    private static final class InvalidToken extends IOException {
+        InvalidToken() { super("Overlay authorization file is invalid"); }
+    }
+
     private static String read(AtomicFile file) throws IOException {
         // Bound the read even if the owner file was corrupted. Never include the secret in errors.
         byte[] bytes = new byte[65]; int length = 0, count;
@@ -44,7 +52,7 @@ final class OverlayWriteAuthorization {
             while (length < bytes.length && (count = input.read(bytes, length, bytes.length - length)) != -1) length += count;
         }
         String value = new String(bytes, 0, length, StandardCharsets.US_ASCII);
-        if (!OverlayWritePolicy.validToken(value)) throw new IOException("Overlay authorization file is invalid");
+        if (!OverlayWritePolicy.validToken(value)) throw new InvalidToken();
         return value;
     }
 }

@@ -22,7 +22,7 @@ inline bool Validate(Path& path, std::string& error) {
         error = "segment_seconds must be in [0.2, 60]"; return false;
     }
     if (path.keys.empty() || path.keys.size() > MaxKeys) {
-        error = "path must contain 1..64 keys"; return false;
+        error = "path must contain 1.." + std::to_string(MaxKeys) + " keys"; return false;
     }
     for (auto& key : path.keys) {
         const auto p = key.position; const auto q = key.rotation;

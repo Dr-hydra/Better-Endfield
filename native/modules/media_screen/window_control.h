@@ -63,8 +63,15 @@ LRESULT CALLBACK ControlWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             bool reserved=false;
             if (keyboard) {
                 std::lock_guard lock(config_mutex);
-                for (int binding:{desired.hotkey,desired.pause_hotkey,desired.control_hotkey})
-                    if (binding && (int(wparam)==Input::BaseKey(binding) || ((message==WM_CHAR||message==WM_SYSCHAR) && (wparam=='-'||wparam=='_'))) && ExactModifiers(binding)) reserved=true;
+                // WM_CHAR carries a character, not a virtual key. Match its
+                // physical scan code so an unrelated '-' or '_' is forwarded.
+                const bool text=message==WM_CHAR||message==WM_SYSCHAR;
+                const unsigned scan=(static_cast<unsigned long>(lparam)>>16)&0xff;
+                for (int binding:{desired.hotkey,desired.control_hotkey}) {
+                    const int key=Input::BaseKey(binding);
+                    if (!key || !ExactModifiers(binding)) continue;
+                    if (text ? (scan && scan==MapVirtualKeyW(key,MAPVK_VK_TO_VSC)) : int(wparam)==key) reserved=true;
+                }
             }
             if (!reserved) {
                 POINT point{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
@@ -94,7 +101,7 @@ void EndControl(bool unity=true) {
             SetValue<int32_t>(ControlCursorSetLock,nullptr,control_saved_lock);
             SetValue<uint8_t>(ControlCursorSetVisible,nullptr,control_saved_visible);
             if(methods[ControlUnityReset].resolved.method_info)Invoke(ControlUnityReset,nullptr);
-        } catch (...) { Log("Window control cursor restore failed"); }
+        } catch (...) { BE_LOG(Error, "Window control cursor restore failed"); }
     }
     if (host) {
         if (control_manager_handle) host->gchandle_free(host->context,control_manager_handle);
@@ -103,7 +110,7 @@ void EndControl(bool unity=true) {
     control_manager_handle=control_request_handle=0; control_request=control_cursor_manager=nullptr;
     { std::lock_guard lock(control_events_mutex); control_events.clear(); }
     control_surfaces.clear(); control_buttons.fill(false); control_has_point=false; control_queue_failed=false;
-    if (was_active) Log("Window control ended; source input released");
+    if (was_active) BE_LOG(Info, "Window control ended; source input released");
 }
 template<class T> std::vector<T> ControlArray(void* array, int maximum) {
     if (!array) throw std::runtime_error("Screen mesh data unavailable");
@@ -137,7 +144,7 @@ void BeginControl() {
             surface.scale={surface.scale.x*layout.canvas_scale.x,surface.scale.y*layout.canvas_scale.y};
             surface.offset={surface.offset.x*layout.canvas_scale.x+layout.canvas_offset.x,surface.offset.y*layout.canvas_scale.y+layout.canvas_offset.y};
         }
-        Log("Window control surface: vertices="+std::to_string(surface.vertices.size())+" triangles="+std::to_string(surface.triangles.size()/3));
+        BE_LOG(Info, "Window control surface: vertices="+std::to_string(surface.vertices.size())+" triangles="+std::to_string(surface.triangles.size()/3));
         control_surfaces.push_back(std::move(surface));
     }
     if (control_surfaces.empty()) throw std::runtime_error("Screen mesh filter unavailable for input mapping");
@@ -157,11 +164,11 @@ void BeginControl() {
     uint8_t show=1; void* cursor_args[]{control_request,&show}; Invoke(ControlCursorRequest,control_cursor_manager,cursor_args);
     SetValue<int32_t>(ControlCursorSetLock,nullptr,0); SetValue<uint8_t>(ControlCursorSetVisible,nullptr,1);
     if (!capture.Control(true)) throw std::runtime_error("Capture helper refused window control");
-    Log("Window control active; Alt+- exits; Escape forwarded to source");
+    BE_LOG(Info, "Window control active; Alt+- exits; Escape forwarded to source");
 }
 void ToggleControl() {
     if (control_active) { EndControl(); return; }
-    try { BeginControl(); } catch (const std::exception& error) { EndControl(); Log(std::string("Window control unavailable: ")+error.what()); }
+    try { BeginControl(); } catch (const std::exception& error) { EndControl(); BE_LOG(Warn, std::string("Window control unavailable: ")+error.what()); }
 }
 bool ControlPoint(int client_x,int client_y,int& x,int& y) {
     auto camera=Invoke(ControlCamera,nullptr); if (!IsAlive(camera)) throw std::runtime_error("Game camera unavailable for window input");
@@ -206,7 +213,7 @@ void ControlFrame() {
             }
             if (!capture.Input(event)) throw std::runtime_error("Cannot deliver window input to capture helper");
         }
-    } catch (const std::exception& error) { EndControl(); Log(std::string("Window control stopped: ")+error.what()); }
+    } catch (const std::exception& error) { EndControl(); BE_LOG(Error, std::string("Window control stopped: ")+error.what()); }
 }
 using ControlCheckFn=void(*)(void*,void*);
 ControlCheckFn control_original_check=nullptr;
@@ -248,7 +255,7 @@ void InstallControlHooks() {
     if(methods[ControlUnityAnyDown].resolved.method_pointer)unity_ready=ControlStaticRead<ControlUnityAnyDown,uint8_t>::Install()&&unity_ready;
     ready=InstallControlInputShield()&&unity_ready&&ready;
     control_hooks_ready=ready;
-    Log(ready?"Window input suppression hooks ready":"Window input suppression hooks incomplete; projection remains available");
+    BE_LOG(Warn, ready?"Window input suppression hooks ready":"Window input suppression hooks incomplete; projection remains available");
 }
 #undef BE_CONTROL_READS
 #undef BE_CONTROL_DEVICE_READS

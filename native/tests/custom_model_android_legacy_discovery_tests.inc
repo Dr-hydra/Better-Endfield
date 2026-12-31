@@ -7,9 +7,9 @@ size_t legacy_ui_loads=0,legacy_ui_releases=0;
 }
 void AndroidLegacyDiscoveryTests(const std::filesystem::path& input) {
     const auto path=std::filesystem::absolute(input);
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
-    host.log=[](void*,const char*,const char* message){captured_logs.emplace_back(message?message:"");};g_host=&host;
+    host.log=[](void*,const char*, BE_LogLevel,const char* message){captured_logs.emplace_back(message?message:"");};g_host=&host;
     ConfigureFakeObjectClasses();g_weak_new=TrackedWeak;
     g_weak_target=[](uint32_t handle)->void* {const auto it=tracked_handles.find(handle);return it==tracked_handles.end()?nullptr:it->second;};
     g_array_new_specific=[](void*,uintptr_t count)->void* {auto* array=Make();array->array.resize(count);return array;};

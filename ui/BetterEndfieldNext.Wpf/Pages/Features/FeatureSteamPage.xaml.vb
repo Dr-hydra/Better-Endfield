@@ -91,7 +91,8 @@ Partial Public Class FeatureSteamPage
             Dim hasMetadata = metadata.ValueKind = JsonValueKind.Object
             Managed = receipt.ValueKind = JsonValueKind.Object
             Pending = DesktopRpc.Field(status, "updatePending").ValueKind = JsonValueKind.True
-            Dim setupPending = DesktopRpc.Field(receipt, "Pending").ValueKind = JsonValueKind.True
+            Dim setupPending = DesktopRpc.Field(receipt, "Pending").ValueKind = JsonValueKind.True OrElse
+                DesktopRpc.Field(receipt, "LaunchOptionsPending").ValueKind = JsonValueKind.True
             If preferences Then
                 CurrentPath = DesktopRpc.ValueText(status, "steamPath")
                 PathBox.Text = CurrentPath
@@ -114,6 +115,9 @@ Partial Public Class FeatureSteamPage
             Dim running = DesktopRpc.Field(status, "running").ValueKind = JsonValueKind.True
             StatusText.Text = TrSource(If(running, "Steam 运行中", "Steam 未运行")) & "  ·  " &
                 TrSource(If(setupPending, "配置未完成", If(Pending, "ACF 待更新", If(Managed, "已配置", "未配置"))))
+            If DesktopRpc.Field(status, "invalidCache").ValueKind = JsonValueKind.True Then StatusText.Text &= " · " & Tr("Steam.InvalidCache")
+            If DesktopRpc.Field(status, "invalidReceipt").ValueKind = JsonValueKind.True Then StatusText.Text &= " · " & Tr("Steam.InvalidReceipt")
+            If DesktopRpc.Field(status, "incompleteLibraries").ValueKind = JsonValueKind.True Then StatusText.Text &= " · " & Tr("Steam.IncompleteLibraries")
             ApplyButton.IsEnabled = hasMetadata
             PreviewButton.IsEnabled = hasMetadata
             RestoreButton.IsEnabled = Managed
@@ -233,6 +237,9 @@ Partial Public Class FeatureSteamPage
             Case "invalid_steam_path" : message = "请选择有效的 steam.exe。"
             Case "invalid_library", "unregistered_library" : message = "请选择 Steam 已登记的游戏库。"
             Case "compatibility_conflict", "compatibility_changed", "steam_path_changed" : message = "Steam 的兼容性设置与当前操作冲突，请先检查 Windows 设置。"
+            Case "launch_options_partial" : message = Tr("Steam.PartialRestore")
+            Case "metadata_changed" : message = Tr("Steam.Changed")
+            Case "metadata_timeout" : message = Tr("Steam.TimedOut")
             Case "invalid_metadata" : message = "元数据文件无效。"
             Case "wrong_app" : message = "元数据不是终末地的 AppId。"
             Case "invalid_metadata_ids" : message = "元数据中的 build / depot 编号无效。"

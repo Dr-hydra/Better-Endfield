@@ -17,17 +17,39 @@ final class GameResourceStore {
     }
     record Snapshot(File root, String version, JSONObject manifest) {
         File file(String relative) throws Exception {
-            File result=inside(root,relative);
-            if(!manifest.getJSONObject("files").has(relative) || !result.isFile() ||
-                    result.length()!=manifest.getJSONObject("files").getLong(relative))
-                throw new IOException("Resource file is missing or incomplete: "+relative);
-            return result;
+            try {
+                File result=inside(root,relative);
+                JSONObject files=manifest.getJSONObject("files");
+                if(!files.has(relative)) throw new MissingResource("Resource is not listed: "+relative);
+                var attributes=Files.readAttributes(result.toPath(),java.nio.file.attribute.BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS);
+                if(!attributes.isRegularFile() || attributes.size()!=files.getLong(relative))
+                    throw new MissingResource("Incomplete resource: "+relative);
+                return result;
+            } catch(Exception error) {
+                synchronized(GameResourceStore.class) {
+                    if(cached==this && manifest.getJSONObject("files").has(relative)) cached=null;
+                }
+                throw error;
+            }
         }
     }
+    private static final class MissingResource extends IOException {
+        MissingResource(String message){ super(message); }
+    }
     private static final String BUNDLED_ASSET="bundled-resources/core.zip";
+    @FunctionalInterface interface BundledSource { InputStream open() throws IOException; }
+    private static String stamp;
+    private static String installedBaseline;
+    private static Snapshot cached;
+    private static long manifestTime;
     private GameResourceStore() {}
 
+    // An APK replacement restarts this process. A transient package-manager failure
+    // must not turn a previously valid installation into a different baseline.
     private static String bundledStamp(Context context) throws Exception {
+        if(stamp!=null)return stamp;
+        long updated=context.getPackageManager().getPackageInfo(context.getPackageName(),0).lastUpdateTime;
         MessageDigest digest=MessageDigest.getInstance("SHA-256");
         try(InputStream baseline=context.getAssets().open(BUNDLED_ASSET)) {
             byte[] buffer=new byte[65536];int n;
@@ -35,35 +57,91 @@ final class GameResourceStore {
         }
         StringBuilder hex=new StringBuilder(64);
         for(byte b:digest.digest())hex.append(String.format(Locale.US,"%02x",b&0xff));
-        long updated=0L;
-        try {updated=context.getPackageManager().getPackageInfo(context.getPackageName(),0).lastUpdateTime;}
-        catch(Exception ignored){}
-        return hex+":"+updated;
+        return stamp=hex+":"+updated;
     }
 
-    private static boolean verifySnapshotFiles(Snapshot snapshot) {
+    private static Snapshot validated(File dir) throws Exception {
+        if(Files.isSymbolicLink(dir.toPath())) throw new IOException("Linked resource directory");
+        File manifest=inside(dir,"manifest.json");
+        long modified=manifest.lastModified();
+        if(cached!=null && cached.root().equals(dir) && manifest.isFile() && modified==manifestTime)
+            return cached;
         try {
-            JSONObject files=snapshot.manifest().getJSONObject("files");
-            Iterator<String> it=files.keys();
+            JSONObject m=json(manifest);
+            validate(m);
+            if(!dir.getName().equals(m.getString("version")))return null;
+            Snapshot snapshot=new Snapshot(dir,dir.getName(),m);
+            Iterator<String> it=m.getJSONObject("files").keys();
             while(it.hasNext())snapshot.file(it.next());
             requireCoreFiles(snapshot);
-            return true;
-        }catch(Exception invalid){return false;}
+            manifestTime=modified;
+            return cached=snapshot;
+        } catch(NoSuchFileException | MissingResource | JSONException invalid) {
+            return null;
+        }
     }
 
-    static synchronized void ensureBundledCore(Context context) throws Exception {
-        String currentStamp=bundledStamp(context);
-        File coreAndroid=new File(root(context),"core/android");
-        File stampFile=new File(coreAndroid,".bundled-stamp");
-        if(stampFile.isFile()) {
-            String savedStamp=new String(Files.readAllBytes(stampFile.toPath()),StandardCharsets.UTF_8).trim();
-            if(currentStamp.equals(savedStamp)) {
-                Snapshot current=resolveCore(context);
-                if(current!=null && verifySnapshotFiles(current))return;
+    private static Snapshot select(File base,String selected) throws Exception {
+        if(selected!=null)
+            return version(selected)?validated(inside(base,selected)):null;
+        if(Files.notExists(base.toPath()))return null;
+        File[] dirs=base.listFiles(d->version(d.getName()) && d.isDirectory() && !Files.isSymbolicLink(d.toPath()));
+        if(dirs==null)throw new IOException("Cannot enumerate installed resources");
+        Arrays.sort(dirs,(a,b)->-compare(a.getName(),b.getName()));
+        for(File dir:dirs) {
+            Snapshot snapshot=validated(dir);
+            if(snapshot!=null)return snapshot;
+        }
+        return null;
+    }
+
+    // Malformed metadata is recoverable. Inaccessible metadata is not permission
+    // to overwrite it. Leave the original in place until the new state commits.
+    private static JSONObject state(File root) throws Exception {
+        File file=inside(root,"state.json");
+        if(Files.notExists(file.toPath()))return new JSONObject();
+        try {
+            JSONObject state=json(file);
+            if(state.has("core.android") && !version(state.optString("core.android")))
+                throw new JSONException("Invalid selected version");
+            return state;
+        } catch(JSONException damaged) {
+            Files.copy(file.toPath(),new File(root,"state-"+UUID.randomUUID()+".damaged").toPath());
+            return new JSONObject();
+        }
+    }
+
+    static synchronized Snapshot ensureBundledCore(Context context) throws Exception {
+        return ensureBundledCore(context,bundledStamp(context),()->context.getAssets().open(BUNDLED_ASSET));
+    }
+
+    static synchronized Snapshot ensureBundledCore(Context context,String currentStamp,BundledSource source) throws Exception {
+        File root=root(context);
+        File base=inside(root,"core/android");
+        File marker=inside(base,".bundled-stamp");
+        boolean reset=Files.notExists(marker.toPath()) ||
+                !currentStamp.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8).trim());
+        JSONObject active=state(root);
+        String selected=active.optString("core.android",null);
+        boolean pinned=selected!=null && !active.optBoolean("auto.core.android",false);
+        if(!reset) {
+            Snapshot current=select(base,selected);
+            if(current==null && selected!=null && !pinned)current=select(base,null);
+            if(current!=null) {
+                if(!current.version().equals(selected))writeState(root,active,current.version(),selected!=null);
+                return current;
             }
         }
-        try(InputStream baseline=context.getAssets().open(BUNDLED_ASSET)) {
-            installBundledCore(context,baseline,currentStamp);
+        if(!reset && pinned && installedBaseline!=null && !installedBaseline.equals(selected))
+            throw new IOException("Pinned resource pack is missing or damaged: "+selected);
+        try(InputStream baseline=source.open()) {
+            Snapshot bundle=extractAndValidate(context,baseline,null,new HashSet<>());
+            installedBaseline=bundle.version();
+            try {
+                if(!reset && pinned && !bundle.version().equals(selected))
+                    throw new IOException("Pinned resource pack is missing or damaged: "+selected);
+                return publish(root,bundle,active,reset || !pinned,reset?currentStamp:null);
+            } finally {remove(bundle.root());}
         }
     }
 
@@ -86,42 +164,30 @@ final class GameResourceStore {
         for(int i=0;i<4;i++){int c=Long.compare(Long.parseLong(x[i]),Long.parseLong(y[i]));if(c!=0)return c;}return 0;
     }
     static boolean version(String s) { return s.matches("[0-9]{1,9}(\\.[0-9]{1,9}){3}"); }
-    static Snapshot resolveCore(Context context) {
+    static synchronized Snapshot resolveCore(Context context) {
         try {
-            File base=new File(root(context),"core/android");
-            File[] dirs=base.listFiles(File::isDirectory);if(dirs==null)return null;
-            dirs=Arrays.stream(dirs).filter(d->version(d.getName())).toArray(File[]::new);
-            String selected=null;File state=new File(root(context),"state.json");
-            if(state.isFile())selected=json(state).optString("core.android",null);
-            Arrays.sort(dirs,(a,b)->-compare(a.getName(),b.getName()));
-            for(File dir:dirs) {
-                if(!version(dir.getName()) || (selected!=null && !selected.equals(dir.getName())))continue;
-                try {
-                    JSONObject m=json(new File(dir,"manifest.json"));
-                    validate(m);
-                    if(!dir.getName().equals(m.getString("version")))continue;
-                    return new Snapshot(dir,dir.getName(),m);
-                }catch(Exception invalid){}
-            }
-        }catch(Exception invalid){}
-        return null;
+            File root=root(context);
+            File state=inside(root,"state.json");
+            String selected=Files.notExists(state.toPath())?null:json(state).optString("core.android",null);
+            return select(inside(root,"core/android"),selected);
+        } catch(Exception unavailable){return null;}
     }
     static InputStream openCore(Context context,String name) throws IOException {
         try {
             name=switch(name){case "character-presets.json","character-names.json","character-names-en.json","android-normal-rules.json" -> "model/"+name;case "voice-catalog-index.json" -> "voice/"+name;default -> name;};
             if(context.getApplicationInfo().uid!=android.os.Process.myUid() || !BuildConfig.APPLICATION_ID.equals(context.getPackageName()))
                 return OverlaySettingsClient.openCore(context,name);
-            ensureBundledCore(context);
-            Snapshot snapshot=resolveCore(context);
-            if(snapshot==null)throw new IOException("Missing Android core resource pack");
-            File file=snapshot.file(name);
-            return new VersionedInput(new FileInputStream(file),snapshot.version(),file.length());
+            synchronized(GameResourceStore.class) {
+                Snapshot snapshot=ensureBundledCore(context);
+                File file=snapshot.file(name);
+                return new VersionedInput(new FileInputStream(file),snapshot.version(),file.length());
+            }
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException(error);}
     }
     static void validate(JSONObject m) throws Exception {
         if(m.getInt("schemaVersion")!=1 || !"betterendfield-resource-pack".equals(m.getString("kind")) ||
                 !"android".equals(m.getString("platform")) || !version(m.getString("version")) ||
-                !"core".equals(m.getString("packageType")))throw new IOException(Text.of("请选择 Android 基础资源包。"));
+                !"core".equals(m.getString("packageType")))throw new MissingResource(Text.of("请选择 Android 基础资源包。"));
         m.getJSONObject("files");
     }
 
@@ -132,7 +198,7 @@ final class GameResourceStore {
     }
 
     private static Snapshot extractAndValidate(Context context,InputStream source,JSONObject expected,Set<String> outNames) throws Exception {
-        File stage=new File(root(context),"staging/"+UUID.randomUUID());
+        File stage=inside(root(context),"staging/"+UUID.randomUUID());
         if(!stage.mkdirs())throw new IOException("Cannot create resource staging directory");
         try {
             JSONObject m=null;
@@ -150,7 +216,7 @@ final class GameResourceStore {
                     if(name.equals("manifest.json")){m=json(out);validate(m);}
                 }
             }
-            if(m==null)throw new IOException(Text.of("请选择 Android 基础资源包。"));
+            if(m==null)throw new MissingResource(Text.of("请选择 Android 基础资源包。"));
             if(!m.getString("gameVersion").equals(m.getString("version").substring(0,m.getString("version").lastIndexOf('.'))))throw new IOException("Resource game version mismatch");
             if(expected!=null)for(String key:List.of("packageType","platform","version","gameVersion"))
                 if(!expected.getString(key).equals(m.getString(key)))throw new IOException("Downloaded resource identity mismatch");
@@ -163,34 +229,57 @@ final class GameResourceStore {
         }catch(Exception error){remove(stage);throw error;}
     }
 
-    private static void writeState(Context context,String version,boolean automatic) throws Exception {
-        File state=new File(root(context),"state.json");JSONObject active=state.isFile()?json(state):new JSONObject();
+    private static void writeState(File root,JSONObject active,String version,boolean automatic) throws Exception {
         active.put("core.android",version);
         active.put("auto.core.android",automatic);
-        File pending=new File(root(context),"state.json.tmp");
-        try(FileOutputStream output=new FileOutputStream(pending)){output.write(active.toString().getBytes(StandardCharsets.UTF_8));output.getFD().sync();}
-        Files.move(pending.toPath(),state.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+        writeAtomic(inside(root,"state.json"),active.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void writeTextAtomic(File target,String text) throws Exception {
-        File pending=new File(target.getParentFile(),target.getName()+".tmp");
-        try(FileOutputStream output=new FileOutputStream(pending)){output.write(text.getBytes(StandardCharsets.UTF_8));output.getFD().sync();}
-        Files.move(pending.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
-    }
-
-    private static void installBundledCore(Context context,InputStream source,String currentStamp) throws Exception {
-        Set<String> names=new HashSet<>();
-        Snapshot snapshot=extractAndValidate(context,source,null,names);
-        File stage=snapshot.root();
+    static void writeAtomic(File target,byte[] bytes) throws Exception {
+        File pending=File.createTempFile(target.getName(),".tmp",target.getParentFile());
         try {
-            File coreAndroid=new File(root(context),"core/android");
-            if(coreAndroid.exists())remove(coreAndroid);
-            if(!coreAndroid.isDirectory() && !coreAndroid.mkdirs())throw new IOException("Cannot create core resource directory");
-            File target=new File(coreAndroid,snapshot.version());
-            Files.move(stage.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            writeTextAtomic(new File(coreAndroid,".bundled-stamp"),currentStamp+"\n");
-            writeState(context,snapshot.version(),true);
-        }finally{remove(stage);}
+            try(FileOutputStream output=new FileOutputStream(pending)){output.write(bytes);output.getFD().sync();}
+            Files.move(pending.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+        } finally {pending.delete();}
+    }
+
+    private static Snapshot publish(File root,Snapshot staged,JSONObject active,boolean automatic,String resetStamp) throws Exception {
+        File base=inside(root,"core/android");
+        Files.createDirectories(base.toPath());
+        File target=inside(base,staged.version());
+        File state=inside(root,"state.json");
+        byte[] before=Files.notExists(state.toPath())?null:Files.readAllBytes(state.toPath());
+        File backup=new File(staged.root().getParentFile(),UUID.randomUUID()+".previous");
+        boolean saved=false,moved=false,committed=false;
+        cached=null;
+        try {
+            if(!Files.notExists(target.toPath())) {
+                AtomicFiles.publishDirectory(target.toPath(), backup.toPath());
+                saved=true;
+            }
+            AtomicFiles.publishDirectory(staged.root().toPath(), target.toPath());
+            moved=true;
+            writeState(root,active,staged.version(),automatic);
+            committed=true;
+            if(resetStamp!=null)writeAtomic(inside(base,".bundled-stamp"),(resetStamp+"\n").getBytes(StandardCharsets.UTF_8));
+        } catch(Exception failure) {
+            try {
+                if(moved)AtomicFiles.publishDirectory(target.toPath(), staged.root().toPath());
+                if(saved)AtomicFiles.publishDirectory(backup.toPath(), target.toPath());
+                if(committed) {
+                    if(before==null)Files.delete(state.toPath());else writeAtomic(state,before);
+                }
+            } catch(Exception recovery){failure.addSuppressed(recovery);}
+            throw failure;
+        }
+        if(saved)remove(backup);
+        if(resetStamp!=null) {
+            File[] obsolete=base.listFiles(d->version(d.getName()) && !d.equals(target) &&
+                    d.isDirectory() && !Files.isSymbolicLink(d.toPath()));
+            if(obsolete!=null)for(File old:obsolete)remove(old);
+        }
+        manifestTime=new File(target,"manifest.json").lastModified();
+        return cached=new Snapshot(target,staged.version(),staged.manifest());
     }
 
     static synchronized String install(Context context,InputStream source) throws Exception {
@@ -201,13 +290,27 @@ final class GameResourceStore {
         Snapshot snapshot=extractAndValidate(context,source,expected,names);
         File stage=snapshot.root();
         try {
-            File target=new File(root(context),"core/android/"+snapshot.version());
-            boolean existing=target.exists();
-            if(existing)for(String name:names)if(!sameFile(inside(stage,name),inside(target,name)))
-                throw new IOException("Existing resource version differs; increment its revision");
-            if(!target.getParentFile().isDirectory() && !target.getParentFile().mkdirs())throw new IOException("Cannot create resource directory");
-            if(!existing)Files.move(stage.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            writeState(context,snapshot.version(),automatic);
+            File root=root(context);
+            File target=inside(root,"core/android/"+snapshot.version());
+            JSONObject active=state(root);
+            if(!Files.notExists(target.toPath())) {
+                // A matching manifest proves the expected length of each old
+                // member. Repair missing/truncated copies, but never replace
+                // complete bytes or a different manifest at the same revision.
+                File previousManifest=inside(target,"manifest.json");
+                boolean sameManifest=previousManifest.isFile() && sameFile(inside(stage,"manifest.json"),previousManifest);
+                for(String name:names) {
+                    File previous=inside(target,name);
+                    if(Files.notExists(previous.toPath()))continue;
+                    File incoming=inside(stage,name);
+                    if(sameManifest && previous.isFile() && previous.length()!=incoming.length())continue;
+                    if(!sameFile(incoming,previous))
+                        throw new IOException("Existing resource version differs; increment its revision");
+                }
+                cached=null;
+                if(validated(target)!=null)writeState(root,active,snapshot.version(),automatic);
+                else publish(root,snapshot,active,automatic,null);
+            } else publish(root,snapshot,active,automatic,null);
             return "core "+snapshot.version();
         }finally{remove(stage);}
     }
@@ -219,5 +322,9 @@ final class GameResourceStore {
             return y.read()==-1;
         }
     }
-    private static void remove(File path) {File[] files=path.listFiles();if(files!=null)for(File file:files)remove(file);path.delete();}
+    private static void remove(File path) {
+        File[] files=Files.isSymbolicLink(path.toPath())?null:path.listFiles();
+        if(files!=null)for(File file:files)remove(file);
+        path.delete();
+    }
 }

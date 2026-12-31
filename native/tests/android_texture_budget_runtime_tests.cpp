@@ -101,6 +101,7 @@ bool AndroidTextureDiagnosticsOnPump() {
     return pump!=0 && pump==GetCurrentThreadId();
 }
 void Log(const std::string& line) {fixture.logs.push_back(line);}
+#define BE_LOG(level, ...) Log(__VA_ARGS__)
 MethodContract* Contract(const char* key) {
     static std::array<MethodContract,6> contracts{{
         {"android.streaming_budget_set"},{"android.streaming_budget"},

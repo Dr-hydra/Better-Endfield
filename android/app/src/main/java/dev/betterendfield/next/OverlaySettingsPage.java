@@ -53,7 +53,7 @@ final class OverlaySettingsPage extends OverlayUi {
     }
     String character() { return character; }
     void runtime(RuntimeSnapshot snapshot) {
-        fovReady = snapshot.ready("betterendfieldnext.camera") && snapshot.number("camera.global_fov_ready") == 1;
+        fovReady = snapshot.globalFovReady();
         if (models) updateEnabled(); else updateFov();
     }
     void refresh() {
@@ -182,7 +182,7 @@ final class OverlaySettingsPage extends OverlayUi {
     private void applyFov(boolean enabled, float value) {
         if (preview || !RuntimeBootstrap.loaded()) return;
         try { NativeCommandBridge.globalFov(enabled, value); }
-        catch (RuntimeException | LinkageError error) { android.util.Log.e("BetterEndfieldNext.Overlay", "FOV bridge failed", error); }
+        catch (RuntimeException | LinkageError error) { AppLog.e("BetterEndfieldNext.Overlay", "FOV bridge failed", error); }
     }
     private void updateFov() {
         if (models || fovSwitch == null) return;

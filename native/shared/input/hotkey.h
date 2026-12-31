@@ -3,7 +3,7 @@
 #include <Windows.h>
 
 #include <cctype>
-#include <cstdlib>
+#include <charconv>
 #include <string>
 #include <string_view>
 
@@ -37,6 +37,17 @@ inline bool ModifiersDown(int binding) {
         (!HasWin(binding) || Down(VK_LWIN) || Down(VK_RWIN));
 }
 
+// One-shot commands must not fire both a shortcut and its bare key.
+// Held movement axes intentionally still accept additional modifiers.
+inline bool ExactModifiers(int binding) {
+#if defined(__ANDROID__)
+    return ModifiersDown(binding);
+#else
+    return HasCtrl(binding) == Down(VK_CONTROL) && HasAlt(binding) == Down(VK_MENU) &&
+        HasShift(binding) == Down(VK_SHIFT) && HasWin(binding) == (Down(VK_LWIN) || Down(VK_RWIN));
+#endif
+}
+
 inline bool IsDown(int binding) {
     if (!binding || !ModifiersDown(binding)) return false;
     return Down(BaseKey(binding));
@@ -51,16 +62,21 @@ inline int ParseKey(std::string_view value, int fallback) {
     if (text == "+") text = "PLUS";
     else if (text.size() >= 2 && text.ends_with("++")) { text.resize(text.size() - 1); text += "PLUS"; }
 
+    if (text == "NUMPAD+" || text.ends_with("+NUMPAD+"))
+        text.replace(text.size() - 7, 7, "ADD");
     int binding = 0;
+    bool has_key = false;
     size_t start = 0;
     while (true) {
         const size_t plus = text.find('+', start);
         const std::string token = text.substr(start, plus == std::string::npos ? plus : plus - start);
+        if (has_key) return fallback;
         if (token == "CTRL" || token == "CONTROL") binding |= kCtrl;
         else if (token == "ALT" || token == "MENU") binding |= kAlt;
         else if (token == "SHIFT") binding |= kShift;
         else if (token == "WIN" || token == "WINDOWS") binding |= kWin;
         else {
+            has_key = true;
             int key = 0;
             if (token == "NONE" || token == "OFF" || token == "DISABLED") key = 0;
             else if (token == "-" || token == "MINUS" || token == "OEM_MINUS") key = VK_OEM_MINUS;
@@ -76,8 +92,11 @@ inline int ParseKey(std::string_view value, int fallback) {
             } else if (token.size() == 1 && std::isalnum(static_cast<unsigned char>(token[0]))) {
                 key = static_cast<unsigned char>(token[0]);
             } else if (token.size() > 1 && token[0] == 'F') {
-                const int number = std::atoi(token.c_str() + 1);
-                if (number >= 1 && number <= 24) key = VK_F1 + number - 1;
+                int number = 0;
+                const char* end = token.data() + token.size();
+                const auto result = std::from_chars(token.data() + 1, end, number);
+                if (result.ec == std::errc{} && result.ptr == end && number >= 1 && number <= 24)
+                    key = VK_F1 + number - 1;
             } else if (token.rfind("NUMPAD", 0) == 0 && token.size() == 7 && token.back() >= '0' && token.back() <= '9') {
                 key = VK_NUMPAD0 + token.back() - '0';
             } else if (token == "ENTER" || token == "RETURN") key = VK_RETURN;
@@ -89,12 +108,13 @@ inline int ParseKey(std::string_view value, int fallback) {
             else if (token == "LEFT") key = VK_LEFT;
             else if (token == "RIGHT") key = VK_RIGHT;
             if (key == 0 && token != "NONE" && token != "OFF" && token != "DISABLED") return fallback;
+            if (!key) return binding || plus != std::string::npos ? fallback : 0;
             binding |= key;
         }
         if (plus == std::string::npos) break;
         start = plus + 1;
     }
-    return binding;
+    return has_key ? binding : fallback;
 }
 
 } // namespace BetterEndfieldNext::Input

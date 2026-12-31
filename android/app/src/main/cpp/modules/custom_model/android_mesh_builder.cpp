@@ -58,7 +58,7 @@ struct MeshDataScope {
         if (box && !consumed) {
             void* exception = nullptr;
             runtime->Invoke(api.dispose.info, runtime->Unbox(box), nullptr, &exception);
-            if (exception) LogError(kLog, "MeshData Dispose failed");
+            if (exception) BE_ANDROID_LOG(Error, kLog, "MeshData Dispose failed");
         }
     }
     void Init(void* mesh = nullptr, bool metadata_only = false) {
@@ -220,11 +220,11 @@ bool AndroidAuditMaterialCopy(void* original,void* copy,bool diagnostics) {
         if (diagnostics) {
             auto object_name=runtime->ResolveMethodExact(kAssembly,"UnityEngine","Object","get_name","","System.String",0);
             std::string name=runtime->CopyString(calls.Call(object_name,original));
-            LogInfo(kLog,("material copy audit PASS "+name+" shader/queue/keywords; known properties="+
+            BE_ANDROID_LOG(Debug, kLog,("material copy audit PASS "+name+" shader/queue/keywords; known properties="+
                 std::to_string(checked)+" keywords="+list).c_str());
         }
         return true;
-    } catch (const std::exception& error) { LogError(kLog,error.what()); return false; }
+    } catch (const std::exception& error) { BE_ANDROID_LOG(Error, kLog,error.what()); return false; }
 }
 void AndroidAuditTextureColorSpace(void* original,void* replacement,const std::string& name) {
     try {
@@ -236,9 +236,9 @@ void AndroidAuditTextureColorSpace(void* original,void* replacement,const std::s
         auto left=calls.Value<int32_t>(format,original),right=calls.Value<int32_t>(format,replacement);
         void* a[]{&left};void* b[]{&right};
         bool before=calls.Value<bool>(srgb,nullptr,a),after=calls.Value<bool>(srgb,nullptr,b);
-        LogInfo(kLog,("texture colorspace "+name+" original="+std::to_string(left)+" replacement="+std::to_string(right)+
+        BE_ANDROID_LOG(Debug, kLog,("texture colorspace "+name+" original="+std::to_string(left)+" replacement="+std::to_string(right)+
             " srgb="+std::to_string(before)+"/"+std::to_string(after)+(before==after?" PASS":" MISMATCH")).c_str());
-    } catch (const std::exception& error) { LogError(kLog,error.what()); }
+    } catch (const std::exception& error) { BE_ANDROID_LOG(Error, kLog,error.what()); }
 }
 
 void AndroidAuditNormalTexture(void* texture,const std::string& name) {
@@ -278,9 +278,9 @@ void AndroidAuditNormalTexture(void* texture,const std::string& name) {
             void* args[]{&x,&y}; auto rgba=calls.Value<std::array<float,4>>(pixel,cpu,args);
             for (int i=0;i<4;++i) sum[i]+=rgba[i]/9;
         }
-        LogInfo(kLog,("original normal GPU sample "+name+" RGBA="+std::to_string(sum[0])+","+
+        BE_ANDROID_LOG(Debug, kLog,("original normal GPU sample "+name+" RGBA="+std::to_string(sum[0])+","+
             std::to_string(sum[1])+","+std::to_string(sum[2])+","+std::to_string(sum[3])).c_str());
-    } catch (const std::exception& error) { LogError(kLog,(std::string("normal GPU sample unavailable: ")+error.what()).c_str()); }
+    } catch (const std::exception& error) { BE_ANDROID_LOG(Error, kLog,(std::string("normal GPU sample unavailable: ")+error.what()).c_str()); }
     void* exception=nullptr; void* active_args[]{previous};
     if (set_active.info) runtime->Invoke(set_active.info,nullptr,active_args,&exception);
     if (temporary && release.info) { void* args[]{temporary}; runtime->Invoke(release.info,nullptr,args,&exception); }
@@ -295,7 +295,7 @@ bool AndroidMeshBuilderReady() {
             const char* args, const char* result, int count) {
         out = runtime->ResolveMethodExact(kAssembly, "UnityEngine", type, name, args, result, count);
         if (!out.info) {
-            LogError(kLog, runtime->DescribeMethod(kAssembly, "UnityEngine", type, name).c_str());
+            BE_ANDROID_LOG(Error, kLog, runtime->DescribeMethod(kAssembly, "UnityEngine", type, name).c_str());
             ok = false;
         }
     };
@@ -349,7 +349,7 @@ bool AndroidReadMeshStrides(void* mesh, std::vector<int32_t>& strides) {
             strides.push_back(static_cast<int32_t>(bytes / vertices));
         }
         return true;
-    } catch (const std::exception& error) { LogError(kLog,error.what()); strides.clear(); return false; }
+    } catch (const std::exception& error) { BE_ANDROID_LOG(Error, kLog,error.what()); strides.clear(); return false; }
 }
 
 bool AndroidSubmitMesh(void* mesh, const BetterEndfieldNext::CustomModel::BemComponent& component) {
@@ -394,7 +394,7 @@ bool AndroidSubmitMesh(void* mesh, const BetterEndfieldNext::CustomModel::BemCom
         void* apply_args[]{runtime->Unbox(writable.box),mesh,&flags};
         calls.Call(api.apply,nullptr,apply_args); writable.consumed = true;
         if(component.skip_validation) {
-            LogInfo(kLog,("developer submit C"+std::to_string(component.info.component_id)+
+            BE_ANDROID_LOG(Debug, kLog,("developer submit C"+std::to_string(component.info.component_id)+
                 " vertices="+std::to_string(vertices)+" indices="+std::to_string(indices)+
                 " submeshes="+std::to_string(subs)).c_str());
             return true;
@@ -425,11 +425,11 @@ bool AndroidSubmitMesh(void* mesh, const BetterEndfieldNext::CustomModel::BemCom
             if (sub.start != start || sub.count != count || sub.topology != 0 || sub.base != 0)
                 throw std::runtime_error("submitted draw differs");
         }
-        LogInfo(kLog,("submit/readback PASS C"+std::to_string(component.info.component_id)+
+        BE_ANDROID_LOG(Debug, kLog,("submit/readback PASS C"+std::to_string(component.info.component_id)+
             " vertices="+std::to_string(vertices)+" indices="+std::to_string(indices)+
             " submeshes="+std::to_string(subs)).c_str());
         return true;
-    } catch (const std::exception& error) { LogError(kLog,error.what()); return false; }
+    } catch (const std::exception& error) { BE_ANDROID_LOG(Error, kLog,error.what()); return false; }
 }
 
 void AndroidReleaseUiDonor(void* handle, uint32_t root) {
@@ -438,7 +438,7 @@ void AndroidReleaseUiDonor(void* handle, uint32_t root) {
             "FAssetProxyHandle","Dispose","","System.Void",0);
         void* exception = nullptr;
         runtime->Invoke(dispose.info,runtime->Unbox(handle),nullptr,&exception);
-        if (exception) LogError(kLog,"UI donor handle Dispose failed");
+        if (exception) BE_ANDROID_LOG(Error, kLog,"UI donor handle Dispose failed");
     }
     if (root) runtime->FreeGcHandle(root);
 }
@@ -474,7 +474,7 @@ void* AndroidLoadUiDonor(const std::string& resource, void*& handle, uint32_t& r
         if (!asset) throw std::runtime_error("UI donor resource unavailable");
         return asset;
     } catch (const std::exception& error) {
-        LogError(kLog,error.what());
+        BE_ANDROID_LOG(Error, kLog,error.what());
         AndroidReleaseUiDonor(handle,root); handle=nullptr; root=0; return nullptr;
     }
 }

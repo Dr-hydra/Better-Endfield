@@ -52,10 +52,16 @@ Public Partial Class FormMain
     End Function
 
     Private Async Sub RefreshGameStatus(sender As Object, e As EventArgs)
-        If Primary <> 0 OrElse Not Backend.Connected Then Return
+        If Primary <> 0 OrElse Backend.Closing Then Return
         RefreshTimer.Stop()
         Try
-            Await Overview.RefreshStatusAsync()
+            If Backend.Disconnected Then
+                ' Only one automatic retry after an established session ends.
+                ' An initial connection failure still waits for user navigation.
+                Await ConnectBackendAsync()
+            ElseIf Backend.Connected Then
+                Await Overview.RefreshStatusAsync()
+            End If
         Catch ex As OperationCanceledException When Backend.Closing
         Catch ex As Exception
             Logger.Error(ex, "读取游戏状态失败")

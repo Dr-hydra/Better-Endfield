@@ -51,7 +51,7 @@ Method g_name{{kUnity, "UnityEngine", "Object", "get_name", nullptr, "System.Str
 Method g_id{{kUnity, "UnityEngine", "Object", "GetInstanceID", nullptr, "System.Int32", 0}};
 BE_ResolvedFieldV1 g_base_animator{}, g_animator{};
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::atomic_bool g_enabled{false};
 
 using MorphFn = void(__fastcall*)(void*, float, const void*);
@@ -70,7 +70,7 @@ TrackFn g_next_track = nullptr;
 SetWeightFn g_next_set_weight = nullptr;
 
 void Log(const std::string& message) {
-    g_host->log(g_host->context, kId, message.c_str());
+    g_host->log(g_host->context, kId, BE_Log_Info, message.c_str());
 }
 
 bool Resolve(Method& method) {
@@ -371,8 +371,8 @@ bool Install(Method& method, void* detour, void** next) {
         g_host->create_hook(g_host->context, kId, method.resolved.method_pointer, detour, next) == BE_Result_Ok && *next;
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->log || !host->resolve_method || !host->resolve_field || !host->runtime_invoke ||
         !host->object_unbox || !host->field_get_value_object || !host->copy_managed_string ||
         !host->string_new || !host->create_hook || !host->release_module_hooks) return BE_Result_InvalidArgument;
@@ -424,13 +424,13 @@ void BE_CALL Shutdown() {
     g_host->release_module_hooks(g_host->context, kId);
 }
 
-const BE_ModuleApiV1 kApi{
-    {kId, "Better Endfield Next Face Probe", "0.2.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{
+    {kId, "Better Endfield Next Face Probe", "0.2.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize, &Configure, &Shutdown,
 };
 
 }  // namespace
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &kApi;
 }

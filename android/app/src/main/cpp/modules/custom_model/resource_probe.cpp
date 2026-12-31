@@ -26,12 +26,12 @@ void LogGetterCode(const char* component, const Il2CppRuntime& runtime) {
         for (size_t i = 0; i < size; ++i) {
             line.push_back(digits[bytes[i] >> 4]); line.push_back(digits[bytes[i] & 15]);
         }
-        LogInfo(component, line.c_str());
+        BE_ANDROID_LOG(Debug, component, line.c_str());
     };
     std::array<uint8_t, 256> code{};
     auto address = reinterpret_cast<uintptr_t>(getter);
     if (!read(address, code.data(), code.size())) {
-        LogInfo(component, "getter code read unavailable"); return;
+        BE_ANDROID_LOG(Debug, component, "getter code read unavailable"); return;
     }
     dump(address, code.data(), code.size());
     for (size_t i = 0; i < code.size(); i += 4) {
@@ -55,9 +55,9 @@ ModuleResult CustomModelResourceProbe::Start(Il2CppRuntime& runtime) {
     object_name_ = runtime.ResolveMethodExact("UnityEngine.CoreModule.dll", "UnityEngine",
         "Object", "get_name", "", "System.String", 0);
     if (!delivery.entry || !object_name_.info) {
-        LogInfo(Id(), runtime.DescribeMethod("Common.Beyond.dll", "Beyond.Resource.Runtime",
+        BE_ANDROID_LOG(Debug, Id(), runtime.DescribeMethod("Common.Beyond.dll", "Beyond.Resource.Runtime",
             "BundleLoader.AssetProxy", "_FinishWithAsset").c_str());
-        LogInfo(Id(), runtime.DescribeMethod("UnityEngine.CoreModule.dll", "UnityEngine",
+        BE_ANDROID_LOG(Debug, Id(), runtime.DescribeMethod("UnityEngine.CoreModule.dll", "UnityEngine",
             "Object", "get_name").c_str());
         return {false, "resource delivery/name contract unavailable; no hook installed"};
     }
@@ -75,13 +75,13 @@ ModuleResult CustomModelResourceProbe::Start(Il2CppRuntime& runtime) {
     cached_ptr_ = runtime.ResolveField("UnityEngine.CoreModule.dll", "UnityEngine", "Object", "m_CachedPtr");
     mesh_observation_ready_ = game_object_.info && skinned_renderer_.type_object && renderers_.info &&
         array_length_.info && array_get_.info && shared_mesh_.info && cached_ptr_.info;
-    LogInfo(Id(), runtime.DescribeMethod("UnityEngine.CoreModule.dll", "UnityEngine",
+    BE_ANDROID_LOG(Debug, Id(), runtime.DescribeMethod("UnityEngine.CoreModule.dll", "UnityEngine",
         "Mesh", "GetBonesPerVertexValue").c_str());
-    LogInfo(Id(), mesh_observation_ready_ ? "Mesh observation contracts ready" : "Mesh observation contracts incomplete");
+    BE_ANDROID_LOG(Debug, Id(), mesh_observation_ready_ ? "Mesh observation contracts ready" : "Mesh observation contracts incomplete");
     LogGetterCode(Id(), runtime);
     mesh_layout_ = ProbeLoadedUnityMeshLayout();
     mesh_metadata_ = std::make_unique<MeshSkinMetadataAdapter>(mesh_layout_);
-    LogInfo(Id(), ("dynamic Mesh layout: candidate=" + std::to_string(mesh_layout_.candidate_offset) +
+    BE_ANDROID_LOG(Debug, Id(), ("dynamic Mesh layout: candidate=" + std::to_string(mesh_layout_.candidate_offset) +
         " archive_refs=" + std::to_string(mesh_layout_.named_references) +
         " archive_functions=" + std::to_string(mesh_layout_.archive_functions) +
         " copy_functions=" + std::to_string(mesh_layout_.copy_functions) +
@@ -89,7 +89,7 @@ ModuleResult CustomModelResourceProbe::Start(Il2CppRuntime& runtime) {
         " write_functions=" + std::to_string(mesh_layout_.field_write_functions) +
         " clamp_sites=" + std::to_string(mesh_layout_.clamp_consumers) + " " + mesh_layout_.status).c_str());
     for (const auto offset : mesh_layout_.copy_function_offsets) {
-        LogInfo(Id(), ("dynamic Mesh copy candidate libunity.so+0x" +
+        BE_ANDROID_LOG(Debug, Id(), ("dynamic Mesh copy candidate libunity.so+0x" +
             [&] { char buffer[32]; std::snprintf(buffer, sizeof(buffer), "%zx", offset); return std::string(buffer); }()).c_str());
     }
     instance_.store(this, std::memory_order_release);
@@ -139,7 +139,7 @@ void CustomModelResourceProbe::ObserveMeshes(void* asset) {
         char message[256];
         std::snprintf(message, sizeof(message), "Mesh source native=%p getter=%d candidate_value=%u readable=%s name=",
             reinterpret_cast<void*>(native), bones, observed, read ? "yes" : "no");
-        LogInfo(Id(), (std::string(message) + name).c_str());
+        BE_ANDROID_LOG(Debug, Id(), (std::string(message) + name).c_str());
     }
 }
 
@@ -156,7 +156,7 @@ void CustomModelResourceProbe::Finish(void* proxy, void* asset, void* method) {
             ? std::string{} : command.substr(first + 1, second - first - 1);
         const char* result = name == "overlay_hide" ? "applied" : "unsupported";
         AcknowledgeRuntimeCommand(result);
-        LogInfo("command_pump", ("Unity-thread command " + std::string(result) + ": " + name).c_str());
+        BE_ANDROID_LOG(Debug, "command_pump", ("Unity-thread command " + std::string(result) + ": " + name).c_str());
     }
     if (self && asset && !observing) {
         observing = true;
@@ -170,10 +170,10 @@ void CustomModelResourceProbe::Finish(void* proxy, void* asset, void* method) {
                 char context[160];
                 std::snprintf(context, sizeof(context), "delivery=%llu tid=%ld proxy=%p asset=%p name=",
                     static_cast<unsigned long long>(count), syscall(SYS_gettid), proxy, asset);
-                LogInfo(self->Id(), (std::string(context) + identity).c_str());
+                BE_ANDROID_LOG(Debug, self->Id(), (std::string(context) + identity).c_str());
             }
             self->ObserveMeshes(asset);
-        } catch (...) { LogError(self->Id(), "resource observation failed; original delivery retained"); }
+        } catch (...) { BE_ANDROID_LOG(Error, self->Id(), "resource observation failed; original delivery retained"); }
         observing = false;
     }
     original_(proxy, asset, method);

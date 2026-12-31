@@ -5,9 +5,9 @@ void SceneRebindTests(const std::filesystem::path& package_path) {
     BemPocData fixture;std::string error;
     Check(LoadBem(package_path,fixture,error),error.c_str());
     Check(fixture.components.size()==2 && !fixture.components[0].bones.empty(),"scene fixture needs the two-component skinned palette");
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
-    host.log=[](void*,const char*,const char* text){captured_logs.emplace_back(text?text:"");};g_host=&host;
+    host.log=[](void*,const char*, BE_LogLevel,const char* text){captured_logs.emplace_back(text?text:"");};g_host=&host;
     ConfigureFakeObjectClasses();g_weak_new=TrackedWeak;
     g_weak_target=[](uint32_t h)->void* {auto it=tracked_handles.find(h);return it==tracked_handles.end()?nullptr:it->second;};
     g_array_new_specific=[](void*,uintptr_t count)->void* {auto* array=Make();array->array.resize(count);return array;};

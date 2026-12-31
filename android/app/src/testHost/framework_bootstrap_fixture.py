@@ -75,6 +75,8 @@ STUBS = {
             public void finish(){finishing=true;finishes++;}
             public Intent getIntent(){intentReads++;return new Intent("hostile-setting-patch");}
         }""",
+    "dev/betterendfield/next/ModuleActivity.java":
+        "package dev.betterendfield.next; abstract class ModuleActivity extends android.app.Activity {}",
     "android/util/Log.java": "package android.util; public class Log { public static int w(String tag,String message){return 0;} }",
     "dev/betterendfield/next/OverlaySettingsDiagnostics.java": """package dev.betterendfield.next;
         import android.content.Context;
@@ -126,7 +128,7 @@ def main():
     receiver = app.find("receiver[@" + namespace + "name='.ModulePackageReplacedReceiver']")
     assert activity is not None and receiver is not None
     for name, value in {"exported": "true", "excludeFromRecents": "true", "noHistory": "true",
-                        "taskAffinity": "", "theme": "@android:style/Theme.Translucent.NoTitleBar"}.items():
+                        "taskAffinity": ""}.items():
         assert activity.get(namespace + name) == value, f"Bootstrap activity changed {name} boundary"
     assert not activity.findall("intent-filter"), "Bootstrap is explicit-only, without external data routing"
     assert receiver.get(namespace + "exported") == "false", "Update receiver must not accept external callers"
@@ -141,14 +143,16 @@ def main():
         sources.append(str(path))
     main_sources = repo / "android/app/src/main/java/dev/betterendfield/next"
     sources += [str(main_sources / name) for name in (
-        "FrameworkBootstrapActivity.java", "ModulePackageReplacedReceiver.java", "FrameworkServiceWait.java")]
+        "FrameworkBootstrapActivity.java", "ModulePackageReplacedReceiver.java", "FrameworkServiceWait.java",
+        "Text.java", "UiLanguagePolicy.java")]
+    sources.append(str(repo / "android/app/src/testHost/java/dev/betterendfield/next/AppLanguage.java"))
     sources.append(str(repo / "android/app/src/testHost/java/dev/betterendfield/next/FrameworkBootstrapHostTest.java"))
     classes = output / "classes"
     classes.mkdir(exist_ok=True)
     subprocess.run([args.javac, "-encoding", "UTF-8", "--release", "17", "-proc:none", "-Xlint:all", "-Werror",
                     "-d", str(classes), *sources], check=True)
     subprocess.run([args.java, "-cp", str(classes), "dev.betterendfield.next.FrameworkBootstrapHostTest"], check=True)
-    print("PASS bootstrap manifest: same Application process, explicit transparent bounded Activity, non-exported update-only receiver")
+    print("PASS bootstrap manifest: same Application process, explicit bounded Activity, non-exported update-only receiver")
 
 
 if __name__ == "__main__":

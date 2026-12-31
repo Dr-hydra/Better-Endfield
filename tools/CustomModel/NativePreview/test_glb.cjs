@@ -70,5 +70,11 @@ for (const [i, clip] of a.doc.animations.entries()) {
     assert(test.length === pose.length && test.every((v,k) => Math.abs(v-pose[k]) < 1e-6), clip.name + ' pose ' + f);
   }
 }
-if (reduced) assert(fs.statSync(after).size < fs.statSync(before).size, 'expected smaller GLB');
-console.log(after, b.doc.animations.length, 'clips,', reduced, '/', tracks, 'constant tracks compressed');
+const beforeBytes = fs.statSync(before).size, afterBytes = fs.statSync(after).size;
+console.log(after, b.doc.animations.length, 'clips,', tracks, 'tracks,', beforeBytes, '->', afterBytes, 'bytes');
+if (reduced) {
+  assert(afterBytes < beforeBytes, 'expected smaller GLB');
+  console.log(reduced, 'constant tracks compressed,', beforeBytes - afterBytes, 'bytes saved');
+} else {
+  console.log('skip: 0 reducible constant tracks, size reduction was not tested');
+}

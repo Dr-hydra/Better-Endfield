@@ -31,8 +31,8 @@ static void SampleNow() {
     PumpAndroidPcMouseDiagnostics();
 }
 int main() {
-    BE_HostApiV1 host{};
-    host.log = [](void*, const char*, const char* value) { logs.emplace_back(value); };
+    BE_HostApiV2 host{};
+    host.log = [](void*, const char*, BE_LogLevel, const char* value) { logs.emplace_back(value); };
     host.runtime_invoke = InvokeEngine;
     host.object_unbox = [](void*, void* value) -> void* { return value; };
     host.string_new = [](void*, const char* value) -> void* { return const_cast<char*>(value); };
@@ -49,14 +49,15 @@ int main() {
     SampleNow();
     assert(invocations == 0 && logs.empty());
     g_pc_ui_enabled = true;
-    g_diagnostics_enabled = false;
+    g_mouse_sampling = false;
     SampleNow();
     assert(invocations == 0);
-    g_diagnostics_enabled = true;
+    g_mouse_sampling = true;
     SampleNow();
-    assert(logs.size() == 1 && logs.back().find("lock=0, visible=1") != std::string::npos);
-    assert(logs.back().find("absolute_hook_ready=false") != std::string::npos &&
-        logs.back().find("absolute_events=0, position_reads=0, absolute_valid=false") != std::string::npos);
+    assert(logs.size() == 1 && state.last_lock_state == 0 && state.last_visible == 1);
+    const auto inactive = betterendfieldnext::InspectAndroidPcMouse();
+    assert(!inactive.absolute_events && !inactive.position_reads && !inactive.absolute_valid);
+    assert(logs.back().find("absolute_hook_ready=false") != std::string::npos);
     const int first_calls = invocations;
     PumpAndroidPcMouseDiagnostics();
     assert(invocations == first_calls); // at most four engine samples per second
@@ -68,7 +69,7 @@ int main() {
     state.next_report_tick = 0;
     SampleNow();
     assert(logs.size() == 2 && logs.back().find("edge_samples=2/22") != std::string::npos);
-    assert(logs.back().find("not total movement") != std::string::npos);
+    assert(state.samples == 0 && state.edge_samples == 0); // each report starts a fresh sample window
     betterendfieldnext::PublishAndroidPcMouse(true, true);
     betterendfieldnext::SetAndroidPcCursorRequest(true);
     betterendfieldnext::AddAndroidPcMouseAbsolute(0.25f, 0.5f);
@@ -77,13 +78,15 @@ int main() {
     g_android_pc_absolute_hook_ready = true;
     state.next_report_tick = 0;
     SampleNow();
-    assert(logs.back().find("absolute_hook_ready=true, absolute_events=1, position_reads=1, absolute_valid=true") != std::string::npos);
+    const auto absolute = betterendfieldnext::InspectAndroidPcMouse();
+    assert(absolute.absolute_events == 1 && absolute.position_reads == 1 && absolute.absolute_valid);
+    assert(logs.back().find("absolute_hook_ready=true") != std::string::npos);
     // The additional forced report does not change the stable logging limit.
     logs.pop_back();
     lock_value = 1;
     visible_value = false;
     SampleNow();
-    assert(logs.size() == 3 && logs.back().find("lock=1, visible=0") != std::string::npos);
+    assert(logs.size() == 3 && state.last_lock_state == 1 && state.last_visible == 0);
     reject_axis = true;
     SampleNow();
     const int failures = axis_invocations;
@@ -93,7 +96,9 @@ int main() {
     mouse_position.x = std::numeric_limits<float>::quiet_NaN();
     state.next_report_tick = 0;
     SampleNow();
-    assert(logs.back().find("position=(nan,540.0) [unavailable]") != std::string::npos);
+    assert(logs.back().find("[unavailable]") != std::string::npos);
+    SampleNow();
+    assert(state.samples == 0 && state.edge_samples == 0);
     const int before_suspend = invocations;
     betterendfieldnext::SetAndroidForeground(false);
     SampleNow();
@@ -104,7 +109,7 @@ int main() {
     state.axis_raw = state.screen_width = state.screen_height = nullptr;
     g_android_pc_mouse_diagnostics_reset = true;
     SampleNow();
-    assert(logs.back().find("lock=-1, visible=-1") != std::string::npos);
+    assert(state.last_lock_state == -1 && state.last_visible == -1);
     assert(g_pc_ui_enabled && g_restore_input_type == -1);
     g_host = nullptr;
     std::cout << "PASS Android PC mouse diagnostics: gating, sample/log limits, edges, cursor transitions, exceptions and missing contracts\n";

@@ -23,13 +23,14 @@ public:
 
     void Run();
     void RequestStop();
-    const BE_HostApiV1& Api() const;
+    const BE_HostApiV2& Api() const;
     BE_Result ReleaseHooks(const std::string& module_id);
     BE_Result RetireHooks(const std::string& module_id);
     bool HasAssembly(const std::string& assembly_name) const;
 
 private:
-    static void BE_CALL LogCallback(void* context, const char* module_id,
+    static int BE_CALL LogEnabledCallback(void* context, const char* module_id, BE_LogLevel level);
+    static void BE_CALL LogCallback(void* context, const char* module_id, BE_LogLevel level,
         const char* message);
     static BE_Result BE_CALL ResolveMethodCallback(void* context,
         const BE_MethodDescriptorV1* descriptor, BE_ResolvedMethodV1* result);
@@ -60,7 +61,7 @@ private:
 
     HMODULE host_module_ = nullptr;
     const void* bootstrap_data_ = nullptr;
-    BE_HostApiV1 api_{};
+    BE_HostApiV2 api_{};
     std::unique_ptr<Logger> logger_;
     std::unique_ptr<SettingsStore> settings_;
     std::unique_ptr<DynamicResolver> resolver_;

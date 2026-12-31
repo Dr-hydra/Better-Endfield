@@ -23,20 +23,39 @@ final class OverlaySettingsClient {
     private static final Map<String, String> lastOutcome = new HashMap<>();
     private static final OverlayReconnectPolicy reconnect = new OverlayReconnectPolicy();
     /** Installed exclusively by the scoped libxposed entry; never open preferences with the game Context. */
-    static void initialize(Supplier<SharedPreferences> preferences) {
+    static void initialize(SharedPreferences initial, Supplier<SharedPreferences> preferences) {
         frameworkPreferences = preferences;
-        AppLanguage.read(preferences.get());
+        AppLanguage.read(initial);
     }
-    static java.io.InputStream openCustomVoiceCatalog(Context app) throws java.io.IOException {
+
+    static boolean publishCommandStatus(Context app, String status) {
+        Bundle request = new Bundle();
+        authorize(request);
+        request.putString("status", status);
+        Bundle reply = app.getContentResolver().call(Uri.parse("content://" + OverlaySettingsProvider.AUTHORITY),
+                "command_status", null, request);
+        return reply != null && reply.getBoolean("ok");
+    }
+    static GameResourceStore.VersionedInput openCustomVoiceCatalog(Context app, String revision) throws java.io.IOException {
         Bundle reply = readResource(app, "read_custom_voice_catalog", null);
         android.os.ParcelFileDescriptor file = reply.getParcelable("file");
-        return file == null ? null : new android.os.ParcelFileDescriptor.AutoCloseInputStream(file);
+        if (file == null) return null;
+        if (!revision.equals(reply.getString("revision")) || file.getStatSize() != reply.getLong("length", -1)) {
+            file.close();
+            throw new java.io.IOException("Custom voice catalog changed");
+        }
+        return new GameResourceStore.VersionedInput(
+                new android.os.ParcelFileDescriptor.AutoCloseInputStream(file), revision, reply.getLong("length"));
     }
 
     static java.io.InputStream openCore(Context app,String path) throws java.io.IOException {
         Bundle reply = readResource(app, "read_resource", path);
         android.os.ParcelFileDescriptor file = reply.getParcelable("file");
         if (file == null) throw new java.io.IOException("Missing resource descriptor");
+        if (file.getStatSize() != reply.getLong("length", -1)) {
+            file.close();
+            throw new java.io.IOException("Resource changed");
+        }
         return new GameResourceStore.VersionedInput(
                 new android.os.ParcelFileDescriptor.AutoCloseInputStream(file),
                 reply.getString("version", ""), reply.getLong("length"));
@@ -46,9 +65,9 @@ final class OverlaySettingsClient {
         Bundle request=new Bundle();
         Supplier<SharedPreferences> source=frameworkPreferences;
         if(source==null)throw new java.io.IOException("Resource bridge is not initialized");
-        request.putString(OverlayWriteAuthorization.REQUEST,source.get().getString(OverlayWriteAuthorization.PREFERENCE,""));
         if (path != null) request.putString("path",path);
         try {
+            authorize(request);
             Bundle reply=app.getContentResolver().call(Uri.parse("content://"+OverlaySettingsProvider.AUTHORITY),method,null,request);
             if(reply==null || !reply.getBoolean("success"))throw new java.io.IOException(reply==null?"Resource bridge unavailable":reply.getString("error"));
             return reply;
@@ -177,7 +196,7 @@ final class OverlaySettingsClient {
         if (reply.getBoolean("ok") && previous != null && previous.startsWith("failed")) status += " recovered_from=" + previous;
         // Never log request bodies, tokens, revisions, preference contents or provider error messages.
         OverlaySettingsDiagnostics.record(app, status);
-        if (reply.getBoolean("ok")) android.util.Log.i("BetterEndfieldNext.Overlay", status);
-        else android.util.Log.e("BetterEndfieldNext.Overlay", status);
+        if (reply.getBoolean("ok")) AppLog.i("BetterEndfieldNext.Overlay", status);
+        else AppLog.e("BetterEndfieldNext.Overlay", status);
     }
 }

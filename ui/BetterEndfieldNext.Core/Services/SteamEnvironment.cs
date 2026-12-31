@@ -38,8 +38,13 @@ internal static class SteamEnvironment
         return "";
     }
 
-    public static IReadOnlyList<string> DiscoverLibraries(string executable)
+    public static IReadOnlyList<string> DiscoverLibraries(string executable) => DiscoverLibraries(executable, strict: true, out _);
+
+    // Status screens may still display the primary library if an optional
+    // VDF is unreadable. Deployment checks must see a complete inventory.
+    internal static IReadOnlyList<string> DiscoverLibraries(string executable, bool strict, out bool incomplete)
     {
+        incomplete = false;
         var libraries = new List<string>();
         if (!File.Exists(executable)) return libraries;
         string root = Path.GetDirectoryName(Path.GetFullPath(executable))!;
@@ -47,10 +52,18 @@ internal static class SteamEnvironment
         string file = Path.Combine(root, "steamapps", "libraryfolders.vdf");
         if (File.Exists(file))
         {
-            var folders = SteamKeyValues.Parse(File.ReadAllText(file)).Object("libraryfolders");
-            if (folders is not null)
+            try
+            {
+                var folders = SteamKeyValues.Parse(File.ReadAllText(file)).Object("libraryfolders")
+                    ?? throw new InvalidDataException("Steam library list is missing.");
                 foreach (var (_, folder) in folders.Objects)
-                    if (folder.String("path") is string path && Directory.Exists(Path.Combine(path, "steamapps"))) libraries.Add(Path.GetFullPath(path));
+                    if (folder.String("path") is string path && Directory.Exists(Path.Combine(path, "steamapps")))
+                        libraries.Add(Path.GetFullPath(path));
+            }
+            catch (Exception ex) when (!strict && ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+            {
+                incomplete = true;
+            }
         }
         return libraries.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }

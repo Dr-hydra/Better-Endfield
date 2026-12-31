@@ -28,6 +28,16 @@ final class RuntimeSnapshot {
         try { return Integer.parseInt(values.getOrDefault(name, "0")); }
         catch (NumberFormatException invalid) { return 0; }
     }
+    boolean globalFovReady() {
+        return ready("betterendfieldnext.camera") && number("camera.global_fov_ready") == 1;
+    }
+    boolean globalFovUnavailable() {
+        if (!connected || globalFovReady()) return false;
+        String runtime = values.getOrDefault("runtime", "");
+        String camera = values.getOrDefault("betterendfieldnext.camera", "");
+        return camera.startsWith("failed") || runtime.startsWith("failed") ||
+                "ready".equals(camera) || "startup_complete".equals(runtime);
+    }
     boolean cameraAvailable(int bit) {
         return ready("betterendfieldnext.camera") && (number("camera.capabilities") & bit) != 0;
     }

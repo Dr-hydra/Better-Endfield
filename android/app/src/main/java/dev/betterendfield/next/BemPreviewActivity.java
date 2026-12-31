@@ -291,7 +291,7 @@ public final class BemPreviewActivity extends ModuleActivity {
             }
         } catch(Exception invalid) {
             // Missing optional game data must not disable a self-contained BEM.
-            android.util.Log.w("BetterEndfieldNext.Preview","Local preview file index unavailable");
+            AppLog.w("BetterEndfieldNext.Preview","Local preview file index unavailable");
         }
         return files;
     }

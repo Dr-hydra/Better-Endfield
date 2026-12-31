@@ -30,7 +30,7 @@ void ResolveModelOwnerReloadClass() {
     if (g_host->resolve_class(g_host->context,"Gameplay.Beyond.dll","Beyond.Gameplay.View",
             "BaseModelComponent",&resolved)==BE_Result_Ok && resolved.class_info && resolved.type_object)
         g_base_model_component_class=resolved;
-    else Log("[OwnerReload] BaseModelComponent class unavailable; live instances keep in-place rebind");
+    else BE_LOG(Warn, "[OwnerReload] BaseModelComponent class unavailable; live instances keep in-place rebind");
     // BaseModelComponent is a plain C# object, not a UnityEngine.Component; it
     // is reached through the entity's ObjectMono component: ObjectMono.entity
     // -> Entity.get_modelCom().
@@ -46,7 +46,7 @@ void ResolveModelOwnerReloadClass() {
         }
     }
     if (!g_object_mono_class.type_object || !g_object_mono_entity_field.field_info)
-        Log("[OwnerReload] ObjectMono/Entity binding unavailable; live instances keep in-place rebind");
+        BE_LOG(Warn, "[OwnerReload] ObjectMono/Entity binding unavailable; live instances keep in-place rebind");
     const BE_FieldDescriptorV1 manager_descriptor{"Gameplay.Beyond.dll","Beyond.Gameplay","GameInstance",
         "modelManager","Beyond.Gameplay.View.ModelManager"};
     BE_ResolvedFieldV1 manager_field{};
@@ -59,7 +59,7 @@ void LogOwnerReloadApiState() {
         const auto* contract=Contract(key);
         return contract && contract->resolved ? "1" : "0";
     };
-    Log(std::string("[OwnerReload] api modelPath=")+resolved("model.get_model_path")+
+    BE_LOG(Info, std::string("[OwnerReload] api modelPath=")+resolved("model.get_model_path")+
         " pathHash="+resolved("path_hash.from_string")+
         " pathHashCreate="+resolved("path_hash.create")+
         " instance="+resolved("game_instance.get_instance")+
@@ -119,8 +119,8 @@ void InstallOwnerReloadProxyHooks() {
         g_host->create_hook(g_host->context,kModuleId,preload->pointer,
             reinterpret_cast<void*>(&PrefabProxyPreloadHook),
             reinterpret_cast<void**>(&g_prefab_proxy_preload_original))==BE_Result_Ok && g_prefab_proxy_preload_original)
-        Log("[OwnerReload] prefab proxy preload hook installed");
-    else Log("[OwnerReload] prefab proxy preload hook unavailable");
+        BE_LOG(Warn, "[OwnerReload] prefab proxy preload hook installed");
+    else BE_LOG(Warn, "[OwnerReload] prefab proxy preload hook unavailable");
 }
 
 void InvalidateOwnerPrefabProxies(const std::string& path) {
@@ -139,7 +139,7 @@ void InvalidateOwnerPrefabProxies(const std::string& path) {
         }
         it=g_prefab_proxy_watch.erase(it);
     }
-    Log("Hot switch owner reload prefab proxy invalidate matched="+std::to_string(matched)+
+    BE_LOG(Warn, "Hot switch owner reload prefab proxy invalidate matched="+std::to_string(matched)+
         " unloaded="+std::to_string(unloaded)+" path="+path);
 }
 
@@ -215,7 +215,7 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
     void* new_root=nullptr;
     if (const auto* get_model=Contract("model.get_model_go"); get_model && get_model->resolved)
         new_root=Invoke(get_model,component,nullptr);
-    Log("Hot switch owner reload new root resource="+task.resource+
+    BE_LOG(Info, "Hot switch owner reload new root resource="+task.resource+
         " root="+(new_root?ObjectName(new_root):std::string("<none>")));
     if (const auto* get_animator=Contract("entity.get_animator_com");
         get_animator && get_animator->resolved && task.entity.Get()) {
@@ -227,13 +227,13 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
             if (data) {
                 unsigned char resume=1;void* args[]{data,&resume};uint8_t result=0;
                 const bool called=InvokeValue(change,animator,args,result);
-                Log(std::string("Hot switch owner reload animation rebind ")+(called&&result?"committed":"failed")+
+                BE_LOG(Error, std::string("Hot switch owner reload animation rebind ")+(called&&result?"committed":"failed")+
                     " resource="+task.resource);
-            } else Log("Hot switch owner reload animation data unavailable resource="+task.resource);
-        } else Log("Hot switch owner reload animation contracts unavailable resource="+task.resource);
+            } else BE_LOG(Warn, "Hot switch owner reload animation data unavailable resource="+task.resource);
+        } else BE_LOG(Warn, "Hot switch owner reload animation contracts unavailable resource="+task.resource);
     }
     if (!g_registry.Match(task.resource)) {
-        Log("Hot switch owner reload restored original resource="+task.resource);
+        BE_LOG(Info, "Hot switch owner reload restored original resource="+task.resource);
         return;
     }
     if (new_root && IsNativeObjectAlive(new_root)) {
@@ -246,14 +246,14 @@ void FinishOwnerReload(OwnerReloadTask& task,void* component) {
                 registered=RegisterModelDelivery(new_root,template_root,false,{},lineage,ModelInstanceId(template_root));
                 WatchModelCloneSource(template_root);
             } else {
-                Log("Hot switch owner reload clone lineage unavailable resource="+task.resource);
+                BE_LOG(Warn, "Hot switch owner reload clone lineage unavailable resource="+task.resource);
                 registered=RegisterModelDelivery(new_root,template_root,false);
             }
         } else {
-            Log("Hot switch owner reload template not found resource="+task.resource);
+            BE_LOG(Warn, "Hot switch owner reload template not found resource="+task.resource);
             registered=RegisterModelDelivery(new_root,nullptr,false);
         }
-        Log("Hot switch owner reload delivery registered="+std::to_string(registered?1:0)+
+        BE_LOG(Info, "Hot switch owner reload delivery registered="+std::to_string(registered?1:0)+
             " newRootId="+std::to_string(new_id)+" resource="+task.resource);
     }
 }
@@ -275,11 +275,11 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
     if (path.empty()) path=resource;
     InvalidateOwnerPrefabProxies(path);
     if ((!to_hash || !to_hash->resolved) && (!create_hash || !create_hash->resolved)) {
-        Log("Hot switch owner reload pool discard skipped: path hash contracts unavailable resource="+resource);
+        BE_LOG(Warn, "Hot switch owner reload pool discard skipped: path hash contracts unavailable resource="+resource);
         return;
     }
     if ((!has_discard && !has_discard_unload) || !g_game_instance_model_manager_field.field_info) {
-        Log(std::string("Hot switch owner reload pool discard skipped: discard=")+(has_discard?"1":"0")+
+        BE_LOG(Warn, std::string("Hot switch owner reload pool discard skipped: discard=")+(has_discard?"1":"0")+
             " discardUnload="+(has_discard_unload?"1":"0")+
             " managerField="+(g_game_instance_model_manager_field.field_info?"1":"0")+" resource="+resource);
         return;
@@ -289,7 +289,7 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
     const MethodContract* converter=(to_hash && to_hash->resolved)?to_hash:create_hash;
     void* boxed=Invoke(converter,nullptr,hash_args);
     void* raw=boxed && g_host && g_host->object_unbox?g_host->object_unbox(g_host->context,boxed):nullptr;
-    if (!raw) {Log("Hot switch owner reload pool discard skipped: path hash failed resource="+resource+" path="+path);return;}
+    if (!raw) {BE_LOG(Error, "Hot switch owner reload pool discard skipped: path hash failed resource="+resource+" path="+path);return;}
     void* manager=nullptr;
     if (get_instance && get_instance->resolved) {
         void* instance=Invoke(get_instance,nullptr,nullptr);
@@ -299,7 +299,7 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
     if (!manager) manager=RootTemporary(g_host->field_get_value_object(g_host->context,
         g_game_instance_model_manager_field.field_info,nullptr));
     if (!manager || !IsNativeObjectAlive(manager)) {
-        Log("Hot switch owner reload pool discard skipped: ModelManager unavailable resource="+resource);
+        BE_LOG(Warn, "Hot switch owner reload pool discard skipped: ModelManager unavailable resource="+resource);
         return;
     }
     bool ok=false;
@@ -313,7 +313,7 @@ void DiscardOwnerModelPool(void* component,const std::string& resource) {
         ok=InvokeVoid(discard_unload,manager,args);
         signature="2arg";
     }
-    Log(std::string("Hot switch owner reload pool discard ")+(ok?"ok":"failed")+" signature="+signature+
+    BE_LOG(Error, std::string("Hot switch owner reload pool discard ")+(ok?"ok":"failed")+" signature="+signature+
         " resource="+resource+" path="+path);
 }
 
@@ -330,23 +330,23 @@ void PumpOwnerReload() {
     auto task=std::move(*due);g_owner_reload_tasks.erase(due);
     void* component=task->Component();
     if (!component || !IsNativeObjectAlive(component)) {
-        Log("Hot switch owner reload dropped resource="+task->resource+" reason=component-destroyed");return;
+        BE_LOG(Warn, "Hot switch owner reload dropped resource="+task->resource+" reason=component-destroyed");return;
     }
     if (task->step==0) {
-        Log("Hot switch owner reload step=remove resource="+task->resource+" root="+ObjectName(task->Root())+
+        BE_LOG(Info, "Hot switch owner reload step=remove resource="+task->resource+" root="+ObjectName(task->Root())+
             " rootId="+std::to_string(task->old_root_id));
         if (!InvokeVoid(Contract("model.remove_main_part"),component,nullptr)) {
-            Log("Hot switch owner reload failed step=remove resource="+task->resource);return;
+            BE_LOG(Error, "Hot switch owner reload failed step=remove resource="+task->resource);return;
         }
         task->step=1;task->ready_ms=GetTickCount64()+80;
         g_owner_reload_tasks.push_back(std::move(task));
         return;
     }
     if (task->step==1) {
-        Log("Hot switch owner reload step=load resource="+task->resource);
+        BE_LOG(Info, "Hot switch owner reload step=load resource="+task->resource);
         DiscardOwnerModelPool(component,task->resource);
         if (!InvokeVoid(Contract("model.load_main_model_sync"),component,nullptr)) {
-            Log("Hot switch owner reload failed step=load resource="+task->resource);return;
+            BE_LOG(Error, "Hot switch owner reload failed step=load resource="+task->resource);return;
         }
         task->step=2;task->ready_ms=GetTickCount64()+16;task->wait_started_ms=GetTickCount64();
         g_owner_reload_tasks.push_back(std::move(task));
@@ -361,11 +361,11 @@ void PumpOwnerReload() {
     if (!new_root || !IsNativeObjectAlive(new_root) || new_id==task->old_root_id) {
         if (!task->waiting_logged) {
             task->waiting_logged=true;
-            Log("Hot switch owner reload waiting for new root resource="+task->resource+
+            BE_LOG(Info, "Hot switch owner reload waiting for new root resource="+task->resource+
                 " oldRootId="+std::to_string(task->old_root_id)+" currentId="+std::to_string(new_id));
         }
         if (GetTickCount64()-task->wait_started_ms>5000) {
-            Log("Hot switch owner reload failed step=wait resource="+task->resource+" timeoutMs=5000");
+            BE_LOG(Error, "Hot switch owner reload failed step=wait resource="+task->resource+" timeoutMs=5000");
             return;
         }
         task->ready_ms=GetTickCount64()+16;
@@ -373,6 +373,6 @@ void PumpOwnerReload() {
         return;
     }
     FinishOwnerReload(*task,component);
-    Log("Hot switch owner reload committed resource="+task->resource+" revision="+std::to_string(task->revision)+
+    BE_LOG(Info, "Hot switch owner reload committed resource="+task->resource+" revision="+std::to_string(task->revision)+
         " oldRootId="+std::to_string(task->old_root_id)+" newRootId="+std::to_string(new_id));
 }

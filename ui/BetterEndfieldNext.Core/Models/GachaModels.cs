@@ -25,6 +25,7 @@ public sealed class GachaRecord
     [JsonPropertyName("poolName")] public string? PoolName { get; set; }
     [JsonPropertyName("isFree")] public bool IsFree { get; set; }
     [JsonPropertyName("isNew")] public bool IsNew { get; set; }
+    internal GachaRecord Copy() => (GachaRecord)MemberwiseClone();
     public string Name => CharName ?? WeaponName ?? "未知物品";
 }
 

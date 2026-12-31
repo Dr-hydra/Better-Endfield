@@ -1,10 +1,11 @@
 # MMD import JVM checks
 
 Uses the production Java parser, archive reader and import planner without Android or Gradle.
-Provide a directory containing Commons Compress 1.28.0, xz 1.10 and its Commons IO,
-Codec and Lang dependencies:
+The runner uses Python to find Commons Compress 1.28.0, xz 1.10 and the Commons IO,
+Codec and Lang dependencies in the local Gradle cache. An explicit directory takes priority.
 
 ```powershell
+./native/tests/android_mmd_import/Run.ps1
 ./native/tests/android_mmd_import/Run.ps1 -DependencyDirectory C:/path/to/jars
 ```
 

@@ -1,10 +1,11 @@
 Imports System.Text.Json
+Imports BetterEndfieldNext.Core.Services
 Imports Microsoft.Win32
 
 ''' <summary>
 ''' 「设置」页右页。原先走 <c>schema.getPage</c> 动态渲染，现已改为固定页面。
 ''' <para>
-''' 四个分区走侧栏：运行路径 / 加载方式 / 快捷方式 / 个性化。
+''' 设置侧栏按功能分区。
 ''' 「个性化」中的页面主题、配色与背景走本地 Settings。
 ''' 语言与明暗模式走 <c>app.Language</c> / <c>app.Theme</c>。
 ''' </para>
@@ -23,6 +24,7 @@ Partial Public Class SettingsPage
         Me.Backend = backend
         InitializeComponent()
         InitializePersonalization()
+        InitializeLogging()
         BindEvents()
     End Sub
 
@@ -75,6 +77,7 @@ Partial Public Class SettingsPage
         PageTheme.Apply(Me)
         SectionPaths.Visibility = If(section = "paths", Visibility.Visible, Visibility.Collapsed)
         SectionLoader.Visibility = If(section = "loader", Visibility.Visible, Visibility.Collapsed)
+        SectionLogging.Visibility = If(section = "logging", Visibility.Visible, Visibility.Collapsed)
         SectionShortcuts.Visibility = If(section = "shortcuts", Visibility.Visible, Visibility.Collapsed)
         SectionPersonalization.Visibility =
             If(section = "personalization" OrElse section = "colors" OrElse section = "background" OrElse section = "appearance",
@@ -93,6 +96,7 @@ Partial Public Class SettingsPage
             LanguageCombo.SelectedValue = DesktopRpc.ValueText(AppSection(), "language")
             ThemeCombo.SelectedValue = DesktopRpc.ValueText(AppSection(), "theme")
             ApplyPaths()
+            ApplyLogging()
         Finally
             Loading = False
         End Try
@@ -483,6 +487,100 @@ Partial Public Class SettingsPage
         Dim tag = TryCast(ThemeCombo.SelectedValue, String)
         If tag Is Nothing Then Return
         Await PatchAsync("app.Theme", tag)
+    End Function
+
+#End Region
+
+#Region "日志与诊断"
+
+    Private ReadOnly ModuleLogLevels As New Dictionary(Of String, MyComboBox)
+    Private UpdatingLogs As Boolean
+
+    Private Sub InitializeLogging()
+        BindLogLevel(LogLevelCombo, "Level")
+        For Each item In {("manager", "桌面管理器"), ("host", "游戏内宿主"), ("hooks", "Hook"),
+                          ("model", "开屏"), ("custom_model", "第三方模型"), ("voice", "配音语言"),
+                          ("music", "音乐更换"), ("camera", "相机与 MMD"), ("media_screen", "会客室媒体屏"),
+                          ("combat_stats", "战斗数据"), ("actions", "持续冲刺"), ("ui", "界面增强"),
+                          ("gacha", "寻访查询"), ("weapon_appearance", "管理员外观")}
+            Dim combo As New MyComboBox With {.Height = 32, .SelectedValuePath = "Tag"}
+            ModuleLogLevels.Add(item.Item1, combo)
+            AddOption(combo, "跟随全局", "inherit")
+            BindLogLevel(combo, "Modules." & item.Item1)
+            LogModuleRows.Children.Add(New BeRow(TrSource(item.Item2), combo))
+        Next
+        AddHandler LogFolderButton.Click, Sub() OpenFolder(DiagnosticLogs.Folder)
+        AddHandler ExportLogsButton.Click, Async Sub() Await ExportLogsAsync()
+        AddHandler ClearLogsButton.Click, Async Sub() Await ClearLogsAsync()
+    End Sub
+
+    Private Sub BindLogLevel(combo As MyComboBox, key As String)
+        For Each item In {("关闭", "off"), ("错误 · Error", "error"), ("警告 · Warn", "warn"),
+                          ("信息 · Info", "info"), ("调试 · Debug", "debug"), ("追踪 · Trace", "trace")}
+            AddOption(combo, item.Item1, item.Item2)
+        Next
+        AddHandler combo.SelectionChanged, Async Sub()
+            If UpdatingLogs OrElse Loading OrElse Not Backend.Connected Then Return
+            Dim value = TryCast(combo.SelectedValue, String)
+            If String.IsNullOrEmpty(value) Then Return
+            Await Backend.RunAsync(Async Function()
+                Try
+                    Await Backend.PatchAsync("mod.Logging." & key, value)
+                    BetterEndfieldGuiLogger.Reload()
+                    AppConfig = Await Backend.CallAsync("config.get")
+                Finally
+                    ApplyLogging()
+                End Try
+            End Function, SectionLogging)
+        End Sub
+    End Sub
+
+    Private Sub ApplyLogging()
+        UpdatingLogs = True
+        Try
+            Dim logging = DesktopRpc.Field(DesktopRpc.Field(AppConfig, "mod"), "logging")
+            Dim moduleLevels = DesktopRpc.Field(logging, "modules")
+            LogLevelCombo.SelectedValue = DesktopRpc.ValueText(logging, "level")
+            If LogLevelCombo.SelectedIndex < 0 Then LogLevelCombo.SelectedValue = "info"
+            For Each item In ModuleLogLevels
+                Dim level = DesktopRpc.ValueText(moduleLevels, item.Key)
+                item.Value.SelectedValue = If(String.IsNullOrEmpty(level), "inherit", level)
+            Next
+        Finally
+            UpdatingLogs = False
+        End Try
+    End Sub
+
+    Private Async Function ExportLogsAsync() As Task
+        Dim dialog As New SaveFileDialog With {
+            .Title = TrSource("导出日志"), .FileName = $"BetterEndfield-{DateTime.Now:yyyyMMdd-HHmmss}.zip",
+            .DefaultExt = ".zip", .Filter = "ZIP (*.zip)|*.zip"}
+        If Not dialog.ShowDialog(Window.GetWindow(Me)).GetValueOrDefault() Then Return
+        Dim destination = dialog.FileName
+        Await Backend.RunAsync(Async Function()
+            Dim count = Await Task.Run(Function() DiagnosticLogs.Export(destination))
+            If count > 0 Then
+                Hint(TrSource("日志已导出"), HintType.Green)
+            Else
+                Hint(TrSource("暂无可导出的日志"), HintType.Blue)
+            End If
+        End Function, SectionLogging)
+    End Function
+
+    Private Async Function ClearLogsAsync() As Task
+        Dim dialog As New BeConfirmDialog(TrSource("清空日志？"),
+            {TrSource("将删除本软件保存的运行日志，保留战斗记录和已导出的文件。")},
+            TrSource("清空日志"), TrSource("取消"), True) With {.Owner = Window.GetWindow(Me)}
+        If Not dialog.ShowDialog().GetValueOrDefault() Then Return
+        Await Backend.RunAsync(Async Function()
+            Await Backend.PatchAsync("mod.Logging.Clear", "clear")
+            Dim failed = Await Task.Run(Function() DiagnosticLogs.Clear())
+            If failed = 0 Then
+                Hint(TrSource("日志已清空"), HintType.Green)
+            Else
+                Hint(TrSource("部分日志暂时无法清空"), HintType.Red)
+            End If
+        End Function, SectionLogging)
     End Function
 
 #End Region

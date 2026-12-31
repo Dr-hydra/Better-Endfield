@@ -125,12 +125,17 @@ final class AboutPage {
                 () -> DistributionUpdater.cancelled.set(true)));
         if (!resourceStatus.isEmpty()) rows.add(new BemText("resource_status", resourceStatus));
 
-        rows.add(new BemCaption("diagnostics_caption", Text.of("诊断日志")));
+        rows.add(new BemCaption("diagnostics_caption", Text.of("日志与诊断")));
+        rows.add(new BemChoice("log_level", Text.of("全局日志级别"), levelName(AppLog.settings().level),
+                () -> showLogLevel(null)));
+        rows.add(new BemChoice("module_log_levels", Text.of("模块日志级别"), Text.of("高级设置"),
+                this::showModuleLevels));
         rows.add(new BemText("diagnostics_text",
                 Text.of("导出模块与游戏运行日志，用于反馈问题。读取游戏侧日志需要授予 root 权限。")));
-        rows.add(new BemActions("diagnostics_actions", Collections.singletonList(
+        rows.add(new BemActions("diagnostics_actions", Arrays.asList(
                 new BemActionItem(exportRunning ? Text.of("正在导出…") : Text.of("导出日志"), false,
-                        this::exportDiagnostics))));
+                        this::exportDiagnostics),
+                new BemActionItem(Text.of("清空日志"), false, this::confirmClear))));
         if (!exportResult.isEmpty()) rows.add(new BemText("export_result", exportResult));
 
         rows.add(new BemCaption("project_caption", Text.of("项目")));
@@ -199,6 +204,82 @@ final class AboutPage {
                 render();
             });
         });
+    }
+
+    private static String levelName(int level) {
+        return switch (level) {
+            case LogSettings.OFF -> Text.of("关闭");
+            case LogSettings.ERROR -> Text.of("错误 · Error");
+            case LogSettings.WARN -> Text.of("警告 · Warn");
+            case LogSettings.INFO -> Text.of("信息 · Info");
+            case LogSettings.DEBUG -> Text.of("调试 · Debug");
+            case LogSettings.TRACE -> Text.of("追踪 · Trace");
+            default -> Text.of("跟随全局");
+        };
+    }
+
+    private static String moduleName(String module) {
+        return switch (module) {
+            case "manager" -> Text.of("管理器");
+            case "host" -> Text.of("游戏内宿主");
+            case "hooks" -> "Hook";
+            case "model" -> Text.of("开屏");
+            case "custom_model" -> Text.of("第三方模型");
+            case "voice" -> Text.of("配音语言");
+            case "camera" -> Text.of("相机与 MMD");
+            case "media_screen" -> Text.of("会客室媒体屏");
+            case "ui" -> Text.of("界面增强");
+            case "actions" -> Text.of("持续冲刺");
+            case "weapon_appearance" -> Text.of("管理员外观");
+            case "display" -> Text.of("显示增强");
+            default -> module;
+        };
+    }
+
+    void showLogLevel(String module) {
+        LogSettings settings = AppLog.settings();
+        int offset = module == null ? 0 : 1;
+        int selected = module == null ? settings.level : settings.modules.getOrDefault(module, -1);
+        String[] items = new String[LogSettings.LEVELS.length + offset];
+        for (int i = 0; i < items.length; i++) items[i] = levelName(i - offset);
+        new AlertDialog.Builder(activity)
+                .setTitle(module == null ? Text.of("全局日志级别") : moduleName(module))
+                .setSingleChoiceItems(items, selected + offset, (dialog, which) -> {
+                    dialog.dismiss();
+                    saveLogging(AppLog.settings().change(module, which - offset), false);
+                }).setNegativeButton(Text.of("取消"), null).show();
+    }
+
+    private void showModuleLevels() {
+        LogSettings settings = AppLog.settings();
+        String[] items = new String[LogSettings.MODULES.length];
+        for (int i = 0; i < items.length; i++) {
+            String id = LogSettings.MODULES[i];
+            items[i] = moduleName(id) + "    " + levelName(settings.modules.getOrDefault(id, -1));
+        }
+        new AlertDialog.Builder(activity).setTitle(Text.of("模块日志级别"))
+                .setItems(items, (dialog, which) -> showLogLevel(LogSettings.MODULES[which]))
+                .setNegativeButton(Text.of("取消"), null).show();
+    }
+
+    private void confirmClear() {
+        new AlertDialog.Builder(activity).setTitle(Text.of("清空日志？"))
+                .setMessage(Text.of("清空本软件保存的运行日志。未运行的游戏会在下次启动时清理，已导出的文件不受影响。"))
+                .setNegativeButton(Text.of("取消"), null)
+                .setPositiveButton(Text.of("清空日志"), (dialog, which) -> saveLogging(AppLog.settings().cleared(), true))
+                .show();
+    }
+
+    private void saveLogging(LogSettings value, boolean clear) {
+        if (closed) return;
+        String encoded = value.encode();
+        if (!FrameworkSettings.commit(FrameworkSettings.open(activity), java.util.Map.of(LogSettings.KEY, encoded))) {
+            Toast.makeText(activity, Text.of("设置保存失败"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean ok = AppLog.configure(encoded);
+        if (clear) exportResult = Text.of(ok ? "日志清理请求已保存" : "部分日志暂时无法清空");
+        render();
     }
 
     private void exportDiagnostics() {

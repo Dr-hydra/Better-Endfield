@@ -3,10 +3,8 @@ import copy
 import importlib.util
 import io
 import json
-import os
 from pathlib import Path
 import struct
-import subprocess
 import tempfile
 import unittest
 
@@ -15,6 +13,7 @@ import bem_v11
 import bem_v13
 import bem_v14
 import bem_projects
+from bem_test_support import uses_validator, validate
 from bem_tool import check_geometry, main
 
 spec = importlib.util.spec_from_file_location('multi_resource_example',
@@ -28,12 +27,7 @@ class Bem14Tests(unittest.TestCase):
         self.root = Path(self.temp.name); self.path = self.root / 'multi.bem'
         self.b = example.fixture()
 
-    def native(self, path, expected=True):
-        validator = os.environ.get('BEM_VALIDATOR')
-        if validator:
-            result = subprocess.run([validator, str(path)], capture_output=True)
-            self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
-
+    @uses_validator
     def test_roundtrip_shared_payloads_distinct_resource_donors(self):
         self.b.write(self.path)
         self.assertEqual(bem.package_minor(self.path), 4)
@@ -43,7 +37,7 @@ class Bem14Tests(unittest.TestCase):
         self.assertEqual(m['target']['components'][0]['mesh_name'], m['target']['components'][1]['mesh_name'])
         self.assertEqual(m['meshes'][0]['streams'][0], m['meshes'][1]['streams'][0])
         self.assertNotEqual(m['meshes'][0]['bones'], m['meshes'][1]['bones'])
-        self.native(self.path)
+        validate(self, self.path)
 
     def test_resource_filter_rebuilds_morph_payload_closure(self):
         self.b.write(self.path)
@@ -97,39 +91,56 @@ class Bem14Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Duplicate mesh identity'):
             bem.validate_manifest(m, len(self.b.payloads))
 
+    @uses_validator
     def test_resource_root_renderer_and_disjoint_platform_roots(self):
         m = self.b.m; m['target']['components'][2]['renderer_path'] = ''
         m['target']['resources'][0]['platforms'] = ['android-arm64']
         m['target']['resources'][1].update(name='body', asset_path='assets/synthetic/body.prefab')
         bem.validate_manifest(m, len(self.b.payloads))
-        self.b.write(self.path); self.native(self.path)
+        self.b.write(self.path); validate(self, self.path)
 
+    @uses_validator
     def test_native_schema_target_boundaries(self):
         self.b.write(self.path); raw = self.path.read_bytes()
         mutations = {
-            'duplicate-platform-root': lambda m: m['target']['resources'][1].update(name='body', asset_path='assets/synthetic/body.prefab'),
-            'unknown-resource': lambda m: m['target']['components'][0].update(resource='absent'),
-            'renderer-kind-mismatch': lambda m: m['component_rules'][0]['candidates'][0].update(mesh=2),
-            'empty-alias-field': lambda m: m['target']['components'][0].update(bone_name_aliases=[]),
-            'extra-resource-field': lambda m: m['target']['resources'][0].update(extra=True),
-            'empty-snapshot': lambda m: m['target'].update(snapshot=''),
-            'snapshot-nul': lambda m: m['target'].update(snapshot='bad\0snapshot'),
-            'mesh-name-nul': lambda m: m['target']['components'][0].update(mesh_name='bad\0name'),
-            'bone-name-nul': lambda m: m['target']['components'][0]['bone_names'].append('bad\0name'),
-            'material-name-nul': lambda m: m['target']['components'][0]['materials'].append('bad\0name'),
-            'path-nul': lambda m: m['target']['components'][0].update(renderer_path='bad\0path'),
-            'path-traversal': lambda m: m['target']['components'][0].update(renderer_path='Mesh/../body'),
-            'component-id-bool': lambda m: m['target']['components'][0].update(id=False),
-            'resource-lod-mismatch': lambda m: m['target']['components'][0].update(renderer_path='Mesh_all/lod1/shared_mesh'),
+            'duplicate-platform-root': ('Duplicate resource root for platform',
+                       lambda m: m['target']['resources'][1].update(name='body', asset_path='assets/synthetic/body.prefab')),
+            'unknown-resource': ('Component resource is missing',
+                       lambda m: m['target']['components'][0].update(resource='absent')),
+            'renderer-kind-mismatch': ('Replacement uses cross-resource donors',
+                       lambda m: m['component_rules'][0]['candidates'][0].update(mesh=2)),
+            'empty-alias-field': ('BEM 1.4 uses resource-local bone identities',
+                       lambda m: m['target']['components'][0].update(bone_name_aliases=[])),
+            'extra-resource-field': ('Invalid resource fields',
+                       lambda m: m['target']['resources'][0].update(extra=True)),
+            'empty-snapshot': ('Invalid string',
+                       lambda m: m['target'].update(snapshot='')),
+            'snapshot-nul': ('Invalid string',
+                       lambda m: m['target'].update(snapshot='bad\0snapshot')),
+            'mesh-name-nul': ('Invalid string',
+                       lambda m: m['target']['components'][0].update(mesh_name='bad\0name')),
+            'bone-name-nul': ('Invalid string',
+                       lambda m: m['target']['components'][0]['bone_names'].append('bad\0name')),
+            'material-name-nul': ('Invalid string',
+                       lambda m: m['target']['components'][0]['materials'].append('bad\0name')),
+            'path-nul': ('Invalid receiver path',
+                       lambda m: m['target']['components'][0].update(renderer_path='bad\0path')),
+            'path-traversal': ('Invalid receiver path segment',
+                       lambda m: m['target']['components'][0].update(renderer_path='Mesh/../body')),
+            'component-id-bool': ('Expected unsigned integer',
+                       lambda m: m['target']['components'][0].update(id=False)),
+            'resource-lod-mismatch': ('Receiver path/resource LOD differs',
+                       lambda m: m['target']['components'][0].update(renderer_path='Mesh_all/lod1/shared_mesh')),
         }
-        for name, mutate in mutations.items():
+        for name, (reason, mutate) in mutations.items():
             m = copy.deepcopy(self.b.m); mutate(m)
             with self.subTest(boundary=name):
                 with self.assertRaises(ValueError): bem.validate_manifest(m, len(self.b.payloads))
                 path = self.root / (name + '.bem'); example._rewrite_manifest(raw, m, path)
                 with self.assertRaises(ValueError): bem.read_package(path)
-                self.native(path, False)
+                validate(self, path, reject=reason)
 
+    @uses_validator
     def test_exact_mesh_all_lod_contract_without_guessing_custom_paths(self):
         for path in ('Mesh_all/lod1/body', 'Mesh_all/lod1'):
             m = copy.deepcopy(self.b.m); m['target']['components'][0]['renderer_path'] = path
@@ -140,7 +151,7 @@ class Bem14Tests(unittest.TestCase):
             m = copy.deepcopy(self.b.m); m['target']['components'][0]['renderer_path'] = path
             with self.subTest(path=path):
                 bem.validate_manifest(m, len(self.b.payloads))
-                bem.write_package(self.path, m, self.b.payloads); self.native(self.path)
+                bem.write_package(self.path, m, self.b.payloads); validate(self, self.path)
 
     def test_cross_resource_bone_material_and_replacement_rejected(self):
         changes = [
@@ -177,23 +188,29 @@ class Bem14Tests(unittest.TestCase):
         p = list(self.b.payloads); p[m['meshes'][2]['streams'][0]['payload']] = bytes(35)
         with self.assertRaisesRegex(ValueError, 'stream length'): check_geometry(m, p)
 
+    @uses_validator
     def test_old_headers_cannot_silently_accept_14_fields(self):
         for minor in (0, 1, 2, 3):
             with self.subTest(minor=minor), self.assertRaisesRegex(ValueError, '1.4'):
                 bem.validate_manifest(self.b.m, len(self.b.payloads), minor)
         valid = example.native_fixtures(self.root)
-        self.native(valid)
-        for path in self.root.glob('*invalid.bem'):
+        validate(self, valid)
+        for filename, reason in (
+                ('cross-resource-donor-invalid.bem', 'Cross-resource donor reference'),
+                ('downgraded-header-invalid.bem', 'Unsupported required capability'),
+                ('resource-lod-mismatch-invalid.bem', 'Receiver path/resource LOD differs')):
+            path = self.root / filename
             with self.assertRaises(ValueError): bem.read_package(path)
-            self.native(path, False)
+            validate(self, path, reject=reason)
         from test_bem_v11 import fixture
-        for change in (lambda m: m['meshes'][0].update(renderer_kind='skinned'),
-                       lambda m: m['target']['components'][0].update(renderer_path='Mesh/body'),
-                       lambda m: m['target'].update(id='new-style-id')):
+        for reason, change in (
+                ('Renderer kind requires explicit resource targets', lambda m: m['meshes'][0].update(renderer_kind='skinned')),
+                ('Resource components require explicit resource targets', lambda m: m['target']['components'][0].update(renderer_path='Mesh/body')),
+                ('Mixed target structure', lambda m: m['target'].update(id='new-style-id'))):
             old = fixture(); old.write(self.path); old_raw = self.path.read_bytes(); change(old.m)
             with self.assertRaisesRegex(ValueError, '1.4'): bem.validate_manifest(old.m, len(old.payloads), 1)
             example._rewrite_manifest(old_raw, old.m, self.path)
-            self.native(self.path, False)
+            validate(self, self.path, reject=reason)
 
     def test_build_unpack_pack_validate_and_cli_resource_output(self):
         task = example.create(self.root / 'creator')
@@ -252,7 +269,7 @@ class Bem14Tests(unittest.TestCase):
         for command, extra in [('inspect', []), ('unpack', ['-o', str(self.root / 'staged')])]:
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                self.assertEqual(main([command, str(archive), *extra]), 0)
+                self.assertEqual(main([command, str(archive), *extra]), 0, f"{command}: {output.getvalue()}")
             result = json.loads(output.getvalue())
             self.assertFalse(result['issues'])
             self.assertEqual({p['package']['package_id'] for p in result['packages']}, set(expected))

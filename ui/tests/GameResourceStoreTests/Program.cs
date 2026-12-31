@@ -55,10 +55,20 @@ try
     File.WriteAllText(Path.Combine(snapshot.Root, "data.json"), "broken");
     bool truncated = false; try { snapshot.File("data.json"); } catch (InvalidDataException) { truncated = true; }
     Check(truncated, "wrong payload length");
+    Check(GameResourceStore.Resolve("core", root)?.Version == "1.6.3.2", "a corrupt latest directory is skipped before selecting an unpinned snapshot");
+    File.WriteAllText(Path.Combine(root, "state.json"), "{\"core.windows\":\"1.6.3.10\"}");
+    Check(GameResourceStore.Resolve("core", root) is null, "a damaged explicit selection never falls through to another version");
+    Pack("1.6.3.10");
     File.WriteAllText(Path.Combine(root, "state.json"), "{\"core.windows\":\"1.6.3.2\"}");
     Check(GameResourceStore.Resolve("core", root)!.Version == "1.6.3.2", "pinned rollback");
     File.WriteAllText(Path.Combine(root, "state.json"), "{\"core.windows\":\"0.0.0.1\"}");
     Check(GameResourceStore.Resolve("core", root) is null, "missing pinned version does not silently upgrade");
+
+    File.WriteAllText(Path.Combine(root, "core/windows/.bundled"), "bad\n");
+    File.WriteAllText(Path.Combine(root, "state.json"), "{\"core.windows\":\"1.6.3.2\"}");
+    Check(GameResourceStore.Resolve("core", root)?.Version == "1.6.3.2", "broken marker honors a complete explicit selection");
+    File.WriteAllText(Path.Combine(root, "state.json"), "[]");
+    Check(GameResourceStore.Resolve("core", root) is null, "invalid state and marker cannot select a random version");
 
     // App update (.bundled marker token mismatch) unconditionally resets to bundled baseline,
     // while matching token preserves post-update core selection.

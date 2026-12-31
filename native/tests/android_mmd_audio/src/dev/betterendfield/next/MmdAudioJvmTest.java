@@ -95,6 +95,10 @@ public final class MmdAudioJvmTest {
         snapshot(token, READY, 0, 120, false);
         accepted(token, GAIN, 0.8); near(player.leftGain, 0.4, "ready gain is queued"); worker().drain();
         near(player.leftGain, 0.8, "ready gain applied");
+        accepted(token, GAIN, 2); worker().drain();
+        near(player.leftGain, 1, "legacy gain capped at unity");
+        accepted(token, GAIN, -1); worker().drain();
+        near(player.rightGain, 0, "negative gain capped at silence");
     }
     private static void playPausePollResume() {
         long token = ready("play.mp3"); MediaPlayer player = MediaPlayer.latest();

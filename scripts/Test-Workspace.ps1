@@ -9,6 +9,8 @@ param(
     [string[]]$Suite,
     [string[]]$GameVersion,
     [switch]$AllowGame,
+    [switch]$LocalBuild,
+    [switch]$SystemTemp,
     [string]$Output,
     [string]$Registry
 )
@@ -23,6 +25,8 @@ if ($WorkspaceConfig) { $testArguments += @('--workspace-config', $WorkspaceConf
 if ($List) { $testArguments += '--list' }
 if ($Plan) { $testArguments += '--plan' }
 if ($AllowGame) { $testArguments += '--allow-game' }
+if ($LocalBuild) { $testArguments += '--local-build' }
+if ($SystemTemp) { $testArguments += '--system-temp' }
 foreach ($testFilter in @(
     @{ Name = 'module'; Values = $Module },
     @{ Name = 'platform'; Values = $Platform },

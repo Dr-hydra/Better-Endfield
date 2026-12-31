@@ -66,7 +66,7 @@ final class GameOverlay extends OverlayUi {
     private RuntimeSnapshot snapshot = RuntimeSnapshot.offline();
     private OverlayFeatures shown = OverlayFeatures.off();
     private String shownLanguage = "";
-    private boolean resumed, closed, details, bridgeError, movementAllowed, large;
+    private boolean resumed, closed, details, bridgeError, movementAllowed, large, featuresUnavailable;
     private int selectedTab;
     private boolean autoSnap, docked;
     private OverlayGeometry.Rect lastSafeArea;
@@ -81,7 +81,7 @@ final class GameOverlay extends OverlayUi {
             if (!current.panel() && !preview) { pause(); return; }
             if (!current.equals(shown) || !AppLanguage.tag().equals(shownLanguage)) rebuild();
             else if (isOpen()) refreshState();
-            main.postDelayed(this, 500);
+            main.postDelayed(this, featuresUnavailable ? 2_000 : 500);
         }
     };
 
@@ -91,8 +91,8 @@ final class GameOverlay extends OverlayUi {
             final Map<Activity, GameOverlay> surfaces = new HashMap<>();
             @Override public void onActivityResumed(Activity activity) {
                 try {
-                    OverlayFeatures current = OverlayFeatures.read(settings.get());
                     GameOverlay deck = surfaces.get(activity);
+                    OverlayFeatures current = deck == null ? OverlayFeatures.read(settings.get()) : deck.readFeatures();
                     if (current.panel() && !sessionDismissed && deck == null) {
                         deck = new GameOverlay(activity, false, settings);
                         surfaces.put(activity, deck);
@@ -100,14 +100,14 @@ final class GameOverlay extends OverlayUi {
                     if (deck != null) deck.resume(current.panel());
                     if (RuntimeBootstrap.loaded()) NativeCommandBridge.foreground(true);
                 } catch (RuntimeException | LinkageError error) {
-                    android.util.Log.e("BetterEndfieldNext.Overlay", "resume failed", error);
+                    AppLog.e("BetterEndfieldNext.Overlay", "resume failed", error);
                 }
             }
             @Override public void onActivityPaused(Activity activity) {
                 GameOverlay deck = surfaces.get(activity);
                 if (deck != null) deck.pause();
                 try { if (RuntimeBootstrap.loaded()) NativeCommandBridge.foreground(false); }
-                catch (RuntimeException | LinkageError error) { android.util.Log.e("BetterEndfieldNext.Overlay", "suspend bridge failed", error); }
+                catch (RuntimeException | LinkageError error) { AppLog.e("BetterEndfieldNext.Overlay", "suspend bridge failed", error); }
             }
             @Override public void onActivityDestroyed(Activity activity) {
                 GameOverlay deck = surfaces.remove(activity);
@@ -460,12 +460,14 @@ final class GameOverlay extends OverlayUi {
     private OverlayFeatures readFeatures() {
         try {
             SharedPreferences current = settings.get();
-            if (current == null) return OverlayFeatures.off();
+            if (current == null) { featuresUnavailable = true; return shown; }
             AppLanguage.read(current);
             applyAppearance(ModuleSettings.getOverlayAppearance(current));
-            return OverlayFeatures.read(current);
+            OverlayFeatures features = OverlayFeatures.read(current);
+            featuresUnavailable = false;
+            return features;
         }
-        catch (RuntimeException unavailable) { return OverlayFeatures.off(); }
+        catch (RuntimeException unavailable) { featuresUnavailable = true; return shown; }
     }
     void refreshAppearance() {
         if (closed) return;
@@ -764,7 +766,7 @@ final class GameOverlay extends OverlayUi {
         if (body != null && body.getParent() != null) body.getParent().requestDisallowInterceptTouchEvent(false);
         if (!preview && RuntimeBootstrap.loaded()) {
             try { NativeCommandBridge.releaseKeys(); }
-            catch (RuntimeException | LinkageError error) { android.util.Log.e("BetterEndfieldNext.Overlay", "key release bridge failed", error); }
+            catch (RuntimeException | LinkageError error) { AppLog.e("BetterEndfieldNext.Overlay", "key release bridge failed", error); }
         }
     }
     private void showDiagnostics() {

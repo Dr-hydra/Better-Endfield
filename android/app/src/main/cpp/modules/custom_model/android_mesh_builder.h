@@ -4,7 +4,7 @@
 #include <vector>
 
 namespace betterendfieldnext {
-// Private, same-binary platform boundary; does not extend BE_HostApiV1.
+// Private, same-binary platform boundary; does not extend BE_HostApiV2.
 void ConfigureAndroidMeshBuilder(Il2CppRuntime& runtime, bool rollback_test = false, bool pipeline_lod = false, bool npc_parameters = false, bool inspect = false);
 bool AndroidMeshRollbackTest();
 bool AndroidPipelineLodEnabled();

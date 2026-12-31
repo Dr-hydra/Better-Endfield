@@ -26,7 +26,6 @@ Partial Public Class FeatureMusicPage
         AddHandler MetaMusicToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.ReplaceMetaMusic", MetaMusicToggle)
         AddHandler GameplayMusicToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.ReplaceGameplayMusic", GameplayMusicToggle)
         AddHandler FallbackToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.FallbackToNativeMusic", FallbackToggle)
-        AddHandler DiagnosticsToggle.Change, Async Sub(sender, user) Await OnToggleAsync(user, "mod.MusicDiagnostics", DiagnosticsToggle)
         AddHandler LatencyBox.LostKeyboardFocus, Async Sub(sender, e) Await CommitNumberAsync(LatencyBox, "mod.MusicTargetLatency", 0.1, 2.0)
         AddHandler PrebufferBox.LostKeyboardFocus, Async Sub(sender, e) Await CommitNumberAsync(PrebufferBox, "mod.MusicPrebufferMilliseconds", 50.0, 1000.0)
         AddHandler BackendPathBox.TextChanged, Sub() RefreshRegistration()
@@ -49,7 +48,6 @@ Partial Public Class FeatureMusicPage
             MetaMusicToggle.SetChecked(IsTrue(modSection, "replaceMetaMusic"), False)
             GameplayMusicToggle.SetChecked(IsTrue(modSection, "replaceGameplayMusic"), False)
             FallbackToggle.SetChecked(IsTrue(modSection, "fallbackToNativeMusic"), False)
-            DiagnosticsToggle.SetChecked(IsTrue(modSection, "musicDiagnostics"), False)
             LatencyBox.Text = NumberText(modSection, "musicTargetLatency")
             PrebufferBox.Text = NumberText(modSection, "musicPrebufferMilliseconds")
             LatencyBox.Tag = LatencyBox.Text

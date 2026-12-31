@@ -45,10 +45,11 @@ On either platform, search Home for a feature or setting such as “Hide UID”,
 
 Windows 10/11 x64 requires the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Install it once if it is missing.
 
-Download the Windows installer from [Releases](https://github.com/Dr-hydra/Better-Endfield/releases), open Better Endfield Next, check the game path, enable the features you need and launch the game.
+Download the Windows installer from [Releases](https://github.com/Dr-hydra/Better-Endfield/releases). On first launch, check the game path and choose a loading mode on the home page or in Settings.
 
-- **Built-in injector:** the default mode. Better Endfield Next launches the game and loads Host/modules from the application directory, without deploying Better Endfield Next runtime files into the game directory.
-- If you select **XInput autostart** and the proxy is missing or outdated, choose **Install / Update** in the loader settings to enable both regular and Steam launches in the manager. Once installed, the proxy also works with the official launcher and game shortcuts. Installation and removal check file ownership and leave other tools’ `xinput1_4.dll` files untouched.
+- New profiles default to **No injection**. The manager can still launch the game and warns you if enabled in-game enhancements will be inactive. Upgrades keep your saved loading mode.
+- With **Built-in injector**, Better Endfield Next launches the game and loads the Host and modules directly from the application directory. No Better Endfield Next runtime files are installed in the game directory.
+- If you select **XInput autostart** and the proxy is missing or outdated, choose **Install / Update** in the loader settings to enable both regular and Steam launches in the manager. Once installed, the proxy also works with the official launcher and game shortcuts. When the manager detects its own proxy in the current game directory, it locks this mode until you uninstall the proxy. Installation and removal check file ownership and leave other tools’ `xinput1_4.dll` files untouched.
 
 OptiScaler is a separate deployment feature that writes to the game directory and applies on the next launch. Launch arguments also apply to generated one-click shortcuts.
 

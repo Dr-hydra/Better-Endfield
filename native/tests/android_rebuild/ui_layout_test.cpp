@@ -16,7 +16,7 @@ static void* InvokeInput(void*,const void* method,void*,void** args,void** excep
     return nullptr;
 }
 int main() {
-    BE_HostApiV1 host{};
+    BE_HostApiV2 host{};
     host.runtime_invoke=InvokeInput;
     host.object_unbox=[](void*,void* value)->void*{return value;};
     host.field_get_value_object=[](void*,const void*,void*)->void*{boxed=input;return &boxed;};

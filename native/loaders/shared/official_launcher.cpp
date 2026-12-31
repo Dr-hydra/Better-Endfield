@@ -1,8 +1,5 @@
 #include "official_launcher.h"
 
-#include <Softpub.h>
-#include <Wincrypt.h>
-#include <Wintrust.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -12,8 +9,6 @@
 
 namespace better_endfield::launch {
 namespace {
-
-constexpr wchar_t kPublisher[] = L"Shanghai Hypergryph Network Technology Co., Ltd.";
 
 bool Equal(const std::wstring& left, const std::wstring& right) {
     return _wcsicmp(left.c_str(), right.c_str()) == 0;
@@ -120,15 +115,6 @@ std::vector<unsigned long> Version(const std::filesystem::path& path) {
     } catch (...) { return {}; }
     return result;
 }
-
-struct TrustState {
-    GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    WINTRUST_DATA data{};
-    ~TrustState() {
-        data.dwStateAction = WTD_STATEACTION_CLOSE;
-        WinVerifyTrust(nullptr, &policy, &data);
-    }
-};
 
 } // namespace
 
@@ -309,8 +295,6 @@ bool InjectSteamOverlay(HANDLE process, const Options& options) {
     return exit_code != 0;
 }
 
-bool IsOfficialPublisher(const std::wstring& organization) { return Equal(organization, kPublisher); }
-
 bool IsValidExecutableImage(HANDLE file) {
     if (!file || file == INVALID_HANDLE_VALUE) return false;
     IMAGE_DOS_HEADER dos{};
@@ -356,10 +340,8 @@ bool ResolveToGamesCore(const std::filesystem::path& input, std::filesystem::pat
     return false;
 }
 
-bool VerifyOfficialLauncher(const std::filesystem::path& input, VerifiedLauncher& result,
+static bool OpenLauncherImage(const std::filesystem::path& target, VerifiedLauncher& result,
     std::wstring& error) {
-    std::filesystem::path resolved;
-    const auto target = ResolveToGamesCore(input, resolved) ? resolved : input;
     const auto path = std::filesystem::absolute(target).lexically_normal();
     if (!Equal(path.extension().wstring(), L".exe")) {
         error = L"官方父进程必须是可执行程序 (.exe)。 / The official parent must be an executable (.exe).\n" + path.wstring();
@@ -376,6 +358,24 @@ bool VerifyOfficialLauncher(const std::filesystem::path& input, VerifiedLauncher
     }
     result.executable = path;
     result.file = std::move(file);
+    error.clear();
+    return true;
+}
+
+bool VerifyOfficialLauncher(const std::filesystem::path& input, VerifiedLauncher& result,
+    std::wstring& error) {
+    std::filesystem::path resolved;
+    if (ResolveToGamesCore(input, resolved) && resolved != input) {
+        if (OpenLauncherImage(resolved, result, error)) {
+            std::wcout << L"Selected Games.exe from launcher directory: " << result.executable << L'\n';
+            return true;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(input, ec)) return false;
+        std::wcerr << error << L"\nChecking the explicitly selected launcher instead.\n";
+    }
+    if (!OpenLauncherImage(input, result, error)) return false;
+    std::wcout << L"Using selected launcher: " << result.executable << L'\n';
     return true;
 }
 
@@ -399,7 +399,12 @@ bool FindOfficialLauncher(const std::filesystem::path& requested, VerifiedLaunch
     std::stable_sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
         return Version(left) > Version(right);
     });
-    for (const auto& path : candidates) if (VerifyOfficialLauncher(path, result, error)) return true;
+    for (const auto& path : candidates) {
+        if (OpenLauncherImage(path, result, error)) {
+            std::wcout << L"Discovered launcher from installed versions: " << result.executable << L'\n';
+            return true;
+        }
+    }
     error = L"未找到可用的官方启动器（如 Games.exe / Launcher.exe）。请在设置中手动指定启动器路径后重试。\n"
         L"No official launcher found. Specify the launcher path in settings and retry.";
     return false;
@@ -512,6 +517,14 @@ bool CreateGameProcess(const std::filesystem::path& game,
         return false;
     }
     return true;
+}
+
+bool ResumeOwnedGame(HANDLE process, HANDLE thread, std::wstring& error) {
+    if (ResumeThread(thread) != static_cast<DWORD>(-1)) return true;
+    error = WindowsError(L"恢复游戏线程 / Resume game thread", GetLastError());
+    // This freshly created, suspended child belongs to the caller.
+    if (TerminateProcess(process, 1)) WaitForSingleObject(process, 5000);
+    return false;
 }
 
 bool WaitForGame(HANDLE process, DWORD& exit_code, std::wstring& error) {

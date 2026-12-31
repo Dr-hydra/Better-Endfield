@@ -15,7 +15,7 @@ void BindPropAnchors(void* asset,AnimatedSkeleton& runtime,
         const auto& path=(*runtime.prop_offsets)[i].anchor_path;
         const auto anchor=transforms.find(path);
         if (anchor==transforms.end() || !runtime.prop_writes[i].anchor.Set(anchor->second))
-            Log("BEM 1.6 prop offset anchor unavailable resource="+runtime.prop_resource_id+
+            BE_LOG(Warn, "BEM 1.6 prop offset anchor unavailable resource="+runtime.prop_resource_id+
                 " instance="+ObjectName(asset)+" anchor="+path);
     }
 }
@@ -214,7 +214,7 @@ void ApplyModelPropOffsets(void* asset,AnimatedSkeleton& runtime,bool early=fals
         }
         if (!write.reported) {
             write.reported=true;
-            Log("BEM 1.6 prop offset applied resource="+runtime.prop_resource_id+
+            BE_LOG(Info, "BEM 1.6 prop offset applied resource="+runtime.prop_resource_id+
                 " instance="+ObjectName(asset)+" anchor="+offset.anchor_path+" prop="+ObjectName(target));
         }
     }

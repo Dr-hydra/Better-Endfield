@@ -71,7 +71,7 @@ internal static partial class DistributionService
                         && marker.Version == previous.Version)
                     {
                         var state = State();
-                        if (!MatchesBundle(state, marker) || state["core.windows"]?.GetValue<string>() != active.Version) return;
+                        if (!MatchesBundle(state, marker) || StateText(state, "core.windows") != active.Version) return;
                         RetireBundle(state, marker);
                     }
                     RemovePack(previous, reserved);

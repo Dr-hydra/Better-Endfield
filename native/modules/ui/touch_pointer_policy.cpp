@@ -23,7 +23,7 @@ constexpr char kNamespace[] = "UnityEngine.InputSystem.UI";
 constexpr char kClass[] = "InputSystemUIInputModule";
 constexpr char kEnum[] = "UnityEngine.InputSystem.UI.UIPointerBehavior";
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 LogFn g_log = nullptr;
 std::atomic_bool g_enabled{false};
 std::atomic_bool g_ready{false};
@@ -132,7 +132,7 @@ void __fastcall DetourProcess(void* instance, void* method) {
 
 }  // namespace
 
-bool Start(const BE_HostApiV1* host, LogFn log) {
+bool Start(const BE_HostApiV2* host, LogFn log) {
     std::lock_guard lock(g_mutex);
     if (g_ready.load()) return true;
     g_host = host;

@@ -226,7 +226,7 @@
     <string name="mmd_body_hint">启用作品中的角色身体动作，默认开启；需同时启用 MMD。关闭后可保留作品相机与音频播放。</string>
     <string name="mmd_face">播放表情</string>
     <string name="mmd_face_hint">使用作品中的面部表情，默认开启。播放能力以游戏悬浮窗状态为准。</string>
-    <string name="mmd_motion_scale">动作位移缩放（0.05–5）</string>
+    <string name="mmd_motion_scale">动作位移缩放（0–5）</string>
     <string name="mmd_terrain">地形跟随</string>
     <string name="mmd_terrain_hint">让身体动作跟随地面高度，默认关闭；需要可用的地形接口，实际能力以游戏状态为准。</string>
     <string name="mmd_cloth_mode">布料模式</string>

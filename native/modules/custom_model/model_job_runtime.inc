@@ -157,8 +157,8 @@ void NoteModelClone(void* source,void* clone,const char* hook) {
             if (observed.lineage) g_model_clone_lineages.try_emplace(clone,ModelCloneWatchEntry{0,observed.lineage});
             g_model_clone_watch_size.store(g_model_clone_watch.size());
         }
-        if (ModelRuntimeDiagnosticsEnabled() && observed.lineage && observed.lineage->animated_skeleton)
-            Log(std::string("BEM 1.6 clone captured hook=")+hook+" source="+ObjectName(source)+" clone="+ObjectName(clone));
+        if (BE_LOG_ENABLED(Debug) && observed.lineage && observed.lineage->animated_skeleton)
+            BE_LOG(Debug, std::string("BEM 1.6 clone captured hook=")+hook+" source="+ObjectName(source)+" clone="+ObjectName(clone));
     } catch (...) { /* Never disturb the game's Instantiate. */ }
 }
 void* __fastcall ModelCloneSingle(void* data,void* method) {
@@ -211,7 +211,7 @@ bool InstallModelCloneHooks(bool skeletonOnly=false) {
         return true;
     }
     if (!skeletonOnly && !g_model_clone_hooks_requested) {
-        Log("Model clone hooks not requested (requires Host hook chaining); template delivery=synchronous");
+        BE_LOG(Info, "Model clone hooks not requested (requires Host hook chaining); template delivery=synchronous");
         return false;
     }
     std::string failed,installed;
@@ -243,11 +243,11 @@ bool InstallModelCloneHooks(bool skeletonOnly=false) {
 #endif
     (skeletonOnly?g_model_skeleton_clone_coverage:g_model_clone_coverage).store(complete);
     if (complete)
-        Log("Model clone hooks installed ("+installed+"); template delivery="+
+        BE_LOG(Warn, "Model clone hooks installed ("+installed+"); template delivery="+
             (skeletonOnly?"synchronous; BEM 1.6 skeleton observation":
                 g_clone_support_runtime.load()?"synchronous; experimental observation":"frame-sliced"));
     else
-        Log("Model clone hook unavailable ("+failed+"; installed="+installed+"); template delivery=synchronous fallback");
+        BE_LOG(Error, "Model clone hook unavailable ("+failed+"; installed="+installed+"); template delivery=synchronous fallback");
     return complete;
 }
 bool InstallSkeletonCloneHooks() { return InstallModelCloneHooks(true); }
@@ -388,7 +388,7 @@ bool AwaitModelDecode(ModelBuildJob& job) {
     const auto result=g_model_loader->Poll(job.ticket);
     if (result.status==AsyncLoadStatus::Pending) return false;
     if (result.status!=AsyncLoadStatus::Ready || !ValidatePayloadAdapter(*job.mod.adapter,result.result->data)) {
-        Log("Model CPU load refused: "+result.error);job.invalid=true;job.decode_failed=true;
+        BE_LOG(Warn, "Model CPU load refused: "+result.error);job.invalid=true;job.decode_failed=true;
         JobFail(job,"CPU decode refused status="+std::to_string(int(result.status))+" "+result.error);return false;
     }
     job.decoded=result.result;
@@ -520,14 +520,14 @@ bool AdvanceModelTexture(ModelBuildJob& job,uint64_t frame) {
             return JobFail(job,"built texture readback/sampler mismatch t="+tex.name+" size="+std::to_string(width)+"x"+
                 std::to_string(height)+" format="+std::to_string(format)+" expected="+std::to_string(expected));
 #if defined(__ANDROID__)
-        if (ModelRuntimeDiagnosticsEnabled())
+        if (BE_LOG_ENABLED(Debug))
             betterendfieldnext::AndroidAuditTextureColorSpace(work.donor,work.object,tex.original_name);
         betterendfieldnext::AndroidAuditNormalTexture(work.donor,tex.original_name);
 #endif
         RememberGeneratedTexture(work.object,work.identity);
     }
     ++work.phase;
-    Log("Model texture step frame="+std::to_string(frame)+" resource="+job.scope.resource_name+" t="+tex.name+
+    BE_LOG(Debug, "Model texture step frame="+std::to_string(frame)+" resource="+job.scope.resource_name+" t="+tex.name+
         " phase="+std::to_string(work.phase)+" bytes="+std::to_string(work.phase==1?0:payload_bytes)+
         " streamed="+(streamed?"true":"false")+" oversize="+std::to_string(g_model_frame_budget.Snapshot().oversize));
     return true;
@@ -601,7 +601,7 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
     // without any shadow writes. Construction failure remains fatal.
     if (!PrepareWindowsShadows(*job.mod.adapter,job.plan->data,job.asset,transaction)) {
         if (g_construction->failed) return JobFail(job,"construction failed during Windows shadow preparation");
-        Log("Windows shadow takeover skipped; model replacement continues with original projection");
+        BE_LOG(Warn, "Windows shadow takeover skipped; model replacement continues with original projection");
     }
 #endif
 #if defined(__ANDROID__)
@@ -626,7 +626,7 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
                     return JobFail(job,"world private material copy failed");
                 if (!MaterialCopyCompatible(material,copy)) {
                     if (!job.mod.skip_validation) return JobFail(job,"world private material copy incompatible");
-                    Log("Developer mode: world private material shader differs; continuing.");
+                    BE_LOG(Debug, "Developer mode: world private material shader differs; continuing.");
                 }
 #if defined(__ANDROID__)
                 if (!betterendfieldnext::AndroidAuditMaterialCopy(material,copy,ModelRuntimeDiagnosticsEnabled()) && !job.mod.skip_validation)
@@ -645,12 +645,12 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
     if (job.scope.failed) return JobFail(job,"temporary object rooting failed");
     if (!ModelBindingsUnchanged(transaction)) {
         if (!g_force_apply_runtime.load()) return JobFail(job,"receiver bindings changed before commit");
-        Log("[ForceApply] Receiver bindings changed before commit; continuing without rollback resource="+job.scope.resource_name);
+        BE_LOG(Info, "[ForceApply] Receiver bindings changed before commit; continuing without rollback resource="+job.scope.resource_name);
     }
     g_completed.reserve(g_completed.size()+2);
     const auto result=CommitResource<PreparedBinding>(transaction,ApplyPreparedBinding,RestorePreparedBinding,g_force_apply_runtime.load());
     if (result!=CommitResult::Committed) {
-        if (result==CommitResult::RestoreFailed) {job.scope.published=true;Log("CRITICAL model async rollback failed; bound assets preserved");}
+        if (result==CommitResult::RestoreFailed) {job.scope.published=true;BE_LOG(Error, "CRITICAL model async rollback failed; bound assets preserved");}
         return JobFail(job,result==CommitResult::RestoreFailed?"commit rollback failed":"renderer commit rejected and restored");
     }
     job.scope.published=true; // Set before any diagnostic/bookkeeping allocation.
@@ -659,7 +659,7 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
         bool restored=true;
         for (auto it=transaction.rbegin();it!=transaction.rend();++it) if (!RestorePreparedBinding(*it)) restored=false;
         job.scope.published=!restored;
-        Log(std::string("Android renderer commit/restore ")+(restored?"PASS: ":"FAIL: ")+job.scope.resource_name);
+        BE_LOG(Info, std::string("Android renderer commit/restore ")+(restored?"PASS: ":"FAIL: ")+job.scope.resource_name);
         if (!restored) return JobFail(job,"rollback-test restore failed");
         for (auto& target:g_model_targets) if (target.root.Get()==job.asset) target.failed_selection=job.mod.selection_key;
         job.phase=ModelBuildJob::Phase::Done;return true;
@@ -670,7 +670,7 @@ bool CommitModelJob(ModelBuildJob& job,uint64_t frame) {
     for (auto& asset:job.publish) {
         try {PublishModelAsset(std::move(asset.key),asset.object,asset.donors,asset.bytes);} catch (...) { /* Cache is optional. */ }
     }
-    Log("Model Ready committed frame="+std::to_string(frame)+" resource="+job.scope.resource_name+
+    BE_LOG(Debug, "Model Ready committed frame="+std::to_string(frame)+" resource="+job.scope.resource_name+
         " meshHits="+std::to_string(job.mesh_hits)+" textureLiveHits="+std::to_string(job.texture_hits)+
         " uniqueTextures="+std::to_string(job.textures.size())+" textureRefs="+std::to_string(job.scope.texture_references));
     job.phase=ModelBuildJob::Phase::Done;return true;
@@ -773,21 +773,21 @@ bool EnqueueResourceBuild(void* asset,const EnabledMod& mod,LoadPriority priorit
     }
     if (g_model_jobs.size()>=5) {
         static unsigned logged=0;
-        if (logged++<8) Log("Model Job deferred: queue full jobs="+std::to_string(g_model_jobs.size())+" resource="+ObjectName(asset));
+        if (logged++<8) BE_LOG(Info, "Model Job deferred: queue full jobs="+std::to_string(g_model_jobs.size())+" resource="+ObjectName(asset));
         return false;
     }
     auto job=std::make_unique<ModelBuildJob>();job->mod=mod;job->owner=OwnAdapter(*mod.adapter);
     job->priority=priority;job->scope.delivery_mode="frame-sliced";
     job->file_lease=AcquireModelFileLease(mod.package);
-    if (!job->file_lease) {Log("Model Job not queued: package unreadable "+mod.package.string());return true;}
-    if (!job->target.Set(asset)) {Log("Model Job not queued: target weak reference failed");return true;}
+    if (!job->file_lease) {BE_LOG(Debug, "Model Job not queued: package unreadable "+mod.package.string());return true;}
+    if (!job->target.Set(asset)) {BE_LOG(Error, "Model Job not queued: target weak reference failed");return true;}
     job->served=++g_model_service_serial;
     const bool cached=g_model_plans.contains(mod.selection_key);
     if (cached) {
         auto& plan=g_model_plans.at(mod.selection_key);
         job->plan=plan;job->plan->used=GetTickCount64();job->phase=ModelBuildJob::Phase::Capture;
     } else job->ticket=RequestModelCpu(mod,job->file_lease,priority);
-    Log("Model Job queued resource="+ObjectName(asset)+" role="+std::string(mod.adapter->id)+
+    BE_LOG(Debug, "Model Job queued resource="+ObjectName(asset)+" role="+std::string(mod.adapter->id)+
         " priority="+LoadPriorityName(priority)+" plan="+(cached?"cached":job->ticket?"decode-requested":"decode-pending")+
         " jobs="+std::to_string(g_model_jobs.size()+1));
     g_model_jobs.push_back(std::move(job));
@@ -849,12 +849,12 @@ void InitializeModelJobs() {
 // proven synchronous transaction once on this pump (same compatibility checks).
 // A refused package is never retried in a loop; failed_selection gates it.
 void RunSynchronousModelFallback(void* asset,const std::string& resource,const std::string& reason) {
-    Log("Model fallback=synchronous resource="+resource+" reason="+reason);
+    BE_LOG(Warn, "Model fallback=synchronous resource="+resource+" reason="+reason);
     bool ok=false;
     try {ConstructionScope fallback;fallback.delivery_mode="synchronous-fallback";ok=ProcessResource(asset,fallback);}
-    catch (const std::exception& error) {Log(std::string("Model synchronous fallback failed: ")+error.what());}
-    catch (...) {Log("Model synchronous fallback failed with a native C++ exception.");}
-    Log(std::string("Model fallback result=")+(ok?"committed":"refused")+" resource="+resource);
+    catch (const std::exception& error) {BE_LOG(Error, std::string("Model synchronous fallback failed: ")+error.what());}
+    catch (...) {BE_LOG(Error, "Model synchronous fallback failed with a native C++ exception.");}
+    BE_LOG(Warn, std::string("Model fallback result=")+(ok?"committed":"refused")+" resource="+resource);
 }
 uint64_t g_model_next_status_ms=0;
 bool ModelRootPosition(void* object,bool component,Float3& position) {
@@ -968,7 +968,7 @@ bool BuildModelDiscoveryIndex(const CharacterAdapter& adapter,void* asset,
     std::vector<GenericRendererCandidate>& index,std::vector<GenericMatching::Candidate>& candidates,std::string& reason) {
     bool inactive=true;void* args[]{ModelRendererType(),&inactive};
     void* renderers=Invoke(Contract("game_object.renderers"),asset,args);
-    if (!BuildGenericRendererIndex(adapter,asset,renderers,index,ModelRuntimeDiagnosticsEnabled()) || index.empty()) {reason="renderer-index-unavailable";return false;}
+    if (!BuildGenericRendererIndex(adapter,asset,renderers,index,BE_LOG_ENABLED(Debug)) || index.empty()) {reason="renderer-index-unavailable";return false;}
     for (const auto& entry:index) {
         GenericMatching::Candidate c;c.key=entry.key;c.renderer=entry.renderer;
         ReadGenericPristineMesh(adapter,asset,entry,c.pristine);candidates.push_back(std::move(c));
@@ -1006,7 +1006,7 @@ bool HasCompatibleAndroidLegacyWorld(const EnabledMod& mod,void* asset,std::stri
         GenericMatching::RepairContext ui_context{adapter,donor,ui_candidates,uint32_t(component),ui_request,{}};
         const auto source=GenericMatching::SelectRepaired(ui_context,[&](const auto& c){return compatible(donor,ui_index,c);},
             [](const char* id,const char* note) {
-                Log("Android legacy UI donor repaired: id="+std::string(id?id:"")+" note="+std::string(note?note:""));
+                BE_LOG(Info, "Android legacy UI donor repaired: id="+std::string(id?id:"")+" note="+std::string(note?note:""));
             });
         if (source.status!=GenericMatching::MatchStatus::Matched) {
             reason="Android-legacy-UI-donor="+std::string(identity.name)+
@@ -1040,7 +1040,7 @@ bool HasCompatibleAndroidLegacyWorld(const EnabledMod& mod,void* asset,std::stri
         GenericMatching::RepairContext world_context{adapter,asset,world_candidates,uint32_t(component),world_request,{}};
         const auto target=GenericMatching::SelectRepaired(world_context,[&](const auto& c){return compatible(asset,world_index,c);},
             [](const char* id,const char* note) {
-                Log("Android legacy world receiver repaired: id="+std::string(id?id:"")+" note="+std::string(note?note:""));
+                BE_LOG(Info, "Android legacy world receiver repaired: id="+std::string(id?id:"")+" note="+std::string(note?note:""));
             });
         if (target.status!=GenericMatching::MatchStatus::Matched) {
             reason="Android-legacy-world-donor="+std::string(identity.name)+
@@ -1124,7 +1124,7 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
             if (g_pending_model_resources.contains(resource)) discover.emplace(resource,&mod);
     }
     if (stale.empty() && restored_roots.empty() && discover.empty()) {
-        if (!g_pending_model_resources.empty()) Log("Hot switch discovery: no affected loaded generation or enabled resource");
+        if (!g_pending_model_resources.empty()) BE_LOG(Info, "Hot switch discovery: no affected loaded generation or enabled resource");
         g_pending_model_resources.clear();return true;
     }
     std::unordered_set<int32_t> queued;
@@ -1156,7 +1156,7 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
             for (auto& target:g_model_targets) if (target.root.instance_id==job->target.instance_id) {
                 target.desired.clear();target.verified_selection.clear();target.next_verify_ms=0;
             }
-            Log("Hot switch template Job replaced by synchronous rebind resource="+name);
+            BE_LOG(Info, "Hot switch template Job replaced by synchronous rebind resource="+name);
             return true;
         });
         // UI models are loaded asynchronously through UIModelLoader and keep the
@@ -1168,12 +1168,12 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
                 // The old clone is about to be removed by the game; never queue
                 // an in-place rebuild for it.
                 std::erase_if(g_model_targets,[&](const auto& target){return target.root.Is(object);});
-                Log("Hot switch owner reload queued resource="+name+" revision="+std::to_string(g_model_revision)+
+                BE_LOG(Debug, "Hot switch owner reload queued resource="+name+" revision="+std::to_string(g_model_revision)+
                     (reason=="already-queued"?" (already queued)":""));
                 ++found;
                 return;
             }
-            Log("Hot switch owner reload unavailable resource="+name+" reason="+reason+"; falling back to in-place rebind");
+            BE_LOG(Warn, "Hot switch owner reload unavailable resource="+name+" reason="+reason+"; falling back to in-place rebind");
         }
         if (registered) g_instance_rebind_queue.push_back(std::move(reference));
         else g_instance_rebind_queue.insert(g_instance_rebind_queue.begin(),std::move(reference));
@@ -1182,21 +1182,21 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
     for (const auto& [root,adapter]:restored_roots) queue_root(root,*adapter);
     const auto restored_queued=found;
     if (stale.empty() && discover.empty()) {
-        Log("Hot switch instance scan renderers=0 staleMeshes=0 restoredRootsQueued="+std::to_string(restored_queued)+
+        BE_LOG(Info, "Hot switch instance scan renderers=0 staleMeshes=0 restoredRootsQueued="+std::to_string(restored_queued)+
             " instancesQueued="+std::to_string(found));g_pending_model_resources.clear();return true;
     }
     const auto* find_all=Contract("resources.find_all");const auto* game_object=Contract("component.get_game_object");
     if (!find_all || !find_all->resolved || !game_object || !game_object->resolved) {
-        Log("Hot switch instance discovery unavailable: Resources.FindObjectsOfTypeAll/Component.gameObject not resolved; restoredRootsQueued="+
+        BE_LOG(Warn, "Hot switch instance discovery unavailable: Resources.FindObjectsOfTypeAll/Component.gameObject not resolved; restoredRootsQueued="+
             std::to_string(restored_queued));return false;
     }
     void* args[]{ModelRendererType()};
     void* renderers=Invoke(find_all,nullptr,args);
     int32_t count=0,dimension=0;void* length_args[]{&dimension};
     if (!renderers || !InvokeValue(Contract("array.get_length"),renderers,length_args,count)) {
-        Log("Hot switch instance discovery failed: renderer array/length unavailable");return false;
+        BE_LOG(Error, "Hot switch instance discovery failed: renderer array/length unavailable");return false;
     }
-    if (count<0 || count>65536) {Log("Hot switch instance rebind skipped: renderer count "+std::to_string(count));return false;}
+    if (count<0 || count>65536) {BE_LOG(Warn, "Hot switch instance rebind skipped: renderer count "+std::to_string(count));return false;}
     // Keep ownership discovery below, but do not walk the whole scene twice
     // more just to print diagnostic root and ancestor summaries.
     for (int i=0;!stale.empty() && i<count;++i) {
@@ -1236,7 +1236,7 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
                             retry_resources.emplace(role->second->adapter->world_resource);
                             retry_resources.emplace(role->second->adapter->ui_resource);
                         }
-                        if (refused++<8) Log("Hot switch discovery refused resource="+name+" reason="+reason);
+                        if (refused++<8) BE_LOG(Warn, "Hot switch discovery refused resource="+name+" reason="+reason);
                     }
                 }
                 break;
@@ -1244,9 +1244,9 @@ bool ScanSceneInstancesForRebind(ModelDiscoveryPlatform platform=kModelDiscovery
             transform=Invoke(Contract("transform.get_parent"),transform,nullptr);
         }
     }
-    Log("Hot switch discovery resources="+std::to_string(discover.size())+" rootsQueued="+std::to_string(discovered)+
+    BE_LOG(Info, "Hot switch discovery resources="+std::to_string(discover.size())+" rootsQueued="+std::to_string(discovered)+
         " rootsRefused="+std::to_string(refused));
-    Log("Hot switch instance scan renderers="+std::to_string(count)+" staleMeshes="+std::to_string(stale.size())+
+    BE_LOG(Info, "Hot switch instance scan renderers="+std::to_string(count)+" staleMeshes="+std::to_string(stale.size())+
         " restoredRootsQueued="+std::to_string(restored_queued)+" instancesQueued="+std::to_string(found)+
         " elapsedMs="+std::to_string(GetTickCount64()-scan_started_ms));
     g_pending_model_resources=std::move(retry_resources);
@@ -1290,7 +1290,7 @@ void PumpInstanceRebind(uint64_t frame) {
     if (g_instance_rebind_handled!=g_model_revision && GetTickCount64()>=g_instance_scan_retry_ms) {
         bool scanned=false;
         try {scanned=ScanSceneInstancesForRebind();}
-        catch (...) {Log("Hot switch instance scan failed with a native exception");}
+        catch (...) {BE_LOG(Error, "Hot switch instance scan failed with a native exception");}
         if (scanned) {g_instance_rebind_handled=g_model_revision;g_instance_scan_retry_ms=0;}
         else g_instance_scan_retry_ms=GetTickCount64()+1000;
     }
@@ -1310,8 +1310,8 @@ void PumpInstanceRebind(uint64_t frame) {
     ++reference->attempts;
     struct RebindFlag {RebindFlag(){g_instance_rebind_active=true;}~RebindFlag(){g_instance_rebind_active=false;}} flag;
     try {ConstructionScope scope;scope.delivery_mode="hot-switch-instance";ok=ProcessResource(asset,scope);}
-    catch (const std::exception& error) {Log(std::string("Hot switch instance rebind failed: ")+error.what());}
-    catch (...) {Log("Hot switch instance rebind failed with a native C++ exception.");}
+    catch (const std::exception& error) {BE_LOG(Error, std::string("Hot switch instance rebind failed: ")+error.what());}
+    catch (...) {BE_LOG(Error, "Hot switch instance rebind failed with a native C++ exception.");}
     if (ok) {
         const auto* active_mod=g_registry.Match(name);
         if (active_mod) RefreshModelTargetAdapter(asset,*active_mod);
@@ -1331,7 +1331,7 @@ void PumpInstanceRebind(uint64_t frame) {
             g_failed_instance_rebinds.push_back(std::move(reference));
         }
     }
-    Log(std::string("Hot switch instance rebind ")+(ok?"committed":"refused")+" resource="+name+
+    BE_LOG(Warn, std::string("Hot switch instance rebind ")+(ok?"committed":"refused")+" resource="+name+
         " attempt="+std::to_string(attempts)+" revision="+std::to_string(request_revision)+
         (ok?"":attempts<kInstanceRebindAttempts?" retry=pending":" retry=exhausted; previous bindings retained"));
 }
@@ -1420,7 +1420,7 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
         g_host->resolve_class(g_host->context,"Gameplay.Beyond.dll","Beyond.Gameplay.View","CharUIModelMono",&uiModel);
     if (!find || !find->resolved || !gameObject || !gameObject->resolved || !uiModel.type_object) {
         static bool reported=false;
-        if (!reported) Log("BEM 1.6 Android UI scene query unavailable");
+        if (!reported) BE_LOG(Warn, "BEM 1.6 Android UI scene query unavailable");
         reported=true;
         return;
     }
@@ -1450,7 +1450,7 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
             if (!id || !active.insert(id).second) break;
             auto [entry,first]=attempts.try_emplace(id,0);
             const bool alreadyBound=bound.contains(id);
-            if (diagnostics && first) Log("BEM 1.6 Android UI scene observed resource="+name+
+            if (diagnostics && first) BE_LOG(Debug, "BEM 1.6 Android UI scene observed resource="+name+
                 " instance_id="+std::to_string(id)+" bound="+(alreadyBound?"1":"0"));
             if (alreadyBound || processed || entry->second>=3) break;
             auto permit=g_model_frame_budget.TryBegin(frame,{0,1,true,false});
@@ -1465,9 +1465,9 @@ void ObserveAndroidUiSceneInstances(uint64_t frame,uint64_t now) {
                     target->verified_selection=mod->selection_key;
                     target->next_verify_ms=now+g_model_verify_interval_ms;
                 }
-                if (diagnostics) Log("BEM 1.6 Android UI scene bound resource="+name+" instance_id="+std::to_string(id));
+                if (diagnostics) BE_LOG(Debug, "BEM 1.6 Android UI scene bound resource="+name+" instance_id="+std::to_string(id));
             } else if (diagnostics || entry->second==1) {
-                Log("BEM 1.6 Android UI scene refused resource="+name+" instance_id="+std::to_string(id)+" reason="+reason);
+                BE_LOG(Warn, "BEM 1.6 Android UI scene refused resource="+name+" instance_id="+std::to_string(id)+" reason="+reason);
             }
             break;
         }
@@ -1481,7 +1481,7 @@ void PumpModelJobs(uint64_t frame) {
     g_model_frame=frame;
     const auto now=GetTickCount64();
     if (!g_model_pump_ms.exchange(now))
-        Log("Model pump first run frame="+std::to_string(frame)+" thread="+std::to_string(GetCurrentThreadId())+
+        BE_LOG(Debug, "Model pump first run frame="+std::to_string(frame)+" thread="+std::to_string(GetCurrentThreadId())+
             " cloneCoverage="+(g_model_clone_coverage.load()?"complete":"none")+
             " deliveryMode="+(ModelAsyncDeliveryBlocker(now)?"synchronous":"async"));
     std::erase_if(g_model_plans,[&](const auto& entry){return entry.second.use_count()==1 && entry.second->used+kModelPlanIdleMs<=now;});
@@ -1491,7 +1491,7 @@ void PumpModelJobs(uint64_t frame) {
     for (auto& delivery:deliveries) {
         void* asset=delivery.asset->Get();if (!asset || !IsNativeObjectAlive(asset)) continue;
         if (!delivery.synchronous) {
-            try {CaptureNativeProbe(asset);} catch (...) {Log("Native probe delivery failed");}
+            try {CaptureNativeProbe(asset);} catch (...) {BE_LOG(Error, "Native probe delivery failed");}
         }
         if (g_probe.sweep) continue;
         asset=ResolveLegacyModelReceiverRoot(asset);
@@ -1505,7 +1505,7 @@ void PumpModelJobs(uint64_t frame) {
             std::string why;
             if ((delivery.clone_source_id && delivery.clone_source_id!=ModelInstanceId(delivery.source->Get())) ||
                 !AdoptObservedModelClone(asset,*mod,*delivery.clone_lineage,why)) {
-                Log("Experimental clone refused; current bindings retained: "+name+" reason="+(why.empty()?"source identity changed":why));
+                BE_LOG(Warn, "Experimental clone refused; current bindings retained: "+name+" reason="+(why.empty()?"source identity changed":why));
                 continue;
             }
             WatchModelCloneSource(delivery.asset->Get());
@@ -1520,8 +1520,8 @@ void PumpModelJobs(uint64_t frame) {
             target->desired=mod->selection_key;target->verified_selection.clear();
             if (!delivery.refused_selection.empty()) target->failed_selection=delivery.refused_selection;
         }
-        if (ModelRuntimeDiagnosticsEnabled() || !target || !delivery.refused_selection.empty())
-            Log("Model delivery registered resource="+name+(source_name.empty()?"":" source="+source_name)+
+        if (BE_LOG_ENABLED(Debug) || !target || !delivery.refused_selection.empty())
+            BE_LOG(Debug, "Model delivery registered resource="+name+(source_name.empty()?"":" source="+source_name)+
                 " role="+std::string(mod->adapter->id)+" mode="+(delivery.synchronous?"after-synchronous":"async")+
                 (delivery.refused_selection.empty()?"":" refused=true")+" targets="+std::to_string(g_model_targets.size())+
                 (target?"":" (target table full)"));
@@ -1529,7 +1529,7 @@ void PumpModelJobs(uint64_t frame) {
     std::erase_if(g_model_jobs,[&](const auto& job) {
         if (job->target.Get() && ActiveSelectionKey(*job->mod.adapter)==job->mod.selection_key) return false;
         if (job->ticket) g_model_loader->Cancel(job->ticket);
-        Log("Model stale Job cancelled afterSubmittedBytes="+std::to_string(job->scope.texture_payload_bytes));return true;
+        BE_LOG(Info, "Model stale Job cancelled afterSubmittedBytes="+std::to_string(job->scope.texture_payload_bytes));return true;
     });
     std::erase_if(g_model_targets,[](const auto& target){return !target.root.Get();});
     RefreshModelTargetPriorities(now);
@@ -1587,7 +1587,7 @@ void PumpModelJobs(uint64_t frame) {
         catch (const std::exception& e) {job->invalid=true;JobFail(*job,std::string("exception: ")+e.what());}
         catch (...) {job->invalid=true;JobFail(*job,"native C++ exception");}
         if (job->phase!=phase && !job->invalid)
-            Log("Model Job phase resource="+job->scope.resource_name+" "+ModelJobPhaseName(phase)+"->"+
+            BE_LOG(Info, "Model Job phase resource="+job->scope.resource_name+" "+ModelJobPhaseName(phase)+"->"+
                 ModelJobPhaseName(job->phase)+" frame="+std::to_string(frame));
         job->served=++g_model_service_serial;
         const auto budget=g_model_frame_budget.Snapshot();
@@ -1602,10 +1602,10 @@ void PumpModelJobs(uint64_t frame) {
             void* target_asset=job->target.Get();
             for (auto& target:g_model_targets) if (target.root.Get()==target_asset) target.failed_selection=job->mod.selection_key;
             const auto resource=job->scope.resource_name.empty()&&target_asset?ObjectName(target_asset):job->scope.resource_name;
-            Log("Model Job failed resource="+resource+" phase="+ModelJobPhaseName(job->phase)+
+            BE_LOG(Error, "Model Job failed resource="+resource+" phase="+ModelJobPhaseName(job->phase)+
                 " component="+std::to_string(job->component)+" texture="+std::to_string(job->texture)+
                 " reason="+(job->failure.empty()?std::string("unspecified"):job->failure));
-            if (job->decode_failed) Log("Model fallback skipped resource="+resource+" reason=package decode refused");
+            if (job->decode_failed) BE_LOG(Warn, "Model fallback skipped resource="+resource+" reason=package decode refused");
             else if (target_asset && ActiveSelectionKey(*job->mod.adapter)==job->mod.selection_key) {
                 FailedModelJob failed{std::make_unique<StrongReference>(),resource,job->failure};
                 if (failed.asset->Set(target_asset)) fallbacks.push_back(std::move(failed));
@@ -1623,7 +1623,7 @@ void PumpModelJobs(uint64_t frame) {
         std::string phases;
         for (const auto& job:g_model_jobs) phases+=" "+(job->scope.resource_name.empty()?std::string(job->mod.adapter->id):job->scope.resource_name)+
             ":"+ModelJobPhaseName(job->phase);
-        Log("Model queue frame="+std::to_string(frame)+" jobs="+std::to_string(g_model_jobs.size())+
+        BE_LOG(Debug, "Model queue frame="+std::to_string(frame)+" jobs="+std::to_string(g_model_jobs.size())+
             " targets="+std::to_string(g_model_targets.size())+" pendingDeliveries="+std::to_string(pending)+
             " droppedDeliveries="+std::to_string(g_model_deliveries_dropped.load())+
             " cpuPending="+std::to_string(cpu.pending)+" cpuActive="+std::to_string(cpu.active_workers)+

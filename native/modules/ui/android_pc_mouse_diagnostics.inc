@@ -48,7 +48,7 @@ void ResolveAndroidPcMouseDiagnostics() {
         "get_height", nullptr, "System.Int32", 0);
     state.axis_raw = resolve("UnityEngine.InputLegacyModule.dll", "Input",
         "GetAxisRaw", "System.String", "System.Single", 1);
-    Log(std::string("Android PC mouse diagnostics: cursor=") +
+    BE_LOG(Debug, std::string("Android PC mouse diagnostics: cursor=") +
         (state.lock_state && state.visible ? "ready" : "unavailable") +
         ", position=" + (state.position ? "ready" : "unavailable") +
         ", screen=" + (state.screen_width && state.screen_height ? "ready" : "unavailable") +
@@ -69,7 +69,7 @@ void PumpAndroidPcMouseDiagnostics() {
         ResetAndroidPcMouseSamples(state);
     }
     if (!g_pc_ui_enabled.load(std::memory_order_acquire) ||
-        !g_diagnostics_enabled.load(std::memory_order_relaxed) ||
+        !g_mouse_sampling.load(std::memory_order_relaxed) || !BE_LOG_ENABLED(Debug) ||
         !betterendfieldnext::AndroidForeground()) return;
     const uint64_t now = GetTickCount64();
     if (now < state.next_sample_tick) return;
@@ -114,7 +114,7 @@ void PumpAndroidPcMouseDiagnostics() {
             state.max_axis_y = std::max(state.max_axis_y, std::fabs(y));
         } else {
             state.axis_failed = true; // missing axis mappings must not throw every sample
-            Log("Android PC mouse: legacy axes unavailable; continuing cursor/position diagnostics.");
+            BE_LOG(Warn, "Android PC mouse: legacy axes unavailable; continuing cursor/position diagnostics.");
         }
     }
     const bool changed = (have_lock ? lock_state : -1) != state.last_lock_state ||
@@ -142,6 +142,6 @@ void PumpAndroidPcMouseDiagnostics() {
         g_android_pc_absolute_hook_ready ? "true" : "false",
         static_cast<unsigned long long>(relative.absolute_events),
         static_cast<unsigned long long>(relative.position_reads), relative.absolute_valid ? "true" : "false");
-    Log(buffer);
+    BE_LOG(Debug, buffer);
     ResetAndroidPcMouseSamples(state);
 }

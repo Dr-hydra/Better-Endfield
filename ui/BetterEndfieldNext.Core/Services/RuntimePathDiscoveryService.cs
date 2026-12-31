@@ -183,7 +183,12 @@ internal static class RuntimePathDiscoveryService
         IEnumerable<string> directories;
         try
         {
-            directories = Directory.EnumerateDirectories(root).Take(512).ToArray();
+            directories = Directory.EnumerateDirectories(root).Where(directory =>
+            {
+                string name = Path.GetFileName(directory);
+                return name.Contains("endfield", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("终末地", StringComparison.OrdinalIgnoreCase);
+            }).Take(512).ToArray();
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
@@ -192,12 +197,6 @@ internal static class RuntimePathDiscoveryService
         }
         foreach (string directory in directories)
         {
-            string name = Path.GetFileName(directory);
-            if (!name.Contains("endfield", StringComparison.OrdinalIgnoreCase) &&
-                !name.Contains("终末地", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
             yield return Path.Combine(directory, GameExecutableName);
             yield return Path.Combine(directory, "Endfield Game", GameExecutableName);
         }
@@ -298,39 +297,6 @@ internal static class RuntimePathDiscoveryService
         }
 
         return trimmed;
-    }
-
-    public static string FormatLauncherDisplayName(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return string.Empty;
-        string normalized = Path.GetFullPath(path.Trim());
-        string serverTag = "[自定义]";
-        if (normalized.Contains("Hypergryph", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("鹰角", StringComparison.OrdinalIgnoreCase))
-        {
-            serverTag = "[国服]";
-        }
-        else if (normalized.Contains("GRYPHLINK", StringComparison.OrdinalIgnoreCase) ||
-                 normalized.Contains("Gryphline", StringComparison.OrdinalIgnoreCase))
-        {
-            serverTag = "[国际服]";
-        }
-        return $"{serverTag} {normalized}";
-    }
-
-    public static string DiscoverOfficialLauncherPath(string preferredPath = "")
-    {
-        if (!string.IsNullOrWhiteSpace(preferredPath))
-        {
-            string resolved = ResolveOfficialLauncherPath(preferredPath);
-            if (File.Exists(resolved))
-            {
-                return resolved;
-            }
-        }
-
-        var all = DiscoverAllOfficialLauncherPaths();
-        return all.Count > 0 ? all[0] : string.Empty;
     }
 
     public static List<string> DiscoverAllOfficialLauncherPaths()

@@ -15,20 +15,19 @@
 #endif
 
 namespace BetterEndfieldNext::CameraFiles {
-enum class Kind { LoadVmd, LoadPath, SavePath, LoadMotion };
+enum class Kind { LoadVmd, LoadPath, SavePath };
 struct Job {
     Kind kind = Kind::LoadVmd;
     std::string path; // UTF-8, never interpreted as shell commands
     uint64_t generation = 0;
     CameraPath::Path snapshot;
-    std::string face_path; // LoadMotion: optional VMD whose morphs replace the motion's
 };
 struct Result {
     Kind kind = Kind::LoadVmd;
     uint64_t generation = 0;
     std::string error;
     std::vector<Vmd::CameraKey> cameras;
-    Vmd::Motion motion;
+    bool no_camera_track = false; // valid body-only VMD, distinct from parse/IO errors
     CameraPath::Path path;
 };
 inline bool ReadBounded(const std::filesystem::path& path, size_t limit,
@@ -38,7 +37,10 @@ inline bool ReadBounded(const std::filesystem::path& path, size_t limit,
     std::ifstream file(path,std::ios::binary|std::ios::ate);
     if (!file) { error = "cannot open input file"; return false; }
     const auto size = file.tellg();
-    if (size <= 0 || uint64_t(size) > limit) { error = "empty/oversize input file"; return false; }
+    if (size <= 0) { error = "empty or unreadable input file"; return false; }
+    if (uint64_t(size) > limit) {
+        error = "input file exceeds " + std::to_string(limit) + " bytes"; return false;
+    }
     std::vector<uint8_t> next(static_cast<size_t>(size));
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(next.data()),std::streamsize(next.size())) ||
@@ -117,25 +119,10 @@ inline Result Process(const Job& job) {
         } else {
             Vmd::Motion motion;
             if (!Vmd::Parse(bytes,motion,result.error)) return result;
-            if (job.kind == Kind::LoadMotion) {
-                if (!job.face_path.empty()) {
-                    std::vector<uint8_t> face_bytes;
-                    Vmd::Motion face;
-                    const auto face_file = std::filesystem::path(std::u8string(job.face_path.begin(),job.face_path.end()));
-                    if (!ReadBounded(face_file,Vmd::Limits{}.file_bytes,face_bytes,result.error) ||
-                        !Vmd::Parse(face_bytes,face,result.error)) {
-                        result.error = "face VMD: " + result.error; return result;
-                    }
-                    if (!face.morphs.empty()) {
-                        motion.morphs = std::move(face.morphs);
-                        motion.last_frame = std::max(motion.last_frame,face.last_frame);
-                    }
-                }
-                if (motion.bones.empty() && motion.morphs.empty()) result.error = "VMD contains no bone or morph keys";
-                else result.motion = std::move(motion);
-                return result;
+            if (motion.cameras.empty()) {
+                result.no_camera_track = true;
+                result.error = "VMD contains no camera keys";
             }
-            if (motion.cameras.empty()) result.error = "VMD contains no camera keys";
             else if (std::any_of(motion.cameras.begin(),motion.cameras.end(),
                 [](const auto& k) { return k.orthographic; }))
                 result.error = "orthographic VMD camera is not supported by the current Unity adapter";

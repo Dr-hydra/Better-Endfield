@@ -88,6 +88,10 @@ bool CombatSemanticCatalog::Load(const std::filesystem::path& path,
     buff_aliases_.clear();
     skill_aliases_.clear();
     prefixes_.clear();
+    buff_sources_.clear();
+    skill_buff_edges_.clear();
+    source_map_sha256_.clear();
+    source_candidate_count_ = 0;
 
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -95,7 +99,8 @@ bool CombatSemanticCatalog::Load(const std::filesystem::path& path,
         return false;
     }
     std::string line;
-    if (!std::getline(input, line) || line != "BESEM\t1") {
+    if (std::getline(input, line) && !line.empty() && line.back() == '\r') line.pop_back();
+    if (!input || line != "BESEM\t1") {
         error = "catalogue header is invalid";
         return false;
     }
@@ -194,14 +199,18 @@ bool CombatSemanticCatalog::LoadSourceMap(const std::filesystem::path& path,
     skill_buff_edges_.clear();
     source_map_sha256_.clear();
     source_candidate_count_ = 0;
-    skill_buff_edge_count_ = 0;
+    decltype(buff_sources_) sources;
+    decltype(skill_buff_edges_) edges;
+    std::string source_hash;
+    size_t candidates = 0;
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         error = "Buff source map could not be opened: " + path.string();
         return false;
     }
     std::string line;
-    if (!std::getline(input, line) ||
+    if (std::getline(input, line) && !line.empty() && line.back() == '\r') line.pop_back();
+    if (!input ||
         (line != "BESOURCE\t1" && line != "BESOURCE\t2")) {
         error = "Buff source map header is invalid";
         return false;
@@ -220,7 +229,7 @@ bool CombatSemanticCatalog::LoadSourceMap(const std::filesystem::path& path,
                 return false;
             }
             if (fields[1] == "sourceSha256") {
-                source_map_sha256_ = std::string(fields[2]);
+                source_hash = std::string(fields[2]);
             }
             continue;
         }
@@ -230,8 +239,7 @@ bool CombatSemanticCatalog::LoadSourceMap(const std::filesystem::path& path,
                     std::to_string(line_number);
                 return false;
             }
-            skill_buff_edges_[Normalize(fields[1])].insert(Normalize(fields[2]));
-            ++skill_buff_edge_count_;
+            edges[Normalize(fields[1])].insert(Normalize(fields[2]));
             continue;
         }
         if (fields[0] != "C" || fields.size() != 6 ||
@@ -253,16 +261,18 @@ bool CombatSemanticCatalog::LoadSourceMap(const std::filesystem::path& path,
         candidate.template_id = Normalize(fields[3]);
         candidate.source_skill_id = Normalize(fields[4]);
         candidate.trigger_skill_id = Normalize(fields[5]);
-        buff_sources_[Normalize(fields[1])].push_back(std::move(candidate));
-        ++source_candidate_count_;
+        sources[Normalize(fields[1])].push_back(std::move(candidate));
+        ++candidates;
     }
-    if (input.bad() || buff_sources_.empty() || source_candidate_count_ == 0) {
+    if (input.bad() || sources.empty() || candidates == 0) {
         error = input.bad() ? "Buff source map read failed" :
             "Buff source map has no candidates";
-        buff_sources_.clear();
-        source_candidate_count_ = 0;
         return false;
     }
+    buff_sources_ = std::move(sources);
+    skill_buff_edges_ = std::move(edges);
+    source_map_sha256_ = std::move(source_hash);
+    source_candidate_count_ = candidates;
     return true;
 }
 
@@ -342,11 +352,6 @@ const char* CombatSemanticCatalog::StatusId(SemanticStatus value) noexcept {
     }
 }
 
-const std::unordered_map<std::string, BuffSemantic>&
-CombatSemanticCatalog::Buffs() const noexcept {
-    return buffs_;
-}
-
 size_t CombatSemanticCatalog::SourceMappedBuffCount() const noexcept {
     return buff_sources_.size();
 }
@@ -357,180 +362,6 @@ size_t CombatSemanticCatalog::SourceCandidateCount() const noexcept {
 
 const std::string& CombatSemanticCatalog::SourceMapSha256() const noexcept {
     return source_map_sha256_;
-}
-
-namespace {
-
-std::string JsonEscape(std::string_view input) {
-    std::string output;
-    output.reserve(input.size() + 8);
-    for (const char ch : input) {
-        if (ch == '\\') output += "\\\\";
-        else if (ch == '"') output += "\\\"";
-        else if (ch == '\n') output += "\\n";
-        else if (ch == '\r') output += "\\r";
-        else if (ch == '\t') output += "\\t";
-        else output += ch;
-    }
-    return output;
-}
-
-std::string ExtractJsonString(std::string_view block, std::string_view key) {
-    const std::string pattern = "\"" + std::string(key) + "\"";
-    const size_t pos = block.find(pattern);
-    if (pos == std::string_view::npos) return {};
-    const size_t colon = block.find(':', pos + pattern.size());
-    if (colon == std::string_view::npos) return {};
-    const size_t quote_start = block.find('"', colon + 1);
-    if (quote_start == std::string_view::npos) return {};
-    const size_t quote_end = block.find('"', quote_start + 1);
-    if (quote_end == std::string_view::npos) return {};
-    return std::string(block.substr(quote_start + 1, quote_end - quote_start - 1));
-}
-
-bool ExtractJsonBool(std::string_view block, std::string_view key, bool default_value = false) {
-    const std::string pattern = "\"" + std::string(key) + "\"";
-    const size_t pos = block.find(pattern);
-    if (pos == std::string_view::npos) return default_value;
-    const size_t colon = block.find(':', pos + pattern.size());
-    if (colon == std::string_view::npos) return default_value;
-    const size_t true_pos = block.find("true", colon);
-    const size_t false_pos = block.find("false", colon);
-    if (true_pos != std::string_view::npos && (false_pos == std::string_view::npos || true_pos < false_pos)) {
-        return true;
-    }
-    if (false_pos != std::string_view::npos) {
-        return false;
-    }
-    return default_value;
-}
-
-} // namespace
-
-bool CombatSemanticCatalog::LoadJson(const std::filesystem::path& path,
-    std::string& error) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        error = "json catalogue could not be opened: " + path.string();
-        return false;
-    }
-    std::stringstream buffer;
-    buffer << input.rdbuf();
-    const std::string content = buffer.str();
-    if (content.empty()) {
-        error = "json catalogue is empty";
-        return false;
-    }
-
-    // Find "buffs" object
-    const size_t buffs_key = content.find("\"buffs\"");
-    if (buffs_key == std::string_view::npos) {
-        error = "json catalogue missing \"buffs\" key";
-        return false;
-    }
-    const size_t open_brace = content.find('{', buffs_key);
-    if (open_brace == std::string_view::npos) {
-        error = "json catalogue malformed";
-        return false;
-    }
-
-    size_t cursor = open_brace + 1;
-    while (cursor < content.size()) {
-        // Find next buff key
-        const size_t key_start_quote = content.find('"', cursor);
-        if (key_start_quote == std::string::npos) break;
-        const size_t key_end_quote = content.find('"', key_start_quote + 1);
-        if (key_end_quote == std::string::npos) break;
-        const std::string buff_id = content.substr(
-            key_start_quote + 1, key_end_quote - key_start_quote - 1);
-
-        const size_t obj_start = content.find('{', key_end_quote + 1);
-        if (obj_start == std::string::npos) break;
-        const size_t obj_end = content.find('}', obj_start + 1);
-        if (obj_end == std::string::npos) break;
-
-        const std::string_view block(content.data() + obj_start, obj_end - obj_start + 1);
-        SemanticEffect effect;
-        effect.name = ExtractJsonString(block, "name");
-        effect.source_kind = ExtractJsonString(block, "sourceKind");
-        effect.source_id = ExtractJsonString(block, "sourceId");
-        effect.skill_id = ExtractJsonString(block, "skillId");
-        effect.zone = ParseZone(ExtractJsonString(block, "zone"));
-        effect.status = ParseStatus(ExtractJsonString(block, "status"));
-        effect.element = ParseElement(ExtractJsonString(block, "element"));
-        effect.is_dynamic = ExtractJsonBool(block, "isDynamic", false);
-
-        BuffSemantic& buff = buffs_[Normalize(buff_id)];
-        buff.name = effect.name;
-        buff.status = effect.status != SemanticStatus::Unknown ? effect.status : SemanticStatus::Candidate;
-        buff.is_dynamic = effect.is_dynamic;
-        if (buff.effects.empty()) {
-            buff.effects.push_back(std::move(effect));
-            ++summary_.effect_count;
-        } else {
-            buff.effects[0] = std::move(effect);
-        }
-        if (buff.is_dynamic) {
-            ++summary_.dynamic_count;
-        }
-
-        cursor = obj_end + 1;
-    }
-
-    summary_.buff_count = buffs_.size();
-    return true;
-}
-
-bool CombatSemanticCatalog::AppendDynamicEntry(const std::filesystem::path& path,
-    const std::string& buff_id, const SemanticEffect& effect) {
-    if (buff_id.empty()) return false;
-    const std::string normalized = Normalize(buff_id);
-    BuffSemantic& buff = buffs_[normalized];
-    buff.name = effect.name;
-    buff.status = effect.status != SemanticStatus::Unknown ? effect.status : SemanticStatus::Candidate;
-    buff.is_dynamic = true;
-    if (buff.effects.empty()) {
-        buff.effects.push_back(effect);
-        ++summary_.effect_count;
-    } else {
-        buff.effects[0] = effect;
-    }
-    ++summary_.dynamic_count;
-    summary_.buff_count = buffs_.size();
-
-    // Ensure parent directory exists
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-
-    // Rewrite/Save JSON catalog with all dynamic/catalog entries
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output) return false;
-
-    output << "{\n  \"schemaVersion\": 1,\n  \"buffs\": {\n";
-    bool first = true;
-    for (const auto& [id, item] : buffs_) {
-        if (!first) output << ",\n";
-        first = false;
-        output << "    \"" << JsonEscape(id) << "\": {\n";
-        if (!item.name.empty()) {
-            output << "      \"name\": \"" << JsonEscape(item.name) << "\",\n";
-        }
-        const SemanticEffect* eff = item.effects.empty() ? nullptr : &item.effects[0];
-        if (eff) {
-            output << "      \"sourceKind\": \"" << JsonEscape(eff->source_kind) << "\",\n";
-            output << "      \"sourceId\": \"" << JsonEscape(eff->source_id) << "\",\n";
-            output << "      \"skillId\": \"" << JsonEscape(eff->skill_id) << "\",\n";
-            output << "      \"zone\": \"" << ZoneId(eff->zone) << "\",\n";
-            output << "      \"element\": \"" << ElementId(eff->element) << "\",\n";
-        }
-        output << "      \"status\": \"" << StatusId(item.status) << "\",\n";
-        output << "      \"isDynamic\": " << (item.is_dynamic ? "true" : "false") << "\n";
-        output << "    }";
-    }
-    output << "\n  }\n}\n";
-    return true;
 }
 
 SemanticZone CombatSemanticCatalog::ParseZone(std::string_view value) noexcept {

@@ -84,13 +84,13 @@ void SampleAndroidTextureMips(uint64_t now,const std::string& request_token={}) 
             sample+=" requestToken="+request_token;
             if (preferred) preferred_samples[preferred_count++]=std::move(sample);
             else fallback_samples[fallback_count++]=std::move(sample);
-        } else {++examples;Log(sample);}
+        } else {++examples;BE_LOG(Debug, sample);}
     }
     if (requested) {
-        for (unsigned i=0;i<preferred_count;++i) {Log(preferred_samples[i]);++examples;}
-        for (unsigned i=0;i<fallback_count && examples<12;++i) {Log(fallback_samples[i]);++examples;}
+        for (unsigned i=0;i<preferred_count;++i) {BE_LOG(Debug, preferred_samples[i]);++examples;}
+        for (unsigned i=0;i<fallback_count && examples<12;++i) {BE_LOG(Warn, fallback_samples[i]);++examples;}
     }
-    Log("Android texture mip sample scanned="+std::to_string(cap)+" total="+std::to_string(total)+
+    BE_LOG(Debug, "Android texture mip sample scanned="+std::to_string(cap)+" total="+std::to_string(total)+
         " streamingInSample="+std::to_string(streaming)+" behindDesiredInSample="+std::to_string(behind)+
         " equalDesiredInSample="+std::to_string(equal)+" aheadDesiredInSample="+std::to_string(ahead)+
         " BEMInSample="+std::to_string(generated)+" loggedSamples="+std::to_string(examples)+
@@ -140,14 +140,14 @@ void ObserveAndroidTextureStreaming(const char* event,bool force=false,std::stri
         read("android.texture_streaming_count","streamingCount",streaming_count);
         read("android.texture_nonstreaming_count","nonStreamingCount",nonstreaming_count);
         if (!missing.empty() && !state.missing_logged) {
-            state.missing_logged=true;Log("Android texture streaming diagnostics partially unavailable: "+missing+
+            state.missing_logged=true;BE_LOG(Warn, "Android texture streaming diagnostics partially unavailable: "+missing+
                 "; model/LOD behavior unchanged");
         }
         // This establishes a budget-pressure condition, not that BEM caused it.
         if (active_ok && active && budget_ok && nonstreaming_ok &&
             static_cast<long double>(nonstreaming)>=static_cast<long double>(budget)*1024*1024)
             line+=" pressure=nonstreaming-at-or-above-budget";
-        if (available) Log(line+upload+" "+AndroidLodStreamingOffsetReport());
+        if (available) BE_LOG(Debug, line+upload+" "+AndroidLodStreamingOffsetReport());
         std::string request_token;
         if (periodic_request) {
             // Missing getters cannot establish idle. Require two zero-value

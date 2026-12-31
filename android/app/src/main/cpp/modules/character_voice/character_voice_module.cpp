@@ -37,60 +37,23 @@ struct PendingLipRoute {
 
 thread_local PendingLipRoute g_pending_lip_route;
 
-struct VoiceRequestRoute {
-    bool active = false;
-    int language = -1;
-    std::string speaker;
-};
-
-thread_local VoiceRequestRoute g_voice_request_route;
+thread_local voice::Match g_voice_request_route;
 
 class ScopedVoiceRequestRoute final {
 public:
-    ScopedVoiceRequestRoute(bool active, int language, std::string speaker) {
-        if (!active || language < 0 || language > 3) {
-            return;
-        }
-        previous_ = g_voice_request_route;
-        g_voice_request_route.active = true;
-        g_voice_request_route.language = language;
-        g_voice_request_route.speaker = std::move(speaker);
-        applied_ = true;
-    }
-
-    ~ScopedVoiceRequestRoute() {
-        if (applied_) {
-            g_voice_request_route = std::move(previous_);
+    ScopedVoiceRequestRoute(bool ready, voice::Match match) : previous_(g_voice_request_route) {
+        if (match.Explicit() && match.rank >= previous_.rank) {
+            if (!ready) match.language = -1;
+            g_voice_request_route = match;
         }
     }
-
+    ~ScopedVoiceRequestRoute() { g_voice_request_route = previous_; }
 private:
-    bool applied_ = false;
-    VoiceRequestRoute previous_;
+    voice::Match previous_;
 };
 
-#pragma pack(push, 1)
-struct CatalogHeader {
-    char magic[8];
-    uint16_t version;
-    uint16_t language;
-    uint32_t entry_count;
-    uint32_t reserved;
-    uint64_t entry_offset;
-    uint64_t data_offset;
-};
-
-struct CatalogEntry {
-    uint32_t source_media_id;
-    uint32_t target_media_id;
-    uint64_t data_offset;
-    uint32_t data_size;
-    uint32_t reserved;
-};
-#pragma pack(pop)
-
-static_assert(sizeof(CatalogHeader) == 36);
-static_assert(sizeof(CatalogEntry) == 24);
+using voice::CatalogEntry;
+using voice::CatalogHeader;
 
 int ParseLanguage(std::string_view language) {
     if (language == "Chinese") return 0;
@@ -117,9 +80,9 @@ std::vector<std::pair<std::string, int>> ParseRules(const char* raw) {
         const size_t separator = remaining.find(';');
         std::string_view item = remaining.substr(0, separator);
         const size_t colon = item.find(':');
-        if (colon > 0 && colon + 1 < item.size()) {
+        if (colon != std::string_view::npos && colon > 0 && colon + 1 < item.size()) {
             const int language = ParseLanguage(item.substr(colon + 1));
-            if (language >= 0) {
+            if (language >= 0 || item.substr(colon + 1) == "FollowGlobal") {
                 result.emplace_back(std::string(item.substr(0, colon)), language);
             }
         }
@@ -158,7 +121,7 @@ bool ReadFile(const std::filesystem::path& path, std::vector<std::byte>& bytes) 
 }
 
 bool ShouldLog(uint64_t hit) {
-    return hit <= 10 || (hit & (hit - 1)) == 0;
+    return hit <= 10 || (hit & (hit - 1)) == 0 || RuntimeLogEnabled(nullptr, "voice.character", BE_Log_Trace);
 }
 
 std::string Normalize(std::string value) {
@@ -227,9 +190,10 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
         std::getenv(kVoiceRules));
     const std::filesystem::path custom_catalog_path = root == nullptr
         ? std::filesystem::path{} : std::filesystem::path(root) / "voice.custom.becat";
-    const bool has_custom_catalog =
-        !custom_catalog_path.empty() &&
-        std::filesystem::is_regular_file(custom_catalog_path);
+    const char* prepared = std::getenv("BETTER_ENDFIELD_NEXT_VOICE_CATALOGS");
+    const std::string_view verified = prepared ? prepared : "";
+    const bool has_custom_catalog = voice::Prepared(verified, "voice.custom.becat") &&
+        !custom_catalog_path.empty() && std::filesystem::is_regular_file(custom_catalog_path);
     if (configured_rules.empty() && !has_custom_catalog) {
         return {false, "disabled; no per-character voice rules were selected"};
     }
@@ -384,12 +348,12 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
     lip_real_actor_getter_ = lip_real_actor.info;
     lip_actor_getter_ = lip_actor.info;
     lip_trunk_getter_ = lip_trunk.info;
-    const bool duration_contract_ready = duration.entry != nullptr;
-    const bool lip_contract_ready = lip_dialog.entry != nullptr &&
+    bool duration_contract_ready = duration.entry != nullptr;
+    bool lip_contract_ready = lip_dialog.entry != nullptr &&
         lip_path.entry != nullptr && lip_load.entry != nullptr &&
         lip_real_actor.info != nullptr && lip_actor.info != nullptr &&
         lip_trunk.info != nullptr;
-    const bool context_contract_ready = internal_play_voice.entry != nullptr &&
+    bool context_contract_ready = internal_play_voice.entry != nullptr &&
         channel_play_voice.entry != nullptr && play_event.entry != nullptr &&
         narrative.entry != nullptr;
 
@@ -409,38 +373,28 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
     };
     std::unordered_map<uint32_t, SelectedTarget> selected_targets;
 
-    for (const VoiceRule& rule : rules_) {
+    for (auto& rule : rules_) {
         const bool wildcard = rule.speaker == "*";
         const std::string file_name = CatalogFileName(rule.speaker, rule.language);
-        if (file_name.empty() || root == nullptr || *root == '\0') {
+        if (!voice::Prepared(verified, file_name) || root == nullptr || !*root) {
+            rule.language = -1;
             continue;
         }
 
         Catalog catalog;
         catalog.file_name = file_name;
-        if (!ReadFile(std::filesystem::path(root) / file_name, catalog.blob)) {
+        if (!ReadFile(std::filesystem::path(root) / file_name, catalog.blob) ||
+                !voice::ValidCatalog(catalog.blob, rule.language)) {
+            BE_ANDROID_LOG(Warn, Id(), ("isolated invalid voice catalog: " + file_name).c_str());
+            rule.language = -1;
             continue;
-        }
-
-        const auto* header = reinterpret_cast<const CatalogHeader*>(
-            catalog.blob.data());
-        const uint64_t size = catalog.blob.size();
-        const uint64_t media_limit = header->reserved;
-        const bool entries_in_bounds = header->entry_offset <= size &&
-            header->entry_count <=
-                (size - header->entry_offset) / sizeof(CatalogEntry);
-        if (std::memcmp(header->magic, "BEVCAT01", 8) != 0 ||
-            header->version != 3 || header->language != rule.language ||
-            !entries_in_bounds || header->data_offset > media_limit ||
-            media_limit > size) {
-            return {false, "catalog header validation failed: " + catalog.file_name};
         }
 
         const int active_language = reinterpret_cast<GetCurrentLanguageFn>(
             get_current_language_)(nullptr);
         catalogs_.push_back(std::move(catalog));
         const Catalog& resident = catalogs_.back();
-        header = reinterpret_cast<const CatalogHeader*>(resident.blob.data());
+        const auto* header = reinterpret_cast<const CatalogHeader*>(resident.blob.data());
         const auto* entries = reinterpret_cast<const CatalogEntry*>(
             resident.blob.data() + header->entry_offset);
         for (uint32_t index = 0; index < header->entry_count; ++index) {
@@ -449,13 +403,6 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
                 entry.reserved != static_cast<uint32_t>(active_language)) {
                 continue;
             }
-            if (entry.source_media_id == 0 || entry.target_media_id == 0 ||
-                entry.data_size == 0 || entry.data_offset < header->data_offset ||
-                entry.data_offset > media_limit ||
-                entry.data_size > media_limit - entry.data_offset) {
-                return {false, "catalog media bounds validation failed: " + resident.file_name};
-            }
-
             const auto [found, inserted] = selected_targets.emplace(
                 entry.source_media_id,
                 SelectedTarget{entry.target_media_id, routes_.size(), wildcard});
@@ -493,9 +440,10 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
     if (has_custom_catalog) {
         custom_catalog_ = std::make_shared<CustomVoiceCatalog>();
         if (!custom_catalog_->Load(custom_catalog_path)) {
-            return {false, "custom voice catalog missing or invalid"};
+            custom_catalog_.reset();
+            BE_ANDROID_LOG(Error, Id(), "custom voice catalog missing or invalid; preserving normal rules");
         }
-        if (!custom_catalog_->media.empty()) {
+        if (custom_catalog_ && !custom_catalog_->media.empty()) {
             const int language = reinterpret_cast<GetCurrentLanguageFn>(get_current_language_)(nullptr);
             for (const auto& entry : custom_catalog_->media) {
                 if (entry.reserved != static_cast<uint32_t>(language)) continue;
@@ -509,12 +457,13 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
         }
     }
 
+    if (catalogs_.empty() && !custom_catalog_) return {false, "no verified voice catalogs"};
     std::string hook_error;
     if (!hook_broker_.Initialize(hook_error)) {
         return {false, std::move(hook_error)};
     }
 
-    routes_applied_ = false;
+    registration_.Reset(routes_.size());
     language_package_ready_.fill(false);
     language_package_retry_at_ms_.fill(0);
     active_.store(this, std::memory_order_release);
@@ -582,7 +531,7 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
                     if (target && !hook_broker_.Install(target, detour, original,
                             profile_stubs_[slot], hook_error)) *original = nullptr;
                 }, source_cookie);
-            LogInfo(Id(), ready ? "profile voice memory sources ready"
+            BE_ANDROID_LOG(Info, Id(), ready ? "profile voice memory sources ready"
                                 : "profile source unavailable; preserving game audio");
             const auto internal = runtime.ResolveMethodExact("Audio.Beyond.dll", "Beyond.Audio",
                 "AudioAdapter", "_PostEventWithExternalSource",
@@ -590,13 +539,13 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
                 "System.UInt32", 8);
             if (ready && internal.entry && !hook_broker_.Install(internal.entry,
                     reinterpret_cast<void*>(&HookExternalInternal), &external_internal_original_,
-                    external_internal_stub_, hook_error)) LogError(Id(), hook_error.c_str());
+                    external_internal_stub_, hook_error)) BE_ANDROID_LOG(Error, Id(), hook_error.c_str());
             const auto leaf = runtime.ResolveMethodExact("Gameplay.Beyond.dll", "Beyond.Gameplay.Audio",
                 "VoiceUtils", "_GetVoDurationFromVoData", "System.Int32|Beyond.Cfg.VoiceData&",
                 "System.Single", 2);
             if (ready && leaf.entry && !hook_broker_.Install(leaf.entry,
                     reinterpret_cast<void*>(&HookVoiceDataDuration), &duration_leaf_original_,
-                    duration_leaf_stub_, hook_error)) LogError(Id(), hook_error.c_str());
+                    duration_leaf_stub_, hook_error)) BE_ANDROID_LOG(Error, Id(), hook_error.c_str());
         }
         ExternalVoicePlayback::Publish(custom_catalog_);
     }
@@ -606,8 +555,14 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
             &duration_original_,
             duration_stub_,
             hook_error)) {
-        RemoveHooks();
-        return {false, std::move(hook_error)};
+        duration_contract_ready = false;
+        BE_ANDROID_LOG(Warn, Id(), ("optional duration unavailable: " + hook_error).c_str());
+        bool removed = true;
+        removed &= hook_broker_.Remove(duration_stub_);
+        if (!removed) {
+            RemoveHooks();
+            return {false, "optional group cleanup failed"};
+        }
     }
     if (lip_contract_ready &&
         (!hook_broker_.Install(
@@ -628,8 +583,16 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
              &lip_load_original_,
              lip_load_stub_,
              hook_error))) {
-        RemoveHooks();
-        return {false, std::move(hook_error)};
+        lip_contract_ready = false;
+        BE_ANDROID_LOG(Warn, Id(), ("optional lip unavailable: " + hook_error).c_str());
+        bool removed = true;
+        removed &= hook_broker_.Remove(lip_load_stub_);
+        removed &= hook_broker_.Remove(lip_path_stub_);
+        removed &= hook_broker_.Remove(lip_dialog_stub_);
+        if (!removed) {
+            RemoveHooks();
+            return {false, "optional group cleanup failed"};
+        }
     }
     if (context_contract_ready &&
         (!hook_broker_.Install(
@@ -656,8 +619,17 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
              &narrative_original_,
              narrative_stub_,
              hook_error))) {
-        RemoveHooks();
-        return {false, std::move(hook_error)};
+        context_contract_ready = false;
+        BE_ANDROID_LOG(Warn, Id(), ("optional context unavailable: " + hook_error).c_str());
+        bool removed = true;
+        removed &= hook_broker_.Remove(narrative_stub_);
+        removed &= hook_broker_.Remove(play_event_stub_);
+        removed &= hook_broker_.Remove(channel_play_voice_stub_);
+        removed &= hook_broker_.Remove(internal_play_voice_stub_);
+        if (!removed) {
+            RemoveHooks();
+            return {false, "optional group cleanup failed"};
+        }
     }
 
     return {
@@ -673,61 +645,16 @@ ModuleResult CharacterVoiceModule::Start(Il2CppRuntime& runtime) {
 
 bool CharacterVoiceModule::ApplyRoutes() {
     std::lock_guard lock(route_mutex_);
-    if (routes_applied_) {
-        return true;
-    }
-    const auto original = reinterpret_cast<MediaFn>(set_media_original_);
-    if (original == nullptr) {
-        return false;
-    }
-
-    size_t applied = 0;
-    for (Route& route : routes_) {
-        if (original(&route, 1, nullptr) != kAkSuccess) {
-            LogError(
-                Id(),
-                ("deferred Media activation rejected after routes=" +
-                    std::to_string(applied)).c_str());
-            return false;
-        }
-        ++applied;
-    }
-    routes_applied_ = true;
-    LogInfo(
-        Id(),
-        ("deferred Media routes activated at PlayVoice; routes=" +
-            std::to_string(applied)).c_str());
-    return true;
-}
-
-int CharacterVoiceModule::SelectLanguage(
-    std::string_view value,
-    bool allow_token_match,
-    std::string* speaker) const {
-    const VoiceRule* wildcard = nullptr;
-    for (const VoiceRule& rule : rules_) {
-        if (rule.speaker == "*") {
-            wildcard = &rule;
-            continue;
-        }
-        const size_t second_separator = rule.speaker.find('_', 4);
-        const std::string_view codename = second_separator == std::string::npos
-            ? std::string_view(rule.speaker)
-            : std::string_view(rule.speaker).substr(second_separator + 1);
-        const bool exact = value == rule.speaker || value == codename;
-        const bool token = allow_token_match && !value.empty() &&
-            (value.find(rule.speaker) != std::string_view::npos ||
-                (!codename.empty() && value.find(codename) != std::string_view::npos));
-        if (exact || token) {
-            if (speaker != nullptr) *speaker = rule.speaker;
-            return rule.language;
-        }
-    }
-    if (wildcard != nullptr) {
-        if (speaker != nullptr) *speaker = wildcard->speaker;
-        return wildcard->language;
-    }
-    return -1;
+    if (!registration_.Pending()) return true;
+    const auto add = reinterpret_cast<MediaFn>(set_media_original_);
+    const auto remove = reinterpret_cast<MediaFn>(unset_media_original_);
+    if (!add || !remove) return false;
+    bool complete = registration_.Apply(
+        [&](size_t i) { return add(&routes_[i], 1, nullptr) == kAkSuccess; },
+        [&](size_t i) { return remove(&routes_[i], 1, nullptr) == kAkSuccess; });
+    if (complete) BE_ANDROID_LOG(Info, Id(), ("deferred Media routes activated=" + std::to_string(routes_.size())).c_str());
+    else BE_ANDROID_LOG(Error, Id(), ("deferred Media activation incomplete; pending=" + std::to_string(registration_.Pending())).c_str());
+    return complete;
 }
 
 std::string CharacterVoiceModule::ReadManagedGetter(
@@ -777,7 +704,7 @@ bool CharacterVoiceModule::EnsureLanguagePackage(int language_index) {
         const_cast<void*>(current_entry))(nullptr);
     if (current == language_index) {
         language_package_ready_[language_index] = true;
-        LogInfo(Id(), "target PCK already active as the global voice package");
+        BE_ANDROID_LOG(Info, Id(), "target PCK already active as the global voice package");
         return true;
     }
 
@@ -796,8 +723,7 @@ bool CharacterVoiceModule::EnsureLanguagePackage(int language_index) {
     }
     language_package_ready_[language_index] = loaded;
     language_package_retry_at_ms_[language_index] = loaded ? 0 : now + 5000;
-    LogInfo(
-        Id(),
+    BE_ANDROID_LOG(Debug, Id(),
         ("target PCK mount result=" + std::string(loaded ? "success" : "failed") +
             " language=" + runtime_->CopyString(language) +
             " index=" + std::to_string(language_index) +
@@ -818,9 +744,6 @@ void CharacterVoiceModule::ReassertTouched(
     }
 
     std::lock_guard lock(route_mutex_);
-    if (!routes_applied_) {
-        return;
-    }
     const auto original = reinterpret_cast<MediaFn>(set_media_original_);
     if (original == nullptr) {
         return;
@@ -828,19 +751,20 @@ void CharacterVoiceModule::ReassertTouched(
 
     size_t restored = 0;
     size_t failed = 0;
-    for (Route& route : routes_) {
-        if (!touched.contains(route.source_id)) {
+    for (size_t i = 0; i < routes_.size(); ++i) {
+        auto& route = routes_[i];
+        if (!registration_.Active(i) || !touched.contains(route.source_id)) {
             continue;
         }
         if (original(&route, 1, nullptr) == kAkSuccess) {
             ++restored;
         } else {
+            registration_.Missing(i);
             ++failed;
         }
     }
     if (restored != 0 || failed != 0) {
-        LogInfo(
-            Id(),
+        BE_ANDROID_LOG(Debug, Id(),
             (std::string("game ") + source + " touched character routes; restored=" +
                 std::to_string(restored) + " failed=" +
                 std::to_string(failed)).c_str());
@@ -879,19 +803,18 @@ void CharacterVoiceModule::HookPlayVoice(
     const uint64_t hit = module->play_voice_hits_.fetch_add(
         1, std::memory_order_relaxed) + 1;
     const std::string speaker = module->SpeakerFromContext(voice_context);
-    const int target_language = module->SelectLanguage(speaker, false);
+    const auto match = voice::Select(module->rules_, speaker, false);
+    const int target_language = match.language;
     const bool selected = target_language >= 0;
     const bool ready = module->ApplyRoutes();
     if (ShouldLog(hit)) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("PlayVoice hit=" + std::to_string(hit) +
                 " speaker=" + (speaker.empty() ? "<empty>" : speaker) +
                 " selected=" + (selected ? "true" : "false") +
                 " catalogReady=" + (ready ? "true" : "false")).c_str());
     }
-    const ScopedVoiceRequestRoute route(
-        selected && ready, target_language, speaker);
+    const ScopedVoiceRequestRoute route(ready, match);
     const auto original = reinterpret_cast<PlayVoiceFn>(
         module->play_voice_original_);
     if (original != nullptr) {
@@ -910,19 +833,18 @@ uint32_t CharacterVoiceModule::HookInternalPlayVoice(
     void* voice_context = voice_context_reference == nullptr
         ? nullptr : *static_cast<void**>(voice_context_reference);
     const std::string speaker = module->SpeakerFromContext(voice_context);
-    const int target_language = module->SelectLanguage(speaker, false);
+    const auto match = voice::Select(module->rules_, speaker, false);
+    const int target_language = match.language;
     const bool selected = target_language >= 0;
     const bool ready = module->ApplyRoutes();
     if (ShouldLog(hit)) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("VoicePlayer._PlayVoice hit=" + std::to_string(hit) +
                 " speaker=" + (speaker.empty() ? "<empty>" : speaker) +
                 " selected=" + (selected ? "true" : "false") +
                 " catalogReady=" + (ready ? "true" : "false")).c_str());
     }
-    const ScopedVoiceRequestRoute route(
-        selected && ready, target_language, speaker);
+    const ScopedVoiceRequestRoute route(ready, match);
     const auto original = reinterpret_cast<InternalPlayVoiceFn>(
         module->internal_play_voice_original_);
     return original == nullptr
@@ -938,20 +860,19 @@ void CharacterVoiceModule::HookChannelPlayVoice(
     const uint64_t hit = module->channel_play_voice_hits_.fetch_add(
         1, std::memory_order_relaxed) + 1;
     const std::string speaker = module->SpeakerFromContext(voice_context);
-    const int target_language = module->SelectLanguage(speaker, false);
+    const auto match = voice::Select(module->rules_, speaker, false);
+    const int target_language = match.language;
     const bool selected = target_language >= 0;
     const bool ready = module->ApplyRoutes();
     if (ShouldLog(hit)) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("VoiceSpeakChannelProcessor._PlayVoice hit=" +
                 std::to_string(hit) + " speaker=" +
                 (speaker.empty() ? "<empty>" : speaker) + " selected=" +
                 (selected ? "true" : "false") + " catalogReady=" +
                 (ready ? "true" : "false")).c_str());
     }
-    const ScopedVoiceRequestRoute route(
-        selected && ready, target_language, speaker);
+    const ScopedVoiceRequestRoute route(ready, match);
     const auto original = reinterpret_cast<ChannelPlayVoiceFn>(
         module->channel_play_voice_original_);
     if (original != nullptr) {
@@ -971,11 +892,10 @@ uint32_t CharacterVoiceModule::HookPlayEvent(
     const uint64_t hit = module->play_event_hits_.fetch_add(
         1, std::memory_order_relaxed) + 1;
     if (ShouldLog(hit)) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("VoicePlayer._PlayEvent hit=" + std::to_string(hit) +
                 " requestScope=" +
-                (g_voice_request_route.active ? "active" : "none") +
+                (g_voice_request_route.Explicit() ? "active" : "none") +
                 " event=" + module->runtime_->CopyString(event_name) +
                 " audioObject=" + std::to_string(audio_object_id) +
                 " handle=" + std::to_string(handle_id)).c_str());
@@ -998,19 +918,18 @@ uint32_t CharacterVoiceModule::HookNarrative(
     const uint64_t hit = module->narrative_hits_.fetch_add(
         1, std::memory_order_relaxed) + 1;
     const std::string identity = Normalize(module->runtime_->CopyString(voice_id));
-    const int target_language = module->SelectLanguage(identity, true);
+    const auto match = voice::Select(module->rules_, identity, true);
+    const int target_language = match.language;
     const bool selected = target_language >= 0;
     const bool ready = module->ApplyRoutes();
     if (ShouldLog(hit) || selected) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("VoiceManager._SpeakNarrative hit=" + std::to_string(hit) +
                 " identity=" + (identity.empty() ? "<empty>" : identity) +
                 " selected=" + (selected ? "true" : "false") +
                 " catalogReady=" + (ready ? "true" : "false")).c_str());
     }
-    const ScopedVoiceRequestRoute route(
-        selected && ready, target_language, identity);
+    const ScopedVoiceRequestRoute route(ready, match);
     const auto original = reinterpret_cast<NarrativeFn>(module->narrative_original_);
     return original == nullptr
         ? 0 : original(instance, voice_id, audio_object_id, config, method_info);
@@ -1031,8 +950,7 @@ int CharacterVoiceModule::HookSetMedia(
         module->ReassertTouched(settings, count, "SetMedia");
     }
     if (ShouldLog(hit)) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("CSharp_SetMedia hit=" + std::to_string(hit) + " count=" +
                 std::to_string(count) + " result=" +
                 std::to_string(result)).c_str());
@@ -1055,8 +973,7 @@ int CharacterVoiceModule::HookUnsetMedia(
         module->ReassertTouched(settings, count, "UnsetMedia");
     }
     if (ShouldLog(hit)) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("CSharp_UnsetMedia hit=" + std::to_string(hit) + " count=" +
                 std::to_string(count) + " result=" +
                 std::to_string(result)).c_str());
@@ -1088,7 +1005,7 @@ bool CharacterVoiceModule::HookDuration(
             return true;
         }
     }
-    const int target_language = module->SelectLanguage(identity, true);
+    const int target_language = voice::Select(module->rules_, identity, true).language;
     const bool selected = target_language >= 0;
     const auto original = reinterpret_cast<DurationFn>(module->duration_original_);
     const auto get_language = reinterpret_cast<GetCurrentLanguageFn>(
@@ -1117,8 +1034,7 @@ bool CharacterVoiceModule::HookDuration(
         }
     }
     if (selected && ShouldLog(hit)) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("voice duration identity=" +
                 (identity.empty() ? std::string("<empty>") : identity) +
                 " global=" + std::to_string(global_duration) +
@@ -1140,8 +1056,7 @@ int CharacterVoiceModule::HookGetCurrentLanguage(const void* method_info) {
         const uint64_t hit = module->language_override_hits_.fetch_add(
             1, std::memory_order_relaxed) + 1;
         if (ShouldLog(hit)) {
-            LogInfo(
-                module->Id(),
+            BE_ANDROID_LOG(Debug, module->Id(),
                 ("thread-local voice language override=" +
                     std::to_string(override)).c_str());
         }
@@ -1170,15 +1085,14 @@ void CharacterVoiceModule::HookLipDialog(
     }
     const std::string trunk = module->ReadManagedGetter(
         module->lip_trunk_getter_, action_data);
-    const int target_language = module->SelectLanguage(actor, false);
+    const int target_language = voice::Select(module->rules_, actor, false).language;
     const bool selected = target_language >= 0;
     const int previous = g_lip_language_override;
     if (selected) {
         g_lip_language_override = target_language;
     }
     if (ShouldLog(hit) || selected) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("lip dialog hit=" + std::to_string(hit) + " actor=" +
                 (actor.empty() ? "<empty>" : actor) + " trunk=" +
                 (trunk.empty() ? "<empty>" : trunk) + " target=" +
@@ -1208,8 +1122,7 @@ void* CharacterVoiceModule::HookLipPath(
     void* result = original == nullptr
         ? nullptr : original(routed_language, voice_id, suffix, method_info);
     if (ShouldLog(hit) || routed_language != language) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("lip path hit=" + std::to_string(hit) + " language=" +
                 std::to_string(language) + "->" + std::to_string(routed_language) +
                 " voice=" + module->runtime_->CopyString(voice_id) +
@@ -1252,8 +1165,7 @@ bool CharacterVoiceModule::HookLipLoad(
         g_pending_lip_route = {};
     }
     if (ShouldLog(hit) || routed) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("lip track load hit=" + std::to_string(hit) + " line=" +
                 (line.empty() ? "<empty>" : line) + " routed=" +
                 (routed ? "true" : "false") + " target=" +
@@ -1297,12 +1209,9 @@ uint32_t CharacterVoiceModule::HookExternalEvent(
     const std::string source = Normalize(
         module->runtime_->CopyString(external_source_key));
     ExternalVoicePlayback::Request request(source, audio_object_id, external_cookie);
-    int target_language = g_voice_request_route.active
+    const int target_language = g_voice_request_route.Explicit()
         ? g_voice_request_route.language
-        : module->SelectLanguage(source, true);
-    if (target_language < 0) {
-        target_language = module->SelectLanguage(event, true);
-    }
+        : voice::Select(module->rules_, source, true, event).language;
     const bool selected = target_language >= 0;
 
     std::string replacement;
@@ -1340,8 +1249,7 @@ uint32_t CharacterVoiceModule::HookExternalEvent(
         codec,
         method_info);
     if (ShouldLog(hit) || selected) {
-        LogInfo(
-            module->Id(),
+        BE_ANDROID_LOG(Debug, module->Id(),
             ("PostEventExternal hit=" + std::to_string(hit) +
                 " selected=" + (selected ? "true" : "false") +
                 " language=" +
@@ -1373,8 +1281,7 @@ int CharacterVoiceModule::HookLoadFilePackage(
         const uint64_t hit = module->package_load_hits_.fetch_add(
             1, std::memory_order_relaxed) + 1;
         if (ShouldLog(hit)) {
-            LogInfo(
-                module->Id(),
+            BE_ANDROID_LOG(Debug, module->Id(),
                 ("auxiliary PCK load hit=" + std::to_string(hit) +
                     " result=" + std::to_string(result) +
                     " packageId=" + std::to_string(package_id ? *package_id : 0) +
@@ -1394,8 +1301,7 @@ int CharacterVoiceModule::HookUnloadFilePackage(
         const uint64_t hit = module->package_unload_hits_.fetch_add(
             1, std::memory_order_relaxed) + 1;
         if (ShouldLog(hit)) {
-            LogInfo(
-                module->Id(),
+            BE_ANDROID_LOG(Debug, module->Id(),
                 ("preserved active PCK during auxiliary mount; hit=" +
                     std::to_string(hit) + " packageId=" +
                     std::to_string(package_id)).c_str());

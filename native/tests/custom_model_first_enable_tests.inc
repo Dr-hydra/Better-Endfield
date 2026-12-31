@@ -3,9 +3,9 @@
 // Registry parsing, discovery, compatibility, preparation and publication are
 // production code. Only Unity objects and the mesh upload are replaced by fakes.
 void FirstEnableTests(const std::filesystem::path& legacy_path,const std::filesystem::path& resources_path) {
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_unbox=UnboxFake;host.copy_managed_string=StringFake;
     host.object_new=NewFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;
-    host.log=[](void*,const char*,const char* message){captured_logs.emplace_back(message?message:"");};g_host=&host;
+    host.log=[](void*,const char*, BE_LogLevel,const char* message){captured_logs.emplace_back(message?message:"");};g_host=&host;
     ConfigureFakeObjectClasses();g_weak_new=TrackedWeak;
     g_weak_target=[](uint32_t handle)->void* {const auto found=tracked_handles.find(handle);return found==tracked_handles.end()?nullptr:found->second;};
     g_array_new_specific=[](void*,uintptr_t count)->void* {auto* result=Make();result->array.resize(count);return result;};

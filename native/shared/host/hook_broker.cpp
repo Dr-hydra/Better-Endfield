@@ -30,7 +30,7 @@ bool HookBroker::Initialize() {
     }
     const MH_STATUS status = MH_Initialize();
     if (status != MH_OK) {
-        logger_.Write("host.hooks", "MinHook initialization failed: " +
+        logger_.Write("host.hooks", BE_Log_Error, "MinHook initialization failed: " +
             std::to_string(static_cast<int>(status)));
         return false;
     }
@@ -39,12 +39,12 @@ bool HookBroker::Initialize() {
     chains_=std::make_unique<BetterEndfieldNext::Hooks::Chain>(BetterEndfieldNext::Hooks::Backend{
         [this](void* target,void* entry,void** original){
             const int status=Patch(target,entry,original);
-            if(status!=MH_OK)logger_.Write("host.hooks","MinHook creation failed at "+
+            if(status!=MH_OK)logger_.Write("host.hooks", BE_Log_Error,"MinHook creation failed at "+
                 HookDiagnostics::FormatAddress(target)+": "+std::to_string(status));
             return status==MH_OK;},
         [this](void* target){
             const MH_STATUS status=MH_EnableHook(target);
-            if(status!=MH_OK)logger_.Write("host.hooks","MinHook enable failed at "+
+            if(status!=MH_OK)logger_.Write("host.hooks", BE_Log_Error,"MinHook enable failed at "+
                 HookDiagnostics::FormatAddress(target)+": "+std::to_string(static_cast<int>(status)));
             return status==MH_OK;},
         [this](void* target){MH_RemoveHook(target);probes_.erase(target);},
@@ -85,13 +85,13 @@ BE_Result HookBroker::Link(const char* module, void* target, void* detour,
                  : BetterEndfieldNext::Hooks::Chain::Duplicate::Reuse);
     const std::string owner = module ? module : "<unnamed>";
     if (result == BE_Result_Conflict) {
-        logger_.Write("host.hooks", "Hook conflict: " + owner +
+        logger_.Write("host.hooks", BE_Log_Warn, "Hook conflict: " + owner +
             " already has an active hook at " + Label(target) + " (" +
             HookDiagnostics::FormatAddress(target) + "); a module may hook an entry once.");
         return result;
     }
     if (result != BE_Result_Ok) {
-        logger_.Write("host.hooks", "Hook creation failed for " + owner + " at " +
+        logger_.Write("host.hooks", BE_Log_Error, "Hook creation failed for " + owner + " at " +
             Label(target) + ": " + std::to_string(static_cast<int>(result)));
         return result;
     }
@@ -102,7 +102,7 @@ BE_Result HookBroker::Link(const char* module, void* target, void* detour,
         LogInstalled(target);
     } else if (const auto probe = probes_.find(target); probe != probes_.end() &&
                (was_retired || probe->second.owners != previous)) {
-        logger_.Write("host.hooks", "Hook chain at " + Label(target) + " (" +
+        logger_.Write("host.hooks", BE_Log_Debug, "Hook chain at " + Label(target) + " (" +
             HookDiagnostics::FormatAddress(target) + ") now runs " +
             probe->second.owners + " -> original.");
     }
@@ -133,7 +133,7 @@ void HookBroker::RefreshAllOwners(const char* reason) {
         if (probe.retired == was_retired && probe.owners == previous) {
             continue;
         }
-        logger_.Write("host.hooks", std::string("Hook chain at ") + Label(target) + " (" +
+        logger_.Write("host.hooks", BE_Log_Debug, std::string("Hook chain at ") + Label(target) + " (" +
             HookDiagnostics::FormatAddress(target) + ") after " + reason + ": " +
             (probe.retired ? "all owners released, pass-through to original"
                            : probe.owners + " -> original") + ".");
@@ -219,6 +219,10 @@ int HookBroker::Patch(void* target, void* detour, void** original) {
 }
 
 void HookBroker::LogInstalled(void* target) {
+    if (!logger_.Enabled("host.hooks", BE_Log_Debug)) {
+        WarnSharedEntry(target);
+        return;
+    }
     const auto found = probes_.find(target);
     if (found == probes_.end()) {
         return;
@@ -235,7 +239,7 @@ void HookBroker::LogInstalled(void* target) {
     if (!probe.hit) {
         text += ", call tracking unavailable";
     }
-    logger_.Write("host.hooks", text + ".");
+    logger_.Write("host.hooks", BE_Log_Debug, text + ".");
     WarnSharedEntry(target);
 }
 
@@ -252,11 +256,12 @@ std::string HookBroker::Label(void* entry) const {
 }
 
 void HookBroker::WarnSharedEntry(void* entry) {
+    if (!logger_.Enabled("host.hooks", BE_Log_Warn)) return;
     const auto found = labels_.find(entry);
     if (found == labels_.end() || found->second.size() < 2) {
         return;
     }
-    logger_.Write("host.hooks", "Shared native entry at " +
+    logger_.Write("host.hooks", BE_Log_Warn, "Shared native entry at " +
         HookDiagnostics::FormatAddress(entry) + ": " + Label(entry) +
         ". A hook there runs for every listed method (identical code folding or "
         "generic sharing); its detour must check the MethodInfo or instance it receives.");
@@ -286,7 +291,8 @@ std::optional<bool> HookBroker::Called(void* target) {
     return found->second.hit->load(std::memory_order_relaxed) != 0;
 }
 
-void HookBroker::Poll() {
+void HookBroker::Poll(bool diagnose_references) {
+    if (!logger_.Enabled("host.hooks", BE_Log_Debug)) return;
     struct Idle {
         void* target = nullptr;
         std::string description;
@@ -331,7 +337,7 @@ void HookBroker::Poll() {
         }
     }
     if (!first_calls.empty()) {
-        logger_.Write("host.hooks", "First call observed: " + first_calls + ".");
+        logger_.Write("host.hooks", BE_Log_Trace, "First call observed: " + first_calls + ".");
     }
     if (idle.empty()) {
         return;
@@ -342,7 +348,7 @@ void HookBroker::Poll() {
     std::unordered_map<HMODULE, std::vector<uintptr_t>> pending;
     for (const auto& item : idle) {
         const auto address = reinterpret_cast<uintptr_t>(item.target);
-        if (item.module && !call_sites_.contains(address)) {
+        if (diagnose_references && item.module && !call_sites_.contains(address)) {
             pending[item.module].push_back(address);
         }
     }
@@ -365,10 +371,10 @@ void HookBroker::Poll() {
             text += ", tail-jumps to " + item.tail;
             suspicious = true;
         }
-        logger_.Write("host.hooks", text + ".");
+        logger_.Write("host.hooks", BE_Log_Debug, text + ".");
     }
     if (suspicious) {
-        logger_.Write("host.hooks",
+        logger_.Write("host.hooks", BE_Log_Debug,
             "An idle hook is expected while its feature is unused. If the game already "
             "ran it, the callers may use an inlined copy of the method (0 direct call "
             "sites is typical; virtual and Unity message methods also show 0): hook the "

@@ -6,6 +6,11 @@ final class UiLanguagePolicy {
         return "zh-CN".equals(value) || "en".equals(value) ? value : "system";
     }
 
+    static String read(String previous, java.util.function.Supplier<String> read) {
+        try { return normalize(read.get()); }
+        catch (RuntimeException unavailable) { return previous; }
+    }
+
     static String resolve(String preference, String systemLanguage) {
         String value = normalize(preference);
         if (!"system".equals(value)) return value;

@@ -34,7 +34,6 @@ private:
     void ProbeDetachedMesh(void* source_mesh);
     bool ProbeMeshDataBuilder(void* template_mesh);
     static CustomModelModule* HostSelf(void* context);
-    static void HostLog(void* context, const char* module_id, const char* message);
     static BE_Result HostResolveMethod(void*, const BE_MethodDescriptorV1*, BE_ResolvedMethodV1*);
     static BE_Result HostResolveField(void*, const BE_FieldDescriptorV1*, BE_ResolvedFieldV1*);
     static BE_Result HostCreateHook(void*, const char*, void*, void*, void**);
@@ -88,10 +87,10 @@ private:
     std::atomic<uint32_t> matched_{0};
     std::atomic<uint32_t> deliveries_{0};
     struct HookRecord { std::string module_id; void* stub = nullptr; };
-    BE_HostApiV1 host_{};
+    BE_HostApiV2 host_{};
     HookBroker replacement_broker_;
     std::vector<HookRecord> replacement_hooks_;
-    const BE_ModuleApiV1* replacement_api_ = nullptr;
+    const BE_ModuleApiV2* replacement_api_ = nullptr;
     std::filesystem::path replacement_root_;
     std::string replacement_config_;
     bool replacement_active_ = false;

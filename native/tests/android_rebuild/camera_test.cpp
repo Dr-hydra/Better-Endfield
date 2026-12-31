@@ -31,7 +31,7 @@ static void Reset() {
     for (int i=0;i<4;++i) { auto* c=Contract(keys[i]); c->resolved=true; c->pointer=reinterpret_cast<void*>(static_cast<uintptr_t>(i+1)); }
 }
 int main() {
-    BE_HostApiV1 host{};host.create_hook=Create;g_host=&host;
+    BE_HostApiV2 host{};host.create_hook=Create;g_host=&host;
     betterendfieldnext::DispatchAndroidFrame();
     Reset(); mode=0;assert(!InstallHook());
     assert(!g_free_camera_contract_ready&&!g_dither_contract_ready);

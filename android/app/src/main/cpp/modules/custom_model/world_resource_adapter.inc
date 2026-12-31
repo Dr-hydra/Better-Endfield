@@ -9,7 +9,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
     std::span<const GenericMatching::ExactLodRelation> lod_relations={},
     const GenericMatching::AssetScope& asset_scope={}) {
     auto refuse=[](const std::string& reason) {
-        Log("Android world adapter refused: "+reason); return false;
+        BE_LOG(Warn, "Android world adapter refused: "+reason); return false;
     };
     void* handle=nullptr; uint32_t handle_root=0;
     struct DonorLifetime {
@@ -17,7 +17,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
         ~DonorLifetime() { betterendfieldnext::AndroidReleaseUiDonor(handle,root); }
     } lifetime{handle,handle_root};
     void* donor=RootTemporary(betterendfieldnext::AndroidLoadUiDonor(adapter.ui_resource,handle,handle_root));
-    if (!donor || (!bem.skip_validation && ObjectName(donor)!=adapter.ui_resource)) { Log("Android UI donor unavailable."); return false; }
+    if (!donor || (!bem.skip_validation && ObjectName(donor)!=adapter.ui_resource)) { BE_LOG(Warn, "Android UI donor unavailable."); return false; }
     std::vector<PreparedBinding> sources;
     const bool committed_ui=ReadCompletedAndroidDonor(adapter,bem,donor,sources);
     if (!committed_ui) {
@@ -119,11 +119,11 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                 relation.target_indices=selected.pristine.indices;
                 relation.target_indices_known=selected.pristine.indices_known;
                 fuzzy_relation=true;
-                Log("Android bounded LOD fallback accepted: source="+source_path+
+                BE_LOG(Debug, "Android bounded LOD fallback accepted: source="+source_path+
                     " target="+relation.target_path+" mesh="+relation.target_mesh+
                     " reason=exact relation missing; same component parent/LOD and _8/_20-canonical identity");
             } else if (fuzzy.status==GenericMatching::MatchStatus::Missing) {
-                Log("Android bounded LOD fallback missing: source="+source_path+
+                BE_LOG(Warn, "Android bounded LOD fallback missing: source="+source_path+
                     " reason=no unique live candidate; retaining legacy unchecked route");
             }
         }
@@ -156,19 +156,19 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                     else if (const auto p=relation.target_mesh.find("_lod1"); p!=std::string::npos) {
                         relation.target_mesh.replace(p,5,"_lod0");
                     }
-                    Log("Android world renderer fallback to lod0 accepted: "+lod0_target);
+                    BE_LOG(Debug, "Android world renderer fallback to lod0 accepted: "+lod0_target);
                 }
                 ++visible_index;
             }
         }
         void* renderer=matched?matched->renderer:nullptr;
-        if (!renderer) { Log("Android world renderer missing: "+target_name); return false; }
+        if (!renderer) { BE_LOG(Warn, "Android world renderer missing: "+target_name); return false; }
         if (!bem.skip_validation && !SameMeshSpace(source.renderer,renderer)) {
             LogMeshSpaceDifference(source.renderer,renderer);
             // A scene instance was cloned from a template whose mesh space was
             // verified at commit; skinning uses bones and bindposes, not the
             // renderer Transform. Its generated-Mesh lineage is checked below.
-            if (!g_instance_rebind_active) { Log("Android world mesh space differs: "+target_name); return false; }
+            if (!g_instance_rebind_active) { BE_LOG(Warn, "Android world mesh space differs: "+target_name); return false; }
         }
         used_receivers.push_back(renderer);
         if (!GenericMatching::DistinctReceivers(used_receivers)) return refuse("components share a world receiver");
@@ -218,7 +218,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
             // does not expose, so an override on such a slot has no object to
             // apply to. Skip it and keep the rest of the component intact.
             if (override.material_slot>=static_cast<uint32_t>(world_slots)) {
-                Log("Android platform-trimmed keep slot skipped: "+target_name+" slot="+
+                BE_LOG(Warn, "Android platform-trimmed keep slot skipped: "+target_name+" slot="+
                     std::to_string(override.material_slot)+" worldSlots="+std::to_string(world_slots)+
                     " uiSlots="+std::to_string(ui_slots));
                 continue;
@@ -240,7 +240,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
             if (world_lod_variant) {
                 // The old lower-LOD shader may omit properties from the copied
                 // UI shader. Its texture table does not constrain that copy.
-                Log("Android world keep material LOD counterpart accepted: "+ui_name+" -> "+world_name);
+                BE_LOG(Debug, "Android world keep material LOD counterpart accepted: "+ui_name+" -> "+world_name);
                 continue;
             }
             const auto pins=ReadMaterialTextureSlots(world_material);
@@ -294,10 +294,10 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                     found=alias_match;
                 }
                 if (found==world_bones.end()) {
-                    Log("Android world bone path missing: "+path); return false;
+                    BE_LOG(Warn, "Android world bone path missing: "+path); return false;
                 }
                 if (!bem.skip_validation && !component.BoneNameMatchesForResource(static_cast<size_t>(b),ObjectName(found->second),0)) {
-                    Log("Android world bone name differs from package: "+path); return false;
+                    BE_LOG(Warn, "Android world bone name differs from package: "+path); return false;
                 }
                 Matrix4x4Raw ui_matrix{},world_matrix{};
                 if (!InvokeValue(Contract("transform.local_to_world"),ui_bone,nullptr,ui_matrix) ||
@@ -314,7 +314,7 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
                     // under a different rest pose. The path/name contract is
                     // still exact, so use the world's live bones and leave the
                     // visual deformation to the owner's runtime validation.
-                    Log("Android world bone rest space differs; matched path retained: "+path);
+                    BE_LOG(Warn, "Android world bone rest space differs; matched path retained: "+path);
                 }
                 if (!SetArrayValue(target.custom_bones,b,found->second)) return refuse("world bone assignment failed: "+path);
                 target.bone_names.push_back(ObjectName(found->second));
@@ -378,8 +378,8 @@ bool PrepareAndroidWorldResource(const CharacterAdapter& adapter,const BemPocDat
     if (g_construction->failed) return refuse("temporary object rooting failed");
     bindings.insert(bindings.end(),targets.begin(),targets.end());
     if (!committed_ui && prepared_ui && prepared_ui_asset) { *prepared_ui=sources; *prepared_ui_asset=donor; }
-    Log("Android shadow transaction prepared: replacement meshes cast; matching mobile proxies="+std::to_string(proxies));
-    Log(std::string("Android UI LOD0 -> world LOD1 prepared (")+ (bem.skip_validation?"unchecked":"validated")+
+    BE_LOG(Debug, "Android shadow transaction prepared: replacement meshes cast; matching mobile proxies="+std::to_string(proxies));
+    BE_LOG(Debug, std::string("Android UI LOD0 -> world LOD1 prepared (")+ (bem.skip_validation?"unchecked":"validated")+
         ") with live world bones: "+
         std::to_string(bindings.size())+" components");
     return true;

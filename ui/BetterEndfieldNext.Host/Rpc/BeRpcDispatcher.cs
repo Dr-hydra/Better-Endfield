@@ -10,15 +10,22 @@ internal sealed class RpcSession
 {
     public int OutlineSlot { get; set; }
     public SteamReplacementPlan? SteamReplacement { get; set; }
+    public CombatHistoryService.History? History { get; set; }
+    public string? HistoryCursor { get; set; }
+    public int HistoryOffset { get; set; }
 }
 
 public sealed partial class BeRpcDispatcher
 {
+    internal Task ResourcesReady { get; init; } = Task.CompletedTask;
     private readonly GachaSessionClient _gachaSessions = new();
     private readonly GachaApiClient _gachaApi = new();
     private readonly GachaRecordStore _gachaStore;
+    private (string? Uid, string? Channel, string? Region) _resumeAccount;
+    private Dictionary<string, string> _resumePages = [];
     private readonly Action _requestShutdown;
     private readonly SemaphoreSlim _configurationGate = new(1, 1);
+    private readonly SemaphoreSlim _voiceGate = new(1, 1);
     private readonly SemaphoreSlim _gachaGate = new(1, 1);
 
     public event Action<RpcNotification>? NotificationProduced;
@@ -39,6 +46,10 @@ public sealed partial class BeRpcDispatcher
     {
         try
         {
+            if (req.Method is "actions.listPresets" or "actions.selectPreset" or "schema.getPage" or
+                "resources.getStatus" or "assets.getIcon" or "combat.list" or "combat.listPage" or "combat.analyze" ||
+                req.Method.StartsWith("voice.", StringComparison.Ordinal))
+                await ResourcesReady.WaitAsync(ct);
             JsonElement result = req.Method switch
             {
                 "system.ping" => JsonSerializer.SerializeToElement(new PingResultDto(true, Environment.ProcessId), BeJsonContext.Default.PingResultDto),
@@ -52,7 +63,7 @@ public sealed partial class BeRpcDispatcher
                     BeJsonContext.Default.ConfigurationSnapshotDto),
                 "config.patch" => await HandleConfigPatchAsync(req.Params, session, ct),
                 "action.run" => await HandleActionAsync(req.Params, ct),
-                "gacha.sync" => await HandleGachaSyncAsync(ct),
+                "gacha.sync" => await HandleGachaSyncAsync(req.Params, ct),
                 "gacha.getSummary" => await HandleGachaSummaryAsync(ct),
                 "gacha.getRecords" => await GetGachaRecordsAsync(ct),
                 "gacha.webSnapshot" => await GetGachaWebSnapshotAsync(ct),
@@ -70,7 +81,11 @@ public sealed partial class BeRpcDispatcher
         }
         catch (Exception ex)
         {
-            return new RpcResponse { Id = req.Id, Error = new RpcError { Code = -32000, Message = ex.Message } };
+            return new RpcResponse { Id = req.Id, Error = new RpcError
+            {
+                Code = -32000, Message = ex.Message,
+                Data = ex is XInputNotReadyException ? JsonSerializer.SerializeToElement("xinput_not_ready") : null
+            } };
         }
     }
 
@@ -80,11 +95,28 @@ public sealed partial class BeRpcDispatcher
         return JsonSerializer.SerializeToElement(new OkResultDto(true), BeJsonContext.Default.OkResultDto);
     }
 
+    private static void ApplyLanguage(AppSettings app)
+    {
+        var localization = LocalizationService.Instance;
+        if (SettingsFile.Unreadable(app) || localization.ConfiguredLanguage == app.Language) return;
+        localization.ApplyLanguage(app.Language);
+        PresetOptions.RefreshCharacterDisplayNames();
+    }
+
     private async Task<JsonElement> HandleBootstrapAsync(CancellationToken ct)
     {
-        AppSettings app = await ConfigurationService.LoadAppSettingsAsync();
-        ModConfiguration mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-        DisplayConfiguration display = await ConfigurationService.LoadDisplayConfigurationAsync();
+        await _configurationGate.WaitAsync(ct);
+        AppSettings app;
+        ModConfiguration mod;
+        DisplayConfiguration display;
+        try
+        {
+            app = await ConfigurationService.LoadAppSettingsAsync();
+            ApplyLanguage(app);
+            mod = await ReadModSnapshotAsync();
+            display = await ConfigurationService.LoadDisplayConfigurationAsync();
+        }
+        finally { _configurationGate.Release(); }
 
         var dto = new AppBootstrapDto
         {
@@ -99,6 +131,16 @@ public sealed partial class BeRpcDispatcher
         return JsonSerializer.SerializeToElement(dto, BeJsonContext.Default.AppBootstrapDto);
     }
 
+    private async Task<ModConfiguration> ReadModSnapshotAsync()
+    {
+        try { return await ConfigurationService.LoadModConfigurationAsync(_injectorPath); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        {
+            System.Diagnostics.Trace.TraceWarning("原生配置暂不可用：{0}", error.Message);
+            return ModConfiguration.CreateDefaults();
+        }
+    }
+
     private async Task<JsonElement> GetConfigurationAsync(CancellationToken ct)
     {
         await _configurationGate.WaitAsync(ct);
@@ -106,7 +148,7 @@ public sealed partial class BeRpcDispatcher
         {
             var snapshot = new ConfigurationSnapshotDto(
                 await ConfigurationService.LoadAppSettingsAsync(),
-                await ConfigurationService.LoadModConfigurationAsync(_injectorPath),
+                await ReadModSnapshotAsync(),
                 await ConfigurationService.LoadDisplayConfigurationAsync());
             return JsonSerializer.SerializeToElement(snapshot, BeJsonContext.Default.ConfigurationSnapshotDto);
         }
@@ -133,60 +175,68 @@ public sealed partial class BeRpcDispatcher
     /// <summary>
     /// WPF 本地寻访统计。旧导出文件可能缺少卡池信息，按 WinUI 的内置目录补全，不改写原始记录。
     /// </summary>
+    // Metadata is enriched only on this transient copy, never written to the
+    // raw user history. HUD and desktop snapshots use the same rules.
+    private async Task<(List<GachaRecord>, Dictionary<string, GachaPoolInfo>)> ReadGachaForStatisticsAsync()
+    {
+        var records = await _gachaStore.LoadAsync();
+        var poolInfos = GachaStaticPoolCatalog.Entries.ToDictionary(x => x.PoolId, StringComparer.Ordinal);
+        foreach (var (id, cached) in await _gachaStore.LoadPoolInfosAsync())
+        {
+            if (!poolInfos.TryGetValue(id, out var known))
+            {
+                poolInfos[id] = cached;
+                continue;
+            }
+            var category = string.IsNullOrWhiteSpace(cached.Category) || cached.Category == "其他"
+                ? known.Category : cached.Category;
+            poolInfos[id] = new GachaPoolInfo
+            {
+                PoolId = id,
+                PoolType = string.IsNullOrWhiteSpace(cached.PoolType) ? known.PoolType : cached.PoolType,
+                PoolName = string.IsNullOrWhiteSpace(cached.PoolName) ? known.PoolName : cached.PoolName,
+                Category = category,
+                CategoryId = string.IsNullOrWhiteSpace(cached.CategoryId) || cached.CategoryId == GachaCategoryKeys.Other
+                    ? GachaCategoryKeys.FromLabel(category) : cached.CategoryId,
+                UpIds = cached.UpIds is { Count: > 0 } ? cached.UpIds : known.UpIds,
+                PityCarryGroup = cached.PityCarryGroup ?? known.PityCarryGroup
+            };
+        }
+        foreach (var record in records)
+        {
+            poolInfos.TryGetValue(record.PoolId ?? "", out var info);
+            if (string.IsNullOrWhiteSpace(record.PoolName) || record.PoolName == "未知卡池")
+                record.PoolName = string.IsNullOrWhiteSpace(info?.PoolName) ? null : info.PoolName;
+            if (string.IsNullOrWhiteSpace(record.PoolType))
+                record.PoolType = GachaCategoryKeys.Resolve(info, record.PoolCategory) switch
+                {
+                    GachaCategoryKeys.Limited => GachaPoolRules.Special,
+                    GachaCategoryKeys.Festival => GachaPoolRules.Joint,
+                    GachaCategoryKeys.Standard => GachaPoolRules.Standard,
+                    GachaCategoryKeys.Beginner => GachaPoolRules.Beginner,
+                    GachaCategoryKeys.Weapon => "weapon",
+                    _ => record.PoolType
+                };
+            if (string.IsNullOrWhiteSpace(record.PoolCategory))
+                record.PoolCategory = record.PoolType switch
+                {
+                    GachaPoolRules.Special => "限定",
+                    GachaPoolRules.Joint => "庆典",
+                    GachaPoolRules.Standard => "常驻",
+                    GachaPoolRules.Beginner => "新手",
+                    "weapon" => "武器",
+                    _ => "其他"
+                };
+        }
+        return (records, poolInfos);
+    }
+
     private async Task<JsonElement> GetGachaWebSnapshotAsync(CancellationToken ct)
     {
         await _gachaGate.WaitAsync(ct);
         try
         {
-            var records = await _gachaStore.LoadAsync();
-            var poolInfos = GachaStaticPoolCatalog.Entries.ToDictionary(x => x.PoolId, StringComparer.Ordinal);
-            foreach (var (id, cached) in await _gachaStore.LoadPoolInfosAsync())
-            {
-                if (!poolInfos.TryGetValue(id, out var known))
-                {
-                    poolInfos[id] = cached;
-                    continue;
-                }
-                var category = string.IsNullOrWhiteSpace(cached.Category) || cached.Category == "其他"
-                    ? known.Category : cached.Category;
-                poolInfos[id] = new GachaPoolInfo
-                {
-                    PoolId = id,
-                    PoolType = string.IsNullOrWhiteSpace(cached.PoolType) ? known.PoolType : cached.PoolType,
-                    PoolName = string.IsNullOrWhiteSpace(cached.PoolName) ? known.PoolName : cached.PoolName,
-                    Category = category,
-                    CategoryId = string.IsNullOrWhiteSpace(cached.CategoryId) || cached.CategoryId == GachaCategoryKeys.Other
-                        ? GachaCategoryKeys.FromLabel(category) : cached.CategoryId,
-                    UpIds = cached.UpIds is { Count: > 0 } ? cached.UpIds : known.UpIds,
-                    PityCarryGroup = cached.PityCarryGroup ?? known.PityCarryGroup
-                };
-            }
-            foreach (var record in records)
-            {
-                poolInfos.TryGetValue(record.PoolId ?? "", out var info);
-                if (string.IsNullOrWhiteSpace(record.PoolName) || record.PoolName == "未知卡池")
-                    record.PoolName = string.IsNullOrWhiteSpace(info?.PoolName) ? null : info.PoolName;
-                if (string.IsNullOrWhiteSpace(record.PoolType))
-                    record.PoolType = GachaCategoryKeys.Resolve(info, record.PoolCategory) switch
-                    {
-                        GachaCategoryKeys.Limited => GachaPoolRules.Special,
-                        GachaCategoryKeys.Festival => GachaPoolRules.Joint,
-                        GachaCategoryKeys.Standard => GachaPoolRules.Standard,
-                        GachaCategoryKeys.Beginner => GachaPoolRules.Beginner,
-                        GachaCategoryKeys.Weapon => "weapon",
-                        _ => record.PoolType
-                    };
-                if (string.IsNullOrWhiteSpace(record.PoolCategory))
-                    record.PoolCategory = record.PoolType switch
-                    {
-                        GachaPoolRules.Special => "限定",
-                        GachaPoolRules.Joint => "庆典",
-                        GachaPoolRules.Standard => "常驻",
-                        GachaPoolRules.Beginner => "新手",
-                        "weapon" => "武器",
-                        _ => "其他"
-                    };
-            }
+            var (records, poolInfos) = await ReadGachaForStatisticsAsync();
             var snapshot = GachaWebSnapshotBuilder.Build(records, poolInfos);
             return JsonSerializer.SerializeToElement(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web)
             {
@@ -235,9 +285,14 @@ public sealed partial class BeRpcDispatcher
 
     private async Task AddGachaPoolsAsync(HudPageSchema page, CancellationToken ct)
     {
-        var records = await _gachaStore.LoadAsync();
-        var pools = await _gachaStore.LoadPoolInfosAsync();
-        var stats = GachaStatisticsCalculator.GroupByPool(records, pools);
+        IReadOnlyList<GachaPoolStatistics> stats;
+        await _gachaGate.WaitAsync(ct);
+        try
+        {
+            var (records, pools) = await ReadGachaForStatisticsAsync();
+            stats = GachaStatisticsCalculator.GroupByPool(records, pools);
+        }
+        finally { _gachaGate.Release(); }
         var icons = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         int imageBudget = 7 * 1024 * 1024;
         foreach (var pool in stats)
@@ -257,7 +312,8 @@ public sealed partial class BeRpcDispatcher
                 Readout("当前垫抽", pool.CurrentPity),
                 Readout("六星", pool.SixStarCount),
                 Readout("UP", pool.UpCount),
-                Readout("非 UP", pool.OffRateCount)
+                Readout("非 UP", pool.OffRateCount),
+                Readout("UP 未知", pool.SixStarCount - pool.UpCount - pool.OffRateCount)
             ]);
             foreach (var star in pool.SixStars.Concat(pool.FreeSixStars))
             {
@@ -273,7 +329,7 @@ public sealed partial class BeRpcDispatcher
                 }
                 section.Fields.Add(new HudFieldSchema
                 {
-                    Label = star.Name + (star.IsUp ? " · UP" : "") + (star.IsFree ? " · 免费" : ""),
+                    Label = star.Name + (!star.IsUpKnown ? " · UP 未知" : star.IsUp ? " · UP" : "") + (star.IsFree ? " · 免费" : ""),
                     Type = "bar",
                     Value = JsonSerializer.SerializeToElement(star.Pity),
                     Max = Math.Max(star.Pity, GachaPoolRules.For(pool.PoolType).SixStarHardPity ?? 80),
@@ -305,6 +361,8 @@ public sealed partial class BeRpcDispatcher
         if (parameters is null) throw new ArgumentException("Missing params for config.patch");
         string key = parameters.Value.GetProperty("key").GetString() ?? "";
         JsonElement value = parameters.Value.GetProperty("value");
+        if (key is "mod.VoiceRouterEnabled" or "mod.VoiceLanguageRules")
+            return await PrepareVoicePatchAsync(key, value, ct);
 
         await _configurationGate.WaitAsync(ct);
         try
@@ -312,7 +370,11 @@ public sealed partial class BeRpcDispatcher
             int slot = parameters.Value.TryGetProperty("slot", out JsonElement requestedSlot)
                 ? requestedSlot.GetInt32() : session.OutlineSlot;
             if (slot is < 0 or > 3) throw new ArgumentException("无效的描边槽位。");
-            return await ApplyConfigPatchAsync(key, value, session, slot);
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return await ApplyConfigPatchAsync(key, value, session, slot); }
+                catch (SettingsChangedException) when (attempt < 2) { }
+            }
         }
         finally
         {
@@ -320,8 +382,51 @@ public sealed partial class BeRpcDispatcher
         }
     }
 
+    private async Task<JsonElement> PrepareVoicePatchAsync(string key, JsonElement value, CancellationToken ct)
+    {
+        await ResourcesReady.WaitAsync(ct);
+        await _voiceGate.WaitAsync(ct);
+        try
+        {
+            var app = await ConfigurationService.LoadAppSettingsAsync();
+            var draft = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+            var baseline = (draft.VoiceRouterEnabled, draft.VoiceLanguageRules);
+            ApplyKnownPatch(key, value, app, draft, new DisplayConfiguration(), 0);
+            using var prepared = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, VoiceRequests(draft).ToArray(), ct);
+
+            await _configurationGate.WaitAsync(ct);
+            try
+            {
+                var latest = await ConfigurationService.LoadAppSettingsAsync();
+                var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
+                if (baseline != (mod.VoiceRouterEnabled, mod.VoiceLanguageRules) ||
+                    (prepared.FileNames.Count > 0 && !string.Equals(latest.GameExecutablePath, app.GameExecutablePath, StringComparison.OrdinalIgnoreCase)))
+                    throw new IOException("配音设置或游戏路径已改变，请刷新后重试。");
+                mod.VoiceRouterEnabled = draft.VoiceRouterEnabled;
+                mod.VoiceLanguageRules = draft.VoiceLanguageRules;
+                await VoiceCatalogService.CommitAsync(prepared, ct,
+                    () => ConfigurationService.SaveModConfigurationAsync(_injectorPath, latest, mod));
+                EmitConfigChanged(key);
+                EmitModuleStateChanged(latest, mod, await ConfigurationService.LoadDisplayConfigurationAsync());
+                return JsonSerializer.SerializeToElement(new OkResultDto(true, Key: key), BeJsonContext.Default.OkResultDto);
+            }
+            finally { _configurationGate.Release(); }
+        }
+        finally { _voiceGate.Release(); }
+    }
+
     private async Task<JsonElement> ApplyConfigPatchAsync(string key, JsonElement value, RpcSession session, int outlineSlot)
     {
+        const string loggingPrefix = "mod.Logging.";
+        if (key.StartsWith(loggingPrefix, StringComparison.Ordinal))
+        {
+            if (value.ValueKind != JsonValueKind.String) throw new ArgumentException("无效的日志设置");
+            await ConfigurationService.SaveLogSettingAsync(key[loggingPrefix.Length..], value.GetString()!);
+            DiagnosticLogs.Reload();
+            if (key == "mod.Logging.Clear") DiagnosticLogs.Flush();
+            EmitConfigChanged(key);
+            return JsonSerializer.SerializeToElement(new OkResultDto(true, Key: key), BeJsonContext.Default.OkResultDto);
+        }
         if (key == "ui.OutlineActiveSlot")
         {
             if (!int.TryParse(value.GetString(), out int slot) || slot is < 0 or > 3)
@@ -332,7 +437,10 @@ public sealed partial class BeRpcDispatcher
 
         AppSettings app = await ConfigurationService.LoadAppSettingsAsync();
         string injectorPath = _injectorPath;
-        ModConfiguration mod = await ConfigurationService.LoadModConfigurationAsync(injectorPath);
+        bool writeMod = key.StartsWith("mod.", StringComparison.Ordinal);
+        ModConfiguration mod = writeMod
+            ? await ConfigurationService.LoadModConfigurationAsync(injectorPath)
+            : await ReadModSnapshotAsync();
         DisplayConfiguration display = await ConfigurationService.LoadDisplayConfigurationAsync();
 
         bool saved = ApplyKnownPatch(key, value, app, mod, display, outlineSlot);
@@ -343,18 +451,43 @@ public sealed partial class BeRpcDispatcher
         if (key is "mod.MobileUiEnabled" or "mod.HideUidEnabled" or "mod.HideHudEnabled")
             mod.UiEnhancementEnabled = mod.MobileUiEnabled || mod.HideUidEnabled || mod.HideHudEnabled;
 
-        VoiceCatalogPreparation? catalog = null;
-        if (key is "mod.VoiceRouterEnabled" or "mod.VoiceLanguageRules")
-            catalog = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, VoiceRequests(mod).ToArray());
-        if (key.StartsWith("mod.", StringComparison.Ordinal) || key == "app.GachaEnabled")
-            await ConfigurationService.SaveModConfigurationAsync(injectorPath, app.LoaderMode, mod);
-        if (catalog != null) await VoiceCatalogService.CommitAsync(catalog);
+        if (key is "mod.ModelReplacementEnabled" or "mod.OriginalTitleGender" or "mod.Scale" or "mod.UseCrossfade" or "mod.CrossfadeDuration")
+            mod.ValidateReplacement();
+        if (key is "mod.MediaScreen.Hotkey" or "mod.MediaScreen.PauseHotkey" or "mod.MediaScreen.ControlHotkey" or
+            "mod.MediaScreen.Enabled" or "mod.MediaScreen.Source")
+            mod.MediaScreen.ValidateBindings();
+        // Validate the bounded native section on edits or activation. A
+        // hand-authored overlong list must not prevent disabling the screen
+        // or updating an unrelated module.
+        if (key.StartsWith("mod.MediaScreen.", StringComparison.Ordinal) &&
+            (mod.MediaScreen.Enabled || key is "mod.MediaScreen.SourcePath" or "mod.MediaScreen.ImagePaths" or "mod.MediaScreen.TargetObject"))
+            mod.MediaScreen.ValidateCapacity();
+        if ((key is "mod.MediaScreen.Enabled" or "mod.MediaScreen.Source") && mod.MediaScreen.Enabled)
+        {
+            mod.MediaScreen.SetResolution(mod.MediaScreen.Width, mod.MediaScreen.Height);
+            if (mod.MediaScreen.Source == "slideshow") mod.MediaScreen.SetImages(mod.MediaScreen.ImagePaths);
+        }
+
+        if (writeMod)
+            await ConfigurationService.SaveModConfigurationAsync(injectorPath, app, mod);
+        string resultMessage = "配置已保存";
         if (key.StartsWith("app.", StringComparison.Ordinal))
-            await ConfigurationService.SaveAppSettingsAsync(app);
+        {
+            await ConfigurationService.SaveAppSettingsAsync(app, linkGacha: key == "app.GachaEnabled");
+            if (key == "app.Language")
+            {
+                ApplyLanguage(app);
+                try { await ConfigurationService.SaveLauncherLanguageAsync(app.Language); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+                {
+                    resultMessage = "语言已保存，游戏内语言将在下次保存功能配置时同步。";
+                }
+            }
+        }
         if (key.StartsWith("display.", StringComparison.Ordinal))
             await ConfigurationService.SaveDisplayConfigurationAsync(display);
 
-        EmitToast("配置已保存");
+        EmitToast(resultMessage);
         EmitModuleStateChanged(app, mod, display);
         EmitConfigChanged(key);
         return JsonSerializer.SerializeToElement(new OkResultDto(true, Key: key), BeJsonContext.Default.OkResultDto);
@@ -372,6 +505,8 @@ public sealed partial class BeRpcDispatcher
 
     private void EmitConfigChanged(string key)
     {
+        if (key.StartsWith("mod.MediaScreen.", StringComparison.Ordinal) && _mediaChanged.CurrentCount == 0)
+            _mediaChanged.Release();
         NotificationProduced?.Invoke(new RpcNotification
         {
             Method = "event.configChanged",
@@ -408,15 +543,17 @@ public sealed partial class BeRpcDispatcher
                 EmitToast("OptiScaler 已部署");
                 break;
             case "display.apply":
-                await OptiScalerConfigurationService.ApplyAsync(app.GameExecutablePath, injectorPath,
-                    await ConfigurationService.LoadDisplayConfigurationAsync(), GpuDetectionService.Detect());
-                EmitToast("显示配置已应用");
-                break;
+                var display = await ConfigurationService.LoadDisplayConfigurationAsync();
+                var notes = await OptiScalerConfigurationService.ApplyAsync(app.GameExecutablePath, injectorPath,
+                    display, GpuDetectionService.Detect());
+                bool applied = display.Enabled && display.Backend != UpscalerBackend.Disabled;
+                EmitToast(string.Join(Environment.NewLine, notes));
+                return DesktopResult(new { ok = true, actionId, applied, notes });
             case "paths.scan":
                 var paths = await RuntimePathDiscoveryService.DiscoverAsync(
                     app.GameExecutablePath, app.OfficialLauncherPath, app.SteamIntegration.SteamExecutablePath);
-                app.GameExecutablePath = paths.GameExecutablePath;
-                app.OfficialLauncherPath = paths.OfficialLauncherPath;
+                if (!string.IsNullOrWhiteSpace(paths.GameExecutablePath)) app.GameExecutablePath = paths.GameExecutablePath;
+                if (!string.IsNullOrWhiteSpace(paths.OfficialLauncherPath)) app.OfficialLauncherPath = paths.OfficialLauncherPath;
                 await ConfigurationService.SaveAppSettingsAsync(app);
                 EmitConfigChanged("app.GameExecutablePath");
                 EmitConfigChanged("app.OfficialLauncherPath");
@@ -500,12 +637,13 @@ public sealed partial class BeRpcDispatcher
         history.Prepend(previous).Prepend(selected).Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-    private async Task<JsonElement> HandleGachaSyncAsync(CancellationToken ct)
+    private async Task<JsonElement> HandleGachaSyncAsync(JsonElement? parameters, CancellationToken ct)
     {
         await _gachaGate.WaitAsync(ct);
         try
         {
-            return await SyncGachaAsync(ct);
+            bool repair = parameters?.TryGetProperty("repair", out var full) == true && full.GetBoolean();
+            return await SyncGachaAsync(repair, ct);
         }
         finally
         {
@@ -513,7 +651,7 @@ public sealed partial class BeRpcDispatcher
         }
     }
 
-    private async Task<JsonElement> SyncGachaAsync(CancellationToken ct)
+    private async Task<JsonElement> SyncGachaAsync(bool repair, CancellationToken ct)
     {
         if (!(await ConfigurationService.LoadAppSettingsAsync()).GachaEnabled)
             throw new InvalidOperationException("请先启用寻访模块。");
@@ -523,23 +661,28 @@ public sealed partial class BeRpcDispatcher
             throw new InvalidOperationException("未检测到游戏内寻访管道会话，请确认已启动游戏并打开过寻访记录页。");
 
         EmitProgress("gacha.sync", 45, "正在拉取卡池与寻访记录...");
-        List<GachaRecord> existing = await _gachaStore.LoadAsync();
-        List<GachaRecord> chars = await _gachaApi.FetchCharactersAsync(session, existing, ct);
-        List<GachaRecord> weapons = await _gachaApi.FetchWeaponsAsync(session, existing, ct);
-
-        var merged = chars.Concat(weapons).DistinctBy(record => record.SeqId).ToList();
-        var pools = await _gachaApi.FetchPoolInfosAsync(session, merged, await _gachaStore.LoadPoolInfosAsync(), ct);
-        foreach (GachaRecord record in merged)
-            if (record.PoolId is not null && pools.TryGetValue(record.PoolId, out var pool))
-            {
-                record.PoolName ??= pool.PoolName;
-                record.PoolCategory = pool.Category;
-            }
-        await _gachaStore.SavePoolInfosAsync(pools.Values);
-        await _gachaStore.SaveAsync(merged);
-
-        EmitProgress("gacha.sync", 100, $"同步完成，共 {merged.Count} 条记录");
-        return JsonSerializer.SerializeToElement(new OkResultDto(true, TotalCount: merged.Count), BeJsonContext.Default.OkResultDto);
+        var existing = await _gachaStore.LoadAsync();
+        var oldPools = await _gachaStore.LoadPoolInfosAsync();
+        var account = (session.Uid, session.Channel, session.Region);
+        var progress = new GachaApiClient.PageProgress
+        {
+            Resume = !repair && _resumeAccount == account ? _resumePages : []
+        };
+        var changes = await _gachaApi.FetchChangesAsync(session, repair ? [] : existing, progress,
+            characters: true, weapons: true, ct);
+        var merged = GachaRecordStore.Merge(existing, changes);
+        var pools = await _gachaApi.FetchPoolInfosAsync(session, merged, oldPools, ct);
+        ct.ThrowIfCancellationRequested();
+        await _gachaStore.CommitAsync(existing, oldPools, merged, pools.Values);
+        _resumeAccount = account;
+        _resumePages = progress.Pending;
+        int missingPools = _gachaApi.MissingPoolMetadata.Count;
+        bool complete = _resumePages.Count == 0 && missingPools == 0;
+        string message = _resumePages.Count > 0 ? $"已保存 {merged.Count} 条记录，仍有历史页待同步。再次同步可续取。"
+            : missingPools > 0 ? $"已保存 {merged.Count} 条记录，{missingPools} 个卡池信息未更新。"
+            : $"同步完成，共 {merged.Count} 条记录";
+        EmitProgress("gacha.sync", 100, message);
+        return DesktopResult(new { ok = true, totalCount = merged.Count, complete, message, missingPools, pending = _resumePages.Count });
     }
 
     private async Task<JsonElement> HandleGachaSummaryAsync(CancellationToken ct)
@@ -600,7 +743,6 @@ public sealed partial class BeRpcDispatcher
             case "mod.MusicTargetLatency": mod.MusicTargetLatency = value.GetDouble(); return true;
             case "mod.MusicPrebufferMilliseconds": mod.MusicPrebufferMilliseconds = value.GetDouble(); return true;
             case "mod.FallbackToNativeMusic": mod.FallbackToNativeMusic = value.GetBoolean(); return true;
-            case "mod.MusicDiagnostics": mod.MusicDiagnostics = value.GetBoolean(); return true;
             case "mod.ContinuousSpecialDashAglinaEnabled": mod.ContinuousSpecialDashAglinaEnabled = value.GetBoolean(); return true;
             case "mod.ContinuousSpecialDashLiinoEnabled": mod.ContinuousSpecialDashLiinoEnabled = value.GetBoolean(); return true;
             case "mod.LiinoCleanDashEnabled": mod.LiinoCleanDashEnabled = value.GetBoolean(); return true;
@@ -711,14 +853,20 @@ public sealed partial class BeRpcDispatcher
             case "app.SteamIntegration.LibraryPath": app.SteamIntegration.LibraryPath = value.GetString() ?? ""; return true;
             case "app.SteamIntegration.AutoUpdateMetadata": app.SteamIntegration.AutoUpdateMetadata = value.GetBoolean(); return true;
             case "app.SteamIntegration.LaunchAsAdministrator": app.SteamIntegration.LaunchAsAdministrator = value.GetBoolean(); return true;
-            case "mod.VoiceLanguageRules": mod.VoiceLanguageRules = value.GetString() ?? ""; return true;
-            case "mod.VoiceDiagnostics": mod.VoiceDiagnostics = value.GetBoolean(); return true;
+            case "mod.VoiceLanguageRules": mod.VoiceLanguageRules = ModConfiguration.NormalizeVoiceRules(value.GetString() ?? ""); return true;
             case "mod.UiEnhancementEnabled": mod.UiEnhancementEnabled = value.GetBoolean(); return true;
             case "mod.FreeCameraExtras.KeyframeFile": mod.FreeCameraExtras.KeyframeFile = value.GetString() ?? ""; return true;
             case "mod.FreeCameraExtras.VmdMotionFile": mod.FreeCameraExtras.VmdMotionFile = value.GetString() ?? ""; return true;
-            case "mod.FreeCameraExtras.VmdEyesEnabled": mod.FreeCameraExtras.VmdEyesEnabled = value.GetBoolean(); return true;
-            case "mod.FreeCameraExtras.VmdMotionWeight": mod.FreeCameraExtras.VmdMotionWeight = value.GetDouble(); return true;
-            case "app.LoaderMode": app.LoaderMode = value.GetString() ?? "injector"; return true;
+            case "mod.FreeCameraExtras.VmdEyesEnabled":
+            case "mod.FreeCameraExtras.VmdMotionWeight":
+                throw new ArgumentException("当前动作播放组件不支持该旧版配置。");
+            case "app.LoaderMode":
+                app.LoaderMode = (value.GetString() ?? app.LoaderMode).ToLowerInvariant() switch
+                {
+                    "injector" => "injector", "xinput" => "xinput", "none" => "none",
+                    _ => throw new ArgumentException("不支持的加载方式。")
+                };
+                return true;
             case "app.BypassOfficialLauncher": app.BypassOfficialLauncher = value.GetBoolean(); return true;
             case "app.GameLaunchArguments": app.GameLaunchArguments = value.GetString() ?? ""; return true;
             case "app.GachaEnabled": app.GachaEnabled = value.GetBoolean(); mod.GachaEnabled = app.GachaEnabled; return true;
@@ -727,9 +875,14 @@ public sealed partial class BeRpcDispatcher
             case "mod.MediaScreen.Enabled": mod.MediaScreen.Enabled = value.GetBoolean(); return true;
             case "mod.MediaScreen.WallScreenEnabled": mod.MediaScreen.WallScreenEnabled = value.GetBoolean(); return true;
             case "mod.MediaScreen.DeskScreenEnabled": mod.MediaScreen.DeskScreenEnabled = value.GetBoolean(); return true;
-            case "mod.MediaScreen.Source": mod.MediaScreen.Source = value.GetString() ?? "image"; return true;
+            case "mod.MediaScreen.Source":
+                string source = value.GetString()?.Trim().ToLowerInvariant() ?? "image";
+                if (source is not ("image" or "slideshow" or "video" or "window"))
+                    throw new ArgumentException("不支持的媒体来源。");
+                mod.MediaScreen.Source = source;
+                return true;
             case "mod.MediaScreen.SourcePath": mod.MediaScreen.SourcePath = value.GetString() ?? ""; return true;
-            case "mod.MediaScreen.ImagePaths": mod.MediaScreen.ImagePaths = value.GetString() ?? ""; return true;
+            case "mod.MediaScreen.ImagePaths": mod.MediaScreen.SetImages(value.GetString() ?? ""); return true;
             case "mod.MediaScreen.DeskFitMode": mod.MediaScreen.DeskFitMode = value.GetString() ?? "fit"; return true;
             case "mod.MediaScreen.TargetObject": mod.MediaScreen.TargetObject = value.GetString() ?? "ReceptionRoomImagePoster"; return true;
             // 保存关联字段时只写一次配置，避免采集器读到新句柄与旧 PID 或过渡分辨率。
@@ -738,19 +891,10 @@ public sealed partial class BeRpcDispatcher
                 mod.MediaScreen.WindowPid = value.GetProperty("pid").GetUInt32();
                 return true;
             case "mod.MediaScreen.Resolution":
-            {
-                int width = value.GetProperty("width").GetInt32();
-                int height = value.GetProperty("height").GetInt32();
-                if (width is < 64 or > MediaScreenConfiguration.MaxDimension ||
-                    height is < 64 or > MediaScreenConfiguration.MaxDimension ||
-                    (long)width * height > MediaScreenConfiguration.MaxPixels)
-                    throw new ArgumentException("Invalid media screen resolution.");
-                mod.MediaScreen.Width = width;
-                mod.MediaScreen.Height = height;
+                mod.MediaScreen.SetResolution(value.GetProperty("width").GetInt32(), value.GetProperty("height").GetInt32());
                 return true;
-            }
-            case "mod.MediaScreen.Width": mod.MediaScreen.Width = value.GetInt32(); return true;
-            case "mod.MediaScreen.Height": mod.MediaScreen.Height = value.GetInt32(); return true;
+            case "mod.MediaScreen.Width": mod.MediaScreen.SetResolution(value.GetInt32(), mod.MediaScreen.Height); return true;
+            case "mod.MediaScreen.Height": mod.MediaScreen.SetResolution(mod.MediaScreen.Width, value.GetInt32()); return true;
             case "mod.MediaScreen.WindowHandle": mod.MediaScreen.WindowHandle = value.GetUInt64(); return true;
             case "mod.MediaScreen.WindowPid": mod.MediaScreen.WindowPid = value.GetUInt32(); return true;
             case "mod.MediaScreen.AudioEnabled": mod.MediaScreen.AudioEnabled = value.GetBoolean(); return true;
@@ -761,16 +905,16 @@ public sealed partial class BeRpcDispatcher
             case "mod.MediaScreen.Fps": mod.MediaScreen.Fps = (int)Math.Round(value.GetDouble()); return true;
             case "mod.WeaponAppearance.Enabled": mod.WeaponAppearance.Enabled = value.GetBoolean(); return true;
             case "mod.WeaponAppearance.ReplaceWeapon": mod.WeaponAppearance.ReplaceWeapon = value.GetBoolean(); return true;
-            case "mod.WeaponAppearance.WeaponMode": mod.WeaponAppearance.WeaponMode = value.GetString() ?? "ink"; return true;
+            case "mod.WeaponAppearance.WeaponMode": mod.WeaponAppearance.WeaponMode = WeaponAppearanceConfiguration.Mode(value.GetString()); return true;
             case "mod.WeaponAppearance.ReplaceCharacter": mod.WeaponAppearance.ReplaceCharacter = value.GetBoolean(); return true;
-            case "mod.WeaponAppearance.CharacterMode": mod.WeaponAppearance.CharacterMode = value.GetString() ?? "ink"; return true;
+            case "mod.WeaponAppearance.CharacterMode": mod.WeaponAppearance.CharacterMode = WeaponAppearanceConfiguration.Mode(value.GetString(), character: true); return true;
             // EffectsMode 没有独立控件：由 ReplaceEffects 派生（开启 ink、关闭 default），
             // 与 WinUI3 的 WeaponAppearancePage 写回逻辑一致。
             case "mod.WeaponAppearance.ReplaceEffects":
                 mod.WeaponAppearance.ReplaceEffects = value.GetBoolean();
                 mod.WeaponAppearance.EffectsMode = value.GetBoolean() ? "ink" : "default";
                 return true;
-            case "mod.WeaponAppearance.EffectsMode": mod.WeaponAppearance.EffectsMode = value.GetString() ?? "ink"; return true;
+            case "mod.WeaponAppearance.EffectsMode": mod.WeaponAppearance.EffectsMode = WeaponAppearanceConfiguration.Mode(value.GetString()); return true;
             case "mod.CombatStatsEnabled": mod.CombatStatsEnabled = value.GetBoolean(); return true;
             case "mod.HideDamageNumbers": mod.HideDamageNumbers = value.GetBoolean(); return true;
             case "mod.CombatOverlayEnabled": mod.CombatOverlayEnabled = value.GetBoolean(); return true;

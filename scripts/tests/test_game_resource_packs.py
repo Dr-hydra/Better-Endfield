@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC=importlib.util.spec_from_file_location('resource_packs',Path(__file__).resolve().parents[1]/'BuildResourcePacks.py')
 packs=importlib.util.module_from_spec(SPEC);SPEC.loader.exec_module(packs)
@@ -14,6 +15,21 @@ class ResourcePackTests(unittest.TestCase):
         return packs.stage(self.root/'out','windows',version,{'model/data.json':self.source},{'fixture':True})
     def test_inventory_and_idempotent_staging(self):
         target=self.stage();self.assertEqual(packs.verify(target)['files'],{'model/data.json':2});self.assertEqual(self.stage(),target)
+    def test_staging_retries_only_transient_windows_locks(self):
+        rename = Path.rename
+        errors = [PermissionError("temporary lock")]
+        errors[0].winerror = 5
+        def rename_after_lock(root, target):
+            if errors:
+                raise errors.pop()
+            return rename(root, target)
+        with patch.object(Path, "rename", rename_after_lock), patch.object(packs.time, "sleep") as pause:
+            self.assertTrue(self.stage().is_dir())
+            pause.assert_called_once()
+        with patch.object(Path, "rename", side_effect=PermissionError("denied")), patch.object(packs.time, "sleep") as pause:
+            with self.assertRaises(PermissionError):
+                self.stage("1.6.3.2")
+            pause.assert_not_called()
     def test_same_length_change_requires_new_revision(self):
         original=self.stage();self.source.write_bytes(b'cd')
         with self.assertRaisesRegex(ValueError,'increment'):self.stage()

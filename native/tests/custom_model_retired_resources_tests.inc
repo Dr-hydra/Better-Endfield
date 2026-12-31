@@ -14,7 +14,7 @@ void RetiredResourceCleanupTests() {
     Check(ParseModRegistry("[CustomModel]\n",{},parsed,error) && !parsed.release_retired_resources,"cleanup must default off");
     Check(ParseModRegistry("[CustomModel]\nrelease_retired_resources=true\n",{},parsed,error) && parsed.release_retired_resources,"cleanup flag missing");
     Check(!ParseModRegistry("[CustomModel]\nrelease_retired_resources=invalid\n",{},parsed,error),"invalid cleanup flag accepted");
-    BE_HostApiV1 host{};host.runtime_invoke=InvokeCleanupTest;host.object_unbox=UnboxFake;
+    BE_HostApiV2 host{};host.runtime_invoke=InvokeCleanupTest;host.object_unbox=UnboxFake;
     host.copy_managed_string=StringFake;host.gchandle_new=TrackedRoot;host.gchandle_free=TrackedFree;g_host=&host;
     for (auto& method:g_methods) {method.method_info=&method;method.resolved=true;}
     g_weak_new=TrackedWeak;

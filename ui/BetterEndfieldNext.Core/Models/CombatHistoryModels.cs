@@ -265,6 +265,13 @@ internal sealed class CombatStaggerInterval
     public double Duration => Math.Max(0, EndTime - StartTime);
 }
 
+public sealed record CombatCompleteness(long Queued, long Dropped, long OmittedDamage,
+    long OmittedActions, long OmittedStatuses, long TruncatedAttribution)
+{
+    public bool PartialDetails => OmittedDamage > 0 || OmittedActions > 0 || OmittedStatuses > 0 || TruncatedAttribution > 0;
+    public bool PartialTotals => Dropped > 0;
+}
+
 internal sealed class CombatSessionRecord
 {
     public required string Path { get; init; }
@@ -282,6 +289,8 @@ internal sealed class CombatSessionRecord
     public bool UsesRdps { get; init; }
 
     public bool HasRdpsData { get; init; }
+
+    public required CombatCompleteness Completeness { get; init; }
 
     public long HitCount { get; init; }
 

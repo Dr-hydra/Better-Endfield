@@ -7,7 +7,6 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -45,7 +44,7 @@ final class VoiceReplacementPackageService {
     };
 
     record VoicePack(String id, String name, String version, boolean enabled,
-                     int entryCount, int effectiveCount) {}
+                     int entryCount, int effectiveCount, String error) {}
 
     private record Selection(List<String> order, Set<String> enabled) {
         static Selection load(Context context) {
@@ -70,17 +69,26 @@ final class VoiceReplacementPackageService {
     // Parse each index once per operation, even for a full character pack.
     private static final class VoiceIndex {
         private final Context context;
+        private GameResourceStore.Snapshot core;
         private JSONObject characters;
         private JSONArray catalogs;
 
         VoiceIndex(Context context) { this.context = context; }
+
+        private byte[] asset(String path) throws Exception {
+            if (core == null) {
+                core = GameResourceStore.resolveCore(context);
+                if (core == null) core = GameResourceStore.ensureBundledCore(context);
+            }
+            return readFile(core.file(path));
+        }
 
         ExternalVoice external(String character, String voice) throws Exception {
             if (!voice.startsWith(character + "_")) return null;
             if (characters == null) {
                 byte[] bytes;
                 try {
-                    bytes = readAsset(context, "voice/custom-voices.json");
+                    bytes = asset("voice/custom-voices.json");
                 } catch (IOException missing) {
                     // Older core packs have no unified index.
                     characters = new JSONObject();
@@ -101,7 +109,7 @@ final class VoiceReplacementPackageService {
 
         JSONArray catalogs() throws Exception {
             if (catalogs == null) {
-                JSONObject index = new JSONObject(new String(readAsset(context, INDEX_ASSET),
+                JSONObject index = new JSONObject(new String(asset("voice/" + INDEX_ASSET),
                         StandardCharsets.UTF_8));
                 if (index.getInt("schemaVersion") != 2 ||
                         !"betterendfield-voice-catalog-index".equals(index.optString("kind"))) {
@@ -131,20 +139,27 @@ final class VoiceReplacementPackageService {
         List<VoicePack> packs = new ArrayList<>();
         Set<String> claimed = new HashSet<>();
         for (String id : selection.order()) {
-            if (!SAFE_ID.matcher(id).matches()) continue;
+            boolean enabled = selection.enabled().contains(id);
             try {
-                JSONObject manifest = readManifest(packageDirectory(context, id));
-                if (!id.equals(manifest.getString("id"))) continue;
+                JSONObject manifest = installedManifest(context, id);
                 JSONArray entries = manifest.getJSONArray("entries");
-                boolean enabled = selection.enabled().contains(id);
-                int active = 0;
+                File folder = packageDirectory(context, id);
+                String name = manifest.getString("name"), version = manifest.getString("version");
+                Set<String> owned = new HashSet<>();
                 if (enabled) for (int i = 0; i < entries.length(); ++i) {
-                    String voice = entries.getJSONObject(i).getString("voiceId").toLowerCase(Locale.ROOT);
-                    if (claimed.add(voice)) ++active;
+                    JSONObject entry = entries.getJSONObject(i);
+                    String voice = entry.getString("voiceId").toLowerCase(Locale.ROOT);
+                    if (!claimed.contains(voice)) {
+                        resolveFile(folder, entry.getString("file"));
+                        owned.add(voice);
+                    }
                 }
-                packs.add(new VoicePack(id, manifest.getString("name"), manifest.getString("version"),
-                        enabled, entries.length(), active));
-            } catch (Exception ignored) {
+                claimed.addAll(owned);
+                packs.add(new VoicePack(id, name, version, enabled, entries.length(), owned.size(), ""));
+            } catch (Exception invalid) {
+                String reason = invalid.getMessage();
+                packs.add(new VoicePack(id, id, "", enabled, 0, 0,
+                        reason == null ? Text.of("语音包清单头无效") : reason));
             }
         }
         return packs;
@@ -156,7 +171,7 @@ final class VoiceReplacementPackageService {
         if (enabled == selection.enabled().contains(id)) return;
         if (enabled) selection.enabled().add(id);
         else selection.enabled().remove(id);
-        commit(context, context, selection, null);
+        commit(context, context, selection, enabled ? id : null);
     }
 
     static synchronized void move(Context context, String id, int shift) throws Exception {
@@ -182,6 +197,7 @@ final class VoiceReplacementPackageService {
         try {
             unpack(input, staging);
             JSONObject manifest = readManifest(staging);
+            validateManifest(manifest);
             String id = manifest.getString("id");
             if (!SAFE_ID.matcher(id).matches()) {
                 throw new IOException(Text.of("语音包 ID 只能包含字母、数字、点、下划线和短横线"));
@@ -216,88 +232,128 @@ final class VoiceReplacementPackageService {
     }
 
     static synchronized void remove(Context context, String id) throws Exception {
-        if (!SAFE_ID.matcher(id).matches()) return;
         Selection selection = Selection.load(context);
         if (!selection.order().remove(id)) return;
         selection.enabled().remove(id);
         commit(context, context, selection, null);
+        if (!SAFE_ID.matcher(id).matches()) return;
         File directory = packageDirectory(context, id);
         if (directory.exists() && !deleteTree(directory)) {
             throw new IOException(Text.of("无法删除语音包目录"));
         }
     }
 
-    private static void commit(Context context, Context moduleContext, Selection selection,
-            String importedId) throws Exception {
-        File output = catalogFile(context);
-        Files.createDirectories(output.getParentFile().toPath());
-        File staged = new File(output.getPath() + ".pending");
-        Selection previous = Selection.load(context);
+    private static final class InvalidPack extends IOException {
+        InvalidPack(String reason) { super(reason); }
+        InvalidPack(String reason, Exception cause) { super(reason, cause); }
+    }
+
+    private static JSONObject installedManifest(Context context, String id) throws Exception {
+        if (!SAFE_ID.matcher(id).matches()) throw new InvalidPack(Text.of("语音包清单头无效"));
+        File directory = packageDirectory(context, id);
+        if (Files.isSymbolicLink(directory.toPath())) throw new InvalidPack(Text.of("语音包包含非法路径"));
         try {
-            List<String> active = selection.active();
-            prepare(moduleContext, selection, importedId, staged);
-            try {
-                ModuleSettings.saveVoicePacks(context, selection.order(), active);
-                if (active.isEmpty()) Files.deleteIfExists(output.toPath());
-                else Files.move(staged.toPath(), output.toPath(),
-                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (Exception error) {
-                ModuleSettings.saveVoicePacks(context, previous.order(), previous.active());
-                throw error;
-            }
-        } finally {
-            Files.deleteIfExists(staged.toPath());
+            JSONObject manifest = readManifest(directory);
+            validateManifest(manifest);
+            if (!id.equals(manifest.getString("id"))) throw new InvalidPack(Text.of("语音包清单头无效"));
+            return manifest;
+        } catch (org.json.JSONException invalid) {
+            throw new InvalidPack(Text.of("语音包清单 JSON 无效。"), invalid);
         }
     }
 
-    private static void prepare(Context moduleContext, Selection selection, String importedId,
+    private static void commit(Context context, Context moduleContext, Selection selection,
+            String requiredId) throws Exception {
+        String previous = revision(FrameworkSettings.open(context).getAll());
+        String revision = java.util.UUID.randomUUID().toString();
+        File output = managerCatalog(context, revision);
+        Files.createDirectories(output.getParentFile().toPath());
+        boolean committed = false;
+        try {
+            // Each catalog is immutable once addressed by a preference snapshot.
+            // The old file remains available until the new snapshot commits.
+            prepare(moduleContext, selection, requiredId, output);
+            ModuleSettings.saveVoicePacks(context, selection.order(), selection.active(), output.isFile() ? revision : "");
+            committed = true;
+        } finally {
+            if (!committed) output.delete();
+        }
+        // Cleanup failure must never roll back an already advertised generation.
+        if (!previous.isEmpty()) try {
+            Files.deleteIfExists(managerCatalog(context, previous).toPath());
+        } catch (IOException | SecurityException stale) {
+            AppLog.w("BetterEndfieldNext.Voice", "Retired voice catalog cleanup deferred", stale);
+        }
+    }
+
+    private static void prepare(Context moduleContext, Selection selection, String requiredId,
             File staged) throws Exception {
         List<Replacement> replacements = new ArrayList<>();
         Map<String, Float> durations = new TreeMap<>();
         VoiceIndex voiceIndex = new VoiceIndex(moduleContext);
         for (String id : selection.order()) {
             boolean enabled = selection.enabled().contains(id);
-            if (!enabled && !id.equals(importedId)) continue;
-            if (!SAFE_ID.matcher(id).matches()) throw new IOException(Text.of("语音包清单头无效"));
-            File directory = packageDirectory(moduleContext, id);
-            JSONObject manifest = readManifest(directory);
-            validateManifest(manifest);
-            if (!id.equals(manifest.getString("id"))) throw new IOException(Text.of("语音包清单头无效"));
-            JSONArray entries = manifest.getJSONArray("entries");
-            for (int index = 0; index < entries.length(); ++index) {
-                JSONObject item = entries.getJSONObject(index);
-                String voiceId = item.getString("voiceId").toLowerCase(Locale.ROOT);
-                String character = item.getString("characterId").toLowerCase(Locale.ROOT);
-                ExternalVoice external = voiceIndex.external(character, voiceId);
-                List<SourceMedia> sources = external != null ? List.of() :
-                        resolveSources(voiceIndex.catalogs(), character, voiceId);
-                File audio = resolveFile(directory, item.getString("file"));
-                float duration = (float) item.getDouble("durationSeconds");
-                // The first enabled pack wins this line, including its duration.
-                if (!enabled || durations.putIfAbsent(voiceId, duration) != null) continue;
-                replacements.add(new Replacement(voiceId, audio, duration, sources, external));
+            boolean required = id.equals(requiredId);
+            if (!enabled && !required) continue;
+            List<Replacement> batch = new ArrayList<>();
+            try {
+                JSONObject manifest = installedManifest(moduleContext, id);
+                File directory = packageDirectory(moduleContext, id);
+                JSONArray entries = manifest.getJSONArray("entries");
+                for (int index = 0; index < entries.length(); ++index) {
+                    JSONObject item = entries.getJSONObject(index);
+                    String voiceId = item.getString("voiceId").toLowerCase(Locale.ROOT);
+                    if (!required && durations.containsKey(voiceId)) continue;
+                    File audio = resolveFile(directory, item.getString("file"));
+                    String character = item.getString("characterId").toLowerCase(Locale.ROOT);
+                    ExternalVoice external = voiceIndex.external(character, voiceId);
+                    List<SourceMedia> sources = external != null ? List.of() :
+                            resolveSources(voiceIndex.catalogs(), character, voiceId);
+                    float duration = (float) item.getDouble("durationSeconds");
+                    if (enabled) batch.add(new Replacement(voiceId, audio, duration, sources, external));
+                }
+            } catch (InvalidPack damaged) {
+                if (required) throw damaged;
+                // A broken existing pack stays visible and removable. No partial
+                // claims from it may suppress a valid lower-priority pack.
+                continue;
+            }
+            for (Replacement replacement : batch) {
+                if (durations.putIfAbsent(replacement.voiceId(), replacement.duration()) == null)
+                    replacements.add(replacement);
             }
         }
         if (!replacements.isEmpty()) writeCatalog(staged, replacements, durations);
     }
 
-    static File catalogFile(Context context) {
-        return new File(context.getFilesDir(), "betterendfieldnext/catalog/" + CATALOG_FILE);
+    static String revision(Map<String, ?> settings) {
+        if (!(settings.get(ModuleSettings.VOICE_REPLACEMENT_PACKS) instanceof String active) || active.isBlank()) return "";
+        if (!settings.containsKey(ModuleSettings.VOICE_CATALOG_REVISION)) return "legacy";
+        return settings.get(ModuleSettings.VOICE_CATALOG_REVISION) instanceof String value &&
+                ("legacy".equals(value) || value.matches("[a-f0-9-]{36}")) ? value : "";
     }
 
-    static void materialize(Context context) throws IOException {
-        File output = catalogFile(context);
-        try (InputStream source = OverlaySettingsClient.openCustomVoiceCatalog(context)) {
-            if (source == null) {
-                Files.deleteIfExists(output.toPath());
-                return;
-            }
+    static File managerCatalog(Context context, String revision) throws IOException {
+        if (!"legacy".equals(revision) && !revision.matches("[a-f0-9-]{36}"))
+            throw new IOException("Invalid voice catalog revision");
+        String name = "legacy".equals(revision) ? CATALOG_FILE : "voice.custom." + revision + ".becat";
+        return GameResourceStore.inside(context.getFilesDir(), "betterendfieldnext/catalog/" + name);
+    }
+
+    static boolean materialize(Context context, String revision) throws IOException {
+        if (revision.isEmpty()) return false;
+        File output = GameResourceStore.inside(context.getFilesDir(), "betterendfieldnext/catalog/" + CATALOG_FILE);
+        try (var source = OverlaySettingsClient.openCustomVoiceCatalog(context, revision)) {
+            if (source == null) return false;
             Files.createDirectories(output.getParentFile().toPath());
             File pending = File.createTempFile("voice-custom-", ".tmp", output.getParentFile());
             try {
-                Files.copy(source, pending.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                if (source.length < HEADER_SIZE ||
+                        Files.copy(source, pending.toPath(), StandardCopyOption.REPLACE_EXISTING) != source.length)
+                    throw new IOException("Truncated custom voice catalog");
                 Files.move(pending.toPath(), output.toPath(),
                         StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                return true;
             } finally {
                 Files.deleteIfExists(pending.toPath());
             }
@@ -361,14 +417,14 @@ final class VoiceReplacementPackageService {
     private static void validateManifest(JSONObject manifest) throws Exception {
         if (manifest.optInt("schemaVersion") != 1 ||
                 !PACKAGE_KIND.equals(manifest.optString("kind")) ||
-                !SAFE_ID.matcher(manifest.optString("id")).matches() ||
-                manifest.optString("name").isBlank() ||
-                manifest.optString("version").isBlank()) {
-            throw new IOException(Text.of("语音包清单头无效"));
+                !(manifest.opt("id") instanceof String id) || !SAFE_ID.matcher(id).matches() ||
+                !(manifest.opt("name") instanceof String name) || name.isBlank() ||
+                !(manifest.opt("version") instanceof String version) || version.isBlank()) {
+            throw new InvalidPack(Text.of("语音包清单头无效"));
         }
         JSONArray entries = manifest.optJSONArray("entries");
         if (entries == null || entries.length() == 0) {
-            throw new IOException(Text.of("语音包没有替换条目"));
+            throw new InvalidPack(Text.of("语音包没有替换条目"));
         }
         Set<String> identities = new HashSet<>();
         for (int index = 0; index < entries.length(); ++index) {
@@ -377,13 +433,15 @@ final class VoiceReplacementPackageService {
             String voiceId = item.optString("voiceId");
             String file = item.optString("file");
             double duration = item.optDouble("durationSeconds", Double.NaN);
-            if (characterId.isBlank() || voiceId.isBlank() || file.isBlank() ||
+            if (!(item.opt("characterId") instanceof String) || !(item.opt("voiceId") instanceof String) ||
+                    !(item.opt("file") instanceof String) || !(item.opt("durationSeconds") instanceof Number) ||
+                    characterId.isBlank() || voiceId.isBlank() || file.isBlank() ||
                     !Double.isFinite(duration) || duration <= 0 || duration > 3600 ||
                     !identities.add((characterId + "\0" + voiceId).toLowerCase(Locale.ROOT))) {
-                throw new IOException(Text.of("语音包条目无效或重复：") + voiceId);
+                throw new InvalidPack(Text.of("语音包条目无效或重复：") + voiceId);
             }
             if (!file.startsWith("audio/")) {
-                throw new IOException(Text.of("音频文件必须位于 audio/ 目录：") + file);
+                throw new InvalidPack(Text.of("音频文件必须位于 audio/ 目录：") + file);
             }
         }
     }
@@ -492,7 +550,13 @@ final class VoiceReplacementPackageService {
                 try (InputStream input = new BufferedInputStream(
                         new FileInputStream(replacement.audio()))) {
                     int count;
-                    while ((count = input.read(buffer)) >= 0) stream.write(buffer, 0, count);
+                    long copied = 0;
+                    while ((count = input.read(buffer)) >= 0) {
+                        copied += count;
+                        if (copied > sizes.get(replacement)) throw new IOException(Text.of("文件不完整"));
+                        stream.write(buffer, 0, count);
+                    }
+                    if (copied != sizes.get(replacement)) throw new IOException(Text.of("文件不完整"));
                 }
                 position = offsets.get(replacement) + sizes.get(replacement);
             }
@@ -525,41 +589,33 @@ final class VoiceReplacementPackageService {
 
     private static JSONObject readManifest(File directory) throws Exception {
         File file = new File(directory, "manifest.json");
-        if (!file.isFile() || file.length() > 4 * 1024 * 1024) {
-            throw new IOException(Text.of("语音包缺少有效的 manifest.json"));
+        if (Files.isSymbolicLink(file.toPath()) || !file.isFile() || file.length() > 4 * 1024 * 1024) {
+            throw new InvalidPack(Text.of("语音包缺少有效的 manifest.json"));
         }
         try {
             return new JSONObject(new String(readFile(file), StandardCharsets.UTF_8));
         } catch (org.json.JSONException error) {
-            throw new IOException(Text.of("语音包清单 JSON 无效。"), error);
+            throw new InvalidPack(Text.of("语音包清单 JSON 无效。"), error);
         }
     }
 
     private static File resolveFile(File root, String relative) throws IOException {
         String normalized = relative.replace('\\', '/');
         if (normalized.startsWith("/") || normalized.matches("^[A-Za-z]:.*")) {
-            throw new IOException(Text.of("语音包文件路径必须是相对路径"));
+            throw new InvalidPack(Text.of("语音包文件路径必须是相对路径"));
         }
         for (String segment : normalized.split("/")) {
             if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
-                throw new IOException(Text.of("语音包包含非法文件路径"));
+                throw new InvalidPack(Text.of("语音包包含非法文件路径"));
             }
         }
-        File target = new File(root, normalized);
-        String prefix = root.getCanonicalPath() + File.separator;
-        if (!target.getCanonicalPath().startsWith(prefix) || !target.isFile()) {
-            throw new IOException(Text.of("语音包引用的文件不存在：") + relative);
+        File target;
+        try {target = GameResourceStore.inside(root, normalized);}
+        catch (IOException unsafe) {throw new InvalidPack(Text.of("语音包包含非法文件路径"), unsafe);}
+        if (!target.isFile() || target.length() <= 0 || target.length() > UINT32_MAX) {
+            throw new InvalidPack(Text.of("语音包引用的文件不存在：") + relative);
         }
         return target;
-    }
-
-    private static byte[] readAsset(Context context, String name) throws IOException {
-        try (InputStream input = GameResourceStore.openCore(context, name);
-             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            for (int count; (count = input.read(buffer)) != -1;) output.write(buffer, 0, count);
-            return output.toByteArray();
-        }
     }
 
     private static byte[] readFile(File file) throws IOException {
@@ -576,16 +632,16 @@ final class VoiceReplacementPackageService {
         return bytes;
     }
 
-    private static File packagesRoot(Context context) {
-        return new File(context.getFilesDir(), "betterendfieldnext/voice-packs");
+    private static File packagesRoot(Context context) throws IOException {
+        return GameResourceStore.inside(context.getFilesDir(), "betterendfieldnext/voice-packs");
     }
 
-    private static File packageDirectory(Context context, String id) {
+    private static File packageDirectory(Context context, String id) throws IOException {
         return new File(packagesRoot(context), id);
     }
 
     private static boolean deleteTree(File file) {
-        File[] children = file.listFiles();
+        File[] children = Files.isSymbolicLink(file.toPath()) ? null : file.listFiles();
         if (children != null) {
             for (File child : children) if (!deleteTree(child)) return false;
         }

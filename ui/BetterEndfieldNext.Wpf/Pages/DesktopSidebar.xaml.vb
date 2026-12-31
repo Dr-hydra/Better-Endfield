@@ -26,6 +26,7 @@ Partial Public Class DesktopSidebar
         ("settings", "paths", "运行路径"),
         ("settings", "loader", "加载方式"),
         ("settings", "shortcuts", "快捷方式"),
+        ("settings", "logging", "日志与诊断"),
         ("settings", "personalization", "个性化"),
         ("about", "project", "关于项目"),
         ("about", "support", "支持项目")

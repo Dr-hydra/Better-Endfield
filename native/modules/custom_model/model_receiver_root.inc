@@ -75,7 +75,7 @@ void* ResolveLegacyModelReceiverRoot(void* asset) {
     if (!IsGameObjectResource(receiver) || !IsNativeObjectAlive(receiver)) return asset;
     // Geometry, mesh space, indices, materials and bones are still verified by
     // PrepareResource / the Android paired-world adapter before any mutation.
-    Log("Model receiver wrapper resolved: "+name+" -> "+ObjectName(receiver)+
+    BE_LOG(Info, "Model receiver wrapper resolved: "+name+" -> "+ObjectName(receiver)+
         (adapter->explicit_resource?" layout=explicit-character-lod0":" layout=legacy"));
     return receiver;
 }

@@ -91,9 +91,6 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(before,self.one.read_bytes())
 
 
-if __name__ == '__main__': unittest.main()
-
-
 class ZipPackageTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.root = Path(self.temp.name)
@@ -201,3 +198,7 @@ class ZipPackageTests(unittest.TestCase):
         bundle = self.root/'bundle.zip'; projects.bundle([self.source], bundle)
         self.assertFalse(projects.has_package_manifest(bundle))
         self.assertTrue(projects.has_bem_members(bundle))
+
+
+if __name__ == '__main__':
+    unittest.main()

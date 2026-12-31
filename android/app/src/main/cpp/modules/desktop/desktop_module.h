@@ -11,7 +11,7 @@ namespace betterendfieldnext {
 
 // Runs a desktop module translation unit unchanged on Android.
 //
-// The desktop modules only ever reach the client through BE_HostApiV1, so the
+// The desktop modules only ever reach the client through BE_HostApiV2, so the
 // port is an adapter, not a rewrite: this class answers every host callback with
 // the Android Il2CppRuntime and HookBroker. The login-model module proved the
 // approach; this is the same contract shared by every later module, so the three
@@ -21,7 +21,7 @@ namespace betterendfieldnext {
 // parameter types, return type, parameter count) and no game offsets are stored.
 class DesktopModule final : public Module {
 public:
-    using ApiGetter = const BE_ModuleApiV1* (*)();
+    using ApiGetter = const BE_ModuleApiV2* (*)();
 
     // `configuration_variable` is the environment variable the Java settings
     // page publishes. An empty or absent value keeps the module out of the
@@ -35,7 +35,7 @@ public:
 
     const char* Id() const override;
     ModuleResult Start(Il2CppRuntime& runtime) override;
-    const BE_HostApiV1* OptionalHostApi() const { return initialized_?&host_:nullptr; }
+    const BE_HostApiV2* OptionalHostApi() const { return initialized_?&host_:nullptr; }
 
 private:
     struct HookRecord {
@@ -44,7 +44,6 @@ private:
     };
 
     static DesktopModule* Self(void* context);
-    static void LogCallback(void* context, const char* module_id, const char* message);
     static BE_Result ResolveMethodCallback(
         void* context,
         const BE_MethodDescriptorV1* descriptor,
@@ -94,12 +93,12 @@ private:
     const ApiGetter api_getter_;
     const std::string active_message_;
 
-    BE_HostApiV1 host_{};
+    BE_HostApiV2 host_{};
     Il2CppRuntime* runtime_ = nullptr;
     HookBroker hook_broker_;
     std::vector<HookRecord> hooks_;
     std::string configuration_;
-    const BE_ModuleApiV1* api_ = nullptr;
+    const BE_ModuleApiV2* api_ = nullptr;
     bool initialized_ = false;
 };
 

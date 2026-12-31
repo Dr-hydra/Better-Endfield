@@ -1,5 +1,5 @@
 """Read-only manager preview integration tests: pass BetterEndfieldNext.BemPreview.exe."""
-import json,struct,subprocess,sys,tempfile,unittest
+import argparse,json,struct,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools/CustomModel'))
 from test_bem_v1 import fixture
@@ -7,8 +7,20 @@ from test_bem_v11 import fixture as options
 from test_bem_v13 import fixture as morph
 from test_bem_v14 import example
 import bem_projects
-EXE=Path(sys.argv.pop(1)).resolve()
+
+def group(name):
+ def mark(test):
+  test.preview_group=name
+  return test
+ return mark
+
 class PreviewTests(unittest.TestCase):
+ executable=None
+ @classmethod
+ def setUpClass(cls):
+  if cls.executable is None:
+   raise unittest.SkipTest('Pass the BemPreview executable to bem_preview_cli_tests.py')
+
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory(prefix='bem-preview-');self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
  def preview(self,builder,selection='',parameters='',resource='',zip=False,error=None,gpu=None):
@@ -16,7 +28,7 @@ class PreviewTests(unittest.TestCase):
   if zip:
    archive=self.root/'source.zip';bem_projects.pack_zip(path,archive);path=archive
   before=path.read_bytes();output=self.root/'scene'
-  run=subprocess.run([str(EXE),'preview','--package',str(path),'--output-dir',str(output),'--options',selection,'--parameters',parameters,'--resource',resource,*(['--gpu',json.dumps(gpu)] if gpu is not None else [])],capture_output=True,text=True,encoding='utf-8')
+  run=subprocess.run([str(self.executable),'preview','--package',str(path),'--output-dir',str(output),'--options',selection,'--parameters',parameters,'--resource',resource,*(['--gpu',json.dumps(gpu)] if gpu is not None else [])],capture_output=True,text=True,encoding='utf-8')
   report=json.loads(run.stdout);self.assertEqual(before,path.read_bytes())
   if error:
    self.assertNotEqual(run.returncode,0,report);self.assertIn(error,report['error']);self.assertFalse(output.exists());return
@@ -64,10 +76,11 @@ class PreviewTests(unittest.TestCase):
   self.assertNotIn('local',scene)
   self.assertFalse((out/'local-files.json').exists())
   self.assertEqual(len(scene['meshes']),1)
+ @group('gpu')
  def test_desktop_uses_memory_budget_without_changing_mobile_default(self):
   self.preview(fixture())
   self.assertEqual(self.last_report['scene_budget_bytes'],192*1024*1024)
-  run=subprocess.run([str(EXE),'preview','--package',str(self.root/'source.bem'),'--output-dir',str(self.root/'desktop'),'--gpu',json.dumps(dict(desktop=True))],capture_output=True,text=True,encoding='utf-8')
+  run=subprocess.run([str(self.executable),'preview','--package',str(self.root/'source.bem'),'--output-dir',str(self.root/'desktop'),'--gpu',json.dumps(dict(desktop=True))],capture_output=True,text=True,encoding='utf-8')
   report=json.loads(run.stdout);self.assertEqual(run.returncode,0,report)
   self.assertGreaterEqual(report['result']['scene_budget_bytes'],256*1024*1024)
   self.assertLessEqual(report['result']['scene_budget_bytes'],4*1024*1024*1024)
@@ -106,6 +119,7 @@ class PreviewTests(unittest.TestCase):
   scene,_=self.preview(b,resource='ui')
   self.assertEqual((scene['meshes'],scene['textures']),([],[]))
   self.assertEqual([(x['id'],x['operation'],x['resourceId']) for x in scene['bem']['components']],[(0,'keep','ui'),(1,'keep','ui')])
+ @group('gpu')
  def test_keep_only_astc_override_without_native_assets(self):
   b=options()
   b.m['required_capabilities'].extend(['keep-material-textures','texture-slots'])
@@ -162,7 +176,7 @@ class PreviewTests(unittest.TestCase):
   scene,output=self.preview(fixture(),gpu=caps)
   def again(name):
    out=self.root/name
-   run=subprocess.run([str(EXE),'preview','--package',str(self.root/'source.bem'),'--output-dir',str(out),'--gpu',json.dumps(caps)],capture_output=True,text=True,encoding='utf-8')
+   run=subprocess.run([str(self.executable),'preview','--package',str(self.root/'source.bem'),'--output-dir',str(out),'--gpu',json.dumps(caps)],capture_output=True,text=True,encoding='utf-8')
    body=json.loads(run.stdout);self.assertEqual(run.returncode,0,body)
    return body['result'],json.loads((out/'scene.json').read_text(encoding='utf-8')),out
   report,second,out=again('second')
@@ -234,18 +248,21 @@ class PreviewTests(unittest.TestCase):
  def test_no_overwrite(self):
   (self.root/'scene').mkdir();(self.root/'scene'/'marker').write_text('keep')
   b=fixture();p=self.root/'source.bem';b.write(p)
-  r=subprocess.run([str(EXE),'preview','--package',str(p),'--output-dir',str(self.root/'scene')],capture_output=True)
+  r=subprocess.run([str(self.executable),'preview','--package',str(p),'--output-dir',str(self.root/'scene')],capture_output=True)
   self.assertNotEqual(r.returncode,0);self.assertEqual((self.root/'scene'/'marker').read_text(),'keep')
+ @group('gpu')
  def test_astc(self):
   b=fixture();pixels=b'\xfc\xfd\xff\xff\xff\xff\xff\xff'+struct.pack('<4H',65535,0,0,65535)
   for texture in b.m['textures']:
    texture.update(format=48,payload=b.payload(pixels))
   scene,output=self.preview(b);textures=[t for t in scene['textures'] if t['blob']]
   self.assertTrue(textures);self.assertEqual(textures[0]['family'],'rgba32');rgba=(output/textures[0]['blob']).read_bytes();self.assertEqual(rgba[:4],bytes([255,0,0,255]))
+ @group('large')
  def test_large_single_mip(self):
   b=fixture();red=struct.pack('<HHI',0xf800,0,0);payload=b.payload(red*(512*256))
   for texture in b.m['textures']:texture.update(width=2048,height=1024,mips=1,format=10,payload=payload)
   scene,out=self.preview(b);texture=next(t for t in scene['textures'] if t['blob']);self.assertEqual((texture['width'],texture['height']),(1024,512));self.assertEqual(texture['family'],'rgba32');self.assertEqual((out/texture['blob']).read_bytes()[:4],bytes([255,0,0,255]))
+ @group('large')
  def test_streamed_12k_atlas(self):
   b=options();colors=[struct.pack('<HHI',c,0,0)*3072 for c in [0xf800,0x07e0,0x001f]]
   payload=b.payload(b''.join(colors)*1024)
@@ -256,6 +273,7 @@ class PreviewTests(unittest.TestCase):
   for y,color in enumerate([bytes([255,0,0,255]),bytes([0,255,0,255]),bytes([0,0,255,255])]):
    self.assertEqual(rgba[y*768*4:y*768*4+4],color)
    self.assertEqual(rgba[(y*768+767)*4:(y*768+768)*4],color)
+ @group('large')
  def test_streamed_odd_mips(self):
   b=fixture();red=struct.pack('<HHI',0xf800,0,0);green=struct.pack('<HHI',0x07e0,0,0)
   data=red*((2052+3)//4)*((1028+3)//4)+green*((1026+3)//4)*((514+3)//4)+red*((513+3)//4)*((257+3)//4)
@@ -263,26 +281,31 @@ class PreviewTests(unittest.TestCase):
   for texture in b.m['textures']:texture.update(width=2052,height=1028,mips=3,format=10,payload=payload)
   scene,out=self.preview(b);texture=next(t for t in scene['textures'] if t['blob'])
   self.assertEqual((texture['width'],texture['height']),(513,257));self.assertEqual((out/texture['blob']).read_bytes()[:4],bytes([255,0,0,255]))
+ @group('gpu')
  def test_gpu_bc7_preserves_blocks(self):
   b=fixture();pixels=bytes([64])+bytes(range(1,16));payload=b.payload(pixels)
   for texture in b.m['textures']:texture.update(width=4,height=4,mips=1,format=25,payload=payload)
   scene,out=self.preview(b,gpu={'bc7':True,'maxTextureSize':16384});t=next(t for t in scene['textures'] if t['blob'])
   self.assertTrue(t['gpuCompressed']);self.assertEqual(t['family'],'bc7');self.assertEqual((out/t['blob']).read_bytes(),pixels);self.assertEqual(t['sourceWidth'],4)
+ @group('gpu')
  def test_gpu_bc7_authored_mip(self):
   b=fixture();pixels=b'\x40'+bytes(15);mip=b'\x40'+bytes([33])*15;payload=b.payload(pixels*4+mip)
   for texture in b.m['textures']:texture.update(width=8,height=8,mips=2,format=25,payload=payload)
   scene,out=self.preview(b,gpu={'bc7':True,'maxTextureSize':4});t=next(t for t in scene['textures'] if t['blob'])
   self.assertEqual((t['width'],t['height'],t['mip']),(4,4,1));self.assertEqual((out/t['blob']).read_bytes(),mip)
+ @group('gpu')
  def test_gpu_bc7_unsupported_falls_back(self):
   b=fixture();payload=b.payload(b'\x40'+bytes(15))
   for texture in b.m['textures']:texture.update(width=4,height=4,mips=1,format=25,payload=payload)
   scene,_=self.preview(b,gpu={'bc7':False,'maxTextureSize':4096});t=next(t for t in scene['textures'] if t['blob'])
   self.assertEqual(t['family'],'rgba32');self.assertFalse(t.get('gpuCompressed',False))
+ @group('gpu')
  def test_gpu_bc7_no_mip_exceeds_device(self):
   b=fixture();payload=b.payload((b'\x40'+bytes(15))*4)
   for texture in b.m['textures']:texture.update(width=8,height=8,mips=1,format=25,payload=payload)
   scene,_=self.preview(b,gpu={'bc7':True,'maxTextureSize':4});t=next(t for t in scene['textures'] if t['blob'])
   self.assertEqual((t['width'],t['height']),(4,4));self.assertEqual(t['family'],'rgba32')
+ @group('gpu')
  def test_gpu_astc_preserves_blocks(self):
   for fmt,block in [(48,4),(49,5),(50,6)]:
    with self.subTest(format=fmt):
@@ -292,16 +315,19 @@ class PreviewTests(unittest.TestCase):
     self.assertTrue(t['gpuCompressed']);self.assertEqual(t['family'],'astc');self.assertEqual(t['block'],block);self.assertEqual((out/t['blob']).read_bytes(),pixels)
     # Each helper invocation needs a fresh output directory.
     self.root=self.root/'next';self.root.mkdir()
+ @group('gpu')
  def test_gpu_astc_authored_mip(self):
   b=fixture();red=b'\xfc\xfd\xff\xff\xff\xff\xff\xff'+struct.pack('<4H',65535,0,0,65535);green=red[:8]+struct.pack('<4H',0,65535,0,65535)
   for t in b.m['textures']:t.update(width=12,height=12,mips=2,format=50,payload=b.payload(red*4+green))
   scene,out=self.preview(b,gpu={'astc':True,'maxTextureSize':6});t=next(t for t in scene['textures'] if t['blob'])
   self.assertEqual((t['width'],t['height'],t['mip']),(6,6,1));self.assertEqual((out/t['blob']).read_bytes(),green)
+ @group('large')
  def test_astc_streamed_large_fallback(self):
   b=fixture();red=b'\xfc\xfd\xff\xff\xff\xff\xff\xff'+struct.pack('<4H',65535,0,0,65535)
   for t in b.m['textures']:t.update(width=8192,height=8192,mips=1,format=50,payload=b.payload(red*((8192+5)//6)**2))
   scene,out=self.preview(b,gpu={'astc':False,'maxTextureSize':1024});t=next(t for t in scene['textures'] if t['blob'])
   self.assertEqual((t['width'],t['height']),(1024,1024));self.assertEqual(t['family'],'rgba32');self.assertEqual((out/t['blob']).read_bytes()[:4],bytes([255,0,0,255]));self.assertFalse(scene['warnings'])
+ @group('gpu')
  def test_astc_no_mip_exceeds_device(self):
   b=fixture();red=b'\xfc\xfd\xff\xff\xff\xff\xff\xff'+struct.pack('<4H',65535,0,0,65535)
   for t in b.m['textures']:t.update(width=12,height=12,mips=1,format=50,payload=b.payload(red*4))
@@ -310,4 +336,15 @@ class PreviewTests(unittest.TestCase):
  def test_index32(self):
   scene,_=self.preview(fixture());self.assertIn(scene['meshes'][0]['indexSize'],[2,4])
  def test_morph(self):self.preview(morph())
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':
+ parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+ parser.add_argument('executable',type=Path)
+ parser.add_argument('--group',choices=('all','core','large','gpu'),default='all',
+                     help='large includes 8K/12K textures; gpu uses simulated device capabilities')
+ args,tests=parser.parse_known_args()
+ if not args.executable.is_file():
+  parser.error(f'BemPreview executable not found: {args.executable}')
+ PreviewTests.executable=args.executable.resolve()
+ selected=[f'PreviewTests.{name}' for name in unittest.defaultTestLoader.getTestCaseNames(PreviewTests)
+           if args.group=='all' or getattr(getattr(PreviewTests,name),'preview_group','core')==args.group]
+ unittest.main(argv=[sys.argv[0],*tests],defaultTest=selected)

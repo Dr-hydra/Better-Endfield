@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -55,7 +56,18 @@ def stage(output, platform, version, files, source):
             verify(target)
             if any((target/p).read_bytes()!=f.read_bytes() for f in root.rglob('*') if f.is_file() for p in [f.relative_to(root)]) or set(p.relative_to(target) for p in target.rglob('*') if p.is_file())!=set(p.relative_to(root) for p in root.rglob('*') if p.is_file()):
                 raise ValueError('Existing resource version differs; increment its revision: '+str(target))
-        else: root.rename(target)
+        else:
+            # Windows can transiently hold a newly staged file open. Keep the
+            # directory rename atomic and never replace a competing revision.
+            for delay in (0, .02, .05, .1, .2):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    root.rename(target)
+                    break
+                except PermissionError as error:
+                    if getattr(error, "winerror", None) not in (5, 32, 33) or target.exists() or delay == .2:
+                        raise
     return target
 
 def mark_bundled(target):

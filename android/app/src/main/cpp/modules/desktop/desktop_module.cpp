@@ -18,9 +18,10 @@ DesktopModule::DesktopModule(
       configuration_variable_(configuration_variable),
       api_getter_(api_getter),
       active_message_(std::move(active_message)) {
-    host_.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V1;
+    host_.abi_version = BETTER_ENDFIELD_NEXT_MODULE_ABI_V2;
     host_.context = this;
-    host_.log = &LogCallback;
+    host_.log_enabled = &RuntimeLogEnabled;
+    host_.log = &RuntimeLog;
     host_.resolve_method = &ResolveMethodCallback;
     host_.resolve_field = &ResolveFieldCallback;
     host_.create_hook = &CreateHookCallback;
@@ -70,7 +71,7 @@ ModuleResult DesktopModule::Start(Il2CppRuntime& runtime) {
         return {false, std::move(hook_error)};
     }
     api_ = api_getter_ == nullptr ? nullptr : api_getter_();
-    if (api_ == nullptr || api_->descriptor.abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+    if (api_ == nullptr || api_->descriptor.abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         api_->initialize == nullptr || api_->configuration_changed == nullptr) {
         return {false, "desktop module ABI is unavailable"};
     }
@@ -97,11 +98,6 @@ DesktopModule* DesktopModule::Self(void* context) {
     return static_cast<DesktopModule*>(context);
 }
 
-void DesktopModule::LogCallback(void* context, const char* module_id, const char* message) {
-    DesktopModule* self = Self(context);
-    LogInfo(module_id != nullptr ? module_id : (self != nullptr ? self->id_ : "betterendfieldnext"),
-        message == nullptr ? "" : message);
-}
 
 BE_Result DesktopModule::ResolveMethodCallback(
     void* context, const BE_MethodDescriptorV1* descriptor, BE_ResolvedMethodV1* result) {
@@ -159,7 +155,7 @@ BE_Result DesktopModule::CreateHookCallback(
     void* stub = nullptr;
     std::string error;
     if (!self->hook_broker_.Install(record.module_id.c_str(), target, detour, original, stub, error)) {
-        LogError(self->id_, error.c_str());
+        BE_ANDROID_LOG(Error, self->id_, error.c_str());
         return BE_Result_Failed;
     }
     record.stub = stub;
@@ -173,16 +169,17 @@ BE_Result DesktopModule::ReleaseHooksCallback(void* context, const char* module_
         return BE_Result_InvalidArgument;
     }
     const std::string requested = module_id == nullptr ? std::string{} : module_id;
+    bool released = true;
     for (HookRecord& hook : self->hooks_) {
         if (requested.empty() || hook.module_id == requested) {
-            self->hook_broker_.Remove(hook.stub);
+            released &= self->hook_broker_.Remove(hook.stub);
         }
     }
     self->hooks_.erase(
         std::remove_if(self->hooks_.begin(), self->hooks_.end(),
             [](const HookRecord& hook) { return hook.stub == nullptr; }),
         self->hooks_.end());
-    return BE_Result_Ok;
+    return released ? BE_Result_Ok : BE_Result_Failed;
 }
 
 int DesktopModule::CopyConfigurationCallback(

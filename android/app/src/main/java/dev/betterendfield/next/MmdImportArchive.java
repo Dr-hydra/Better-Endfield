@@ -53,7 +53,7 @@ final class MmdImportArchive {
     static long limit(String path) {
         String lower = path.toLowerCase(Locale.ROOT);
         return lower.equals("archive") ? MAX_TOTAL : lower.endsWith(".vmd") ? MmdVmdParser.MAX_BYTES
-                : lower.endsWith("set.ini") ? 16384 : MAX_AUDIO;
+                : MmdImportPlan.base(lower).equals("set.ini") ? 16384 : MAX_AUDIO;
     }
     static void extract(File archive, File root, Progress progress) throws IOException {
         byte[] signature = new byte[8]; int length;

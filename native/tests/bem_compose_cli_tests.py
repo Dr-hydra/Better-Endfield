@@ -1,4 +1,5 @@
 """Native integration: python bem_compose_cli_tests.py <BemCompose.exe>."""
+import argparse
 import copy
 import json
 from pathlib import Path
@@ -18,9 +19,14 @@ from test_bem_v11 import fixture as options
 from test_bem_v13 import fixture as morph
 from test_bem_v14 import example
 
-EXE = Path(sys.argv.pop(1)).resolve()
-
 class ComposerTests(unittest.TestCase):
+    executable = None
+
+    @classmethod
+    def setUpClass(cls):
+        if cls.executable is None:
+            raise unittest.SkipTest('Pass the BemCompose executable to bem_compose_cli_tests.py')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='bem-compose-组合-')
         self.addCleanup(self.tmp.cleanup)
@@ -49,7 +55,7 @@ class ComposerTests(unittest.TestCase):
         return builder
 
     def cli(self, *args, error=None):
-        result = subprocess.run([str(EXE), *map(str, args)], capture_output=True, encoding='utf-8')
+        result = subprocess.run([str(self.executable), *map(str, args)], capture_output=True, encoding='utf-8')
         body = json.loads(result.stdout)
         if error is None:
             self.assertEqual(result.returncode, 0, body)
@@ -678,7 +684,7 @@ class ComposerTests(unittest.TestCase):
         import os
         result = subprocess.run([sys.executable, str(ROOT / 'tools/CustomModel/bem_tool.py'),
             'compose', 'plan', '--request', str(self.root / 'request.json')],
-            env={**os.environ, 'BEM_COMPOSER': str(EXE)}, capture_output=True, encoding='utf-8')
+            env={**os.environ, 'BEM_COMPOSER': str(self.executable)}, capture_output=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)['result']['estimated_components'], 2)
 
@@ -962,4 +968,10 @@ class ComposerTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(), original)
 
 if __name__ == '__main__':
-    unittest.main()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('executable', type=Path)
+    args, tests = parser.parse_known_args()
+    if not args.executable.is_file():
+        parser.error(f'BemCompose executable not found: {args.executable}')
+    ComposerTests.executable = args.executable.resolve()
+    unittest.main(argv=[sys.argv[0], *tests])

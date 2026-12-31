@@ -77,7 +77,7 @@ if (!$cached.FetchedUtc) { throw 'Cached timestamp was lost.' }
 $installedJson = @{
     Product='BetterEndfieldNext.SteamCN'; LibraryPath='C:\SteamFixture'; Metadata=$expected
     CreatedDirectories=@('C:\SteamFixture\steamapps\common\Arknights Endfiled')
-    UpdatedUtc='2026-10-15T00:00:00+00:00'; Pending=$true
+    UpdatedUtc='2026-10-15T00:00:00+00:00'; Pending=$true; LaunchOptionsPending=$true
 } | ConvertTo-Json -Depth 10
 $installed = Decode-Dto 'SteamInstallReceipt' $installedJson
 Assert-Metadata $installed.Metadata $expected
@@ -85,6 +85,7 @@ Assert-Same $installed.Product 'BetterEndfieldNext.SteamCN' 'receipt.Product'
 Assert-Same $installed.LibraryPath 'C:\SteamFixture' 'receipt.LibraryPath'
 Assert-Same $installed.CreatedDirectories.Count 1 'receipt.CreatedDirectories.Count'
 Assert-Same $installed.Pending $true 'receipt.Pending'
+Assert-Same $installed.LaunchOptionsPending $true 'receipt.LaunchOptionsPending'
 $compatibility = Decode-Dto 'SteamCompatibilityReceipt' '{"Executable":"C:\\SteamFixture\\steam.exe","OriginalAdministrator":true,"WrittenAdministrator":false}'
 Assert-Same $compatibility.Executable 'C:\SteamFixture\steam.exe' 'compatibility.Executable'
 Assert-Same $compatibility.OriginalAdministrator $true 'compatibility.OriginalAdministrator'

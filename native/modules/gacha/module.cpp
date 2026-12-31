@@ -1,4 +1,8 @@
 #include <BetterEndfieldNext/ModuleApi.h>
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
+#include "../../shared/config_bool.h"
 
 #include <Windows.h>
 #include <sddl.h>
@@ -41,7 +45,7 @@ MethodContract g_methods[] = {
         "GetRegion", nullptr, "System.String", 0}},
 };
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::jthread g_worker;
 std::atomic<bool> g_enabled{false};
 std::mutex g_worker_mutex;
@@ -49,9 +53,6 @@ Il2CppDomainGetFn g_domain_get = nullptr;
 Il2CppThreadAttachFn g_thread_attach = nullptr;
 Il2CppThreadDetachFn g_thread_detach = nullptr;
 
-void Log(const char* message) {
-    if (g_host && g_host->log) g_host->log(g_host->context, kModuleId, message);
-}
 
 void SecureClear(std::string& value) {
     if (!value.empty()) SecureZeroMemory(value.data(), value.size());
@@ -114,7 +115,7 @@ void ServeClient(HANDLE pipe, const std::string& token, const std::string& uid,
         return;
     }
 
-    const std::string json = token.empty()
+    std::string json = token.empty()
         ? "{\"ready\":false}"
         : "{\"ready\":true,\"token\":\"" + EscapeJson(token) +
           "\",\"uid\":\"" + EscapeJson(uid) + "\",\"channel\":\"" +
@@ -125,6 +126,7 @@ void ServeClient(HANDLE pipe, const std::string& token, const std::string& uid,
         WriteAll(pipe, json.data(), length);
         FlushFileBuffers(pipe);
     }
+    SecureClear(json);
 }
 
 void WorkerMain(std::stop_token stop_token) {
@@ -137,7 +139,9 @@ void WorkerMain(std::stop_token stop_token) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
     if (!attached_thread) {
-        Log("Gacha session worker could not attach to IL2CPP after retries.");
+        g_enabled.store(false, std::memory_order_release);
+        if (!stop_token.stop_requested())
+            BE_LOG(Warn, "Gacha session not ready. Re-enable to retry.");
         return;
     }
 
@@ -159,8 +163,15 @@ void WorkerMain(std::stop_token stop_token) {
         g_thread_detach(attached_thread);
         attached_thread = nullptr;
     }
-    Log(token.empty() ? "Gacha session bridge stopped before session became available."
+    BE_LOG(Info, token.empty() ? "Gacha session bridge stopped before session became available."
                       : "Gacha session bridge is ready; session captured once.");
+    if (stop_token.stop_requested()) {
+        SecureClear(token);
+        SecureClear(uid);
+        SecureClear(channel);
+        SecureClear(region);
+        return;
+    }
     const std::wstring pipe_name = L"\\\\.\\pipe\\BetterEndfieldNext.Gacha." +
         std::to_wstring(GetCurrentProcessId());
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -202,8 +213,8 @@ void WorkerMain(std::stop_token stop_token) {
     if (descriptor) LocalFree(descriptor);
 }
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->resolve_method || !host->runtime_invoke ||
         !host->copy_managed_string || !host->log) {
         return BE_Result_InvalidArgument;
@@ -214,7 +225,7 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
         if (host->resolve_method(host->context, &method.descriptor, &resolved) == BE_Result_Ok) {
             method.method_info = resolved.method_info;
         } else if (method.name == std::string_view("token")) {
-            Log("Gacha token getter contract was not found.");
+            BE_LOG(Error, "Gacha token getter contract was not found.");
             g_host = nullptr;
             return BE_Result_ContractMismatch;
         }
@@ -230,46 +241,66 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     return BE_Result_Ok;
 }
 
+// A failed attachment leaves a finished but joinable thread. Reap it on
+// the next explicit request, even if the worker has already cleared enabled.
+void StopWorkerLocked() {
+    g_enabled.store(false, std::memory_order_release);
+    if (!g_worker.joinable()) return;
+    g_worker.request_stop();
+    // Cancellation can race with a pipe read starting after the first call.
+    do {
+        CancelSynchronousIo(g_worker.native_handle());
+    } while (WaitForSingleObject(g_worker.native_handle(), 100) == WAIT_TIMEOUT);
+    g_worker.join();
+    BE_LOG(Info, "Gacha session bridge disabled; cached credentials cleared.");
+}
+
 BE_Result BE_CALL ConfigurationChanged(const char* configuration) {
     bool enabled = false;
     std::istringstream input(configuration ? configuration : "");
     std::string line;
     while (std::getline(input, line)) {
-        line.erase(std::remove_if(line.begin(), line.end(), [](unsigned char c) { return std::isspace(c); }), line.end());
-        if (line == "enabled=true" || line == "enabled=1") enabled = true;
+        const auto equal = line.find('=');
+        if (equal == line.npos) continue;
+        auto key = line.substr(0, equal);
+        key.erase(0, key.find_first_not_of(" \t"));
+        key.erase(key.find_last_not_of(" \t") + 1);
+        if (_stricmp(key.c_str(), "enabled") == 0)
+            enabled = Config::Boolean(std::string_view(line).substr(equal + 1)).value_or(false);
     }
     std::scoped_lock lock(g_worker_mutex);
-    const bool was = g_enabled.exchange(enabled, std::memory_order_acq_rel);
-    if (!enabled && g_worker.joinable()) {
-        g_worker.request_stop();
-        CancelSynchronousIo(g_worker.native_handle());
-        g_worker.join();
-        Log("Gacha session bridge disabled; cached credentials cleared.");
-    } else if (enabled && !was && !g_worker.joinable()) {
-        g_worker = std::jthread(WorkerMain);
-        Log("Gacha session bridge explicitly enabled.");
+    if (enabled && g_enabled.load(std::memory_order_acquire)) return BE_Result_Ok;
+    StopWorkerLocked();
+    if (enabled) {
+        g_enabled.store(true, std::memory_order_release);
+        try {
+            g_worker = std::jthread(WorkerMain);
+        } catch (const std::system_error&) {
+            g_enabled.store(false, std::memory_order_release);
+            BE_LOG(Error, "Gacha session worker could not start.");
+            return BE_Result_Failed;
+        }
+        BE_LOG(Info, "Gacha session bridge explicitly enabled.");
     }
     return BE_Result_Ok;
 }
 
 void BE_CALL Shutdown() {
     std::scoped_lock lock(g_worker_mutex);
-    g_enabled.store(false, std::memory_order_release);
-    if (g_worker.joinable()) {
-        g_worker.request_stop();
-        CancelSynchronousIo(g_worker.native_handle());
-        g_worker.join();
-    }
+    StopWorkerLocked();
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
-    {kModuleId, "Gacha Session Bridge", "1.0.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{
+    {kModuleId, "Gacha Session Bridge", "1.0.0", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize, &ConfigurationChanged, &Shutdown};
 
 } // namespace
 } // namespace BetterEndfieldNext::Gacha
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &BetterEndfieldNext::Gacha::kApi;
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

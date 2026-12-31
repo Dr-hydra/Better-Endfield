@@ -2,12 +2,15 @@
 #include "../../shared/game_resources.h"
 #endif
 #include <BetterEndfieldNext/ModuleApi.h>
+#include "BetterEndfieldNext/Logging.h"
+#define BE_LOG(level, ...) BE_MODULE_LOG(g_host, kModuleId, level, __VA_ARGS__)
+#define BE_LOG_ENABLED(level) ::BetterEndfieldNext::Logging::Enabled(g_host, kModuleId, BE_Log_##level)
 
 #include "combat_overlay_protocol.h"
-#include "../../shared/input/hotkey.h"
+#include "../../shared/input/discrete_hotkey.h"
 #include "combat_semantics.h"
 #include "damage_category.h"
-#include "rdps_math.h"
+#include <shared_mutex>
 
 #include <Windows.h>
 #include <shellapi.h>
@@ -255,6 +258,7 @@ struct BuffDiagnosticInfo {
         double base_final_scalar = 1.0;
     };
 
+    const void* identity = nullptr; // equality only, never dereferenced after the callback
     uint64_t inst_id = 0;
     std::string buff_id;
     std::string source;
@@ -296,13 +300,22 @@ struct CharacterAggregate : Aggregate {
     std::array<double, CombatOverlayProtocol::kDisplaySegmentCount> rdps_by_contribution{};
 };
 
-struct TimelineBucket {
-    std::array<double, CombatOverlayProtocol::kDisplaySegmentCount> damage_by_category{};
-    std::array<double, CombatOverlayProtocol::kDisplaySegmentCount> rdps_by_contribution{};
-    std::map<std::string, double> damage_by_character;
-    std::map<std::string, double> rdps_by_character;
+// Only this small aggregate is copied for the overlay. Keep event, action and
+// attribution history in the session owned by the recording or saving thread.
+struct CombatTotals {
+    uint64_t id = 0;
+    bool active = false;
+    std::chrono::steady_clock::time_point started{};
+    std::chrono::steady_clock::time_point ended{};
+    double total_damage = 0.0;
+    uint64_t hits = 0;
+    uint64_t critical_hits = 0;
+    std::map<std::string, CharacterAggregate> characters;
+    std::map<std::string, CharacterAggregate> rdps_characters;
 };
 
+static constexpr std::array<const char*, CombatOverlayProtocol::kDamageCategoryCount>
+    kCategoryIds{"basic_attack", "skill", "ultimate", "combo", "passive", "other"};
 // The magnitude a buff configures for one slot of one attribute, as the game
 // resolved it. A range rather than a number, because it moves while the buff
 // is alive: enhance layers and blackboard writes rewrite it (the client raises
@@ -346,7 +359,7 @@ struct BuffInterval {
     std::string attribution_reason;
 };
 
-struct Session {
+struct Session : CombatTotals {
     struct SemanticCoverage {
         uint64_t observed = 0;
         uint64_t verified = 0;
@@ -381,13 +394,14 @@ struct Session {
         bool element_mismatch = false;
     };
 
-    uint64_t id = 0;
-    bool active = false;
-    std::chrono::steady_clock::time_point started{};
-    std::chrono::steady_clock::time_point ended{};
-    double total_damage = 0.0;
-    uint64_t hits = 0;
-    uint64_t critical_hits = 0;
+    bool automatic = false;
+    std::deque<DamageEvent> pending;
+    uint64_t queued = 0;
+    uint64_t dropped = 0;
+    uint64_t omitted_damage = 0;
+    uint64_t omitted_actions = 0;
+    uint64_t omitted_statuses = 0;
+    uint64_t truncated_attribution = 0;
     uint64_t record_damage_calls = 0;
     uint64_t record_detail_calls = 0;
     uint64_t detail_init_calls = 0;
@@ -407,18 +421,12 @@ struct Session {
     SemanticCoverage semantic_coverage{};
     AttributionStats attribution{};
     std::vector<SemanticAuditItem> unresolved_semantics;
-    std::map<std::string, CharacterAggregate> characters;
-    std::map<std::string, CharacterAggregate> rdps_characters;
-    std::map<std::string, Aggregate> skills;
-    std::map<std::string, Aggregate> damage_categories;
-    std::map<uint32_t, TimelineBucket> timeline;
     std::vector<BuffInterval> buff_intervals;
     std::unordered_map<uint64_t, size_t> open_buff_intervals;
     std::vector<DamageEvent> raw_events;
     std::vector<CombatAction> actions;
     std::unordered_map<void*, size_t> open_actions;
     uint64_t next_action_id = 1;
-    uint64_t next_effect_id = 1;
     std::chrono::system_clock::time_point started_utc{};
     std::string dungeon_id;
     std::string mode_id;
@@ -457,17 +465,6 @@ struct Session {
         std::vector<EquipSuit> equip_suits;
     };
     std::vector<SquadMember> squad;
-
-    struct StaggerInterval {
-        uint64_t inst_id = 0;
-        double start_time = 0.0;
-        double end_time = 0.0;
-        std::string target_id;
-        std::string buff_id;
-        bool active = true;
-    };
-    std::vector<StaggerInterval> stagger_intervals;
-    std::unordered_map<uint64_t, size_t> open_stagger_intervals;
 };
 
 using DamageInitFn = void(__fastcall*)(void* instance, void* modifier, void* method);
@@ -529,7 +526,7 @@ using CharInfoGetterFn = void*(__fastcall*)(void* instance, uint64_t char_id,
 using ObjectIntGetterFn = void*(__fastcall*)(void* instance, int32_t index,
     void* method);
 
-const BE_HostApiV1* g_host = nullptr;
+const BE_HostApiV2* g_host = nullptr;
 std::atomic<ModuleState> g_state{ModuleState::Created};
 std::atomic_bool g_hooks_installed{false};
 std::atomic_bool g_damage_hook_installed{false};
@@ -555,9 +552,7 @@ std::atomic_bool g_instant_attribute_hook_installed{false};
 std::atomic_bool g_damage_processor_hook_installed{false};
 std::atomic_bool g_session_active{false};
 std::atomic_bool g_worker_stop{false};
-std::atomic_bool g_save_requested{false};
-std::atomic<uint64_t> g_damage_hits{0};
-std::atomic<uint64_t> g_damage_dropped{0};
+std::atomic<uint64_t> g_attribution_truncated{0};
 std::atomic<uint64_t> g_record_damage_calls{0};
 std::atomic<uint64_t> g_record_detail_calls{0};
 std::atomic<uint64_t> g_detail_init_calls{0};
@@ -600,9 +595,14 @@ Configuration g_configuration;
 std::mutex g_semantic_catalog_mutex;
 std::shared_ptr<const CombatSemanticCatalog> g_semantic_catalog;
 std::filesystem::path g_semantic_catalog_path;
-std::mutex g_queue_mutex;
 std::condition_variable g_queue_cv;
-std::deque<DamageEvent> g_queue;
+// Serialise lifecycle decisions. Damage capture holds a read lock so final
+// hits cannot be attached to the following dungeon or arrive after sealing.
+std::shared_mutex g_capture_mutex;
+std::mutex g_lifecycle_mutex;
+std::string g_suppressed_dungeon;
+std::deque<Session> g_completed;
+constexpr size_t kMaxWaitingSaves = 2;
 std::thread g_worker;
 std::thread g_overlay_worker;
 std::atomic_bool g_overlay_worker_stop{false};
@@ -627,7 +627,6 @@ std::unordered_map<std::string, ManagedKeyString> g_managed_key_strings;
 std::mutex g_semantic_audit_mutex;
 std::map<std::string, Session::SemanticAuditItem> g_semantic_audit;
 
-void Log(const std::string& message);
 
 std::filesystem::path ModuleDirectory() {
     HMODULE module = nullptr;
@@ -671,7 +670,7 @@ bool LoadCombatSemanticCatalog() {
             candidate.parent_path() / L"buff-sources.bemap";
         std::string source_error;
         if (!catalog->LoadSourceMap(source_map, source_error)) {
-            Log("[combat-sources] unavailable: " + source_error);
+            BE_LOG(Warn, "[combat-sources] unavailable: " + source_error);
         }
         const SemanticCatalogSummary& summary = catalog->Summary();
         {
@@ -679,17 +678,16 @@ bool LoadCombatSemanticCatalog() {
             g_semantic_catalog = catalog;
             g_semantic_catalog_path = candidate;
         }
-        Log("[combat-semantics] loaded schema=" +
+        BE_LOG(Info, "[combat-semantics] loaded schema=" +
             std::to_string(summary.schema_version) + " game=" +
             summary.game_version + " hotfix=" + summary.hotfix_version +
             " buffs=" + std::to_string(summary.buff_count) + " effects=" +
             std::to_string(summary.effect_count) + " excluded=" +
             std::to_string(summary.excluded_count) + " aliases=" +
             std::to_string(summary.buff_alias_count) + " skills=" +
-            std::to_string(summary.skill_alias_count) + " dynamic=" +
-            std::to_string(summary.dynamic_count) + " path=\"" +
+            std::to_string(summary.skill_alias_count) + " path=\"" +
             candidate.string() + "\"");
-        Log("[combat-sources] mappedBuffs=" +
+        BE_LOG(Info, "[combat-sources] mappedBuffs=" +
             std::to_string(catalog->SourceMappedBuffCount()) +
             " candidates=" +
             std::to_string(catalog->SourceCandidateCount()) +
@@ -702,7 +700,7 @@ bool LoadCombatSemanticCatalog() {
         g_semantic_catalog.reset();
         g_semantic_catalog_path.clear();
     }
-    Log("[combat-semantics] unavailable: " + last_error);
+    BE_LOG(Warn, "[combat-semantics] unavailable: " + last_error);
     return false;
 }
 
@@ -861,6 +859,7 @@ RuntimeField g_weapon_breakthrough_level;
 RuntimeField g_equip_enhance_levels;
 RuntimeField g_game_player_dungeon_manager;
 RuntimeField g_dungeon_manager_cur_dungeon_id;
+RuntimeField g_string_length;
 RuntimeField g_dungeon_manager_cur_dungeon_id_fallback;
 RuntimeField g_dungeon_manager_cur_mode_id;
 RuntimeField g_battle_recorder_battle_info;
@@ -880,6 +879,8 @@ bool g_zone_table_contract_ready = false;
 bool g_squad_contract_ready = false;
 bool g_dungeon_contract_ready = false;
 std::atomic_bool g_squad_snapshot_logged{false};
+std::atomic<uint64_t> g_squad_next_attempt{0};
+std::atomic_uint g_squad_attempts{0};
 
 DamageInitFn g_original_damage_init = nullptr;
 RecordDamageFn g_original_record_damage = nullptr;
@@ -903,11 +904,6 @@ CalculateDamageFn g_original_calculate_damage = nullptr;
 InstantModifyAttributeFn g_original_instant_attribute_process = nullptr;
 DamageProcessorProcessFn g_original_damage_processor_process = nullptr;
 
-void Log(const std::string& message) {
-    if (g_host && g_host->log) {
-        g_host->log(g_host->context, kModuleId, message.c_str());
-    }
-}
 
 const char* ResultName(BE_Result result) {
     switch (result) {
@@ -934,16 +930,6 @@ bool ParseBool(const std::unordered_map<std::string, std::string>& values,
     std::transform(value.begin(), value.end(), value.begin(),
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return value == "true" || value == "1" || value == "yes" || value == "on";
-}
-
-double ParseNumber(const std::unordered_map<std::string, std::string>& values,
-    const char* key, double fallback, double minimum, double maximum) {
-    const auto found = values.find(key);
-    if (found == values.end()) return fallback;
-    char* end = nullptr;
-    const double parsed = std::strtod(found->second.c_str(), &end);
-    return end != found->second.c_str() && std::isfinite(parsed)
-        ? std::clamp(parsed, minimum, maximum) : fallback;
 }
 
 int ParseVirtualKey(std::string value, int fallback, bool& ctrl) {
@@ -1006,10 +992,10 @@ bool ResolveMethod(RuntimeMethod& output, const char* key, const char* assembly,
     if (status == BE_Result_Ok && result.method_info && result.method_pointer) {
         output.pointer = result.method_pointer;
         output.method_info = result.method_info;
-        Log(std::string("[combat-contract] resolved ") + key);
+        BE_LOG(Info, std::string("[combat-contract] resolved ") + key);
         return true;
     }
-    Log(std::string("[combat-contract] missing ") + key + " result=" + ResultName(status));
+    BE_LOG(Warn, std::string("[combat-contract] missing ") + key + " result=" + ResultName(status));
     return false;
 }
 
@@ -1027,10 +1013,10 @@ bool ResolveMethodExact(RuntimeMethod& output, const char* key,
     if (status == BE_Result_Ok && result.method_info && result.method_pointer) {
         output.pointer = result.method_pointer;
         output.method_info = result.method_info;
-        Log(std::string("[combat-contract] resolved ") + key);
+        BE_LOG(Info, std::string("[combat-contract] resolved ") + key);
         return true;
     }
-    Log(std::string("[combat-contract] missing ") + key +
+    BE_LOG(Warn, std::string("[combat-contract] missing ") + key +
         " result=" + ResultName(status));
     return false;
 }
@@ -1038,7 +1024,7 @@ bool ResolveMethodExact(RuntimeMethod& output, const char* key,
 const void* ResolveClassInfo(const char* key, const char* assembly,
     const char* namespc, const char* klass) {
     if (!g_host || !g_host->resolve_class) {
-        Log(std::string("[combat-contract] missing class ") + key +
+        BE_LOG(Warn, std::string("[combat-contract] missing class ") + key +
             " result=host-api-unavailable");
         return nullptr;
     }
@@ -1046,10 +1032,10 @@ const void* ResolveClassInfo(const char* key, const char* assembly,
     const BE_Result status = g_host->resolve_class(
         g_host->context, assembly, namespc, klass, &result);
     if (status == BE_Result_Ok && result.class_info) {
-        Log(std::string("[combat-contract] resolved class ") + key);
+        BE_LOG(Info, std::string("[combat-contract] resolved class ") + key);
         return result.class_info;
     }
-    Log(std::string("[combat-contract] missing class ") + key +
+    BE_LOG(Warn, std::string("[combat-contract] missing class ") + key +
         " result=" + ResultName(status));
     return nullptr;
 }
@@ -1062,26 +1048,10 @@ bool ResolveField(RuntimeField& output, const char* key, const char* assembly,
     const BE_Result status = g_host->resolve_field(g_host->context, &descriptor, &output.value);
     output.resolved = status == BE_Result_Ok && output.value.field_info && output.value.offset >= 0;
     if (!output.resolved) {
-        Log(std::string("[combat-contract] missing field ") + key + " result=" + ResultName(status));
+        BE_LOG(Warn, std::string("[combat-contract] missing field ") + key + " result=" + ResultName(status));
     } else {
-        Log(std::string("[combat-contract] resolved field ") + key +
+        BE_LOG(Info, std::string("[combat-contract] resolved field ") + key +
             " offset=" + std::to_string(output.value.offset));
-    }
-    return output.resolved;
-}
-
-bool ResolveFieldWithOffsetFallback(RuntimeField& output, const char* key,
-    const char* assembly, const char* namespc, const char* klass,
-    const char* field, int32_t fallback_offset) {
-    if (ResolveField(output, key, assembly, namespc, klass, field)) {
-        return true;
-    }
-    output.resolved = fallback_offset >= 0;
-    output.value.field_info = nullptr;
-    output.value.offset = fallback_offset;
-    if (output.resolved) {
-        Log(std::string("[combat-contract] using schema-9 field offset ") + key +
-            " offset=" + std::to_string(fallback_offset));
     }
     return output.resolved;
 }
@@ -1372,7 +1342,7 @@ bool ResolveRuntimeContract() {
             "Ability");
         pack_origin_skill_available = pack_environment_field &&
             ability_origin_field && g_ability_class && g_buff_class;
-        Log(std::string("[combat-contract] damage-pack origin skill via ") +
+        BE_LOG(Info, std::string("[combat-contract] damage-pack origin skill via ") +
             (pack_origin_skill_available ? "actionEnvironment" : "<unavailable>"));
     }
     const bool pack_damage_type_field = ResolveField(g_pack_damage_type,
@@ -1483,49 +1453,49 @@ bool ResolveRuntimeContract() {
         buff_blackboard_field && g_action_blackboard_try_get_double.pointer &&
         g_host->string_new && g_host->gchandle_new && g_host->gchandle_free;
     if (!damage_init || !fields) {
-        Log("[combat-contract] damage recording unavailable; module remains isolated");
+        BE_LOG(Warn, "[combat-contract] damage recording unavailable; module remains isolated");
     } else {
-        Log("[combat-contract] damage recording contract ready");
+        BE_LOG(Info, "[combat-contract] damage recording contract ready");
     }
     if (!g_modifier_contract_ready) {
-        Log("[combat-contract] universal Modifier recording unavailable");
+        BE_LOG(Warn, "[combat-contract] universal Modifier recording unavailable");
     } else {
-        Log("[combat-contract] universal Modifier recording contract ready");
+        BE_LOG(Info, "[combat-contract] universal Modifier recording contract ready");
     }
-    Log(std::string("[rdps-diag] damage attribution contract ") +
+    BE_LOG(Info, std::string("[rdps-diag] damage attribution contract ") +
         (g_rdps_diagnostic_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] buff lifecycle contract ") +
+    BE_LOG(Debug, std::string("[rdps-diag] buff lifecycle contract ") +
         (g_buff_diagnostic_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] persistent attribute attribution contract ") +
+    BE_LOG(Debug, std::string("[rdps-diag] persistent attribute attribution contract ") +
         (g_buff_attribute_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] arts-strength blackboard contract ") +
+    BE_LOG(Info, std::string("[rdps-diag] arts-strength blackboard contract ") +
         (g_arts_strength_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] per-modifier numeric contract ") +
+    BE_LOG(Info, std::string("[rdps-diag] per-modifier numeric contract ") +
         (g_rdps_value_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] damage transaction contract ") +
+    BE_LOG(Info, std::string("[rdps-diag] damage transaction contract ") +
         (g_rdps_flow_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] instant attribute processor contract ") +
+    BE_LOG(Info, std::string("[rdps-diag] instant attribute processor contract ") +
         (g_instant_attribute_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] live attribute modifier contract ") +
+    BE_LOG(Info, std::string("[rdps-diag] live attribute modifier contract ") +
         (g_live_modifier_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[rdps-diag] damage zone table contract ") +
+    BE_LOG(Info, std::string("[rdps-diag] damage zone table contract ") +
         (g_zone_table_contract_ready ? "ready" : "unavailable"));
     if (!source_field || !ability_entity_field || !entity_name_field) {
-        Log("[combat-contract] attacker labels unavailable; totals remain available");
+        BE_LOG(Warn, "[combat-contract] attacker labels unavailable; totals remain available");
     }
     if (!ability_source_field) {
-        Log("[combat-contract] spawned-entity source chain unavailable");
+        BE_LOG(Warn, "[combat-contract] spawned-entity source chain unavailable");
     }
     if (!skill_cast_field || !origin_skill_field || !skill_id_field) {
-        Log("[combat-contract] skill labels unavailable; totals remain available");
+        BE_LOG(Warn, "[combat-contract] skill labels unavailable; totals remain available");
     }
     if (!text_v1 && !text_v2) {
-        Log("[combat-contract] damage number hiding unavailable; recording can still work");
+        BE_LOG(Warn, "[combat-contract] damage number hiding unavailable; recording can still work");
     } else {
-        Log("[combat-contract] final damage text UI contract ready");
+        BE_LOG(Info, "[combat-contract] final damage text UI contract ready");
     }
     if (!battle_tick) {
-        Log("[combat-contract] hotkey tick unavailable; use recording only when a session is armed externally");
+        BE_LOG(Warn, "[combat-contract] battle tick unavailable; automatic detection limited to combat callbacks, manual hotkeys remain available");
     }
 
     // Squad / character snapshot chain. GameInstance is reached through its
@@ -1597,21 +1567,23 @@ bool ResolveRuntimeContract() {
         "Gameplay.Beyond.dll", "Beyond.Gameplay", "SkillGroupLevelInfo", "skillGroupId");
     // ItemInstData / WeaponInstData / EquipInstData are nested types of
     // Beyond.Gameplay.InventorySystem, not members of a namespace of that name.
-    ResolveFieldWithOffsetFallback(g_item_inst_template_id, "item-inst.template-id",
+    ResolveField(g_item_inst_template_id, "item-inst.template-id",
         "Gameplay.Beyond.dll", "Beyond.Gameplay", "InventorySystem.ItemInstData",
-        "templateId", 0x18);
-    ResolveFieldWithOffsetFallback(g_weapon_level, "weapon-inst.level",
+        "templateId");
+    ResolveField(g_weapon_level, "weapon-inst.level",
         "Gameplay.Beyond.dll", "Beyond.Gameplay", "InventorySystem.WeaponInstData",
-        "weaponLv", 0x38);
-    ResolveFieldWithOffsetFallback(g_weapon_refine_level, "weapon-inst.refine-level",
+        "weaponLv");
+    ResolveField(g_weapon_refine_level, "weapon-inst.refine-level",
         "Gameplay.Beyond.dll", "Beyond.Gameplay", "InventorySystem.WeaponInstData",
-        "refineLv", 0x3c);
-    ResolveFieldWithOffsetFallback(g_weapon_breakthrough_level,
+        "refineLv");
+    ResolveField(g_weapon_breakthrough_level,
         "weapon-inst.breakthrough-level", "Gameplay.Beyond.dll",
-        "Beyond.Gameplay", "InventorySystem.WeaponInstData", "breakthroughLv", 0x40);
-    ResolveFieldWithOffsetFallback(g_equip_enhance_levels, "equip-inst.enhance-levels",
+        "Beyond.Gameplay", "InventorySystem.WeaponInstData", "breakthroughLv");
+    ResolveField(g_equip_enhance_levels, "equip-inst.enhance-levels",
         "Gameplay.Beyond.dll", "Beyond.Gameplay", "InventorySystem.EquipInstData",
-        "enhanceAttrLevels", 0x38);
+        "enhanceAttrLevels");
+    if (!ResolveField(g_string_length, "string.length", "mscorlib.dll", "System", "String", "m_stringLength"))
+        ResolveField(g_string_length, "string.length", "mscorlib.dll", "System", "String", "_stringLength");
     ResolveField(g_game_player_dungeon_manager, "game-player.dungeon-manager",
         "Gameplay.Beyond.dll", "Beyond.Gameplay", "GamePlayer", "dungeonManager");
     ResolveField(g_dungeon_manager_cur_dungeon_id, "dungeon-manager.cur-dungeon-id",
@@ -1637,19 +1609,14 @@ bool ResolveRuntimeContract() {
         "BattleManager.BattleRecorder.BattleInfo", "battleId");
 
     g_squad_contract_ready = g_game_instance_getter.pointer &&
-        g_char_info_getter.pointer && g_game_instance_player.resolved &&
-        g_game_player_squad_manager.resolved && g_game_player_char_bag.resolved &&
-        g_squad_manager_cur_squad.resolved && g_squad_slots.resolved &&
-        g_slot_char_inst_id.resolved && g_slot_char_id.resolved &&
-        g_char_info_potential_level.resolved && g_char_info_level.resolved &&
-        g_char_info_break_stage.resolved && g_char_info_skill_groups.resolved;
-    g_dungeon_contract_ready = (g_battle_recorder_battle_info.resolved &&
-        g_battle_info_dungeon_id.resolved) ||
-        (g_game_player_dungeon_manager.resolved &&
-         (g_dungeon_manager_cur_dungeon_id.resolved || g_dungeon_manager_cur_dungeon_id_fallback.resolved));
-    Log(std::string("[combat-squad] squad snapshot contract ") +
+        g_game_instance_player.resolved && g_game_player_squad_manager.resolved &&
+        g_squad_manager_cur_squad.resolved && g_squad_slots.resolved && g_slot_char_id.resolved;
+    g_dungeon_contract_ready = g_game_instance_getter.pointer &&
+        g_game_instance_player.resolved && g_game_player_dungeon_manager.resolved &&
+        (g_dungeon_manager_cur_dungeon_id.resolved || g_dungeon_manager_cur_dungeon_id_fallback.resolved);
+    BE_LOG(Info, std::string("[combat-squad] squad snapshot contract ") +
         (g_squad_contract_ready ? "ready" : "unavailable"));
-    Log(std::string("[combat-dungeon] dungeon metadata contract ") +
+    BE_LOG(Info, std::string("[combat-dungeon] dungeon metadata contract ") +
         (g_dungeon_contract_ready ? "ready" : "unavailable"));
     return true;
 }
@@ -2081,7 +2048,7 @@ const RuntimeMethod* SelectCharInfoOverride(void* char_info,
         message << "[combat-squad] CharInfo runtime class unrecognized klass="
             << klass << " client=" << g_client_char_info_class
             << " server=" << g_server_char_info_class;
-        Log(message.str());
+        BE_LOG(Info, message.str());
     }
     return nullptr;
 }
@@ -2226,8 +2193,7 @@ std::vector<Session::SquadMember::EquipSuit> ReadEquipSuits(void* dictionary) {
     return result;
 }
 
-void LogDungeonMetadata(void* battle_recorder) {
-    if (!g_dungeon_contract_ready) return;
+void LogDungeonMetadata(void* battle_recorder, uint64_t session_id) {
     std::string mode_str;
     std::string dungeon_str;
     int64_t battle_id = 0;
@@ -2271,54 +2237,56 @@ void LogDungeonMetadata(void* battle_recorder) {
         }
     }
 
-    Log("[combat-dungeon] mode=\"" + mode_str +
+    BE_LOG(Info, "[combat-dungeon] mode=\"" + mode_str +
         "\" dungeon=\"" + dungeon_str +
         "\" battleId=" + std::to_string(battle_id));
 
     if (!dungeon_str.empty()) {
         std::scoped_lock lock(g_session_mutex);
-        g_session.dungeon_id = dungeon_str;
-        g_session.mode_id = mode_str;
+        if (g_session.active && g_session.id == session_id && g_session.dungeon_id.empty()) {
+            g_session.dungeon_id = dungeon_str;
+            g_session.mode_id = mode_str;
+        }
     }
 }
 
 std::string NormalizeAttackerId(std::string value);
 bool StartsWithCharacterPrefix(std::string_view value);
 
-void LogSquadSnapshot() {
+void LogSquadSnapshot(uint64_t session_id) {
     if (!g_squad_contract_ready) return;
     void* game_instance = GetGameInstance();
     if (!game_instance) {
-        Log("[combat-squad] GameInstance unavailable");
+        BE_LOG(Warn, "[combat-squad] GameInstance unavailable");
         return;
     }
     void* player = nullptr;
     if (!ReadValue(game_instance, g_game_instance_player, player) || !player) {
-        Log("[combat-squad] GamePlayer unavailable");
+        BE_LOG(Warn, "[combat-squad] GamePlayer unavailable");
         return;
     }
     void* squad_manager = nullptr;
     void* char_bag = nullptr;
     ReadValue(player, g_game_player_squad_manager, squad_manager);
     ReadValue(player, g_game_player_char_bag, char_bag);
-    if (!squad_manager || !char_bag) {
-        Log("[combat-squad] squadManager or charBag unavailable");
+    if (!squad_manager) {
+        BE_LOG(Warn, "[combat-squad] squadManager unavailable");
         return;
     }
     void* cur_squad = nullptr;
     if (!ReadValue(squad_manager, g_squad_manager_cur_squad, cur_squad) ||
         !cur_squad) {
-        Log("[combat-squad] curSquad unavailable");
+        BE_LOG(Warn, "[combat-squad] curSquad unavailable");
         return;
     }
     void* slots = nullptr;
     if (!ReadValue(cur_squad, g_squad_slots, slots) || !slots) {
-        Log("[combat-squad] squad.slots unavailable");
+        BE_LOG(Warn, "[combat-squad] squad.slots unavailable");
         return;
     }
     const int32_t slot_count = ManagedListCount(slots);
     if (slot_count <= 0) {
-        Log("[combat-squad] squad slots empty");
+        BE_LOG(Info, "[combat-squad] squad slots empty");
         return;
     }
     std::vector<Session::SquadMember> squad_members;
@@ -2339,7 +2307,7 @@ void LogSquadSnapshot() {
         std::optional<Session::SquadMember::Weapon> weapon;
         std::vector<Session::SquadMember::Equipment> equipments;
         std::vector<Session::SquadMember::EquipSuit> equip_suits;
-        void* char_info = GetCharInfo(char_bag, char_inst_id);
+        void* char_info = char_inst_id ? GetCharInfo(char_bag, char_inst_id) : nullptr;
         if (char_info) {
             ReadValue(char_info, g_char_info_level, level);
             ReadValue(char_info, g_char_info_break_stage, break_stage);
@@ -2418,9 +2386,10 @@ void LogSquadSnapshot() {
             << " equipSuits=" << equip_suit_count
             << (char_info ? "" : " charInfo=missing");
     }
-    Log(output.str());
+    BE_LOG(Info, output.str());
     if (!squad_members.empty()) {
         std::scoped_lock lock(g_session_mutex);
+        if (!g_session.active || g_session.id != session_id) return;
         const auto belongs_to_squad = [&squad_members](std::string_view actor) {
             if (!StartsWithCharacterPrefix(actor)) return true;
             return std::any_of(squad_members.begin(), squad_members.end(),
@@ -2454,11 +2423,33 @@ void LogSquadSnapshot() {
             }
         }
         g_session.squad = std::move(squad_members);
+        g_squad_snapshot_logged.store(true, std::memory_order_release);
         if (pruned_baselines) {
-            Log("[combat-squad] pruned stale baseline buffs=" +
+            BE_LOG(Info, "[combat-squad] pruned stale baseline buffs=" +
                 std::to_string(pruned_baselines));
         }
     }
+}
+
+// Run only on the game's battle callbacks. Never read game objects on the overlay thread.
+void TryCaptureSquad(void* recorder) {
+    if (!g_session_active.load(std::memory_order_acquire) ||
+        g_squad_snapshot_logged.load(std::memory_order_acquire) ||
+        g_squad_attempts.load(std::memory_order_relaxed) >= 16) return;
+    const auto now = GetTickCount64();
+    auto due = g_squad_next_attempt.load();
+    if (due > now || !g_squad_next_attempt.compare_exchange_strong(due, now + 500)) return;
+    ++g_squad_attempts;
+    uint64_t id;
+    bool needs_dungeon;
+    {
+        std::scoped_lock lock(g_session_mutex);
+        if (!g_session.active) return;
+        id = g_session.id;
+        needs_dungeon = g_session.dungeon_id.empty();
+    }
+    if (needs_dungeon) LogDungeonMetadata(recorder, id);
+    LogSquadSnapshot(id);
 }
 
 struct AttributeMaskValue {
@@ -2649,7 +2640,7 @@ void LogRdpsDamageDiagnostic(void* modifier) {
     if (sample >= 64) return;
     void* detail = ReadDamageServerDetail(modifier);
     if (!detail) {
-        Log("[rdps-diag] damage sample=" + std::to_string(sample) +
+        BE_LOG(Info, "[rdps-diag] damage sample=" + std::to_string(sample) +
             " serverDetail=null");
         return;
     }
@@ -2662,7 +2653,7 @@ void LogRdpsDamageDiagnostic(void* modifier) {
         << " globalProcessors=" << ManagedMapCount(global_processor_args);
     if (!modifier_args) {
         output << " modifierArgs=null";
-        Log(output.str());
+        BE_LOG(Info, output.str());
         return;
     }
     void* attacker = nullptr;
@@ -2671,7 +2662,7 @@ void LogRdpsDamageDiagnostic(void* modifier) {
     ReadValue(modifier_args, g_modifier_args_defender_modifiers, defender);
     AppendModifierDiagnostics(output, "attacker", attacker);
     AppendModifierDiagnostics(output, "defender", defender);
-    Log(output.str());
+    BE_LOG(Debug, output.str());
 }
 
 constexpr size_t kRdpsArraySampleCapacity = 128;
@@ -3230,9 +3221,8 @@ void ResolveExactBuffAttribution(BuffDiagnosticInfo& info) {
     }
 
     const BuffSemantic* semantic = catalog ? catalog->FindBuff(info.buff_id) : nullptr;
-    if (!semantic || semantic->is_dynamic) {
-        AppendAttributionReason(info.attribution_reason,
-            semantic ? "dynamic_semantic_mapping_rejected" : "semantic_mapping_missing");
+    if (!semantic) {
+        AppendAttributionReason(info.attribution_reason, "semantic_mapping_missing");
         return;
     }
 
@@ -3351,7 +3341,7 @@ void EnsureZoneTable() {
     void* config = CallObjectGetter(g_data_manager_damage_scale_config, data_manager);
     if (!config) {
         if (!g_zone_table.attempted) {
-            Log("[rdps-zones] damageScaleProcessorConfig unavailable yet");
+            BE_LOG(Warn, "[rdps-zones] damageScaleProcessorConfig unavailable yet");
             g_zone_table.attempted = true;
         }
         return;
@@ -3360,7 +3350,7 @@ void EnsureZoneTable() {
     if (!ReadValue(config, g_scale_config_all_zones, all_zones) || !all_zones) return;
     const int32_t count = ManagedListCount(all_zones);
     if (count <= 0 || count > static_cast<int32_t>(kMaxLedgerZoneIndices)) {
-        Log("[rdps-zones] unexpected allZones count=" + std::to_string(count));
+        BE_LOG(Info, "[rdps-zones] unexpected allZones count=" + std::to_string(count));
         return;
     }
     ZoneTable table;
@@ -3389,7 +3379,7 @@ void EnsureZoneTable() {
             table.role_index[static_cast<size_t>(role)] = static_cast<int32_t>(index);
             return;
         }
-        Log("[rdps-zones] role zone not in allZones: " + text);
+        BE_LOG(Info, "[rdps-zones] role zone not in allZones: " + text);
     };
     assign_role(g_scale_config_damage_type_zone_name, ZoneRole::DamageType);
     assign_role(g_scale_config_ignite_zone_name, ZoneRole::Ignite);
@@ -3406,7 +3396,7 @@ void EnsureZoneTable() {
             << (info.multiply ? "*" : "+") << (info.merge_sides ? "M" : "")
             << (info.damage_type_zone ? "T" : "") << "/roles=" << int(info.roles);
     }
-    Log(summary.str());
+    BE_LOG(Info, summary.str());
     g_zone_table = std::move(table);
 }
 
@@ -3551,7 +3541,7 @@ void LearnZoneName(int32_t side, uint32_t index, std::string_view name) {
     const ZoneTable table = ZoneTableSnapshot();
     if (table.ready && index < table.zones.size() &&
         _stricmp(table.zones[index].name.c_str(), std::string(name).c_str()) != 0) {
-        Log("[rdps-zones] observed zone name mismatch index=" + std::to_string(index) +
+        BE_LOG(Warn, "[rdps-zones] observed zone name mismatch index=" + std::to_string(index) +
             " observed=" + std::string(name) + " table=" + table.zones[index].name);
     }
 }
@@ -3597,6 +3587,7 @@ void CaptureLedgerZoneWrites(const DamagePackNumericSnapshot& before,
             const double delta = right.values[index] - left.values[index];
             if (!std::isfinite(delta) || std::abs(delta) <= 1.0e-9) continue;
             if (g_damage_flow_context.ledger_zone_writes.size() >= kMaxLedgerZoneWrites) {
+                ++g_attribution_truncated;
                 ++g_damage_flow_context.ledger_zone_writes_dropped;
                 continue;
             }
@@ -3953,7 +3944,10 @@ void MergeRdpsShare(std::array<RdpsShare, kMaxRdpsSourcesPerHit>& output,
             return;
         }
     }
-    if (output_count >= output.size()) return;
+    if (output_count >= output.size()) {
+        ++g_attribution_truncated;
+        return;
+    }
     RdpsShare& destination = output[output_count++];
     std::snprintf(destination.source, sizeof(destination.source), "%.*s",
         static_cast<int>(source.size()), source.data());
@@ -4077,18 +4071,19 @@ BuffDiagnosticInfo IdentifyLiveBuff(void* object, uint64_t inst_id) {
     {
         std::scoped_lock lock(g_buff_diagnostic_mutex);
         if (const auto found = g_buff_diagnostic_map.find(inst_id);
-            found != g_buff_diagnostic_map.end()) {
+            found != g_buff_diagnostic_map.end() && found->second.identity == object) {
             return found->second;
         }
     }
     BuffDiagnosticInfo info = CaptureBuffDiagnosticInfo(object);
+    info.identity = object;
     info.attribute_contributions = CaptureBuffAttributeContributions(object);
     ResolveExactBuffAttribution(info);
     g_attribution_late_buffs.fetch_add(1, std::memory_order_relaxed);
     if (inst_id != 0) {
         {
             std::scoped_lock lock(g_buff_diagnostic_mutex);
-            g_buff_diagnostic_map.emplace(inst_id, info);
+            g_buff_diagnostic_map.insert_or_assign(inst_id, info);
         }
         TrackBuffStart(inst_id, info);
     }
@@ -4335,14 +4330,17 @@ ZoneAttributeActivation ResolveZoneAttributeActivation(const ZoneTable& table,
         if ((roles & ZoneRoleBit(ZoneRole::Enhanced)) && slot >= 0) {
             residual -= value(64 + slot);
         }
+        static constexpr int32_t skill_types[] = {17, 28, 32, 33};
+        static constexpr int32_t ignite_types[] = {35, 36, 37, 38};
+        static_assert(std::size(skill_types) + std::size(ignite_types) + 1 <= 12);
         std::vector<int32_t> candidates;
         if (roles & ZoneRoleBit(ZoneRole::SkillType)) {
-            for (int32_t type : {17, 28, 32, 33}) {
+            for (int32_t type : skill_types) {
                 if (std::abs(value(type)) > 1.0e-9) candidates.push_back(type);
             }
         }
         if (roles & ZoneRoleBit(ZoneRole::Ignite)) {
-            for (int32_t type : {35, 36, 37, 38}) {
+            for (int32_t type : ignite_types) {
                 if (std::abs(value(type)) > 1.0e-9) candidates.push_back(type);
             }
         }
@@ -4350,7 +4348,6 @@ ZoneAttributeActivation ResolveZoneAttributeActivation(const ZoneTable& table,
             std::abs(value(kAttributeBrokenUnit)) > 1.0e-9) {
             candidates.push_back(kAttributeBrokenUnit);
         }
-        if (candidates.size() > 12) candidates.resize(12);
         const double tolerance =
             1.0e-6 * std::max(1.0, std::abs(ledger.attacker_zones[index]));
         uint32_t best_mask = 0;
@@ -5181,7 +5178,10 @@ void MergeBuffNominalLocked(BuffInterval& interval, int32_t attribute_type,
         effect.max = std::max(effect.max, value);
         return;
     }
-    if (interval.nominal.size() >= kMaxBuffNominalEffects) return;
+    if (interval.nominal.size() >= kMaxBuffNominalEffects) {
+        ++g_attribution_truncated;
+        return;
+    }
     interval.nominal.push_back(
         BuffNominalEffect{attribute_type, slot, value, value});
 }
@@ -5212,8 +5212,11 @@ void TrackBuffStart(uint64_t inst_id, const BuffDiagnosticInfo& info,
     }
     const RdpsContributionKind kind = ClassifyBuffInterval(info);
     std::scoped_lock lock(g_session_mutex);
-    if (!g_session.active || g_session.open_buff_intervals.contains(inst_id) ||
-        g_session.buff_intervals.size() >= kMaxBuffIntervals) return;
+    if (!g_session.active || g_session.open_buff_intervals.contains(inst_id)) return;
+    if (g_session.buff_intervals.size() >= kMaxBuffIntervals) {
+        ++g_session.omitted_statuses;
+        return;
+    }
     BuffInterval interval;
     interval.inst_id = inst_id;
     interval.start_time = forced_start >= 0.0 ? forced_start :
@@ -5351,35 +5354,6 @@ bool IsPoiseBreakBuff(std::string_view buff_id) {
            (buff_id.starts_with("buff_eny_") && (buff_id.ends_with("_poise_break") || buff_id.ends_with("_break")));
 }
 
-void TrackStaggerStart(uint64_t inst_id, const BuffDiagnosticInfo& info,
-    double forced_start = -1.0) {
-    if (!inst_id || !g_session_active.load(std::memory_order_acquire)) return;
-    std::scoped_lock lock(g_session_mutex);
-    if (!g_session.active || g_session.open_stagger_intervals.contains(inst_id) ||
-        g_session.stagger_intervals.size() >= kMaxBuffIntervals) return;
-    Session::StaggerInterval interval;
-    interval.inst_id = inst_id;
-    interval.start_time = forced_start >= 0.0 ? forced_start :
-        SessionElapsedLocked(std::chrono::steady_clock::now());
-    interval.target_id = NormalizeAttackerId(info.owner);
-    interval.buff_id = info.buff_id;
-    g_session.open_stagger_intervals[inst_id] = g_session.stagger_intervals.size();
-    g_session.stagger_intervals.push_back(std::move(interval));
-}
-
-void TrackStaggerFinish(uint64_t inst_id) {
-    if (!inst_id) return;
-    std::scoped_lock lock(g_session_mutex);
-    const auto found = g_session.open_stagger_intervals.find(inst_id);
-    if (found == g_session.open_stagger_intervals.end()) return;
-    if (found->second < g_session.stagger_intervals.size()) {
-        Session::StaggerInterval& interval = g_session.stagger_intervals[found->second];
-        interval.end_time = SessionElapsedLocked(std::chrono::steady_clock::now());
-        interval.active = false;
-    }
-    g_session.open_stagger_intervals.erase(found);
-}
-
 size_t SkillCategoryFromId(std::string_view skill) {
     return DamageCategory::Classify(skill, 0);
 }
@@ -5421,7 +5395,11 @@ void TrackActionStart(void* caster, void* skill) {
     // activity, not squad operations.
     if (!StartsWithCharacterPrefix(actor) || skill_id.empty()) return;
     std::scoped_lock lock(g_session_mutex);
-    if (!g_session.active || g_session.actions.size() >= kMaxRawEvents) return;
+    if (!g_session.active) return;
+    if (g_session.actions.size() >= kMaxRawEvents) {
+        ++g_session.omitted_actions;
+        return;
+    }
     ++g_session.action_start_calls;
     const double now = SessionElapsedLocked(std::chrono::steady_clock::now());
     if (const auto found = g_session.open_actions.find(skill);
@@ -5523,7 +5501,11 @@ void TrackDodgeAction(void* source) {
     std::string actor = NormalizeAttackerId(ResolveAbilityName(source));
     if (actor.empty() || !StartsWithCharacterPrefix(actor)) return;
     std::scoped_lock lock(g_session_mutex);
-    if (!g_session.active || g_session.actions.size() >= kMaxRawEvents) return;
+    if (!g_session.active) return;
+    if (g_session.actions.size() >= kMaxRawEvents) {
+        ++g_session.omitted_actions;
+        return;
+    }
     ++g_session.dodge_calls;
     const double now = SessionElapsedLocked(std::chrono::steady_clock::now());
     CombatAction action;
@@ -5557,46 +5539,6 @@ const char* BuffStackingTypeId(int32_t type) {
         "timedGrowingEnhance"};
     return type >= 0 && static_cast<size_t>(type) < kIds.size()
         ? kIds[static_cast<size_t>(type)] : "unknown";
-}
-
-void WriteAggregateMap(std::ostream& output, const std::map<std::string, Aggregate>& values) {
-    output << "{";
-    bool first = true;
-    for (const auto& [key, value] : values) {
-        if (!first) output << ",";
-        first = false;
-        output << "\"" << JsonEscape(key) << "\":{";
-        output << "\"damage\":" << std::setprecision(15) << value.damage;
-        output << ",\"hits\":" << value.hits;
-        output << ",\"criticalHits\":" << value.critical_hits << "}";
-    }
-    output << "}";
-}
-
-void WriteCharacterMap(std::ostream& output,
-    const std::map<std::string, CharacterAggregate>& values) {
-    output << "{";
-    bool first = true;
-    for (const auto& [key, value] : values) {
-        if (!first) output << ",";
-        first = false;
-        output << "\"" << JsonEscape(key) << "\":{";
-        output << "\"damage\":" << std::setprecision(15) << value.damage;
-        output << ",\"hits\":" << value.hits;
-        output << ",\"criticalHits\":" << value.critical_hits;
-        output << ",\"damageByCategory\":[";
-        for (size_t index = 0; index < value.damage_by_category.size(); ++index) {
-            if (index) output << ",";
-            output << value.damage_by_category[index];
-        }
-        output << "],\"rdpsByContribution\":[";
-        for (size_t index = 0; index < value.rdps_by_contribution.size(); ++index) {
-            if (index) output << ",";
-            output << value.rdps_by_contribution[index];
-        }
-        output << "]}";
-    }
-    output << "}";
 }
 
 void WriteDoubleArray(std::ostream& output, const std::vector<double>& values) {
@@ -5768,7 +5710,8 @@ std::filesystem::path SessionsDirectory() {
 const Session::SquadMember* FindSquadMember(
     const Session& session, std::string_view actor_id) {
     for (const auto& member : session.squad) {
-        if (_stricmp(member.char_id.c_str(), std::string(actor_id).c_str()) == 0) {
+        if (member.char_id.size() == actor_id.size() &&
+            _strnicmp(member.char_id.c_str(), actor_id.data(), actor_id.size()) == 0) {
             return &member;
         }
     }
@@ -5809,23 +5752,24 @@ bool IsBuffSourceConfigurationVerified(
     return false;
 }
 
-void SaveSession(const Session& session) {
-    if (session.id == 0) return;
+bool SaveSession(const Session& session, const std::filesystem::path& directory) {
+    if (session.id == 0) return false;
     std::error_code error;
-    const auto directory = SessionsDirectory();
     std::filesystem::create_directories(directory, error);
     if (error) {
-        Log("[combat-save] create directory failed");
-        return;
+        BE_LOG(Error, "[combat-save] create directory failed");
+        return false;
     }
     const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
         session.started_utc.time_since_epoch()).count();
     const auto path = directory / ("combat-" + std::to_string(stamp) + "-" +
         std::to_string(session.id) + ".json");
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    auto temporary = path;
+    temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output) {
-        Log("[combat-save] open result failed");
-        return;
+        BE_LOG(Error, "[combat-save] open result failed");
+        return false;
     }
     const double duration = std::max(0.001, std::chrono::duration<double>(
         session.ended - session.started).count());
@@ -5835,6 +5779,12 @@ void SaveSession(const Session& session) {
         << ",\"durationSeconds\":" << std::setprecision(15) << duration
         << ",\"dungeonId\":\"" << JsonEscape(session.dungeon_id)
         << "\",\"modeId\":\"" << JsonEscape(session.mode_id) << "\"},\n";
+    output << "  \"completeness\":{\"queued\":" << session.queued
+        << ",\"dropped\":" << session.dropped
+        << ",\"omittedDamage\":" << session.omitted_damage
+        << ",\"omittedActions\":" << session.omitted_actions
+        << ",\"omittedStatuses\":" << session.omitted_statuses
+        << ",\"truncatedAttribution\":" << session.truncated_attribution << "},\n";
     output << "  \"dictionary\":{\"schemaVersion\":"
         << session.semantic_catalog_schema
         << ",\"gameVersion\":\"" << JsonEscape(session.semantic_game_version)
@@ -6036,6 +5986,8 @@ void SaveSession(const Session& session) {
         output << ",\"hpDelta\":" << event.hp_delta
             << ",\"damageType\":" << event.damage_type
             << ",\"decorateMask\":" << event.decorate_mask
+            << ",\"category\":\"" << kCategoryIds[DamageCategory::Classify(
+                event.skill, event.decorate_mask)] << "\""
             << ",\"critical\":" << (event.critical ? "true" : "false")
             << ",\"rdpsShares\":[";
         for (uint8_t share_index = 0;
@@ -6196,178 +6148,21 @@ void SaveSession(const Session& session) {
         << ",\"rdps\":" << total_rdps_damage / duration
         << ",\"hitCount\":" << session.hits
         << ",\"criticalCount\":" << session.critical_hits << "}\n}\n";
-    Log(std::string("[combat-save] wrote schema 14 ") + path.string());
-    return;
-    if (!session.stagger_intervals.empty()) {
-        output << "  \"staggerIntervals\":[";
-        bool first_stagger = true;
-        for (const auto& stagger : session.stagger_intervals) {
-            if (stagger.end_time <= stagger.start_time) continue;
-            if (!first_stagger) output << ",";
-            first_stagger = false;
-            output << "{\"targetId\":\"" << JsonEscape(stagger.target_id)
-                << "\",\"start\":" << std::setprecision(15) << stagger.start_time
-                << ",\"end\":" << stagger.end_time
-                << ",\"buffId\":\"" << JsonEscape(stagger.buff_id) << "\"}";
-        }
-        output << "],\n";
-    } else {
-        output << "  \"staggerIntervals\":[],\n";
+    output.flush();
+    output.close();
+    if (!output || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const auto reason = output ? std::to_string(GetLastError()) : "write/flush/close";
+        std::filesystem::remove(temporary, error);
+        BE_LOG(Error, "[combat-save] failed to publish session " + std::to_string(session.id) +
+            " reason=" + reason);
+        return false;
     }
-    output << "  \"routeHits\":{\"recordDamage\":" << session.record_damage_calls;
-    output << ",\"recordDamageDetail\":" << session.record_detail_calls;
-    output << ",\"damageDetailInit\":" << session.detail_init_calls;
-    output << ",\"damageText\":" << session.damage_text_calls << "},\n";
-    output << "  \"semanticCatalog\":{\"schemaVersion\":"
-        << session.semantic_catalog_schema
-        << ",\"gameVersion\":\"" << JsonEscape(session.semantic_game_version)
-        << "\",\"hotfixVersion\":\""
-        << JsonEscape(session.semantic_hotfix_version)
-        << "\",\"sourceSha256\":\""
-        << JsonEscape(session.semantic_source_sha256) << "\"},\n";
-    const double semantic_coverage = session.semantic_coverage.observed
-        ? static_cast<double>(session.semantic_coverage.verified) /
-            static_cast<double>(session.semantic_coverage.observed)
-        : 0.0;
-    output << "  \"semanticCoverage\":{\"observed\":"
-        << session.semantic_coverage.observed << ",\"verified\":"
-        << session.semantic_coverage.verified << ",\"candidate\":"
-        << session.semantic_coverage.candidate << ",\"excluded\":"
-        << session.semantic_coverage.excluded << ",\"unknown\":"
-        << session.semantic_coverage.unknown << ",\"elementMismatch\":"
-        << session.semantic_coverage.element_mismatch << ",\"ratio\":"
-        << semantic_coverage << ",\"unresolvedDropped\":"
-        << session.semantic_coverage.unresolved_dropped << "},\n";
-    output << "  \"unresolvedSemantics\":[";
-    for (size_t index = 0; index < session.unresolved_semantics.size(); ++index) {
-        if (index) output << ",";
-        const Session::SemanticAuditItem& item =
-            session.unresolved_semantics[index];
-        output << "{\"buffId\":\"" << JsonEscape(item.buff_id)
-            << "\",\"status\":\"" << SemanticStatusId(item.status)
-            << "\",\"observedZone\":\""
-            << CombatSemanticCatalog::ZoneId(item.observed_zone)
-            << "\",\"count\":" << item.count
-            << ",\"elementMismatch\":"
-            << (item.element_mismatch ? "true" : "false") << "}";
-    }
-    output << "],\n";
-    output << "  \"buffRegistry\":{";
-    if (auto cat = SemanticCatalogSnapshot()) {
-        bool first_reg = true;
-        for (const auto& [buff_id, buff_sem] : cat->Buffs()) {
-            if (!first_reg) output << ",";
-            first_reg = false;
-            output << "\"" << JsonEscape(buff_id) << "\":{";
-            if (!buff_sem.name.empty()) {
-                output << "\"name\":\"" << JsonEscape(buff_sem.name) << "\",";
-            }
-            if (!buff_sem.effects.empty()) {
-                const auto& eff = buff_sem.effects[0];
-                output << "\"sourceKind\":\"" << JsonEscape(eff.source_kind) << "\",";
-                output << "\"sourceId\":\"" << JsonEscape(eff.source_id) << "\",";
-                output << "\"skillId\":\"" << JsonEscape(eff.skill_id) << "\",";
-                output << "\"zone\":\"" << CombatSemanticCatalog::ZoneId(eff.zone) << "\",";
-                output << "\"element\":\"" << CombatSemanticCatalog::ElementId(eff.element) << "\",";
-            }
-            output << "\"status\":\"" << CombatSemanticCatalog::StatusId(buff_sem.status) << "\",";
-            output << "\"isDynamic\":" << (buff_sem.is_dynamic ? "true" : "false") << "}";
-        }
-    }
-    output << "},\n";
-    output << "  \"characters\":"; WriteCharacterMap(output, session.characters); output << ",\n";
-    output << "  \"rdpsCharacters\":";
-    WriteCharacterMap(output, session.rdps_characters);
-    output << ",\n";
-    output << "  \"skills\":"; WriteAggregateMap(output, session.skills); output << ",\n";
-    output << "  \"damageCategories\":";
-    WriteAggregateMap(output, session.damage_categories);
-    output << ",\n  \"timelineBucketSeconds\":0.25,\n";
-    output << "  \"timeline\":[";
-    bool first_bucket = true;
-    for (const auto& [bucket_index, bucket] : session.timeline) {
-        if (!first_bucket) output << ",";
-        first_bucket = false;
-        output << "{\"time\":" << std::setprecision(15)
-            << static_cast<double>(bucket_index) * 0.25 << ",\"damageByCategory\":[";
-        for (size_t index = 0; index < bucket.damage_by_category.size(); ++index) {
-            if (index) output << ",";
-            output << bucket.damage_by_category[index];
-        }
-        output << "],\"rdpsByContribution\":[";
-        for (size_t index = 0; index < bucket.rdps_by_contribution.size(); ++index) {
-            if (index) output << ",";
-            output << bucket.rdps_by_contribution[index];
-        }
-        output << "],\"damageByCharacter\":{";
-        bool first_character = true;
-        for (const auto& [character, damage] : bucket.damage_by_character) {
-            if (!first_character) output << ",";
-            first_character = false;
-            output << "\"" << JsonEscape(character) << "\":" << damage;
-        }
-        output << "},\"rdpsByCharacter\":{";
-        first_character = true;
-        for (const auto& [character, damage] : bucket.rdps_by_character) {
-            if (!first_character) output << ",";
-            first_character = false;
-            output << "\"" << JsonEscape(character) << "\":" << damage;
-        }
-        output << "}}";
-    }
-    output << "],\n  \"buffIntervals\":[";
-    bool first_interval = true;
-    for (const BuffInterval& interval : session.buff_intervals) {
-        if (!interval.relevant || interval.source.empty() ||
-            interval.end_time <= interval.start_time) continue;
-        if (!first_interval) output << ",";
-        first_interval = false;
-        output << "{\"start\":" << std::setprecision(15) << interval.start_time
-            << ",\"end\":" << interval.end_time
-            << ",\"buffId\":\"" << JsonEscape(interval.buff_id)
-            << "\",\"sourceId\":\"" << JsonEscape(interval.source)
-            << "\",\"targetId\":\"" << JsonEscape(interval.owner)
-            << "\",\"originSkillId\":\"" << JsonEscape(interval.origin_skill)
-            << "\",\"contributionType\":" << RdpsContributionIndex(interval.kind)
-            << ",\"contributionKind\":\"" << RdpsContributionId(interval.kind)
-            << "\",\"effectKind\":" << static_cast<uint32_t>(interval.effect_kind)
-            << ",\"effectMin\":" << interval.effect_min
-            << ",\"effectMax\":" << interval.effect_max << "}";
-    }
-    output << "],\n  \"events\":[";
-    if (!session.raw_events.empty()) {
-        for (size_t index = 0; index < session.raw_events.size(); ++index) {
-            if (index) output << ",";
-            const auto& event = session.raw_events[index];
-            output << "{\"time\":" << event.elapsed_seconds
-                << ",\"damage\":" << event.damage << ",\"hpDelta\":" << event.hp_delta;
-            output << ",\"damageType\":" << event.damage_type << ",\"damageDecorateMask\":"
-                << event.decorate_mask << ",\"critical\":" << (event.critical ? "true" : "false");
-            output << ",\"attackerId\":\"" << JsonEscape(event.attacker);
-            output << "\",\"originSkillId\":\"" << JsonEscape(event.skill)
-                << "\",\"rdpsShares\":[";
-            for (uint8_t share_index = 0;
-                 share_index < event.rdps_share_count; ++share_index) {
-                if (share_index) output << ",";
-                const RdpsShare& share = event.rdps_shares[share_index];
-                output << "{\"sourceId\":\"" << JsonEscape(share.source)
-                    << "\",\"fraction\":" << share.fraction
-                    << ",\"contributionType\":"
-                    << RdpsContributionIndex(share.kind)
-                    << ",\"contributionKind\":\""
-                    << RdpsContributionId(share.kind) << "\"}";
-            }
-            output << "]}";
-        }
-    }
-    output << "]";
-    output << "\n}\n";
-    Log(std::string("[combat-save] wrote ") + path.string());
+    BE_LOG(Info, "[combat-save] wrote schema 15 session=" + std::to_string(session.id));
+    return true;
 }
 
-void ProcessEvent(const DamageEvent& event) {
-    std::scoped_lock lock(g_session_mutex);
-    if (event.session_id != g_session.id) return;
+void ProcessEvent(Session& session, DamageEvent&& event, size_t max_events = kMaxRawEvents) {
+    if (event.session_id != session.id || !std::isfinite(event.damage) || !std::isfinite(event.hp_delta)) return;
     const std::string normalized_attacker = event.attacker[0]
         ? NormalizeAttackerId(event.attacker) : "";
     // Enemy attacks use the stable eny_* entity prefix. They are valid damage
@@ -6379,13 +6174,11 @@ void ProcessEvent(const DamageEvent& event) {
     const double health_change = std::abs(event.hp_delta);
     if (health_change > 0.0)
         amount = std::min(amount, health_change);
-    g_session.total_damage += amount;
-    ++g_session.hits;
-    if (event.critical) ++g_session.critical_hits;
+    session.total_damage += amount;
+    ++session.hits;
+    if (event.critical) ++session.critical_hits;
     const std::string skill = event.skill[0] ? event.skill : "<unknown>";
     const size_t skill_category = DamageCategory::Classify(skill, event.decorate_mask);
-    static constexpr std::array<const char*, CombatOverlayProtocol::kDamageCategoryCount>
-        kCategoryIds{"basic_attack", "skill", "ultimate", "combo", "passive", "other"};
     auto add = [&event, amount](Aggregate& aggregate) {
         aggregate.damage += amount;
         ++aggregate.hits;
@@ -6412,11 +6205,11 @@ void ProcessEvent(const DamageEvent& event) {
         ? 0.999999 / transferred_fraction : 1.0;
     transferred_fraction = std::min(0.999999, transferred_fraction);
     const double retained = amount * (1.0 - transferred_fraction);
-    CharacterAggregate& aggregate = g_session.characters[character];
+    CharacterAggregate& aggregate = session.characters[character];
     add(aggregate);
     aggregate.damage_by_category[skill_category] += amount;
 
-    CharacterAggregate& rdps_attacker = g_session.rdps_characters[character];
+    CharacterAggregate& rdps_attacker = session.rdps_characters[character];
     rdps_attacker.damage += retained;
     ++rdps_attacker.hits;
     if (event.critical) ++rdps_attacker.critical_hits;
@@ -6427,93 +6220,100 @@ void ProcessEvent(const DamageEvent& event) {
         const auto& [source, kind_value] = key;
         const double credited = amount * std::max(0.0, fraction) * rdps_scale;
         if (credited <= 0.0) continue;
-        CharacterAggregate& support = g_session.rdps_characters[source];
+        CharacterAggregate& support = session.rdps_characters[source];
         support.damage += credited;
         support.damage_by_category[skill_category] += credited;
         const size_t contribution = std::min<size_t>(kind_value,
             CombatOverlayProtocol::kRdpsContributionCount - 1);
         support.rdps_by_contribution[contribution] += credited;
     }
-    add(g_session.skills[skill]);
-    add(g_session.damage_categories[kCategoryIds[skill_category]]);
-    constexpr double kTimelineBucketSeconds = 0.25;
-    const auto bucket_index = static_cast<uint32_t>(std::max(0.0,
-        std::floor(event.elapsed_seconds / kTimelineBucketSeconds)));
-    TimelineBucket& bucket = g_session.timeline[bucket_index];
-    bucket.damage_by_category[skill_category] += amount;
-    bucket.damage_by_character[character] += amount;
-    bucket.rdps_by_character[character] += retained;
-    bucket.rdps_by_contribution[RdpsContributionIndex(
-        RdpsContributionKind::DirectDamage)] += retained;
-    for (const auto& [key, fraction] : external_fractions) {
-        const auto& [source, kind_value] = key;
-        const double credited = amount * std::max(0.0, fraction) * rdps_scale;
-        bucket.rdps_by_character[source] += credited;
-        const size_t contribution = std::min<size_t>(kind_value,
-            CombatOverlayProtocol::kRdpsContributionCount - 1);
-        bucket.rdps_by_contribution[contribution] += credited;
+    if (session.raw_events.size() < max_events)
+        session.raw_events.emplace_back(std::move(event));
+    else
+        ++session.omitted_damage;
+}
+
+void EnqueueEventLocked(Session& session, DamageEvent&& event, size_t capacity = kMaxPendingEvents) {
+    if (!session.active || event.session_id != session.id) return;
+    if (session.pending.size() >= capacity) {
+        ++session.dropped;
+        return;
     }
-    // Schema 11 is event sourced, so every atomic player-damage outcome is kept.
-    if (g_session.raw_events.size() < kMaxRawEvents)
-        g_session.raw_events.push_back(event);
+    ++session.queued;
+    session.pending.emplace_back(std::move(event));
+}
+
+void ProcessNextEvent(Session& session) {
+    ProcessEvent(session, std::move(session.pending.front()));
+    session.pending.pop_front();
+}
+
+// Damage can arrive before the first usable roster. Preserve raw ownership
+// in the session so that a later successful snapshot can resolve earlier hits.
+// Only publish names the saved report would credit to a squad member.
+CombatTotals OverlayTotals(const Session& session) {
+    CombatTotals totals = session;
+    auto fold = [](auto& groups, const std::string& id) {
+        const auto it = groups.find(id);
+        if (it == groups.end()) return;
+        const auto& from = it->second;
+        auto& to = groups["<unknown>"];
+        to.damage += from.damage;
+        to.hits += from.hits;
+        to.critical_hits += from.critical_hits;
+        for (size_t i = 0; i < to.damage_by_category.size(); ++i) {
+            to.damage_by_category[i] += from.damage_by_category[i];
+            to.rdps_by_contribution[i] += from.rdps_by_contribution[i];
+        }
+        groups.erase(it);
+    };
+    for (const auto& [actor, _] : session.characters) {
+        if (actor == "<unknown>" || FindSquadMember(session, actor)) continue;
+        fold(totals.characters, actor);
+        fold(totals.rdps_characters, actor);
+    }
+    return totals;
 }
 
 void WorkerLoop() {
-    while (!g_worker_stop.load(std::memory_order_acquire)) {
-        DamageEvent event{};
-        bool has_event = false;
-        {
-            std::unique_lock lock(g_queue_mutex);
-            g_queue_cv.wait(lock, [] {
-                return g_worker_stop.load(std::memory_order_acquire) ||
-                    !g_queue.empty() || g_save_requested.load(std::memory_order_acquire);
-            });
-            if (!g_queue.empty()) {
-                event = g_queue.front();
-                g_queue.pop_front();
-                has_event = true;
-            }
-        }
-        if (has_event) {
-            ProcessEvent(event);
+    for (;;) {
+        std::unique_lock lock(g_session_mutex);
+        g_queue_cv.wait(lock, [] {
+            return g_worker_stop.load(std::memory_order_acquire) ||
+                !g_session.pending.empty() || !g_completed.empty();
+        });
+        if (g_completed.empty()) {
+            if (g_session.pending.empty()) break;
+            ProcessNextEvent(g_session);
             continue;
         }
-        if (g_save_requested.exchange(false, std::memory_order_acq_rel)) {
-            Session snapshot;
-            {
-                std::scoped_lock lock(g_session_mutex);
-                snapshot = g_session;
+        auto finished = std::move(g_completed.front());
+        g_completed.pop_front();
+        lock.unlock();
+        while (!finished.pending.empty()) ProcessNextEvent(finished);
+        {
+            std::scoped_lock guard(g_session_mutex);
+            if (!g_session.active && g_session.id == finished.id)
+                static_cast<CombatTotals&>(g_session) = OverlayTotals(finished);
+        }
+        for (int attempt = 1; attempt <= 3; ++attempt) {
+            try {
+                if (SaveSession(finished, SessionsDirectory())) break;
+            } catch (const std::exception& ex) {
+                BE_LOG(Error, std::string("[combat-save] write failed: ") + ex.what());
             }
-            SaveSession(snapshot);
+            if (attempt < 3) std::this_thread::sleep_for(std::chrono::milliseconds(100 * attempt));
+            else BE_LOG(Info, "[combat-save] exhausted retries session=" + std::to_string(finished.id));
         }
-    }
-    DamageEvent event{};
-    while (true) {
-        {
-            std::scoped_lock lock(g_queue_mutex);
-            if (g_queue.empty()) break;
-            event = g_queue.front();
-            g_queue.pop_front();
-        }
-        ProcessEvent(event);
-    }
-    if (g_save_requested.exchange(false, std::memory_order_acq_rel)) {
-        Session snapshot;
-        {
-            std::scoped_lock lock(g_session_mutex);
-            snapshot = g_session;
-        }
-        SaveSession(snapshot);
     }
 }
-
 bool EnsureOverlayMappingLocked() {
     if (g_overlay_snapshot) return true;
     const std::wstring mapping_name = CombatOverlayProtocol::MappingName(GetCurrentProcessId());
     g_overlay_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
         static_cast<DWORD>(sizeof(CombatOverlayProtocol::SharedSnapshot)), mapping_name.c_str());
     if (!g_overlay_mapping) {
-        Log("[combat-overlay] CreateFileMapping failed error=" +
+        BE_LOG(Error, "[combat-overlay] CreateFileMapping failed error=" +
             std::to_string(GetLastError()));
         return false;
     }
@@ -6521,7 +6321,7 @@ bool EnsureOverlayMappingLocked() {
         g_overlay_mapping, FILE_MAP_ALL_ACCESS, 0, 0,
         sizeof(CombatOverlayProtocol::SharedSnapshot)));
     if (!g_overlay_snapshot) {
-        Log("[combat-overlay] MapViewOfFile failed error=" +
+        BE_LOG(Error, "[combat-overlay] MapViewOfFile failed error=" +
             std::to_string(GetLastError()));
         CloseHandle(g_overlay_mapping);
         g_overlay_mapping = nullptr;
@@ -6532,7 +6332,7 @@ bool EnsureOverlayMappingLocked() {
     g_overlay_snapshot->version = CombatOverlayProtocol::kVersion;
     g_overlay_snapshot->structure_size = sizeof(*g_overlay_snapshot);
     g_overlay_snapshot->game_pid = GetCurrentProcessId();
-    Log("[combat-overlay] shared snapshot ready name=Local\\BetterEndfieldNext.CombatStats." +
+    BE_LOG(Info, "[combat-overlay] shared snapshot ready name=Local\\BetterEndfieldNext.CombatStats." +
         std::to_string(GetCurrentProcessId()));
     return true;
 }
@@ -6552,18 +6352,21 @@ std::filesystem::path OverlayExecutablePath() {
     return std::filesystem::path(path).parent_path() / L"BetterEndfieldNext.CombatOverlay.exe";
 }
 
-void EnsureOverlayProcess() {
+enum class LaunchResult { Running, Retry, Cancelled };
+
+LaunchResult EnsureOverlayProcess() {
     std::scoped_lock lock(g_overlay_mutex);
-    if (!EnsureOverlayMappingLocked()) return;
+    if (!EnsureOverlayMappingLocked()) return LaunchResult::Retry;
     if (g_overlay_process) {
-        if (WaitForSingleObject(g_overlay_process, 0) == WAIT_TIMEOUT) return;
+        if (WaitForSingleObject(g_overlay_process, 0) == WAIT_TIMEOUT) return LaunchResult::Running;
         CloseHandle(g_overlay_process);
         g_overlay_process = nullptr;
     }
     const auto executable = OverlayExecutablePath();
-    if (executable.empty() || !std::filesystem::is_regular_file(executable)) {
-        Log("[combat-overlay] companion executable not found beside CombatStats DLL");
-        return;
+    std::error_code ec;
+    if (executable.empty() || !std::filesystem::is_regular_file(executable, ec)) {
+        BE_LOG(Warn, "[combat-overlay] companion executable not found beside CombatStats DLL");
+        return LaunchResult::Retry;
     }
     const std::wstring mapping_name = CombatOverlayProtocol::MappingName(GetCurrentProcessId());
     const std::wstring parameters = L"--game-pid " +
@@ -6577,8 +6380,8 @@ void EnsureOverlayProcess() {
             CREATE_NO_WINDOW, nullptr, working_directory.c_str(), &startup, &process)) {
         const DWORD create_error = GetLastError();
         if (create_error != ERROR_ELEVATION_REQUIRED) {
-            Log("[combat-overlay] launch failed error=" + std::to_string(create_error));
-            return;
+            BE_LOG(Error, "[combat-overlay] launch failed error=" + std::to_string(create_error));
+            return LaunchResult::Retry;
         }
 
         SHELLEXECUTEINFOW shell{};
@@ -6590,29 +6393,38 @@ void EnsureOverlayProcess() {
         shell.lpDirectory = working_directory.c_str();
         shell.nShow = SW_SHOWNOACTIVATE;
         if (!ShellExecuteExW(&shell) || !shell.hProcess) {
-            Log("[combat-overlay] elevation launch failed error=" +
-                std::to_string(GetLastError()));
-            return;
+            const auto error = GetLastError();
+            BE_LOG(Error, "[combat-overlay] elevation launch failed error=" + std::to_string(error));
+            return error == ERROR_CANCELLED ? LaunchResult::Cancelled : LaunchResult::Retry;
         }
         g_overlay_process = shell.hProcess;
-        Log("[combat-overlay] companion elevated after CreateProcess error=740 pid=" +
+        BE_LOG(Info, "[combat-overlay] companion elevated after CreateProcess error=740 pid=" +
             std::to_string(GetProcessId(shell.hProcess)));
-        return;
+        return LaunchResult::Running;
     }
     CloseHandle(process.hThread);
     g_overlay_process = process.hProcess;
-    Log("[combat-overlay] companion started pid=" + std::to_string(process.dwProcessId));
+    BE_LOG(Info, "[combat-overlay] companion started pid=" + std::to_string(process.dwProcessId));
+    return LaunchResult::Running;
 }
 
 void PublishOverlaySnapshot(const Configuration& config, bool shutdown = false) {
-    Session session;
-    {
+    CombatTotals session;
+    std::map<std::string, std::pair<uint64_t, std::string>> active_actions;
+    if (!shutdown && config.stats_enabled && config.overlay_enabled &&
+        g_overlay_visible.load(std::memory_order_relaxed)) {
         std::scoped_lock lock(g_session_mutex);
-        session = g_session;
+        session = g_session.active ? OverlayTotals(g_session) : static_cast<const CombatTotals&>(g_session);
+        for (const auto& [_, index] : g_session.open_actions) {
+            if (index >= g_session.actions.size()) continue;
+            const auto& action = g_session.actions[index];
+            auto& latest = active_actions[action.actor];
+            if (action.active && action.id > latest.first) latest = {action.id, action.skill};
+        }
     }
     double duration = 0.0;
     if (session.id != 0) {
-        const auto end = g_session_active.load(std::memory_order_acquire)
+        const auto end = session.active
             ? std::chrono::steady_clock::now() : session.ended;
         duration = std::max(0.0, std::chrono::duration<double>(end - session.started).count());
     }
@@ -6630,6 +6442,8 @@ void PublishOverlaySnapshot(const Configuration& config, bool shutdown = false) 
     });
 
     std::scoped_lock lock(g_overlay_mutex);
+    if (!g_overlay_snapshot && (shutdown || !config.stats_enabled || !config.overlay_enabled ||
+        !g_overlay_visible.load(std::memory_order_relaxed))) return;
     if (!EnsureOverlayMappingLocked()) return;
     LONG sequence = InterlockedIncrement(&g_overlay_snapshot->sequence);
     if ((sequence & 1) == 0) InterlockedIncrement(&g_overlay_snapshot->sequence);
@@ -6640,7 +6454,7 @@ void PublishOverlaySnapshot(const Configuration& config, bool shutdown = false) 
     g_overlay_snapshot->game_pid = GetCurrentProcessId();
     g_overlay_snapshot->overlay_enabled = config.stats_enabled && config.overlay_enabled;
     g_overlay_snapshot->overlay_visible = g_overlay_visible.load(std::memory_order_relaxed);
-    g_overlay_snapshot->session_active = g_session_active.load(std::memory_order_relaxed);
+    g_overlay_snapshot->session_active = session.active;
     g_overlay_snapshot->shutdown_requested = shutdown;
     g_overlay_snapshot->metric_mode = config.rdps_display ? 1u : 0u;
     g_overlay_snapshot->session_id = session.id;
@@ -6684,13 +6498,9 @@ void PublishOverlaySnapshot(const Configuration& config, bool shutdown = false) 
         destination.dps = duration > 0.0 ? aggregate.damage / duration : 0.0;
         destination.hits = aggregate.hits;
         destination.critical_hits = aggregate.critical_hits;
-        for (auto action = session.actions.rbegin();
-             action != session.actions.rend(); ++action) {
-            if (action->active && action->actor == id) {
-                std::snprintf(destination.current_action,
-                    sizeof(destination.current_action), "%s", action->skill.c_str());
-                break;
-            }
+        if (const auto found = active_actions.find(id); found != active_actions.end()) {
+            std::snprintf(destination.current_action,
+                sizeof(destination.current_action), "%s", found->second.second.c_str());
         }
         if (config.rdps_display) {
             std::copy(aggregate.rdps_by_contribution.begin(),
@@ -6724,11 +6534,10 @@ void ShutdownOverlay() {
     }
 }
 
-void StartSession() {
-    if (g_save_requested.load(std::memory_order_acquire)) {
-        Log("[combat-session] previous result is still being saved");
-        return;
-    }
+// Lifecycle operations are serialised by g_lifecycle_mutex. The queue and
+// session share a lock, so an event is always either processed or moved with it.
+bool StartSession(std::string dungeon = {}, std::string mode = {}) {
+    std::unique_lock capture(g_capture_mutex);
     std::vector<std::pair<uint64_t, BuffDiagnosticInfo>> active_buffs;
     {
         std::scoped_lock buff_lock(g_buff_diagnostic_mutex);
@@ -6736,10 +6545,31 @@ void StartSession() {
         for (const auto& entry : g_buff_diagnostic_map) active_buffs.push_back(entry);
     }
     std::scoped_lock lock(g_session_mutex);
-    if (g_session_active.load(std::memory_order_acquire)) return;
+    if (g_session.active) return false;
+    if (g_completed.size() >= kMaxWaitingSaves) {
+        static uint64_t next_log = 0;
+        if (GetTickCount64() >= next_log) {
+            BE_LOG(Warn, "[combat-session] save backlog full; automatic start will retry");
+            next_log = GetTickCount64() + 5000;
+        }
+        return false;
+    }
+    const auto last = g_session.id;
     g_session = {};
-    g_session.id = static_cast<uint64_t>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
+    g_session.id = std::max<uint64_t>(last + 1, static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    g_session.automatic = !dungeon.empty();
+    g_session.dungeon_id = std::move(dungeon);
+    g_session.mode_id = std::move(mode);
+    g_attribution_truncated.store(0, std::memory_order_relaxed);
+    g_attribution_hits.store(0, std::memory_order_relaxed);
+    g_attribution_hits_external.store(0, std::memory_order_relaxed);
+    g_attribution_live_set_failures.store(0, std::memory_order_relaxed);
+    g_attribution_group_sum_mismatch.store(0, std::memory_order_relaxed);
+    g_attribution_zone_residual_unexplained.store(0, std::memory_order_relaxed);
+    g_attribution_late_buffs.store(0, std::memory_order_relaxed);
+    g_attribution_stale_map_buffs.store(0, std::memory_order_relaxed);
+    g_attribution_attack_unlinked.store(0, std::memory_order_relaxed);
     g_modifier_samples.store(0, std::memory_order_relaxed);
     g_rdps_damage_samples.store(0, std::memory_order_relaxed);
     g_rdps_buff_samples.store(0, std::memory_order_relaxed);
@@ -6779,8 +6609,11 @@ void StartSession() {
     g_session.damage_text_baseline = g_text_hits.load(
         std::memory_order_relaxed);
     for (const auto& [inst_id, info] : active_buffs) {
-        if (!inst_id || info.buff_id.empty() ||
-            g_session.buff_intervals.size() >= kMaxBuffIntervals) continue;
+        if (!inst_id || info.buff_id.empty()) continue;
+        if (g_session.buff_intervals.size() >= kMaxBuffIntervals) {
+            ++g_session.omitted_statuses;
+            continue;
+        }
         BuffInterval interval;
         interval.inst_id = inst_id;
         interval.start_time = 0.0;
@@ -6801,9 +6634,12 @@ void StartSession() {
         g_session.open_buff_intervals[inst_id] = g_session.buff_intervals.size();
         g_session.buff_intervals.push_back(std::move(interval));
     }
-    g_session_active.store(true, std::memory_order_release);
+    g_squad_attempts.store(0);
+    g_squad_next_attempt.store(0);
     g_squad_snapshot_logged.store(false, std::memory_order_release);
-    Log("[combat-session] started");
+    g_session_active.store(true, std::memory_order_release);
+    BE_LOG(Info, "[combat-session] started id=" + std::to_string(g_session.id));
+    return true;
 }
 
 // Baseline Buffs (applied before the squad snapshot exists) resolve their
@@ -6859,13 +6695,15 @@ void ReResolveBuffAttributionsLocked() {
         }
     }
     if (upgraded) {
-        Log("[combat-diag] save-time attribution upgraded=" +
+        BE_LOG(Info, "[combat-diag] save-time attribution upgraded=" +
             std::to_string(upgraded));
     }
 }
 
 void StopSession() {
+    std::unique_lock capture(g_capture_mutex);
     if (!g_session_active.exchange(false)) return;
+    uint64_t queued = 0, dropped = 0;
     uint64_t record_damage_calls = 0;
     uint64_t record_detail_calls = 0;
     uint64_t detail_init_calls = 0;
@@ -6951,13 +6789,9 @@ void StopSession() {
             g_session.buff_intervals[index].active = false;
         }
         g_session.open_buff_intervals.clear();
-        for (const auto& [inst_id, index] : g_session.open_stagger_intervals) {
-            (void)inst_id;
-            if (index >= g_session.stagger_intervals.size()) continue;
-            g_session.stagger_intervals[index].end_time = stopped_at;
-            g_session.stagger_intervals[index].active = false;
-        }
-        g_session.open_stagger_intervals.clear();
+        g_session.truncated_attribution = g_attribution_truncated.load(std::memory_order_relaxed);
+        queued = g_session.queued;
+        dropped = g_session.dropped;
         ReResolveBuffAttributionsLocked();
         record_damage_calls = g_session.record_damage_calls;
         record_detail_calls = g_session.record_detail_calls;
@@ -6967,61 +6801,53 @@ void StopSession() {
         action_end_calls = g_session.action_end_calls;
         action_end_matches = g_session.action_end_matches;
         dodge_calls = g_session.dodge_calls;
+        g_completed.emplace_back(std::move(g_session));
+        g_session = {};
+        // Keep the last totals visible while the worker drains the tail.
+        static_cast<CombatTotals&>(g_session) = OverlayTotals(g_completed.back());
     }
-    g_save_requested.store(true, std::memory_order_release);
     g_queue_cv.notify_one();
-    Log("[combat-diag] session route hits recordDamage=" +
+    BE_LOG(Info, "[combat-diag] session route hits recordDamage=" +
         std::to_string(record_damage_calls) + " recordDamageDetail=" +
         std::to_string(record_detail_calls) + " damageDetailInit=" +
         std::to_string(detail_init_calls) + " damageText=" +
         std::to_string(damage_text_calls) + " queued=" +
-        std::to_string(g_damage_hits.load(std::memory_order_relaxed)) +
-        " dropped=" +
-        std::to_string(g_damage_dropped.load(std::memory_order_relaxed)));
-    Log("[combat-diag] action capture start=" + std::to_string(action_start_calls) +
+        std::to_string(queued) + " dropped=" + std::to_string(dropped));
+    BE_LOG(Debug, "[combat-diag] action capture start=" + std::to_string(action_start_calls) +
         " end=" + std::to_string(action_end_calls) + " matched=" +
         std::to_string(action_end_matches) + " dodge=" +
         std::to_string(dodge_calls));
-    Log("[combat-session] stop requested; result will be saved after queued hits");
-}
-
-struct HotkeyLatch {
-    bool pressed = false;
-    uint8_t released_samples = 0;
-};
-
-bool KeyPressed(int vk, bool ctrl, HotkeyLatch& latch) {
-    const int binding = vk | (ctrl ? BetterEndfieldNext::Input::kCtrl : 0);
-    const bool down = BetterEndfieldNext::Input::IsDown(binding);
-    if (down) {
-        latch.released_samples = 0;
-        if (latch.pressed) return false;
-        latch.pressed = true;
-        return true;
-    }
-    // Require three consecutive 100 ms release samples before rearming. This
-    // filters transient key-state gaps while the game changes input contexts.
-    if (latch.pressed && ++latch.released_samples >= 3) {
-        latch.pressed = false;
-        latch.released_samples = 0;
-    }
-    return false;
+    BE_LOG(Debug, "[combat-session] stop requested; result will be saved after queued hits");
 }
 
 void PollHotkeys() {
-    static HotkeyLatch toggle_latch;
-    static HotkeyLatch overlay_latch;
+    static Input::HotkeyLatch toggle_latch;
+    static Input::HotkeyLatch overlay_latch;
     const Configuration config = ConfigurationSnapshot();
-    if (!config.stats_enabled) return;
-    if (KeyPressed(config.toggle_vk, config.toggle_ctrl, toggle_latch)) {
-        if (g_session_active.load(std::memory_order_acquire)) StopSession();
-        else StartSession();
+    if (!config.stats_enabled || (Input::BaseKey(config.toggle_vk) != VK_RETURN &&
+        (!config.overlay_enabled || Input::BaseKey(config.overlay_vk) != VK_RETURN)))
+        Input::enter_monitor.Attach(0);
+    if (!config.stats_enabled) {
+        toggle_latch = {};
+        overlay_latch = {};
+        return;
     }
-    if (config.overlay_enabled &&
-        KeyPressed(config.overlay_vk, config.overlay_ctrl, overlay_latch)) {
+    if (toggle_latch.Pressed(config.toggle_vk | (config.toggle_ctrl ? Input::kCtrl : 0))) {
+        std::scoped_lock lifecycle(g_lifecycle_mutex);
+        if (!g_overlay_runtime_ready.load()) return;
+        if (g_session_active.load(std::memory_order_acquire)) {
+            if (g_session.automatic) g_suppressed_dungeon = g_session.dungeon_id;
+            StopSession();
+        } else if (g_record_damage_hook_installed && StartSession()) {
+            g_suppressed_dungeon.clear();
+        }
+    }
+    const int overlay_binding = config.overlay_enabled
+        ? config.overlay_vk | (config.overlay_ctrl ? Input::kCtrl : 0) : 0;
+    if (overlay_latch.Pressed(overlay_binding)) {
         const bool visible = !g_overlay_visible.load(std::memory_order_relaxed);
         g_overlay_visible.store(visible, std::memory_order_relaxed);
-        Log(std::string("[combat-overlay] visibility=") + (visible ? "shown" : "hidden"));
+        BE_LOG(Info, std::string("[combat-overlay] visibility=") + (visible ? "shown" : "hidden"));
     }
 }
 
@@ -7201,7 +7027,7 @@ void __fastcall InstantModifyAttributeHook(void* instance, void* pack_data,
             << " defense=" << defense_before << "->" << defense_after
             << " resistance=" << resistance_before << "->" << resistance_after;
     }
-    Log(output.str());
+    BE_LOG(Info, output.str());
 }
 
 void __fastcall ApplyDamageModifierHook(
@@ -7245,7 +7071,7 @@ void __fastcall ApplyDamageModifierHook(
     } else {
         output << " snapshot=failed";
     }
-    Log(output.str());
+    BE_LOG(Info, output.str());
 }
 
 double __fastcall CalculateDamageHook(void* pack_data, bool* is_critical,
@@ -7294,7 +7120,7 @@ double __fastcall CalculateDamageHook(void* pack_data, bool* is_critical,
         } else {
             output << " snapshot=failed";
         }
-        Log(output.str());
+        BE_LOG(Info, output.str());
     }
     return result;
 }
@@ -7343,7 +7169,7 @@ void __fastcall DamageModifierProcessHook(void* instance, int32_t timing,
         const uint32_t sample = g_rdps_value_samples.fetch_add(1,
             std::memory_order_relaxed);
         if (sample < 4) {
-            Log("[rdps-value] pack snapshot failed timing=" +
+            BE_LOG(Error, "[rdps-value] pack snapshot failed timing=" +
                 std::to_string(timing));
         }
         return;
@@ -7402,7 +7228,7 @@ void __fastcall DamageModifierProcessHook(void* instance, int32_t timing,
         }
         output << "]";
     }
-    Log(output.str());
+    BE_LOG(Info, output.str());
 }
 
 void __fastcall RecordCastSkillHook(
@@ -7449,32 +7275,37 @@ void __fastcall SkillCastEndHook(void* skill, int32_t finish_type,
     }
 }
 
+void PollAutoDungeonSession();
 void __fastcall RecordBuffStartHook(void* instance, void* buff, void* method) {
     if (g_original_record_buff_start) {
         g_original_record_buff_start(instance, buff, method);
     }
-    if (!g_squad_snapshot_logged.exchange(true, std::memory_order_acquire)) {
-        LogSquadSnapshot();
-        LogDungeonMetadata(instance);
-    }
+    if (!g_tick_hook_installed) PollAutoDungeonSession();
+    TryCaptureSquad(instance);
     const Configuration config = ConfigurationSnapshot();
     if (!config.stats_enabled || !g_buff_diagnostic_contract_ready || !buff) return;
     const uint64_t inst_id = ReadBuffInstId(buff);
     BuffDiagnosticInfo info = CaptureBuffDiagnosticInfo(buff);
+    info.identity = buff;
     info.attribute_contributions = CaptureBuffAttributeContributions(buff);
     ResolveExactBuffAttribution(info);
     if (inst_id != 0) {
         {
             std::scoped_lock lock(g_buff_diagnostic_mutex);
+            if (!ConfigurationSnapshot().stats_enabled) return;
+            if (const auto prev = g_buff_diagnostic_map.find(inst_id); prev != g_buff_diagnostic_map.end()) {
+                for (auto* mod : prev->second.damage_modifiers) {
+                    const auto reverse = g_modifier_to_buff_map.find(mod);
+                    if (reverse != g_modifier_to_buff_map.end() && reverse->second == inst_id)
+                        g_modifier_to_buff_map.erase(reverse);
+                }
+            }
             g_buff_diagnostic_map[inst_id] = info;
             for (void* mod : info.damage_modifiers) {
                 if (mod) g_modifier_to_buff_map[mod] = inst_id;
             }
         }
         TrackBuffStart(inst_id, info);
-        if (IsPoiseBreakBuff(info.buff_id)) {
-            TrackStaggerStart(inst_id, info);
-        }
     }
     const uint32_t sample = config.diagnostics
         ? g_rdps_buff_samples.fetch_add(1, std::memory_order_relaxed)
@@ -7489,7 +7320,7 @@ void __fastcall RecordBuffStartHook(void* instance, void* buff, void* method) {
         if (info.has_arts_strength_points) {
             output << " artsStrengthPoints=" << info.arts_strength_points;
         }
-        Log(output.str());
+        BE_LOG(Info, output.str());
     }
 }
 
@@ -7518,17 +7349,18 @@ void __fastcall RecordBuffFinishHook(
             ? g_rdps_buff_samples.fetch_add(1, std::memory_order_relaxed)
             : 128;
         if (config.diagnostics && sample < 128) {
-            Log("[rdps-diag] buff-finish inst=" + std::to_string(inst_id) +
+            BE_LOG(Trace, "[rdps-diag] buff-finish inst=" + std::to_string(inst_id) +
                 " reason=" + std::to_string(reason));
         }
         if (inst_id != 0) {
-            TrackBuffFinish(inst_id);
-            TrackStaggerFinish(inst_id);
             std::scoped_lock lock(g_buff_diagnostic_mutex);
             if (const auto found = g_buff_diagnostic_map.find(inst_id);
-                found != g_buff_diagnostic_map.end()) {
+                found != g_buff_diagnostic_map.end() && found->second.identity == buff) {
+                TrackBuffFinish(inst_id);
                 for (void* mod : found->second.damage_modifiers) {
-                    if (mod) g_modifier_to_buff_map.erase(mod);
+                    const auto reverse = g_modifier_to_buff_map.find(mod);
+                    if (reverse != g_modifier_to_buff_map.end() && reverse->second == inst_id)
+                        g_modifier_to_buff_map.erase(reverse);
                 }
                 g_buff_diagnostic_map.erase(found);
             }
@@ -7549,7 +7381,11 @@ void __fastcall RecordDamageHook(void* instance, void* modifier, void* method) {
     if (g_original_record_damage) {
         g_original_record_damage(instance, modifier, method);
     }
+    if (!g_tick_hook_installed) PollAutoDungeonSession();
     if (!modifier || !g_session_active.load(std::memory_order_acquire)) return;
+    std::shared_lock capture(g_capture_mutex);
+    if (!g_session_active.load(std::memory_order_acquire)) return;
+    TryCaptureSquad(instance);
 
     LogRdpsDamageDiagnostic(modifier);
 
@@ -7608,32 +7444,24 @@ void __fastcall RecordDamageHook(void* instance, void* modifier, void* method) {
                 << " hpDelta=" << event.hp_delta
                 << " attacker=\"" << attacker_text << "\""
                 << " skill=\"" << skill_text << "\"";
-            Log(output.str());
+            BE_LOG(Info, output.str());
         }
         if (matched && g_damage_flow_context.server_detail == server_detail) {
             g_damage_flow_context.active = false;
         }
     }
-    const uint32_t sample = g_modifier_samples.fetch_add(1, std::memory_order_relaxed);
-    // Keep a small always-on sample while the fourth module is being validated;
-    // diagnostics=true extends it to sixteen hits without creating per-hit spam.
-    if (sample < (config.diagnostics ? 16u : 8u)) {
+    if (config.diagnostics && g_modifier_samples.fetch_add(1, std::memory_order_relaxed) < 16) {
         std::ostringstream output;
         output << "[combat-capture] value=" << std::setprecision(10) << event.damage
             << " realDelta=" << event.hp_delta << " deltaType=" << delta_type
             << " damageType=" << event.damage_type << " flags=" << shared_flags
             << " attacker=\"" << attacker_text << "\" skill=\"" << skill_text << "\"";
-        Log(output.str());
+        BE_LOG(Info, output.str());
     }
 
-    ++g_damage_hits;
     {
-        std::scoped_lock lock(g_queue_mutex);
-        if (g_queue.size() >= kMaxPendingEvents) {
-            ++g_damage_dropped;
-            return;
-        }
-        g_queue.push_back(event);
+        std::scoped_lock lock(g_session_mutex);
+        EnqueueEventLocked(g_session, std::move(event));
     }
     g_queue_cv.notify_one();
 }
@@ -7663,6 +7491,8 @@ void __fastcall DamageTextV2Hook(void* instance, void* event_data, void* method)
 
 void __fastcall BattleTickHook(void* instance, float delta_time, void* method) {
     if (g_original_battle_tick) g_original_battle_tick(instance, delta_time, method);
+    PollAutoDungeonSession();
+    TryCaptureSquad(nullptr);
     PollActionEnds();
 }
 
@@ -7675,58 +7505,53 @@ bool GetCurrentDungeonMetadata(std::string& out_dungeon, std::string& out_mode) 
     void* dungeon_mgr = nullptr;
     if (!ReadValue(player, g_game_player_dungeon_manager, dungeon_mgr) || !dungeon_mgr) return false;
     void* cur_dungeon = nullptr;
-    if (ReadValue(dungeon_mgr, g_dungeon_manager_cur_dungeon_id, cur_dungeon) ||
-        ReadValue(dungeon_mgr, g_dungeon_manager_cur_dungeon_id_fallback, cur_dungeon)) {
-        out_dungeon = CopyString(cur_dungeon);
+    if (!ReadValue(dungeon_mgr, g_dungeon_manager_cur_dungeon_id, cur_dungeon) &&
+        !ReadValue(dungeon_mgr, g_dungeon_manager_cur_dungeon_id_fallback, cur_dungeon)) return false;
+    out_dungeon = CopyString(cur_dungeon);
+    // A failed conversion must not be treated as confirmation of leaving.
+    if (cur_dungeon && out_dungeon.empty()) {
+        int32_t length = -1;
+        if (!ReadValue(cur_dungeon, g_string_length, length) || length != 0) return false;
     }
     void* cur_mode = nullptr;
     if (ReadValue(dungeon_mgr, g_dungeon_manager_cur_mode_id, cur_mode)) {
         out_mode = CopyString(cur_mode);
     }
-    return !out_dungeon.empty();
+    return true;
 }
 
-void PollAutoDungeonSession(const Configuration& config) {
-    if (!config.stats_enabled || !config.auto_dungeon_session) return;
-    static std::string last_dungeon_id;
-    static bool in_dungeon = false;
-
-    std::string current_dungeon, current_mode;
-    const bool has_dungeon = GetCurrentDungeonMetadata(current_dungeon, current_mode);
-
-    if (has_dungeon && !in_dungeon) {
-        in_dungeon = true;
-        last_dungeon_id = current_dungeon;
-        Log("[combat-auto] dungeon entered, starting session: " + current_dungeon);
-        StartSession();
-        {
-            std::scoped_lock lock(g_session_mutex);
-            g_session.dungeon_id = current_dungeon;
-            g_session.mode_id = current_mode;
-        }
-    } else if (has_dungeon && in_dungeon) {
-        if (current_dungeon != last_dungeon_id) {
-            Log("[combat-auto] dungeon changed from " + last_dungeon_id + " to " + current_dungeon);
-            StopSession();
-            last_dungeon_id = current_dungeon;
-            StartSession();
-            {
-                std::scoped_lock lock(g_session_mutex);
-                g_session.dungeon_id = current_dungeon;
-                g_session.mode_id = current_mode;
-            }
-        }
-    } else if (!has_dungeon && in_dungeon) {
-        in_dungeon = false;
-        last_dungeon_id.clear();
-        Log("[combat-auto] dungeon exited, stopping session");
+void ObserveDungeon(const std::string& dungeon, const std::string& mode) {
+    if (dungeon != g_suppressed_dungeon) g_suppressed_dungeon.clear();
+    if (g_session_active.load()) {
+        if (!g_session.automatic || g_session.dungeon_id == dungeon) return;
         StopSession();
     }
+    if (!dungeon.empty() && dungeon != g_suppressed_dungeon && StartSession(dungeon, mode))
+        BE_LOG(Info, "[combat-auto] recording dungeon " + dungeon);
+}
+
+void PollAutoDungeonSession() {
+    if (!g_overlay_runtime_ready.load() || !g_record_damage_hook_installed) return;
+    const auto config = ConfigurationSnapshot();
+    if (!config.stats_enabled || !config.auto_dungeon_session) return;
+    static std::atomic<uint64_t> next{0};
+    auto due = next.load();
+    const auto now = GetTickCount64();
+    if (now < due || !next.compare_exchange_strong(due, now + 100)) return;
+    std::string dungeon, mode;
+    if (!GetCurrentDungeonMetadata(dungeon, mode)) return;
+    std::scoped_lock lifecycle(g_lifecycle_mutex);
+    const auto current = ConfigurationSnapshot();
+    if (g_overlay_runtime_ready.load() && current.stats_enabled && current.auto_dungeon_session)
+        ObserveDungeon(dungeon, mode);
 }
 
 void OverlayWorkerLoop() {
     auto next_launch_check = std::chrono::steady_clock::time_point{};
-    Log("[combat-overlay] independent publisher started");
+    auto next_publish = next_launch_check;
+    bool was_visible = false;
+    bool cancelled = false;
+    BE_LOG(Info, "[combat-overlay] independent publisher started");
     while (!g_overlay_worker_stop.load(std::memory_order_acquire)) {
         if (!g_overlay_runtime_ready.load(std::memory_order_acquire)) {
             std::unique_lock wait_lock(g_overlay_wait_mutex);
@@ -7738,19 +7563,28 @@ void OverlayWorkerLoop() {
         }
         const Configuration config = ConfigurationSnapshot();
         PollHotkeys();
-        PollAutoDungeonSession(config);
-        PublishOverlaySnapshot(config);
         const auto now = std::chrono::steady_clock::now();
-        if (config.stats_enabled && config.overlay_enabled && now >= next_launch_check) {
-            EnsureOverlayProcess();
-            next_launch_check = now + std::chrono::seconds(2);
+        const bool visible = config.stats_enabled && config.overlay_enabled && g_overlay_visible.load();
+        if (visible != was_visible || (visible && now >= next_publish)) {
+            PublishOverlaySnapshot(config);
+            next_publish = now + std::chrono::milliseconds(100);
         }
+        if (!visible) {
+            cancelled = false;
+            next_launch_check = now;
+        } else if (!cancelled && now >= next_launch_check) {
+            const auto result = EnsureOverlayProcess();
+            cancelled = result == LaunchResult::Cancelled;
+            next_launch_check = now + std::chrono::seconds(result == LaunchResult::Retry ? 30 : 2);
+        }
+        was_visible = visible;
         std::unique_lock wait_lock(g_overlay_wait_mutex);
-        g_overlay_wait_cv.wait_for(wait_lock, std::chrono::milliseconds(100), [] {
+        const auto interval = std::chrono::milliseconds(config.stats_enabled ? 25 : 250);
+        g_overlay_wait_cv.wait_for(wait_lock, interval, [] {
             return g_overlay_worker_stop.load(std::memory_order_acquire);
         });
     }
-    Log("[combat-overlay] independent publisher stopped");
+    BE_LOG(Info, "[combat-overlay] independent publisher stopped");
 }
 
 bool Hook(const RuntimeMethod& method, void* detour, void** original) {
@@ -7758,11 +7592,11 @@ bool Hook(const RuntimeMethod& method, void* detour, void** original) {
     const BE_Result status = g_host->create_hook(g_host->context, kModuleId,
         method.pointer, detour, original);
     if (status != BE_Result_Ok) {
-        Log(std::string("[combat-hook] failed ") + (method.key ? method.key : "<unknown>") +
+        BE_LOG(Error, std::string("[combat-hook] failed ") + (method.key ? method.key : "<unknown>") +
             " result=" + ResultName(status));
         return false;
     }
-    Log(std::string("[combat-hook] installed ") + method.key);
+    BE_LOG(Warn, std::string("[combat-hook] installed ") + method.key);
     return true;
 }
 
@@ -7907,13 +7741,13 @@ void InstallHooks(const Configuration& config) {
             reinterpret_cast<void*>(&RecordDamageHook),
             reinterpret_cast<void**>(&g_original_record_damage)));
     }
-    if (config.stats_enabled && !g_record_detail_hook_installed.load() &&
+    if (config.stats_enabled && config.diagnostics && !g_record_detail_hook_installed.load() &&
         g_record_damage_detail.pointer) {
         g_record_detail_hook_installed.store(Hook(g_record_damage_detail,
             reinterpret_cast<void*>(&RecordDamageDetailHook),
             reinterpret_cast<void**>(&g_original_record_damage_detail)));
     }
-    if (config.stats_enabled && g_damage_init.pointer && g_damage_init.method_info &&
+    if (config.stats_enabled && config.diagnostics && g_damage_init.pointer && g_damage_init.method_info &&
         !g_damage_hook_installed.load()) {
         const bool fields_ready = g_attacker_id.resolved && g_damage_value.resolved &&
             g_hp_delta.resolved && g_damage_type.resolved && g_damage_decorate_mask.resolved &&
@@ -7942,7 +7776,14 @@ void InstallHooks(const Configuration& config) {
         g_calculate_damage_hook_installed ||
         g_instant_attribute_hook_installed ||
         g_damage_processor_hook_installed);
-    g_state.store(g_hooks_installed ? ModuleState::Active : ModuleState::Ready);
+    const bool recording = config.stats_enabled && g_record_damage_hook_installed;
+    const bool hiding = config.hide_damage_numbers && (g_text_v1_hook_installed || g_text_v2_hook_installed);
+    BE_LOG(Info, std::string("[combat-capabilities] recording=") + (recording ? "yes" : "no") +
+        " hide=" + (hiding ? "yes" : "no") +
+        " automatic=" + (recording && config.auto_dungeon_session && g_dungeon_contract_ready ?
+            (g_tick_hook_installed ? "tick" : "combat events only") : "no") +
+        " attribution=" + (recording && g_rdps_flow_contract_ready && g_calculate_damage_hook_installed ? "yes" : "no"));
+    g_state.store(recording || hiding ? ModuleState::Active : ModuleState::Ready);
 }
 
 void StopHooks() {
@@ -7994,13 +7835,14 @@ void StopHooks() {
     {
         std::scoped_lock lock(g_buff_diagnostic_mutex);
         g_buff_diagnostic_map.clear();
+        g_modifier_to_buff_map.clear();
     }
 }
 
 } // namespace
 
-BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
-    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V1 ||
+BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
+    if (!host || host->abi_version != BETTER_ENDFIELD_NEXT_MODULE_ABI_V2 ||
         !host->resolve_method || !host->resolve_field || !host->create_hook ||
         !host->release_module_hooks || !host->copy_managed_string || !host->log) {
         return BE_Result_ContractMismatch;
@@ -8013,7 +7855,7 @@ BE_Result BE_CALL Initialize(const BE_HostApiV1* host) {
     g_overlay_runtime_ready.store(false, std::memory_order_release);
     g_overlay_worker_stop.store(false, std::memory_order_release);
     g_overlay_worker = std::thread(OverlayWorkerLoop);
-    Log("[combat-module] initialized; awaiting configuration");
+    BE_LOG(Info, "[combat-module] initialized; awaiting configuration");
     return BE_Result_Ok;
 }
 
@@ -8033,7 +7875,7 @@ BE_Result BE_CALL ConfigurationChanged(const char* text) {
     if (visibility_changed) {
         g_overlay_visible.store(next.overlay_visible, std::memory_order_relaxed);
     }
-    Log(std::string("[combat-config] enabled=") + (next.enabled ? "true" : "false") +
+    BE_LOG(Info, std::string("[combat-config] enabled=") + (next.enabled ? "true" : "false") +
         " stats=" + (next.stats_enabled ? "true" : "false") +
         " hide=" + (next.hide_damage_numbers ? "true" : "false") +
         " overlay=" + (next.overlay_enabled ? "true" : "false") +
@@ -8042,8 +7884,17 @@ BE_Result BE_CALL ConfigurationChanged(const char* text) {
         " metric=" + (next.rdps_display ? "rdps" : "dps") +
         " toggle=" + std::to_string(next.toggle_vk) +
         " overlayHotkey=" + std::to_string(next.overlay_vk));
+    {
+        std::scoped_lock lifecycle(g_lifecycle_mutex);
+        if (!next.stats_enabled || !next.auto_dungeon_session) {
+            g_suppressed_dungeon.clear();
+            if (!next.stats_enabled || g_session.automatic) StopSession();
+        }
+    }
     if (!next.stats_enabled) {
-        StopSession();
+        std::scoped_lock lock(g_buff_diagnostic_mutex);
+        g_buff_diagnostic_map.clear();
+        g_modifier_to_buff_map.clear();
     }
     if (!next.enabled && !next.hide_damage_numbers) {
         StopHooks();
@@ -8051,23 +7902,28 @@ BE_Result BE_CALL ConfigurationChanged(const char* text) {
     } else {
         InstallHooks(next);
     }
-    PublishOverlaySnapshot(next);
-    if (next.stats_enabled && next.overlay_enabled) EnsureOverlayProcess();
     g_overlay_runtime_ready.store(true, std::memory_order_release);
     g_overlay_wait_cv.notify_all();
-    Log("[combat-overlay] configuration committed; independent publisher released");
+    BE_LOG(Info, "[combat-overlay] configuration committed; independent publisher released");
     return BE_Result_Ok;
 }
 
 void BE_CALL Shutdown() {
-    StopSession();
     g_overlay_runtime_ready.store(false, std::memory_order_release);
+    {
+        std::scoped_lock lifecycle(g_lifecycle_mutex);
+        StopSession();
+    }
     g_overlay_worker_stop.store(true, std::memory_order_release);
     g_overlay_wait_cv.notify_all();
     if (g_overlay_worker.joinable()) g_overlay_worker.join();
+    Input::enter_monitor.Attach(0);
     ShutdownOverlay();
     StopHooks();
-    g_worker_stop.store(true, std::memory_order_release);
+    {
+        std::scoped_lock lock(g_session_mutex);
+        g_worker_stop.store(true, std::memory_order_release);
+    }
     g_queue_cv.notify_all();
     if (g_worker.joinable()) g_worker.join();
     g_state.store(ModuleState::Stopped);
@@ -8090,14 +7946,17 @@ void BE_CALL Shutdown() {
     g_host = nullptr;
 }
 
-const BE_ModuleApiV1 kApi{
-    {kModuleId, "Combat Statistics", "3.1.3", BETTER_ENDFIELD_NEXT_MODULE_ABI_V1},
+const BE_ModuleApiV2 kApi{
+    {kModuleId, "Combat Statistics", "3.1.3", BETTER_ENDFIELD_NEXT_MODULE_ABI_V2},
     &Initialize,
     &ConfigurationChanged,
     &Shutdown};
 
 } // namespace BetterEndfieldNext::CombatStats
 
-BE_EXPORT const BE_ModuleApiV1* BE_CALL BetterEndfieldNext_GetModuleApiV1() {
+BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() {
     return &BetterEndfieldNext::CombatStats::kApi;
 }
+
+#undef BE_LOG_ENABLED
+#undef BE_LOG

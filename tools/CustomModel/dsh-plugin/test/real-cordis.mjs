@@ -13,34 +13,29 @@
  *   ELECTRON_RUN_AS_NODE=1 "<path to DeepSeek Harness.exe>" test/real-cordis.mjs
  *
  * or point `DSH_CORDIS` at `.../node_modules/@deepseek-ai/cordis/lib/index.js`.
- * Without a readable Cordis the file exits 0 with a skip notice, so it is safe to
- * invoke from anywhere.
+ * An unavailable Cordis returns the conventional skip status 77.
  */
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { fileURLToPath } from 'node:url'
 
 import { stagePlugin } from './stage.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url))
-
-const candidates = [
-  process.env.DSH_CORDIS,
-  'D:/work/DSH/resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js',
-  join(process.env.LOCALAPPDATA || '', 'Programs/DeepSeek Harness/resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js'),
+const candidates = process.env.DSH_CORDIS ? [process.env.DSH_CORDIS] : [
+  process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs/DeepSeek Harness/resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js'),
   '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/cordis/lib/index.js',
 ].filter(Boolean)
 
 const cordisPath = candidates.find((candidate) => existsSync(candidate))
 if (!cordisPath) {
   console.log('skip: no readable Cordis; set DSH_CORDIS=<...>/cordis/lib/index.js and run under ELECTRON_RUN_AS_NODE')
-  process.exit(0)
+  process.exit(77)
 }
 
 const { Context } = await import(pathToFileURL(cordisPath).href)
-const { root } = stagePlugin()
+const { root, temporary } = stagePlugin()
+if (temporary) process.once('exit', () => rmSync(temporary, { recursive: true, force: true }))
 const { apply, inject, name } = await import(pathToFileURL(join(root, 'lib/index.js')).href)
 
 function services(record) {

@@ -1,6 +1,6 @@
 """Next installation/ABI identity and archive boundary regressions."""
 from pathlib import Path
-import hashlib,json,re,unittest,xml.etree.ElementTree as ET
+import hashlib,json,os,re,shutil,subprocess,unittest,xml.etree.ElementTree as ET
 ROOT=Path(__file__).resolve().parents[2]
 
 class NextIdentityTests(unittest.TestCase):
@@ -9,7 +9,7 @@ class NextIdentityTests(unittest.TestCase):
             self.assertNotIn('retired-before-next',(ROOT/relative).read_text(encoding='utf-8'))
         self.assertFalse((ROOT/'native/modules/camera/first_person_runtime.inc').exists())
 
-    @unittest.skipUnless((ROOT/'legacy/retired-before-next').exists(), 'Optional local archive is not checked out')
+    @unittest.skipUnless(os.getenv('BE_CHECK_LEGACY_ARCHIVE') == '1', 'Optional historical archive verification is not selected')
     def test_local_archive_preserves_source(self):
         archive=ROOT/'legacy/retired-before-next'
         manifest=json.loads((archive/'manifest.json').read_text(encoding='utf-8'))
@@ -42,44 +42,37 @@ class NextIdentityTests(unittest.TestCase):
             fields=dict(line.split('=',1) for line in descriptor.read_text(encoding='utf-8').splitlines() if '=' in line)
             with self.subTest(module=fields['id']):
                 self.assertTrue(fields['id'].startswith('betterendfieldnext.'))
-                self.assertEqual(fields['api'],'BetterEndfieldNext_GetModuleApiV1')
+                self.assertEqual(fields['api'],'BetterEndfieldNext_GetModuleApiV2')
                 self.assertTrue(fields['library'].startswith('BetterEndfieldNext.'))
                 self.assertIn(fields['library'].removesuffix('.dll'),cmake)
 
-    def test_third_party_runtime_removed_and_workshop_retained(self):
-        main=(ROOT/'android/app/src/main/java/dev/betterendfield/next/MainActivity.java').read_text(encoding='utf-8')
-        self.assertNotIn('ThirdPartyModulesActivity.class',main)
-        sidebar=(ROOT/'ui/BetterEndfieldNext.Wpf/Pages/DesktopSidebar.xaml.vb').read_text(encoding='utf-8')
-        self.assertNotIn('third-party',sidebar.lower())
-        self.assertIn('("features", "workshop",',sidebar)
-        host=(ROOT/'native/shared/host/host_runtime.cpp').read_text(encoding='utf-8')
-        self.assertNotIn('third_party_',host)
-        self.assertIn('std::make_unique<HookBroker>',host)
-        self.assertIn('std::make_unique<ModuleManager>',host)
-        self.assertFalse((ROOT/'native/shared/third_party_modules/third_party_host.cpp').exists())
-        self.assertTrue((ROOT/'native/shared/hooks/hook_chain.h').is_file())
-        bridge=(ROOT/'android/app/src/main/cpp/native_bridge.cpp').read_text(encoding='utf-8')
-        self.assertNotIn('ThirdPartyHost',bridge)
-        self.assertNotIn('updateThirdPartyRuntime',bridge)
-        self.assertNotIn('THIRD_PARTY_INDEX',bridge)
+    def test_retired_runtime_is_not_built_and_workshop_is_private(self):
+        # FeatureSearch and the shared RPC suite exercise the real navigation routes.
         for relative in ('native/CMakeLists.txt','android/app/src/main/cpp/CMakeLists.txt'):
             self.assertNotIn('third_party_modules',(ROOT/relative).read_text(encoding='utf-8'))
-        configs=(ROOT/'android/app/src/main/java/dev/betterendfield/next/ModuleConfigurations.java').read_text(encoding='utf-8')
-        self.assertNotIn('thirdParty',configs)
-        self.assertIn('this::openWorkshop',main)
-        self.assertIn('new Intent(this, WorkshopActivity.class)',main)
-        workshop=(ROOT/'android/app/src/main/kotlin/dev/betterendfield/next/WorkshopActivity.kt').read_text(encoding='utf-8')
-        self.assertIn('web.loadUrl(',workshop)
+        self.assertFalse((ROOT/'native/shared/third_party_modules/third_party_host.cpp').exists())
         manifest=ET.parse(ROOT/'android/app/src/main/AndroidManifest.xml')
         ns='{http://schemas.android.com/apk/res/android}'
-        activities={node.get(ns+'name','') for node in manifest.iter('activity')}
-        self.assertIn('.WorkshopActivity',activities)
+        activities={node.get(ns+'name',''):node for node in manifest.iter('activity')}
+        self.assertEqual(activities['.WorkshopActivity'].get(ns+'exported'), 'false')
         self.assertFalse(any('ThirdParty' in name for name in activities))
 
-    def test_new_signing_pins_are_distinct_and_private_paths_are_ignored(self):
+    def test_new_signing_pins_are_distinct(self):
         policy=json.loads((ROOT/'config/workspace.defaults.json').read_text(encoding='utf-8-sig'))
         self.assertNotEqual(policy['android_signing']['certificate_sha256'],'6f15740248d1d25551bb47967dd50855c18cc102dd9bf1fc3ecc8f3dd25473cf')
         self.assertRegex(policy['android_signing']['certificate_sha256'],r'^[a-f0-9]{64}$')
         self.assertRegex(policy['windows_signing']['certificate_sha256'],r'^[a-f0-9]{64}$')
+        self.assertNotEqual(policy['android_signing']['certificate_sha256'],policy['windows_signing']['certificate_sha256'])
+
+    @unittest.skipUnless((ROOT/'.git').exists() and shutil.which('git'), 'Private file ignores require a Git checkout')
+    def test_signing_property_files_are_ignored(self):
+        policy=json.loads((ROOT/'config/workspace.defaults.json').read_text(encoding='utf-8-sig'))
+        for key in ('android_signing','windows_signing'):
+            path=policy[key]['properties_file']
+            with self.subTest(path=path):
+                result=subprocess.run(['git','check-ignore','--no-index','-v','--',path],
+                                      cwd=ROOT,env=os.environ.copy(),capture_output=True,text=True)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertTrue(result.stdout.startswith('.gitignore:'),result.stdout)
 
 if __name__=='__main__':unittest.main()

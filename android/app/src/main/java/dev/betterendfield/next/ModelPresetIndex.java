@@ -79,9 +79,7 @@ final class ModelPresetIndex {
 
     static ModelPresetIndex load(Context context) throws Exception {
         // Read the names and presets from the same installed revision.
-        GameResourceStore.ensureBundledCore(context);
-        GameResourceStore.Snapshot core = GameResourceStore.resolveCore(context);
-        if (core == null) throw new IOException("Missing Android core resource pack");
+        GameResourceStore.Snapshot core = GameResourceStore.ensureBundledCore(context);
         boolean english = AppLanguage.isEnglish();
         JSONObject names = GameResourceStore.json(core.file("model/character-names.json"));
         JSONObject englishNames = english ? englishNames(context, core) : null;

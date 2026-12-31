@@ -31,14 +31,14 @@ int main() {
     ResetAndroidLodStreamingObserver();
     CHECK(g_original_android_lod_streaming_offset == nullptr);
     auto report = AndroidLodStreamingOffsetReport();
-    CHECK(report.find("optional observer unavailable") != std::string::npos);
-    CHECK(report.find("tracked_write_count=0, observed_tags=0/35, values={}") != std::string::npos);
-    CHECK(report.find("unobserved tags are unknown (not zero)") != std::string::npos);
-    CHECK(report.find("not a coherent full-table snapshot") != std::string::npos);
+    CHECK(!g_android_lod_streaming_observer_installed);
+    CHECK(report.find("tracked_write_count=0") != std::string::npos);
+    CHECK(report.find("observed_tags=0/35") != std::string::npos);
+    CHECK(report.find("values={}") != std::string::npos);
     AndroidObserveLodStreamingOffset(7, -123);
     CHECK(g_android_lod_streaming_observed_offsets[7] == 0);
     CHECK(g_android_lod_streaming_observed_write_count == 0);
-    CHECK(AndroidLodStreamingOffsetReport().find("observed_tags=0/35, values={}") != std::string::npos);
+    CHECK(AndroidLodStreamingOffsetReport() == report);
 
     g_original_android_lod_streaming_offset = Forward;
     g_android_lod_streaming_observer_installed.store(true, std::memory_order_release);
@@ -54,8 +54,11 @@ int main() {
     CHECK(forwarded == 4 && last_tag == std::numeric_limits<uint32_t>::max() && last_value == 27);
     CHECK(g_android_lod_streaming_observed_write_count == 2); // unsupported tags still forwarded, never indexed
     report = AndroidLodStreamingOffsetReport();
-    CHECK(report.find("optional observer active") != std::string::npos);
-    CHECK(report.find("tracked_write_count=2, observed_tags=2/35, values={0=-9, 34=0}") != std::string::npos);
+    CHECK(g_android_lod_streaming_observer_installed);
+    CHECK(report.find("tracked_write_count=2") != std::string::npos);
+    CHECK(report.find("observed_tags=2/35") != std::string::npos);
+    CHECK(report.find("0=-9") != std::string::npos && report.find("34=0") != std::string::npos);
+    CHECK(g_android_lod_streaming_observed_offsets[33] == 0 && report.find("33=") == std::string::npos);
     const auto write_count = g_android_lod_streaming_observed_write_count.load();
     AndroidLodStreamingOffsetReport();
     CHECK(g_android_lod_streaming_observed_write_count == write_count); // snapshots do not consume writes
@@ -97,7 +100,7 @@ int main() {
     CHECK(g_original_android_lod_streaming_offset == Forward); // diagnostics reset never affects forwarding
     for (const auto& offset : g_android_lod_streaming_observed_offsets) CHECK(offset == 0);
     CHECK(g_android_lod_streaming_observed_write_count == 0);
-    CHECK(AndroidLodStreamingOffsetReport().find("optional observer unavailable") != std::string::npos);
+    CHECK(!g_android_lod_streaming_observer_installed && AndroidLodStreamingOffsetReport().find("values={}") != std::string::npos);
     std::cout << "PASS Android LOD streaming observer: " << checks
         << " Release-active checks; unchanged exactly-once forwarding, signed values, tag boundaries, unknown state, non-consuming reports, reset and concurrent observations\n";
 }

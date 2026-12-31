@@ -6,8 +6,8 @@ enum class Decision { Wait, Keep, Cancel };
 // End particles are separate actions; neither belongs in a sustained flight.
 inline bool IsLiinoFlightTeardown(unsigned logic, int actor, float delay) {
     return (logic == 20 && actor == 4 && std::fabs(delay - 1.5667f) < .002f) ||
-        ((logic == 31 && (actor == 14 || actor == 15)) ||
-         (logic == 42 && (actor == 16 || actor == 17))) && std::fabs(delay - 1.6f) < .002f;
+        (((logic == 31 && (actor == 14 || actor == 15)) ||
+          (logic == 42 && (actor == 16 || actor == 17))) && std::fabs(delay - 1.6f) < .002f);
 }
 struct Frame {
     bool allowed = false;
@@ -72,36 +72,6 @@ struct LoopSchedule {
     }
     void Submitted(float time) { pending = true; submitted_time = time; waiting = 0; }
     float TargetAt(float time) const { return c.target + (time - c.begin); }
-};
-// v10 imported clip keeps native entry/tail and a pre-closed middle window.
-// Its seam is baked: do not crossfade a second pair of different poses.
-struct ImportedLoopSchedule {
-    static constexpr float begin = 143.0f / 208.0f;
-    static constexpr float target = 40.0f / 208.0f;
-    static constexpr float period = 103.0f / 208.0f;
-    bool pending = false;
-    float submitted_time = 0, waiting = 0;
-    static float TargetAt(float time) { return target + (time - begin); }
-    void Submitted(float time) { pending = true; submitted_time = time; waiting = 0; }
-    LoopAction Update(bool active, const Frame& f) {
-        if (!active) return LoopAction::None;
-        if (!f.allowed || f.outgoing || (!f.current_special && !f.entering_special) ||
-            !std::isfinite(f.time) || !std::isfinite(f.delta) || f.delta < 0 ||
-            !std::isfinite(f.length) || f.length <= 0)
-            return LoopAction::Abort;
-        if (!f.current_special) return LoopAction::None;
-        if (pending) {
-            waiting += f.delta;
-            if (!f.transitioning && f.time < submitted_time - period * .5f) {
-                const float expected = TargetAt(submitted_time);
-                if (f.time < expected - .03f || f.time > expected + .10f) return LoopAction::Abort;
-                pending = false; waiting = 0;
-            } else return waiting > .5f ? LoopAction::Abort : LoopAction::None;
-        }
-        if (f.transitioning) return LoopAction::None;
-        if (f.time >= .85f) return LoopAction::Abort;
-        return f.time >= begin ? LoopAction::Blend : LoopAction::None;
-    }
 };
 inline bool IsDashOrGroundSprint(bool dash, bool grounded, bool sprint, bool moving, bool airborne) {
     return !airborne && (dash || (grounded && sprint && moving));

@@ -8,70 +8,19 @@
 #define EIEM_STRINGIFY(x) EIEM_STRINGIFY2(x)
 #define EIEM_VERSION EIEM_STRINGIFY(EIEM_VERSION_MAJOR) "." EIEM_STRINGIFY(EIEM_VERSION_MINOR) "." EIEM_STRINGIFY(EIEM_VERSION_PATCH)
 
-static HANDLE g_logHandle = INVALID_HANDLE_VALUE;
-static CRITICAL_SECTION g_logLock;
-
-// BE-PATCH(log): internal linkage (EIEM is one TU inside the Camera module)
-// and a size cap, since DirectVmd diagnostics are verbose during playback.
-static uint64_t g_logBytesWritten = 0;
-static uint64_t g_logLinesDropped = 0;
-static constexpr uint64_t kLogByteLimit = 32ull * 1024 * 1024;
+// BE-PATCH(log): each slot uses the same bounded host queue. Avoid even
+// formatting per-frame traces until the camera module is set to Trace.
 static void Log(const char *fmt, ...) {
-  if (g_logHandle == INVALID_HANDLE_VALUE)
+  if (!::BetterEndfieldNext::Logging::Enabled(g_beHost, kBeModuleId, BE_Log_Trace))
     return;
-  // Diagnostics must never be able to wedge the caller. The worker logs while
-  // it holds the lifecycle barrier, so an unbounded wait here used to freeze
-  // the whole slot together with the reload path that was waiting for that
-  // barrier: the main thread's per-frame ghost logging kept re-taking this
-  // section and the worker never got in. A contended line is dropped instead.
-  bool entered = false;
-  for (int attempt = 0; attempt < 64; ++attempt) {
-    if (TryEnterCriticalSection(&g_logLock)) {
-      entered = true;
-      break;
-    }
-    if ((attempt % 8) == 7)
-      Sleep(0); // a few milliseconds at most, then drop the line
-  }
-  if (!entered) {
-    ++g_logLinesDropped;
-    return;
-  }
-  if (g_logBytesWritten >= kLogByteLimit) {
-    LeaveCriticalSection(&g_logLock);
-    return;
-  }
-  char buf[4096];
+  char buffer[4096]{};
   va_list args;
   va_start(args, fmt);
-  int len = vsnprintf(buf, sizeof(buf) - 2, fmt, args);
+  vsnprintf(buffer, sizeof(buffer), fmt, args);
   va_end(args);
-  if (len < 0)
-    len = 0;
-  else if (len > static_cast<int>(sizeof(buf) - 2))
-    len = static_cast<int>(sizeof(buf) - 2);
-  buf[len] = '\0';
-
-  if (len >= 5 && buf[0] == '[' && buf[1] == 'P') {
-    int separator = 2;
-    while (separator < len && buf[separator] >= '0' &&
-           buf[separator] <= '9') {
-      ++separator;
-    }
-    if (separator > 2 && separator < len && buf[separator] == '-') {
-      memmove(buf + 1, buf + separator + 1,
-              static_cast<size_t>(len - separator));
-      len -= separator;
-    }
-  }
-  buf[len] = '\n';
-  len++;
-  DWORD written;
-  WriteFile(g_logHandle, buf, len, &written, NULL);
-  g_logBytesWritten += written;
-  LeaveCriticalSection(&g_logLock);
+  BE_MODULE_LOG(g_beHost, kBeModuleId, Trace,
+      "EIEM[" + std::to_string(BE_EIEM_SLOT + 1) + "] " + buffer);
 }
-
 
 static MotionBackendStateMachine g_motionBackend;
 

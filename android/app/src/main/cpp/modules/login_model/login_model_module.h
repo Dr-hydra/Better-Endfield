@@ -24,7 +24,6 @@ private:
     };
 
     static LoginModelModule* Self(void* context);
-    static void LogCallback(void* context, const char* module_id, const char* message);
     static BE_Result ResolveMethodCallback(
         void* context,
         const BE_MethodDescriptorV1* descriptor,
@@ -76,12 +75,12 @@ private:
         const void* field_info,
         void* instance);
 
-    BE_HostApiV1 host_{};
+    BE_HostApiV2 host_{};
     Il2CppRuntime* runtime_ = nullptr;
     HookBroker hook_broker_;
     std::vector<HookRecord> hooks_;
     std::string configuration_;
-    const BE_ModuleApiV1* api_ = nullptr;
+    const BE_ModuleApiV2* api_ = nullptr;
     bool initialized_ = false;
 };
 

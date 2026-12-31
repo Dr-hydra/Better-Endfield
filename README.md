@@ -45,10 +45,11 @@ Windows 提供中文/英文界面、明暗主题、运行状态和日志、游�
 
 Windows 10/11 x64 需要 [.NET 10 桌面运行时（x64）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。已安装的电脑无需重复安装。
 
-从 [Releases](https://github.com/Dr-hydra/Better-Endfield/releases) 下载 Windows 安装包，启动 Better Endfield Next，检查游戏路径并开启需要的功能，然后保存并启动游戏。
+从 [Releases](https://github.com/Dr-hydra/Better-Endfield/releases) 下载 Windows 安装包。首次打开 Better Endfield Next 后，检查游戏路径，在主页或「设置 → 加载方式」选择如何加载游戏内功能。
 
-- **内置注入器**：默认方式，由 Better Endfield Next 启动游戏，Host 和模块从软件目录加载，不把 Better Endfield Next 运行文件写入游戏目录。
-- 选择 **XInput 自启动** 后，如果代理尚未安装或需要更新，请先到「设置 → 加载方式」点击「安装或更新」。完成后，管理器的普通启动和 Steam 启动按钮才会恢复。安装后从官方启动器或游戏快捷方式启动也能加载。安装与卸载时会核对文件归属，保留其他工具的同名 `xinput1_4.dll`。
+- 新配置默认选择 **不注入**。管理器仍可启动游戏。已开启的游戏内增强功能本次不会生效，启动时会有提示。升级会沿用已保存的加载方式。
+- 选择 **内置注入器** 后，由 Better Endfield Next 启动游戏并从软件目录加载 Host 和模块，游戏目录无需写入 Better Endfield Next 运行文件。
+- 选择 **XInput 自启动** 后，如果代理尚未安装或需要更新，请先到「设置 → 加载方式」点击「安装或更新」。完成后，管理器的普通启动和 Steam 启动按钮才会恢复。安装后从官方启动器或游戏快捷方式启动也能加载。管理器识别到当前游戏目录已安装本程序的 XInput 代理后会锁定此方式，卸载代理后即可切换。安装与卸载时会核对文件归属，保留其他工具的同名 `xinput1_4.dll`。
 
 OptiScaler 是独立部署功能，会写入游戏目录并在下次启动时生效。游戏启动参数也会用于一键启动快捷方式。
 

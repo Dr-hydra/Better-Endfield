@@ -17,16 +17,17 @@ DWORD Run(int argc, wchar_t* argv[]) {
         VerifiedLauncher launcher;
         if (!FindOfficialLauncher(options.parent, launcher, error)) { ShowError(error); return 7; }
         if (!parent.Start(launcher, error)) { ShowError(error); return 4; }
-        // Signature and mapped parent image are now fixed. Allow official updater
+        // The selected parent image is now mapped. Allow the official updater
         // normal access to the executable while the game continues running.
         launcher.file.reset();
         if (!parent.CreateGame(options.game, options.arguments, CREATE_SUSPENDED, game, error)) { ShowError(error); return 4; }
     }
     BetterEndfieldNext::Model::TitleScreenPreference title_screen(options.game);
     InjectSteamOverlay(game.hProcess, options);
-    ResumeThread(game.hThread);
     Handle process(game.hProcess);
-    CloseHandle(game.hThread);
+    Handle thread(game.hThread);
+    if (!ResumeOwnedGame(process.get(), thread.get(), error)) { ShowError(error); return 5; }
+    thread.reset();
     DWORD exit_code = 0;
     if (!WaitForGame(process.get(), exit_code, error)) { ShowError(error); return 8; }
     return exit_code;

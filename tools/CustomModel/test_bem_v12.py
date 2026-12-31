@@ -1,14 +1,13 @@
 import copy
 import json
-import os
 import re
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 
 import bem_v1 as bem
 import bem_v11
+from bem_test_support import requires_validator, uses_validator, validate
 from bem_tool import check_geometry
 from test_bem_v11 import fixture
 
@@ -27,26 +26,15 @@ class Bem12Tests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def native(self, expected, path=None, skip_validation=False):
-        validator = os.environ.get('BEM_VALIDATOR')
-        if validator:
-            result = subprocess.run([validator, str(path or self.path), *(['--skip-validation'] if skip_validation else [])], capture_output=True)
-            self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
-
-    def native_loading(self, enabled, expected=True, compare=True):
-        validator = os.environ.get('BEM_VALIDATOR')
-        if not validator:
-            self.skipTest('BEM_VALIDATOR is required for native loading optimization regression')
-        args = [validator, str(self.path)]
+    def native_loading(self, enabled, reject=None):
+        options = ['--compare-loading']
         if enabled:
-            args.append('--loading-optimization')
-        if compare:
-            args.append('--compare-loading')
-        result = subprocess.run(args, capture_output=True, text=True)
-        self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
+            options.append('--loading-optimization')
+        result = validate(self, self.path, *options, reject=reject)
         return [tuple(map(int, fields)) for fields in re.findall(
             r'memory cache_peak=(\d+) cache_remaining=(\d+) copied=(\d+) moved=(\d+)', result.stdout)]
 
+    @requires_validator
     def test_loading_optimization_shared_payloads_and_concatenated_indices(self):
         m = self.builder.m
         mesh = m['meshes'][0]
@@ -67,6 +55,7 @@ class Bem12Tests(unittest.TestCase):
             self.assertLess(after[2], before[2], 'owned payload transfers did not decrease copying')
             self.assertGreater(after[3], 0, 'no payload ownership was transferred')
 
+    @requires_validator
     def test_loading_optimization_keep_overrides_and_null_texture_slots(self):
         m = self.slot_manifest()
         m['required_capabilities'].append('keep-material-textures')
@@ -76,6 +65,7 @@ class Bem12Tests(unittest.TestCase):
         self.native_loading(False)
         self.native_loading(True)
 
+    @requires_validator
     def test_loading_optimization_preserves_v10_and_multi_component_references(self):
         from test_bem_v1 import fixture as v10_fixture
         builder = v10_fixture()
@@ -84,8 +74,8 @@ class Bem12Tests(unittest.TestCase):
         self.native_loading(False)
         self.native_loading(True)
         self.path.write_bytes(self.path.read_bytes()[:-1])
-        self.native_loading(False, expected=False)
-        self.native_loading(True, expected=False)
+        self.native_loading(False, reject='Invalid BEM directory sizes')
+        self.native_loading(True, reject='Invalid BEM directory sizes')
 
     def write(self, m):
         bem.write_package(self.path, m, self.builder.payloads)
@@ -109,6 +99,7 @@ class Bem12Tests(unittest.TestCase):
         header[5] = len(encoded)
         self.path.write_bytes(bem.HEADER.pack(*header) + encoded + table + raw[begin + old_size + count * bem.ENTRY.size:])
 
+    @requires_validator
     def test_developer_mode_allows_large_palette_and_draw_count(self):
         for field in ('bones', 'draws'):
             with self.subTest(field=field):
@@ -119,22 +110,24 @@ class Bem12Tests(unittest.TestCase):
                     # candidates yield 257 active draws for one outfit.
                     table.extend(copy.deepcopy(table[0]) for _ in range(258 - len(table)))
                 self.mutate_manifest(enlarge)
-                self.native(False)
-                self.native(True, skip_validation=True)
+                validate(self, self.path, reject='Invalid palette' if field == 'bones' else 'Selected draw limit exceeded')
+                validate(self, self.path, '--skip-validation')
 
+    @requires_validator
     def test_developer_mode_allows_invalid_vertex_indices(self):
         import struct
         mesh = self.builder.m['meshes'][0]
         self.builder.payloads[mesh['draws'][0]['indices']] = struct.pack('<3H', 65535, 0, 1)
         self.write(self.builder.m)
-        self.native(False)
-        self.native(True, skip_validation=True)
+        validate(self, self.path, reject='Index outside vertex buffer')
+        validate(self, self.path, '--skip-validation')
 
+    @requires_validator
     def test_developer_mode_still_requires_complete_payloads(self):
         self.write(self.builder.m)
         self.path.write_bytes(self.path.read_bytes()[:-1])
-        self.native(False)
-        self.native(False, skip_validation=True)
+        validate(self, self.path, reject='Invalid BEM directory sizes')
+        validate(self, self.path, '--skip-validation', reject='Invalid BEM directory sizes')
 
     def slot_manifest(self, colours=3):
         m = copy.deepcopy(self.builder.m)
@@ -150,10 +143,12 @@ class Bem12Tests(unittest.TestCase):
         m['meshes'][0]['draws'][0]['textures'] = [{'slot': 'dress_d'}]
         return m
 
+    @uses_validator
     def test_within_v11_limits_stays_v11(self):
         self.assertEqual(self.write(self.builder.m), 1)
-        self.native(True)
+        validate(self, self.path)
 
+    @uses_validator
     def test_supported_unused_capabilities_are_allowed(self):
         for capabilities, minor in ((['keep-material-textures'], 1),
                                     (['texture-slots'], 2),
@@ -163,10 +158,11 @@ class Bem12Tests(unittest.TestCase):
                 manifest = copy.deepcopy(self.builder.m)
                 manifest['required_capabilities'].extend(capabilities)
                 self.assertEqual(self.write(manifest), minor)
-                self.native(True)
+                validate(self, self.path)
                 _, plan, _ = bem_v11.read_selected_payloads(self.path)
                 self.assertEqual(len(plan['components']), len(manifest['target']['components']))
 
+    @uses_validator
     def test_unknown_capability_is_still_rejected(self):
         manifest = copy.deepcopy(self.builder.m)
         manifest['required_capabilities'].append('unsupported-future-feature')
@@ -177,9 +173,10 @@ class Bem12Tests(unittest.TestCase):
         # Equal-length metadata mutation keeps the directory intact, so this
         # checks the native capability guard rather than a container size error.
         self.path.write_bytes(self.path.read_bytes().replace(b'"texture-slots"', b'"unknown-slots"'))
-        self.native(False)
-        self.native(True, skip_validation=True)
+        validate(self, self.path, reject='Unsupported required capability')
+        validate(self, self.path, '--skip-validation')
 
+    @uses_validator
     def test_more_than_sixteen_choices_needs_v12(self):
         m = copy.deepcopy(self.builder.m)
         m['option_groups'].append(colour_group(20))
@@ -188,14 +185,14 @@ class Bem12Tests(unittest.TestCase):
         self.assertEqual(self.write(m), 2)
         manifest, payloads = bem.read_package(self.path)
         self.assertEqual(check_geometry(manifest, payloads, 2)['required_minor'], 2)
-        self.native(True)
+        validate(self, self.path)
         # A 1.1 header must not carry 1.2 content.
         raw = bytearray(self.path.read_bytes())
         raw[10:12] = (1).to_bytes(2, 'little')
         self.path.write_bytes(bytes(raw))
         with self.assertRaisesRegex(ValueError, 'Invalid group choices'):
             bem.read_package(self.path)
-        self.native(False)
+        validate(self, self.path, reject='Invalid group choices')
 
     def test_sixty_five_choices_rejected(self):
         m = copy.deepcopy(self.builder.m)
@@ -203,10 +200,11 @@ class Bem12Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid group choices'):
             bem.validate_manifest(m, len(self.builder.payloads))
 
+    @uses_validator
     def test_texture_slot_selects_texture_without_duplicating_draws(self):
         m = self.slot_manifest()
         self.assertEqual(self.write(m), 2)
-        self.native(True)
+        validate(self, self.path)
         for colour, expected in (('c0', []), ('c1', [1]), ('c2', [2])):
             _, plan, selected = bem_v11.read_selected_payloads(self.path, {'colour': colour})
             draw = plan['components'][0]['draws'][0]
@@ -247,16 +245,18 @@ class Bem12Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'capabilities'):
             bem.validate_manifest(m, len(self.builder.payloads), 1)
 
+    @uses_validator
     def test_keep_override_can_use_texture_slot(self):
         m = self.slot_manifest()
         m['required_capabilities'].append('keep-material-textures')
         keep = next(c for c in m['component_rules'][1]['candidates'] if c['operation'] == 'keep')
         keep['material_overrides'] = [dict(material_slot=0, material_name='material1', textures=[{'slot': 'dress_d'}])]
         self.write(m)
-        self.native(True)
+        validate(self, self.path)
         _, plan, _ = bem_v11.read_selected_payloads(self.path, {'colour': 'c2'})
         self.assertEqual(plan['components'][1]['material_overrides'][0]['textures'], [2])
 
+    @uses_validator
     def test_bone_name_alias(self):
         m = copy.deepcopy(self.builder.m)
         m['target']['components'][0]['bone_name_aliases'] = [dict(index=0, resource='world', name='bone0_typo')]
@@ -264,7 +264,7 @@ class Bem12Tests(unittest.TestCase):
             bem.validate_manifest(m, len(self.builder.payloads))
         m['required_capabilities'].append('resource-bone-aliases')
         self.assertEqual(self.write(m), 2)
-        self.native(True)
+        validate(self, self.path)
         for alias in (dict(index=1, resource='world', name='x'), dict(index=0, resource='phone', name='x'),
                       dict(index=0, resource='world', name='bone0')):
             broken = copy.deepcopy(m)
@@ -272,6 +272,7 @@ class Bem12Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bem.validate_manifest(broken, len(self.builder.payloads))
 
+    @uses_validator
     def test_uncompressed_float_skin_layout_needs_v12(self):
         import struct
         m = copy.deepcopy(self.builder.m)
@@ -286,7 +287,7 @@ class Bem12Tests(unittest.TestCase):
             bem.validate_manifest(m, len(self.builder.payloads), 1)
         self.assertEqual(check_geometry(m, self.builder.payloads)['required_minor'], 2)
         self.assertEqual(self.write(m), 2)
-        self.native(True)
+        validate(self, self.path)
         bad = b''.join(struct.pack('<4f4I', 0.5, 0.25, 0, 0, 0, 1, 0, 0) for _ in range(3))
         m['meshes'][0]['streams'][2]['payload'] = self.builder.payload(bad)
         with self.assertRaisesRegex(ValueError, 'sum to 1'):
@@ -296,6 +297,7 @@ class Bem12Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside palette'):
             check_geometry(m, self.builder.payloads)
 
+    @uses_validator
     def test_texture_over_64_mib_needs_v12(self):
         m = copy.deepcopy(self.builder.m)
         texture = m['textures'][0]
@@ -307,7 +309,7 @@ class Bem12Tests(unittest.TestCase):
             bem_v11.check_geometry(m, self.builder.payloads, 1)
         self.assertEqual(check_geometry(m, self.builder.payloads)['required_minor'], 2)
         self.assertEqual(self.write(m), 2)
-        self.native(True)
+        validate(self, self.path)
 
 
 if __name__ == '__main__':

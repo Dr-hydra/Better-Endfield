@@ -23,7 +23,9 @@ bool main_character = true, visual_metadata_error = false;
 bool animator_loop = false;
 MethodId failing_method = MethodCount;
 bool invoke_returns_null = false;
-int state_loop_calls = 0;
+int state_loop_calls = 0, mono_posts = 0, entity_posts = 0;
+uint32_t flying_stop = 772;
+bool reject_entity_hook = false;
 const char* perform_id = "CharIntPerform_Liino_Spdash";
 Particle* finish_particle = nullptr;
 void* BE_CALL InvokeFake(void*, const void* method, void* instance, void** args, void** exception) {
@@ -37,6 +39,8 @@ void* BE_CALL InvokeFake(void*, const void* method, void* instance, void** args,
     }
     auto* p = static_cast<Particle*>(instance);
     switch (id) {
+    case AudioHash: return &flying_stop;
+    case AudioMonoComponent: return &visual_identity;
     case GetEntity: case GetCharCtrl: case GetMovement: case GetGait:
     case GetBlackboard: case GetAnimator: case CurrentState: return &visual_identity;
     case EntityValid: { static bool yes = true; return &yes; }
@@ -97,6 +101,66 @@ void __fastcall FinishFake(void*, bool, bool, const void*) {
 }
 void __fastcall StopFake(void*, const void*) { ++stop_calls; }
 void __fastcall DurationFake(void*, float delta, const void*) { duration_delta = delta; }
+void __fastcall MonoFake(void*,uint32_t,float,const void*){++mono_posts;}
+uint32_t __fastcall EntityFake(void*,uint32_t hash,int,void*,void*,const void*){
+    CHECK(hash==flying_stop);++entity_posts;return 1;
+}
+void* BE_CALL StringFake(void*,const char* name) {
+    CHECK(std::strcmp(name,kCharacters[0].flying_stop_event)==0);
+    return const_cast<char*>(name);
+}
+uint32_t FlagsFake(const void* method,uint32_t*) {
+    const auto id=static_cast<MethodId>(reinterpret_cast<uintptr_t>(method)-1);
+    return id==AudioEntityPost || id==AudioHash ? 0x10u : 0;
+}
+BE_Result BE_CALL ResolveMethodFake(void*,const BE_MethodDescriptorV1* desc,BE_ResolvedMethodV1* result) {
+    for(int i=0;i<MethodCount;++i)if(&g_methods[i].desc==desc) {
+        if(i==failing_method)return BE_Result_NotFound;
+        auto* code=reinterpret_cast<void*>(uintptr_t(i+1));*result={code,code};return BE_Result_Ok;
+    }
+    return BE_Result_NotFound;
+}
+BE_Result BE_CALL ResolveFieldFake(void*,const BE_FieldDescriptorV1* desc,BE_ResolvedFieldV1* result) {
+    for(int i=0;i<FieldCount;++i)if(&g_fields[i].desc==desc) {
+        result->field_info=reinterpret_cast<void*>(uintptr_t(i+1));return BE_Result_Ok;
+    }
+    return BE_Result_NotFound;
+}
+BE_Result BE_CALL InstallFake(void*,const char*,void* target,void*,void** original) {
+    if(target==g_methods[AudioEntityPost].resolved.method_pointer){
+        if(reject_entity_hook)return BE_Result_Failed;
+        *original=reinterpret_cast<void*>(&EntityFake);
+    } else {
+        CHECK(target==g_methods[AudioMonoPost].resolved.method_pointer);
+        *original=reinterpret_cast<void*>(&MonoFake);
+    }
+    return BE_Result_Ok;
+}
+void CheckAudio(BE_HostApiV2& host) {
+    host.resolve_method=ResolveMethodFake;host.resolve_field=ResolveFieldFake;
+    host.create_hook=InstallFake;host.string_new=StringFake;
+    g_audio_none=0;
+    failing_method=StateHash;CHECK(!ResolveActionContracts(&host));
+    failing_method=AudioHash;CHECK(ResolveActionContracts(&host));InstallActionAudio(FlagsFake);
+    CHECK(!g_audio_entity && g_audio_mono && !g_flying_stop_hashes[0]);
+    CHECK(g_pose_contract && g_liino_clean_contract && g_methods[JsspsiStopSound].resolved.method_info);
+    failing_method=MethodCount;CHECK(ResolveActionContracts(&host));
+    failing_method=AudioHash;InstallActionAudio(FlagsFake); // failed managed hash lookup
+    CHECK(!g_audio_entity && !g_flying_stop_hashes[0]);
+    failing_method=MethodCount;reject_entity_hook=true;InstallActionAudio(FlagsFake);
+    CHECK(!g_audio_entity && g_audio_mono && g_flying_stop_hashes[0]==flying_stop);
+    CHECK(Configure("enabled=true\n")==BE_Result_Ok);
+    g_session.component=g_session.entity=&visual_identity;g_session.handle=&visual_handle;
+    g_session.profile=&kCharacters[0];g_session.policy.active=true;g_session.config=g_config.load();
+    AudioMonoDetour(&visual_identity,flying_stop,0,nullptr);
+    CHECK(mono_posts==1 && !g_session.deferred_flying_stop); // no usable restore path
+    reject_entity_hook=false;InstallActionAudio(FlagsFake);
+    CHECK(g_audio_entity && g_audio_mono);
+    AudioMonoDetour(&visual_identity,flying_stop,0,nullptr);
+    CHECK(g_session.deferred_flying_stop && mono_posts==1 && entity_posts==0);
+    Cancel("test",false);Cancel("again",false);
+    CHECK(entity_posts==1); // exact owned stop, re-posted once
+}
 EffectHold Held(Particle& p, void* instance) {
     EffectHold e;
     e.object = instance; e.root = 102; e.prepared = true; e.count = 1;
@@ -105,7 +169,7 @@ EffectHold Held(Particle& p, void* instance) {
 }
 }
 int main() {
-    BE_HostApiV1 host{};
+    BE_HostApiV2 host{};
     host.runtime_invoke = &InvokeFake;
     host.object_unbox = &UnboxFake;
     host.copy_managed_string = &CopyStringFake;
@@ -114,10 +178,8 @@ int main() {
     host.field_get_value_object = &FieldFake;
     g_host = &host;
     g_game_thread = GetCurrentThreadId();
-    for (int i = 0; i < MethodCount; ++i)
-        g_methods[i].resolved.method_info = reinterpret_cast<void*>(static_cast<uintptr_t>(i + 1));
-    for (int i = 0; i < FieldCount; ++i)
-        g_fields[i].resolved.field_info = reinterpret_cast<void*>(static_cast<uintptr_t>(i + 1));
+    g_dash_mode=20;g_sprint=2;g_hashes[0]=123;g_hashes[1]=456;
+    CheckAudio(host);
     int identity = 0, unrelated = 0;
     // Read the real production frame path with the diagnostic contract present,
     // stripped, throwing, or returning no boxed value. Core failures still stop it.
@@ -195,7 +257,6 @@ int main() {
     g_hashes[0] = 123; g_hashes[1] = 456; g_dash_mode = 20; g_sprint = 2;
     // Exercise preparation, lifetime hold and restoration for both floating
     // weapons, including the high actor indices that the old four-slot array missed.
-    config->diagnostics = false;
     g_effect_duration = DurationFake;
     for (int slot : {8, 9, 10, 11, 12, 13, 20, 21}) {
         for (auto& held : g_session.effects) { held = {}; held.disabled = true; }

@@ -6,7 +6,9 @@ import struct
 import subprocess
 import tempfile
 import unittest
+
 import bem_v1 as bem
+from bem_test_support import uses_validator, validate
 from bem_tool import check_geometry
 
 
@@ -35,6 +37,7 @@ def fixture():
 
 
 class BemTests(unittest.TestCase):
+    @uses_validator
     def test_set_game_baseline_copies_payload_bytes_and_is_idempotent(self):
         # A package built before section 15 looks exactly like this.
         self.b.m.pop('game_baseline'); self.b.write(self.path)
@@ -55,7 +58,7 @@ class BemTests(unittest.TestCase):
             _, _, _, header_size, _, manifest_size, count, _ = bem.HEADER.unpack(handle.read(bem.HEADER.size))
             handle.seek(header_size + manifest_size + count * bem.ENTRY.size)
             self.assertEqual(handle.read(), before)  # payload blocks are moved verbatim
-        self.native(self.path, True)
+        validate(self, self.path)
         # The GUI runs this on every import, so a second pass must change nothing.
         self.assertFalse(bem.set_game_baseline(self.path, baseline))
 
@@ -72,12 +75,13 @@ class BemTests(unittest.TestCase):
         self.assertEqual((report['unmatched'], report['written']), (1, 0))
         self.assertNotIn('game_baseline', bem.read_package(self.path)[0])
 
+    @uses_validator
     def test_game_baseline_absent_is_valid_for_older_packages(self):
         # Read side must accept every package written before section 15 existed.
         bem.validate_game_baseline({'schema': 1})
         b = fixture(); b.m.pop('game_baseline'); b.write(self.path)
         m, payloads = bem.read_package(self.path); bem.validate_manifest(m, len(payloads))
-        self.native(self.path, True)
+        validate(self, self.path)
 
     def test_game_baseline_requires_three_keys_and_free_version_format(self):
         both = {'windows-x64': '1.6.3', 'android-arm64': '1.6.4'}
@@ -111,6 +115,7 @@ class BemTests(unittest.TestCase):
         with self.assertRaises(ValueError): bem.require_game_baseline({}, 'windows-x64=1.6.3')
         with self.assertRaises(ValueError): bem.require_game_baseline({}, 'windows-x64=1.6.3,android-arm64=1.6.4')
 
+    @uses_validator
     def test_rgba32_and_r8_roundtrip_native_validation(self):
         for fmt,bpp in ((4,4),(63,1)):
             with self.subTest(format=fmt):
@@ -118,29 +123,29 @@ class BemTests(unittest.TestCase):
                 for t in b.m['textures']:
                     t.update(width=3,height=2,mips=2,format=fmt,srgb=False,payload=b.payload(bytes(7*bpp)))
                 check_geometry(b.m,b.payloads);b.write(self.path)
-                self.native(self.path,True)
+                validate(self, self.path)
                 # Native and Python must reject a payload shorter than its mip chain.
                 b.m['textures'][0]['payload']=b.payload(bytes(7*bpp-1))
                 with self.assertRaises(ValueError):check_geometry(b.m,b.payloads)
-                b.write(self.path);self.native(self.path,False)
+                b.write(self.path);validate(self, self.path, reject='Payload decoded size differs')
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.path=Path(self.tmp.name)/'test.bem'; self.b=fixture(); self.b.write(self.path)
     def tearDown(self): self.tmp.cleanup()
-    def native(self,path,ok):
-        exe=os.environ.get('BEM_VALIDATOR')
-        if exe:
-            p=subprocess.run([exe,str(path)],capture_output=True)
-            self.assertEqual(p.returncode==0,ok,p.stdout+p.stderr)
+
+    @uses_validator
     def test_roundtrip_and_all_appearances(self):
         m,p=bem.read_package(self.path); check_geometry(m,p)
-        self.assertEqual(m,self.b.m); self.assertEqual(p,self.b.payloads); self.native(self.path,True)
+        self.assertEqual(m,self.b.m); self.assertEqual(p,self.b.payloads); validate(self, self.path)
+    @uses_validator
     def test_header_extents_and_old_format_rejected(self):
         original=self.path.read_bytes()
-        for raw in (original[:-1],original+b'x',b'BEMPC25\0'+original[8:]):
+        for raw, reason in ((original[:-1], 'Invalid BEM directory sizes'),
+                            (original + b'x', 'Invalid BEM directory sizes'),
+                            (b'BEMPC25\0' + original[8:], 'Unrecognized package signature')):
             self.path.write_bytes(raw)
             with self.assertRaises(ValueError): bem.read_package(self.path)
-            self.native(self.path,False)
+            validate(self, self.path, reject=reason)
     def test_bad_references_palette_and_draws(self):
         for change in (lambda m:m['meshes'][0]['draws'][1].update(start=0),
                        lambda m:m['meshes'][0]['bones'][0].update(index=-1),
@@ -148,15 +153,17 @@ class BemTests(unittest.TestCase):
                        lambda m:m['meshes'][0]['streams'][0].update(payload=100)):
             m=copy.deepcopy(self.b.m);change(m)
             with self.assertRaises((ValueError,IndexError)):bem.write_package(self.path,m,self.b.payloads)
+    @uses_validator
     def test_bad_index_native_rejected(self):
         p=copy.deepcopy(self.b.payloads);p[self.b.m['meshes'][0]['indices']]=struct.pack('<6H',9,1,2,2,1,0)
         with self.assertRaises(ValueError):check_geometry(self.b.m,p)
-        bem.write_package(self.path,self.b.m,p);self.native(self.path,False)
+        bem.write_package(self.path,self.b.m,p);validate(self, self.path, reject='Index outside vertex buffer')
+    @uses_validator
     def test_directory_overlap_rejected(self):
         raw=bytearray(self.path.read_bytes());h=bem.HEADER.unpack_from(raw)
         struct.pack_into('<Q',raw,bem.HEADER.size+h[5]+8,0);self.path.write_bytes(raw)
         with self.assertRaises(ValueError):bem.read_package(self.path)
-        self.native(self.path,False)
+        validate(self, self.path, reject='Invalid payload extent')
     def test_shared_payload_dedup(self):
         m=copy.deepcopy(self.b.m);p=list(self.b.payloads)
         p.append(p[0]);m['meshes'][0]['streams'][0]['payload']=len(p)-1
@@ -169,8 +176,12 @@ class BemTests(unittest.TestCase):
     def test_failed_conversion_preserves_output(self):
         old=self.path.read_bytes()
         cli=Path(__file__).with_name('bem_tool.py')
-        p=subprocess.run([os.sys.executable,str(cli),'convert',str(self.path),'--recipe',str(Path(self.tmp.name)/'missing.json'),'-o',str(self.path)],capture_output=True)
-        self.assertNotEqual(p.returncode,0);self.assertEqual(self.path.read_bytes(),old)
+        p=subprocess.run([os.sys.executable,str(cli),'convert',str(self.path),'--recipe',str(Path(self.tmp.name)/'missing.json'),'-o',str(self.path)],capture_output=True,timeout=60)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        report = json.loads(p.stdout)
+        self.assertFalse(report['success'])
+        self.assertTrue(report['issues'])
+        self.assertEqual(self.path.read_bytes(), old)
 
 
 if __name__=='__main__':unittest.main()
