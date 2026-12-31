@@ -240,9 +240,10 @@ internal sealed class Model
 				dictionary[key5] = -1;
 			}
 		}
-		IGrouping<string, AnimationClip>[] array = source.OfType<AnimationClip>().ToArray().GroupBy((AnimationClip c) => c.m_Name.Split('_').ElementAtOrDefault(2), StringComparer.OrdinalIgnoreCase)
+		var array = source.OfType<AnimationClip>().GroupBy(c => c.m_Name.Split('_').ElementAtOrDefault(2), StringComparer.OrdinalIgnoreCase)
 			.ToArray();
-		IGrouping<string, AnimationClip>? obj = ((array.Length == 1) ? array[0] : array.SingleOrDefault((IGrouping<string, AnimationClip> g) => string.Equals(g.Key, character.Substring(9), StringComparison.OrdinalIgnoreCase)));
+		var obj = array.Length == 1 ? array[0] : array.SingleOrDefault(g =>
+			string.Equals(g.Key, character[9..], StringComparison.OrdinalIgnoreCase));
 		if (obj == null)
 		{
 			Warnings.Add("No unique set of actor clips.");

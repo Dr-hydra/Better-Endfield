@@ -10,6 +10,8 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.regex.Pattern;
 
 /** One preview scene. Only the native exporter may assign a public ID to a local file. */
@@ -20,8 +22,10 @@ final class BemPreviewFiles {
     private static final long MAX_BYTES = 256L * 1024 * 1024;
 
     private record Source(String path, long size) {}
+    private record ModelVersion(File file, Object id, long size, FileTime modified) {}
     private final File directory, gameAssets;
     private Source model;
+    private ModelVersion version;
 
     BemPreviewFiles(File directory, String gameAssets) throws IOException {
         this.directory = directory.getCanonicalFile();
@@ -42,7 +46,28 @@ final class BemPreviewFiles {
         if (gameAssets == null || !"gameAssets".equals(origin) || size <= 0 || size > MAX_BYTES ||
                 path == null || !path.matches("models/chr_[0-9]{4}_[a-z0-9_]+[.]glb")) return false;
         model = new Source(path, size);
+        version = null;
+        // File keys distinguish atomic replacements even at the same path,
+        // length and mtime. Without an identity, read through the normal route.
+        try {
+            File file = checkedFile(gameAssets, path);
+            var attr = Files.readAttributes(file.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (attr.fileKey() != null && attr.isRegularFile() && attr.size() == size)
+                version = new ModelVersion(file, attr.fileKey(), size, attr.lastModifiedTime());
+        } catch (IOException | SecurityException | UnsupportedOperationException ignored) {}
         return true;
+    }
+
+    boolean canReuseModel(BemPreviewFiles previous) {
+        return version != null && previous != null && version.equals(previous.version);
+    }
+
+    private static File checkedFile(File root, String path) throws IOException {
+        File file = new File(root, path);
+        if (!file.toPath().startsWith(root.toPath()) || !file.toPath().equals(file.toPath().toRealPath()) ||
+                !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
+            throw new FileNotFoundException();
+        return file;
     }
 
     InputStream open(String name) throws IOException {
@@ -50,11 +75,8 @@ final class BemPreviewFiles {
         Source source = MODEL.equals(name) ? model : null;
         if (MODEL.equals(name) && source == null) throw new FileNotFoundException();
         File root = source == null ? directory : gameAssets;
-        File file = new File(root, source == null ? name : source.path());
         // Recheck the entire path at request time, including any replaced parent directory.
-        if (!file.toPath().startsWith(root.toPath()) || !file.toPath().equals(file.toPath().toRealPath()) ||
-                !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
-            throw new FileNotFoundException();
+        File file = checkedFile(root, source == null ? name : source.path());
         SeekableByteChannel channel = Files.newByteChannel(file.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
         try {
             long length = channel.size();

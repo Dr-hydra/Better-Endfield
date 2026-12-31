@@ -18,59 +18,63 @@ internal abstract class VfsOverlay : IDisposable
     internal sealed record Record(string RelativePath, string Chunk, long Offset, long Size, bool Encrypted, long IvSeed);
 
     private readonly Dictionary<string, Record> records = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string> chunks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(string Layer, string Directory, string Name)> indices = new();
 
     protected abstract byte[] ReadChunk(string chunkId, long offset, int size);
-    protected abstract string ChunkLocation(string chunkId);
     protected abstract byte[] ReadIndex(string blockDirectory, string blockName);
 
-    protected abstract void Discover(out IEnumerable<(string Layer, string BlockDirectory, string BlockName)> blocks,
-                                    out IEnumerable<(string BlockDirectory, string BlockName, string ChunkId)> chunkFiles);
-
-    protected abstract string ChunkKey(string blockDirectory, string chunkFileStem);
-
-    protected Regex Target { get; }
+    protected abstract IEnumerable<(string Layer, string Directory, string Name)> Discover();
 
     public string Platform { get; }
+    public string ManifestPath => $"Bundles/{Platform}/manifest.hgmmap";
 
-    protected VfsOverlay(string platform)
-    {
-        Platform = platform;
-        Target = new Regex(
-            $@"^(?:Bundles/{Regex.Escape(platform)}/(?:manifest\.hgmmap|.+\.ab))$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    }
+    protected VfsOverlay(string platform) => Platform = platform;
 
     protected void Build()
     {
-        Discover(out var blocks, out var chunkFiles);
-        // Later overlay layers win, matching the engine's StreamingAssets -> Persistent order.
-        foreach (var (directory, _, chunkId) in chunkFiles)
-            chunks[ChunkKey(directory, chunkId)] = chunkId;
-        foreach (var (_, directory, name) in blocks)
+        indices.AddRange(Discover());
+        Resolve([ManifestPath], manifest: true);
+    }
+
+    // These are lookup hints for the current catalog, main and initial blocks.
+    // A moved or split entry falls back to the rest of its layer before we
+    // consult older files. Never let the packaged layer shadow an update.
+    public bool Resolve(IEnumerable<string> paths, bool manifest = false)
+    {
+        var missing = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        missing.ExceptWith(records.Keys);
+        bool Preferred(string name) => Path.GetFileNameWithoutExtension(name).ToUpperInvariant() switch
         {
+            "1CDDBF1F" => manifest,
+            "7064D8E2" or "0CE8FA57" => !manifest,
+            _ => false
+        };
+        foreach (var layer in indices.AsEnumerable().Reverse().GroupBy(i => i.Layer))
+        foreach (var (_, directory, name) in layer.OrderByDescending(i => Preferred(i.Name)))
+        {
+            if (missing.Count == 0) return true;
             byte[] blc;
             try { blc = ReadIndex(directory, name); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { continue; }
-            foreach (var record in ParseBlc(blc, Target))
+            foreach (var record in ParseBlc(blc, missing))
+            {
                 records[record.RelativePath] = record;
+                missing.Remove(record.RelativePath);
+            }
         }
+        return missing.Count == 0;
     }
 
-    public bool Has(string relativePath) => records.ContainsKey(relativePath);
+    public Record? Manifest => records.GetValueOrDefault(ManifestPath);
 
     public byte[]? TryRead(string relativePath)
     {
         if (!records.TryGetValue(relativePath, out var record)) return null;
         if (record.Size <= 0 || record.Size > 256L * 1024 * 1024) throw new InvalidDataException("Invalid VFS payload size.");
-        var location = ChunkLocation(record.Chunk);
-        if (!chunks.ContainsKey(record.Chunk)) throw new FileNotFoundException("Missing VFS chunk " + record.Chunk);
         var data = ReadChunk(record.Chunk, record.Offset, checked((int)record.Size));
         if (data.Length != record.Size) throw new InvalidDataException("Short VFS read for " + relativePath);
         return record.Encrypted ? DecryptPerFile(data, record.IvSeed) : data;
     }
-
-    protected int RecordCount => records.Count;
 
     protected static string Normalize(string value)
     {
@@ -86,7 +90,22 @@ internal abstract class VfsOverlay : IDisposable
         return normalized;
     }
 
-    private static IEnumerable<Record> ParseBlc(byte[] encrypted, Regex target)
+    private static string? WantedPath(ReadOnlySpan<byte> file, HashSet<string> wanted)
+    {
+        // Common case: hundreds of thousands of ASCII paths, only a few dozen
+        // matches. Compare against the plan without allocating a string per row.
+        if (file.StartsWith("Data/Bundles/"u8) && file.Length <= 256 &&
+            !file.Contains((byte)'\\') && !file.ContainsAnyExceptInRange((byte)' ', (byte)'~'))
+        {
+            Span<char> path = stackalloc char[256];
+            int n = Encoding.ASCII.GetChars(file[5..], path);
+            var lookup = wanted.GetAlternateLookup<ReadOnlySpan<char>>();
+            return lookup.TryGetValue(path[..n], out var match) ? match : null;
+        }
+        return wanted.TryGetValue(Normalize(Encoding.ASCII.GetString(file)), out var other) ? other : null;
+    }
+
+    private static List<Record> ParseBlc(byte[] encrypted, HashSet<string> wanted)
     {
         if (encrypted.Length < 12 + 4) throw new InvalidDataException("Truncated BLC header.");
         var nonce = encrypted.AsSpan(0, 12).ToArray();
@@ -129,7 +148,7 @@ internal abstract class VfsOverlay : IDisposable
             {
                 int fileNameLength = ReadU16(plain, ref offset);
                 if (fileNameLength < 0 || offset + fileNameLength > plain.Length) throw new InvalidDataException("Truncated BLC entry.");
-                var fileName = Encoding.ASCII.GetString(plain, offset, fileNameLength);
+                var fileName = plain.AsSpan(offset, fileNameLength);
                 offset += fileNameLength;
                 offset += 8 + 16 + 16; // filename hash, chunk md5, data md5
                 long fileOffset = BitConverter.ToInt64(plain, offset); offset += 8;
@@ -145,8 +164,8 @@ internal abstract class VfsOverlay : IDisposable
                 offset += 4; // file tag
                 if (hasExtension) offset += 4;
                 if (offset > plain.Length) throw new InvalidDataException("Truncated BLC entry.");
-                var relative = Normalize(fileName);
-                if (!target.IsMatch(relative)) continue;
+                var relative = WantedPath(fileName, wanted);
+                if (relative is null) continue;
                 result.Add(new Record(relative, chunkId, fileOffset, fileSize, encryptedFile, ivSeed));
             }
         }
@@ -228,6 +247,7 @@ internal abstract class VfsOverlay : IDisposable
 internal sealed class WindowsVfsOverlay : VfsOverlay
 {
     private readonly List<(string Layer, string Directory)> roots = new();
+    private readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
 
     public WindowsVfsOverlay(string gameRoot) : base(Detect(gameRoot))
     {
@@ -249,43 +269,26 @@ internal sealed class WindowsVfsOverlay : VfsOverlay
     private static string Detect(string gameRoot) =>
         Directory.Exists(Path.Combine(gameRoot, "Endfield_Data")) ? "Windows" : "Android";
 
-    protected override void Discover(out IEnumerable<(string Layer, string BlockDirectory, string BlockName)> blocks,
-                                    out IEnumerable<(string BlockDirectory, string BlockName, string ChunkId)> chunkFiles)
+    protected override IEnumerable<(string Layer, string Directory, string Name)> Discover()
     {
-        var discoveredBlocks = new List<(string, string, string)>();
-        var discoveredChunks = new List<(string, string, string)>();
         foreach (var (layer, root) in roots)
         {
             foreach (var directory in Directory.EnumerateDirectories(root).OrderBy(path => path, StringComparer.Ordinal))
             {
                 var name = Path.GetFileName(directory);
-                if (File.Exists(Path.Combine(directory, name + ".blc"))) discoveredBlocks.Add((layer, directory, name));
+                if (File.Exists(Path.Combine(directory, name + ".blc"))) yield return (layer, directory, name);
                 foreach (var chunk in Directory.EnumerateFiles(directory, "*.chk"))
-                    discoveredChunks.Add((directory, Path.GetFileNameWithoutExtension(chunk), Path.GetFileNameWithoutExtension(chunk)));
+                    paths[Path.GetFileNameWithoutExtension(chunk)] = chunk;
             }
         }
-        blocks = discoveredBlocks; chunkFiles = discoveredChunks;
     }
-
-    protected override string ChunkKey(string blockDirectory, string chunkFileStem) => chunkFileStem;
-
-    protected override string ChunkLocation(string chunkId) => chunkId;
 
     protected override byte[] ReadIndex(string blockDirectory, string blockName) =>
         File.ReadAllBytes(Path.Combine(blockDirectory, blockName + ".blc"));
 
     protected override byte[] ReadChunk(string chunkId, long offset, int size)
     {
-        string? path = null;
-        foreach (var (_, root) in roots)
-        {
-            foreach (var directory in Directory.EnumerateDirectories(root))
-            {
-                var candidate = Path.Combine(directory, chunkId + ".chk");
-                if (File.Exists(candidate)) path = candidate;
-            }
-        }
-        if (path is null) throw new FileNotFoundException("Missing VFS chunk " + chunkId);
+        if (!paths.TryGetValue(chunkId, out var path)) throw new FileNotFoundException("Missing VFS chunk " + chunkId);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (offset < 0 || size < 0 || offset + size > stream.Length) throw new InvalidDataException("VFS range outside chunk " + chunkId);
         stream.Seek(offset, SeekOrigin.Begin);
@@ -309,6 +312,7 @@ internal sealed class AndroidLayeredVfsOverlay : VfsOverlay
     private readonly string folder;
     private readonly string apk;
     private readonly Dictionary<string, ZipEntry> zipEntries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> packagedChunks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> chunkFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> blocks = new(StringComparer.OrdinalIgnoreCase);
     private FileStream? zip;
@@ -393,30 +397,18 @@ internal sealed class AndroidLayeredVfsOverlay : VfsOverlay
         }
     }
 
-    protected override void Discover(out IEnumerable<(string Layer, string BlockDirectory, string BlockName)> blockList,
-                                    out IEnumerable<(string BlockDirectory, string BlockName, string ChunkId)> chunkList)
+    protected override IEnumerable<(string Layer, string Directory, string Name)> Discover()
     {
-        var discoveredBlocks = new List<(string, string, string)>();
-        // Packaged blocks first so the downloaded folder layer overrides them.
-        foreach (var entry in zipEntries.Keys.Where(name => name.EndsWith(".blc", StringComparison.OrdinalIgnoreCase)).OrderBy(name => name, StringComparer.Ordinal))
+        foreach (var entry in zipEntries.Keys.OrderBy(name => name, StringComparer.Ordinal))
         {
-            var slash = entry.IndexOf('/');
-            if (slash <= 0) continue;
-            discoveredBlocks.Add(("StreamingAssets", "zip", entry));
+            if (entry.EndsWith(".chk", StringComparison.OrdinalIgnoreCase))
+                packagedChunks.TryAdd(Path.GetFileNameWithoutExtension(entry), entry);
+            else if (entry.EndsWith(".blc", StringComparison.OrdinalIgnoreCase) && entry.IndexOf('/') > 0)
+                yield return ("StreamingAssets", "zip", entry);
         }
         foreach (var (name, path) in blocks.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-            discoveredBlocks.Add(("Persistent", path, Path.GetFileNameWithoutExtension(path)));
-        var discoveredChunks = new List<(string, string, string)>();
-        foreach (var id in chunkFiles.Keys) discoveredChunks.Add(("Persistent", id, id));
-        foreach (var entry in zipEntries.Keys.Where(name => name.EndsWith(".chk", StringComparison.OrdinalIgnoreCase)))
-            discoveredChunks.Add(("StreamingAssets", "zip", Path.GetFileNameWithoutExtension(entry)));
-        blockList = discoveredBlocks;
-        chunkList = discoveredChunks;
+            yield return ("Persistent", path, name);
     }
-
-    protected override string ChunkKey(string blockDirectory, string chunkFileStem) => chunkFileStem;
-
-    protected override string ChunkLocation(string chunkId) => chunkId;
 
     protected override byte[] ReadIndex(string blockDirectory, string blockName)
     {
@@ -435,17 +427,7 @@ internal sealed class AndroidLayeredVfsOverlay : VfsOverlay
             handle.ReadExactly(data);
             return data;
         }
-        foreach (var (name, entry) in zipEntries)
-        {
-            if (!name.EndsWith("/" + chunkId + ".chk", StringComparison.OrdinalIgnoreCase)) continue;
-            if (offset < 0 || size < 0 || offset + size > entry.Size) throw new InvalidDataException("VFS range outside packaged chunk " + chunkId);
-            var data = new byte[size];
-            zip!.Seek(entry.DataOffset + offset, SeekOrigin.Begin);
-            zip.ReadExactly(data);
-            return data;
-        }
-        var grouped = zipEntries.Keys.FirstOrDefault(name => string.Equals(Path.GetFileNameWithoutExtension(name), chunkId, StringComparison.OrdinalIgnoreCase));
-        if (grouped is not null) return ReadZipRange(grouped, offset, size);
+        if (packagedChunks.TryGetValue(chunkId, out var entry)) return ReadZipRange(entry, offset, size);
         throw new FileNotFoundException("Missing VFS chunk " + chunkId);
     }
 
@@ -513,16 +495,8 @@ internal sealed class AndroidVfsOverlay : VfsOverlay
 
     private readonly Dictionary<string, string> blockDirectories = new(StringComparer.OrdinalIgnoreCase);
 
-    protected override void Discover(out IEnumerable<(string Layer, string BlockDirectory, string BlockName)> blocksOut,
-                                    out IEnumerable<(string BlockDirectory, string BlockName, string ChunkId)> chunkFiles)
-    {
-        blocksOut = blockDirectories.Select(pair => ("Persistent", pair.Value, pair.Key)).ToArray();
-        chunkFiles = chunkPaths.Select(pair => ("", pair.Key, pair.Key)).ToArray();
-    }
-
-    protected override string ChunkKey(string blockDirectory, string chunkFileStem) => chunkFileStem;
-
-    protected override string ChunkLocation(string chunkId) => chunkPaths.TryGetValue(chunkId, out var path) ? path : throw new FileNotFoundException("Missing VFS chunk " + chunkId);
+    protected override IEnumerable<(string Layer, string Directory, string Name)> Discover() =>
+        blockDirectories.Select(pair => ("Persistent", pair.Value, pair.Key));
 
     protected override byte[] ReadIndex(string blockDirectory, string blockName) =>
         Exec($"cat {Quote(blockDirectory + "/" + blockName + ".blc")}");

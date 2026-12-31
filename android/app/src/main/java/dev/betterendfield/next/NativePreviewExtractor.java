@@ -51,6 +51,7 @@ final class NativePreviewExtractor {
             File models = new File(root, "models");
             if (!models.isDirectory() && !models.mkdirs()) throw new IOException("Cannot create native preview cache");
             File temporary = new File(models, character + ".glb.tmp");
+            File plans = new File(root.getParentFile(), "android-ui-plans.json");
             File log = new File(root, "extract.log");
             try { if (temporary.exists()) temporary.delete(); } catch (SecurityException ignored) {}
             String library = context.getApplicationInfo().nativeLibraryDir;
@@ -67,6 +68,7 @@ final class NativePreviewExtractor {
                         "LD_LIBRARY_PATH=" + quote(library) + " MONO_PATH=" + quote(payload.getAbsolutePath()) + " " +
                         quote(launcher) + " " + quote(new File(payload, "BetterEndfield.NativePreview.dll").getAbsolutePath()) +
                         " --export-glb " + quote(character) + " --output-glb " + quote(temporary.getAbsolutePath()) +
+                        " --plan-cache " + quote(plans.getAbsolutePath()) +
                         " --game " + quote(vfs) + " --apk " + quote(sourceDir) +
                         " > " + quote(log.getAbsolutePath()) + " 2>&1; rc=$?; " +
                         "if [ $rc -eq 0 ] && [ -s " + quote(temporary.getAbsolutePath()) + " ]; then " +

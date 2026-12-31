@@ -63,21 +63,12 @@ internal static class GlbExporter
             var nodeMeshes = new Dictionary<int, List<int>>();
 
             var gltfTextureByProto = new Dictionary<int, int>();
-            for (int proto = 0; proto < model.TextureSources.Count; proto++)
+            PreviewWork.InOrder(model.TextureSources.Count, OperatingSystem.IsAndroid() ? 2 : 4,
+                i => EncodeTexture(model.TextureSources[i]), (proto, result) =>
             {
+                if (result.Error != null) { warn?.Invoke(result.Error); return; }
                 var source = model.TextureSources[proto];
-                byte[]? rgba;
-                int width = source.Width, height = source.Height;
-                try { rgba = Decode(source, ref width, ref height); }
-                catch (Exception error) when (error is IOException or InvalidDataException or OverflowException
-                    or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException)
-                {
-                    warn?.Invoke($"Cannot preview albedo {source.Name}: {error.Message}");
-                    continue;
-                }
-                if (rgba is null) { warn?.Invoke("Unsupported local texture format: " + source.Name); continue; }
-                var png = Png.Encode(width, height, rgba);
-                var view = AddView(png.Span, null);
+                var view = AddView(result.Bytes.Span, null);
                 images.Add(new Dictionary<string, object?>
                 {
                     ["name"] = source.Name,
@@ -86,7 +77,7 @@ internal static class GlbExporter
                 });
                 gltfTextureByProto[proto] = textures.Count;
                 textures.Add(new Dictionary<string, object?> { ["source"] = images.Count - 1, ["sampler"] = 0 });
-            }
+            });
 
             // Each mesh and its skin are appended together and share an index.
             foreach (var mesh in model.MeshData)
@@ -218,70 +209,72 @@ internal static class GlbExporter
 
         private void BuildAnimations(Model model, string scratch, Action<string>? warn)
         {
-            var boneCount = model.Bones.Count;
-            foreach (var clip in model.Clips)
+            (Motion.Samples? Samples, string? Error) Sample(int index)
             {
-                var output = Path.Combine(scratch, "motion-" + Guid.NewGuid().ToString("N") + ".bin");
-                try
-                {
-                    var decoded = clip.Decode(scratch, output, model.Bones);
-                    if (decoded.frames <= 0 || decoded.rate <= 0 || decoded.width != 10) throw new InvalidDataException("Invalid decoded motion dimensions.");
-                    var bytes = File.ReadAllBytes(output);
-                    if (bytes.Length != (long)decoded.frames * boneCount * 10 * sizeof(float)) throw new InvalidDataException("Truncated decoded motion.");
-                    var times = new float[decoded.frames];
-                    for (int f = 0; f < times.Length; f++) times[f] = f / decoded.rate;
-                    int? fullTime = null, endpointTime = null;
-                    var values = new float[decoded.frames * 4]; // Reuse one channel buffer for the whole clip.
-                    var samplers = new List<object>();
-                    var channels = new List<object>();
-
-                    void AddChannel(string path, int bone, int offset, ReadOnlySpan<float> signs)
-                    {
-                        var frames = MemoryMarshal.Cast<byte, float>(bytes);
-                        int width = signs.Length;
-                        for (int frame = 0; frame < times.Length; frame++)
-                        {
-                            int source = (frame * boneCount + bone) * 10 + offset;
-                            for (int c = 0; c < width; c++)
-                                values[frame * width + c] = frames[source + c] * signs[c];
-                        }
-
-                        // Compare exact bits, including signed zero. Both endpoints keep the
-                        // duration even if every channel in the clip is constant.
-                        var bits = MemoryMarshal.Cast<float, int>(values.AsSpan(0, times.Length * width));
-                        bool constant = times.Length > 2 && bits[width..].SequenceEqual(bits[..^width]);
-                        int input = constant
-                            ? endpointTime ??= AddTimeAccessor([times[0], times[^1]])
-                            : fullTime ??= AddTimeAccessor(times);
-                        int outputAccessor = AddFloatAccessor(values, width == 4 ? "VEC4" : "VEC3",
-                            constant ? 2 : times.Length, null, false);
-                        samplers.Add(new { input, output = outputAccessor, interpolation = "LINEAR" });
-                        channels.Add(new { sampler = samplers.Count - 1, target = new { node = bone, path } });
-                    }
-
-                    for (int track = 0; track < clip.Tracks.Length; track++)
-                    {
-                        var bone = clip.Tracks[track];
-                        if (bone < 0 || bone >= boneCount) continue;
-                        var flags = clip.Channels[track];
-                        if ((flags & 2) != 0) AddChannel("rotation", bone, 0, [1f, -1f, -1f, 1f]);
-                        if ((flags & 1) != 0) AddChannel("translation", bone, 4, [-1f, 1f, 1f]);
-                        if ((flags & 4) != 0) AddChannel("scale", bone, 7, [1f, 1f, 1f]);
-                    }
-                    if (channels.Count == 0) continue;
-                    animations.Add(new Dictionary<string, object?>
-                    {
-                        ["name"] = clip.Name,
-                        ["samplers"] = samplers,
-                        ["channels"] = channels
-                    });
-                }
+                var clip = model.Clips[index];
+                try { return (clip.Decode(scratch, model.Bones), null); }
                 catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException)
                 {
-                    warn?.Invoke(clip.Name + ": " + error.Message);
+                    return (null, clip.Name + ": " + error.Message);
                 }
-                finally { try { File.Delete(output); } catch (IOException) { } }
             }
+
+            PreviewWork.InOrder(model.Clips.Count, OperatingSystem.IsAndroid() ? 2 : 4, Sample, (i, result) =>
+            {
+                if (result.Samples is { } samples) AddAnimation(model.Clips[i], model.Bones.Count, samples);
+                else warn?.Invoke(result.Error!);
+            });
+        }
+
+        private void AddAnimation(Motion clip, int boneCount, Motion.Samples decoded)
+        {
+            var times = new float[decoded.Frames];
+            for (int f = 0; f < times.Length; f++) times[f] = f / decoded.Rate;
+            int? fullTime = null, endpointTime = null;
+            var values = new float[decoded.Frames * 4]; // Reuse one channel buffer for the whole clip.
+            var samplers = new List<object>();
+            var channels = new List<object>();
+
+            void AddChannel(string path, int bone, int offset, ReadOnlySpan<float> signs)
+            {
+                var frames = decoded.Values;
+                int width = signs.Length;
+                for (int frame = 0; frame < times.Length; frame++)
+                {
+                    int source = (frame * boneCount + bone) * 10 + offset;
+                    for (int c = 0; c < width; c++)
+                        values[frame * width + c] = frames[source + c] * signs[c];
+                }
+
+                // Compare exact bits, including signed zero. Both endpoints keep the
+                // duration even if every channel in the clip is constant.
+                var bits = MemoryMarshal.Cast<float, int>(values.AsSpan(0, times.Length * width));
+                bool constant = times.Length > 2 && bits[width..].SequenceEqual(bits[..^width]);
+                int input = constant
+                    ? endpointTime ??= AddTimeAccessor([times[0], times[^1]])
+                    : fullTime ??= AddTimeAccessor(times);
+                int outputAccessor = AddFloatAccessor(values, width == 4 ? "VEC4" : "VEC3",
+                    constant ? 2 : times.Length, null, false);
+                samplers.Add(new { input, output = outputAccessor, interpolation = "LINEAR" });
+                channels.Add(new { sampler = samplers.Count - 1, target = new { node = bone, path } });
+            }
+
+            for (int track = 0; track < clip.Tracks.Length; track++)
+            {
+                var bone = clip.Tracks[track];
+                if (bone < 0 || bone >= boneCount) continue;
+                var flags = clip.Channels[track];
+                if ((flags & 2) != 0) AddChannel("rotation", bone, 0, [1f, -1f, -1f, 1f]);
+                if ((flags & 1) != 0) AddChannel("translation", bone, 4, [-1f, 1f, 1f]);
+                if ((flags & 4) != 0) AddChannel("scale", bone, 7, [1f, 1f, 1f]);
+            }
+            if (channels.Count == 0) return;
+            animations.Add(new Dictionary<string, object?>
+            {
+                ["name"] = clip.Name,
+                ["samplers"] = samplers,
+                ["channels"] = channels
+            });
         }
 
         private int AddTimeAccessor(float[] times)
@@ -378,6 +371,22 @@ internal static class GlbExporter
             writer.Write(checked((uint)binLength));
             writer.Write(0x004E4942u);
             binary.WriteTo(stream);
+        }
+    }
+
+    private static (ReadOnlyMemory<byte> Bytes, string? Error) EncodeTexture(NativeTextureSource source)
+    {
+        int width = source.Width, height = source.Height;
+        try
+        {
+            var rgba = Decode(source, ref width, ref height);
+            if (rgba is null) return (default, "Unsupported local texture format: " + source.Name);
+            return (Png.Encode(width, height, rgba), null);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or OverflowException
+            or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException)
+        {
+            return (default, $"Cannot preview albedo {source.Name}: {error.Message}");
         }
     }
 

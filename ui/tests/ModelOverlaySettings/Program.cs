@@ -70,6 +70,19 @@ static class Program
         Expect(Read("game-0.bin") == -1, "Missing extracted GLB must not fall back to a scene file.");
         File.WriteAllBytes(model, [75]);
         Expect(Read("game-0.bin") == 75, "Extracted model was not read on demand.");
+        var first = Map();
+        Expect(!first.CanReuseModel(files), "Missing source was considered reusable.");
+        if (OperatingSystem.IsWindows())
+            Expect(Map().CanReuseModel(first), "Unchanged base GLB was not reusable.");
+        var modified = File.GetLastWriteTimeUtc(model).AddMinutes(-1);
+        File.SetLastWriteTimeUtc(model, modified);
+        var updated = Map();
+        Expect(!updated.CanReuseModel(first), "In-place GLB update reused the previous scene.");
+        var replacement = Path.Combine(models, "replacement.glb");
+        File.WriteAllBytes(replacement, [76]);
+        File.SetLastWriteTimeUtc(replacement, modified);
+        File.Move(replacement, model, true);
+        Expect(!Map().CanReuseModel(updated), "Equal-length replacement with preserved mtime reused the old GLB.");
         foreach (string name in new[] { "local-files.json", "unknown.bin", "../outside.glb", "game-0.bin/../0.bin",
                                         "game-0.bin:payload", "game-1.bin", "motion-1.bin", "game-0.bin\n", "game-0.bin.exe" })
             Expect(Read(name) == -1, $"Unexpected preview leaf accepted: {name}");

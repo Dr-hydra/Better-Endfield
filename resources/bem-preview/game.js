@@ -164,14 +164,21 @@ window.BemGame = (() => {
       loadAnimation:async clip=>rig.animation(model,clip.animation)};
   }
 
-  async function prepare(scene,id) {
+  async function prepare(scene,id,previous) {
     if (scene.bem?.schema!==1) return scene;
     // A plan-only package has no authored geometry. Showing the original
     // character would imply that the attachment had actually been built.
     if (scene.prefabSummary && !scene.bem.components?.length && !scene.meshes.length) return scene;
     scene.warnings ??= [];
     if (scene.local?.model) {
-      try { return build(scene,await BemGltf.open(id,scene.local.model)); }
+      try {
+        const reuse=scene.bem.targetId && scene.bem.targetId===previous?.bem?.targetId &&
+          scene.bem.kind===previous.bem.kind ? previous.baseModel : null;
+        const model=await BemGltf.open(id,scene.local.model,reuse);
+        const result=build(scene,model);
+        result.baseModel=model;
+        return result;
+      }
       catch (e) { scene.warnings.push('Base model omitted · '+e.message); }
     }
     try { return build(scene,null); }

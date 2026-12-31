@@ -1095,6 +1095,8 @@ public sealed partial class BeRpcDispatcher
             };
             foreach (string value in new[] { "--export-glb", character, "--output-glb", temporary })
                 startInfo.ArgumentList.Add(value);
+            startInfo.ArgumentList.Add("--plan-cache");
+            startInfo.ArgumentList.Add(Path.Combine(cacheRoot, windows ? "windows-ui-plans.json" : "android-ui-plans.json"));
             if (windows)
             {
                 startInfo.ArgumentList.Add("--game"); startInfo.ArgumentList.Add(gameRoot);

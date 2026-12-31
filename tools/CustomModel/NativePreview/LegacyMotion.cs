@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using AnimeStudio;
 
 namespace NativePreview;
@@ -60,7 +59,7 @@ internal sealed class LegacyMotion
 				denseRate = denseClip?.m_SampleRate ?? 0f;
 				stream = clip2.m_StreamedClip?.data ?? Array.Empty<uint>();
 				constants = clip2.m_ConstantClip?.data ?? Array.Empty<float>();
-				StreamedClip streamedClip = clip2.m_StreamedClip;
+				StreamedClip? streamedClip = clip2.m_StreamedClip;
 				if ((streamedClip != null && streamedClip.curveCount > int.MaxValue) || (denseClip != null && denseClip.m_CurveCount > int.MaxValue))
 				{
 					throw new InvalidDataException("Invalid legacy curve count.");
@@ -210,7 +209,7 @@ internal sealed class LegacyMotion
 		}
 	}
 
-	public Motion.Decoded Decode(string output, List<Bone> bones, int[] tracks)
+	public Motion.Samples Decode(List<Bone> bones, int[] tracks)
 	{
 		if (tracks.Length != trackCount || tracks.Any((int i) => i < -1 || i >= bones.Count) || bones.Count == 0 || (long)frames * (long)bones.Count > 53687091 || bones.Any((Bone b) => b.rest.Length != 10 || !b.rest.All(float.IsFinite)))
 		{
@@ -221,71 +220,60 @@ internal sealed class LegacyMotion
 		float[] array3 = new float[streamCount + denseCount + constants.Length];
 		constants.CopyTo(array3, streamCount + denseCount);
 		float[] array4 = bones.SelectMany((Bone b) => b.rest).ToArray();
-		string text = output + "." + Guid.NewGuid().ToString("N") + ".part";
-		try
+		var poses = GC.AllocateUninitializedArray<float>(checked(array4.Length * frames));
+		for (int num = 0; num < frames; num++)
 		{
-			using (FileStream fileStream = File.Create(text))
+			double num2 = ((num > 0 && num == frames - 1) ? ((double)stop) : ((double)start + (double)num / (double)rate));
+			float num3 = (float)num2;
+			for (int num4 = 0; num4 < streamCount; num4++)
 			{
-				for (int num = 0; num < frames; num++)
+				List<Key> list = array[num4];
+				int num5;
+				for (num5 = array2[num4]; num5 + 1 < list.Count && list[num5 + 1].Time <= num3; num5++)
 				{
-					double num2 = ((num > 0 && num == frames - 1) ? ((double)stop) : ((double)start + (double)num / (double)rate));
-					float num3 = (float)num2;
-					for (int num4 = 0; num4 < streamCount; num4++)
+				}
+				array2[num4] = num5;
+				Key key = list[num5];
+				double num6 = (double)num3 - (double)key.Time;
+				array3[num4] = ((num6 <= 0.0 || num5 == list.Count - 1) ? key.D : ((float)((((double)key.A * num6 + (double)key.B) * num6 + (double)key.C) * num6 + (double)key.D)));
+			}
+			if (denseCount > 0)
+			{
+				SampleDense(num2, array3.AsSpan(streamCount, denseCount));
+			}
+			foreach (Binding binding in bindings)
+			{
+				int num7 = tracks[binding.Track];
+				if (num7 < 0)
+				{
+					continue;
+				}
+				Span<float> span = array3.AsSpan(binding.Curve, binding.Width);
+				Span<float> destination = array4.AsSpan(num7 * 10 + binding.Offset, binding.Width);
+				Span<float> span2 = span;
+				for (int num8 = 0; num8 < span2.Length; num8++)
+				{
+					if (!float.IsFinite(span2[num8]))
 					{
-						List<Key> list = array[num4];
-						int num5;
-						for (num5 = array2[num4]; num5 + 1 < list.Count && list[num5 + 1].Time <= num3; num5++)
-						{
-						}
-						array2[num4] = num5;
-						Key key = list[num5];
-						double num6 = (double)num3 - (double)key.Time;
-						array3[num4] = ((num6 <= 0.0 || num5 == list.Count - 1) ? key.D : ((float)((((double)key.A * num6 + (double)key.B) * num6 + (double)key.C) * num6 + (double)key.D)));
+						throw new InvalidDataException("Non-finite legacy transform.");
 					}
-					if (denseCount > 0)
+				}
+				span.CopyTo(destination);
+				if (binding.Width == 4)
+				{
+					float num9 = MathF.Sqrt(destination[0] * destination[0] + destination[1] * destination[1] + destination[2] * destination[2] + destination[3] * destination[3]);
+					if (!float.IsFinite(num9) || num9 < 1E-08f)
 					{
-						SampleDense(num2, array3.AsSpan(streamCount, denseCount));
+						throw new InvalidDataException("Invalid legacy rotation.");
 					}
-					foreach (Binding binding in bindings)
+					for (int num10 = 0; num10 < 4; num10++)
 					{
-						int num7 = tracks[binding.Track];
-						if (num7 < 0)
-						{
-							continue;
-						}
-						Span<float> span = array3.AsSpan(binding.Curve, binding.Width);
-						Span<float> destination = array4.AsSpan(num7 * 10 + binding.Offset, binding.Width);
-						Span<float> span2 = span;
-						for (int num8 = 0; num8 < span2.Length; num8++)
-						{
-							if (!float.IsFinite(span2[num8]))
-							{
-								throw new InvalidDataException("Non-finite legacy transform.");
-							}
-						}
-						span.CopyTo(destination);
-						if (binding.Width == 4)
-						{
-							float num9 = MathF.Sqrt(destination[0] * destination[0] + destination[1] * destination[1] + destination[2] * destination[2] + destination[3] * destination[3]);
-							if (!float.IsFinite(num9) || num9 < 1E-08f)
-							{
-								throw new InvalidDataException("Invalid legacy rotation.");
-							}
-							for (int num10 = 0; num10 < 4; num10++)
-							{
-								destination[num10] /= num9;
-							}
-						}
+						destination[num10] /= num9;
 					}
-					fileStream.Write(MemoryMarshal.AsBytes(array4.AsSpan()));
 				}
 			}
-			File.Move(text, output, overwrite: true);
+			array4.CopyTo(poses, num * array4.Length);
 		}
-		finally
-		{
-			File.Delete(text);
-		}
-		return new Motion.Decoded(trackCount, frames, 10, rate, -1);
+		return new Motion.Samples(frames, rate, poses);
 	}
 }

@@ -359,7 +359,9 @@ Friend Class BemPreviewView
                 SceneId = id
                 SceneFiles = localFiles
                 If expired IsNot Nothing Then Await DeleteTemporaryDirectoryAsync(Path.Combine(Directory, "data", expired))
-                If Not IsClosed Then Await View.ExecuteScriptAsync("window.bemPreviewLoad(" & JsonSerializer.Serialize(id) & ")")
+                Dim reuseScene = If(localFiles.CanReuseModel(PreviousSceneFiles), PreviousSceneId, "")
+                If Not IsClosed Then Await View.ExecuteScriptAsync("window.bemPreviewLoad(" &
+                    JsonSerializer.Serialize(id) & "," & JsonSerializer.Serialize(reuseScene) & ")")
             Catch ex As OperationCanceledException
                 If IsClosed OrElse Lifetime.IsCancellationRequested Then Return
                 failure = TrSource("预览读取超时，请重试。")

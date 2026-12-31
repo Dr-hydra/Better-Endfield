@@ -1,7 +1,6 @@
-using System.Diagnostics;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AnimeStudio;
-using Beyond.ManifestBinary;
 
 namespace NativePreview;
 
@@ -18,30 +17,83 @@ internal sealed class GameFiles : IDisposable
     private readonly string scratch;
     private readonly string platform;
     private readonly VfsOverlay overlay;
+    private readonly string? planCache;
+    private readonly string catalog;
+    private bool reused;
 
     public IEnumerable<string> Characters => plans.Keys.Order(StringComparer.Ordinal);
 
-    public GameFiles(string repository, string game, string work, string unpacker, AndroidTarget? android)
-        : this(work, android is null ? new WindowsVfsOverlay(game) : new AndroidVfsOverlay(android)) { }
+    private sealed record PlanCache(string Catalog, Dictionary<string, string[]> Plans);
 
-    public GameFiles(string work, VfsOverlay source)
+    public GameFiles(string work, VfsOverlay source, string? planCache, string? requested)
     {
         scratch = work;
         overlay = source;
         platform = overlay.Platform;
-        var manifest = overlay.TryRead($"Bundles/{platform}/manifest.hgmmap")
+        var entry = overlay.Manifest ?? throw new FileNotFoundException("manifest.hgmmap was not found in the game VFS.");
+        // The game's chunk identity and range change with its manifest. The cache
+        // stores this identity and relative names only, never assets or host paths.
+        catalog = $"1:{platform}:{entry.Chunk}:{entry.Offset}:{entry.Size}";
+        this.planCache = planCache;
+        reused = planCache != null && LoadCache(planCache, catalog, requested);
+        if (!reused) RefreshPlans();
+    }
+
+    private void RefreshPlans()
+    {
+        reused = false;
+        plans.Clear();
+        var manifest = overlay.TryRead(overlay.ManifestPath)
             ?? throw new FileNotFoundException("manifest.hgmmap was not found in the game VFS.");
         BuildPlans(manifest);
+        if (planCache != null) SaveCache(planCache, catalog);
+    }
+
+    private bool LoadCache(string path, string key, string? requested)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var cache = JsonSerializer.Deserialize<PlanCache>(stream);
+            if (cache?.Catalog != key || cache.Plans is not { Count: > 0 } ||
+                (requested != null && !cache.Plans.ContainsKey(requested.ToLowerInvariant()))) return false;
+            var bundle = new Regex(@"\ABundles/" + platform + @"/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.ab\z");
+            foreach (var (character, paths) in cache.Plans)
+            {
+                if (!Regex.IsMatch(character, @"\Achr_[0-9]{4}_[a-z0-9_]+\z") ||
+                    paths is not { Length: > 0 } || paths.Any(p => p == null || !bundle.IsMatch(p)) ||
+                    paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length) return false;
+            }
+            foreach (var pair in cache.Plans) plans.Add(pair.Key, pair.Value);
+            Console.WriteLine($"Reused {plans.Count} UI prefab plans for this manifest.");
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
+    }
+
+    private void SaveCache(string path, string key)
+    {
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                JsonSerializer.Serialize(file, new PlanCache(key, plans));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temp); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private void BuildPlans(byte[] manifestBytes)
     {
-        var scheme = new ManifestDataBinary().InitBinary(manifestBytes);
-        var byIndex = scheme.Bundles.ToDictionary(bundle => bundle.bundleIndex);
+        var (assets, byIndex, assetCount) = PreviewManifest.Read(manifestBytes);
         var prefab = new Regex(
-            @"^assets/beyond/dynamicassets/gameplay/prefabs/uimodels/(chr_[0-9]{4}_[a-z0-9_]+)_uimodel\.prefab$",
+            "^" + PreviewManifest.Folder + @"(chr_[0-9]{4}_[a-z0-9_]+)_uimodel\.prefab$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        foreach (var asset in scheme.Assets)
+        foreach (var asset in assets)
         {
             var match = prefab.Match(asset.path ?? "");
             if (!match.Success) continue;
@@ -61,25 +113,35 @@ internal sealed class GameFiles : IDisposable
             plans[character] = bundles.ToArray();
         }
         if (plans.Count == 0) throw new InvalidDataException("No character UI prefabs in this manifest.");
-        Console.WriteLine($"Found {plans.Count} character UI prefabs in {scheme.Assets.Count} assets.");
+        Console.WriteLine($"Found {plans.Count} character UI prefabs in {assetCount} assets.");
     }
 
     public Model Load(string character)
     {
         if (!plans.TryGetValue(character, out var bundles)) throw new InvalidDataException("Unknown character " + character + ".");
+        if (!overlay.Resolve(bundles) && reused)
+        {
+            // A stale name is local to the cached plan. Recover once from the actual catalog.
+            RefreshPlans();
+            if (!plans.TryGetValue(character, out bundles)) throw new InvalidDataException("Unknown character " + character + ".");
+            overlay.Resolve(bundles);
+        }
         var input = Path.Combine(scratch, "input");
         if (Directory.Exists(input)) Directory.Delete(input, true);
         Directory.CreateDirectory(input);
         try
         {
-            foreach (var relative in bundles)
+            // Only stage independent files concurrently. AnimeStudio's type flags,
+            // object tables and stream-backed pointers belong to a single reader.
+            var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, PreviewWork.Workers) };
+            Parallel.ForEach(bundles, options, relative =>
             {
                 var bytes = overlay.TryRead(relative)
                     ?? throw new FileNotFoundException("Missing game bundle " + relative + ".");
                 var destination = Path.Combine(input, relative.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 File.WriteAllBytes(destination, bytes);
-            }
+            });
             var files = Directory.GetFiles(input, "*.ab", SearchOption.AllDirectories);
             if (files.Length != bundles.Length) throw new InvalidDataException($"Incomplete prefab dependencies. {files.Length}/{bundles.Length}");
             var reader = new AssetsManager

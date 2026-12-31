@@ -11,7 +11,6 @@ window.BemGltf = (() => {
   }
   const natural = n => Number.isSafeInteger(n) && n >= 0;
   async function bytes(id, blob) {
-    check(blob === 'game-0.bin', 'invalid session entry');
     const response = await fetch('/data/'+encodeURIComponent(id)+'/'+blob);
     check(response.ok, 'missing file');
     return new Uint8Array(await response.arrayBuffer());
@@ -71,13 +70,25 @@ window.BemGltf = (() => {
   }
 
   class BinaryModel {
-    static async open(id, file) {
-      return new BinaryModel(id, file, await bytes(id,file.blob));
+    static async open(id, file, previous) {
+      check(file.blob === 'game-0.bin', 'invalid session entry');
+      return new BinaryModel(id, file, previous || await bytes(id,file.blob));
     }
 
     constructor(id, file, raw) {
-      check(raw.byteLength>=24 && raw.byteLength<=256*1024*1024,'file size');
       this.id=id;
+      this.cache=new Map();
+      this.decoded=0;
+      // Share only the immutable GLB and parsed node graph. Accessors, poses,
+      // animation bindings and decode budgets belong to the new scene.
+      if (raw instanceof BinaryModel) {
+        this.doc=raw.doc;
+        this.buffers=raw.buffers;
+        this.order=raw.order;
+        this.indices=raw.indices;
+        return;
+      }
+      check(raw.byteLength>=24 && raw.byteLength<=256*1024*1024,'file size');
       const view=new DataView(raw.buffer,raw.byteOffset,raw.byteLength);
       const u32=i=>view.getUint32(i,true);
       check(u32(0)===0x46546c67 && u32(4)===2 && u32(8)===raw.byteLength,'GLB header');
@@ -85,8 +96,6 @@ window.BemGltf = (() => {
       const doc=this.doc=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw.subarray(20,20+u32(12))));
       check(doc.asset?.version==='2.0','version');
       this.buffers=new Map();
-      this.cache=new Map();
-      this.decoded=0;
       for (let at=20+u32(12); at<raw.length;) {
         check(at+8<=raw.length,'chunk header');
         const size=u32(at), type=u32(at+4);
@@ -143,7 +152,8 @@ window.BemGltf = (() => {
       if (!image) return null;
       const view=this.doc.bufferViews?.[image.bufferView];
       if (!view || !this.buffers.has(view.buffer)) return null;
-      return {source:index,name:String(image.name || ''),family:'image',srgb:true,
+      // Object identity only survives while the host confirms the same GLB.
+      return {source:index,name:String(image.name || ''),family:'image',srgb:true,cacheKey:image,
               blob:this.view(image.bufferView),mime:image.mimeType};
     }
 

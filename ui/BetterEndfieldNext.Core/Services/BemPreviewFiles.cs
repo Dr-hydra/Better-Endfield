@@ -13,6 +13,8 @@ public sealed class BemPreviewFiles
     private readonly string directory;
     private readonly Source? model;
     private sealed record Source(string Root, string Relative, long Size);
+    private sealed record ModelVersion(Source Source, ulong Volume, Guid FileId, DateTime Modified);
+    private readonly ModelVersion? version;
 
     public BemPreviewFiles(string directory, string gameAssets)
     {
@@ -33,14 +35,23 @@ public sealed class BemPreviewFiles
                 !entry.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
                 !size.TryGetInt64(out long length) || length is <= 0 or > MaxSourceBytes) return;
             string relative = path.GetString()!;
-            if (Regex.IsMatch(relative, @"\Amodels/chr_[0-9]{4}_[a-z0-9_]+\.glb\z"))
-                model = new(gameAssets, relative, length);
+            if (!Regex.IsMatch(relative, @"\Amodels/chr_[0-9]{4}_[a-z0-9_]+\.glb\z")) return;
+            model = new(gameAssets, relative, length);
+            // The same cache path can be atomically replaced. Inspect the verified
+            // handle, without reading any GLB content or exposing its identity.
+            if (!OperatingSystem.IsWindows()) return;
+            using var file = Open("game-0.bin");
+            if (file is not null && GetFileInformationByHandleEx(file.SafeFileHandle, FileIdInfo,
+                    out var identity, (uint)Marshal.SizeOf<FileIdentity>()) && identity.Id != Guid.Empty)
+                version = new(model, identity.Volume, identity.Id, File.GetLastWriteTimeUtc(file.SafeFileHandle));
         }
         catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
         {
             // A damaged optional index must not hide the BEM's own meshes.
         }
     }
+
+    public bool CanReuseModel(BemPreviewFiles? previous) => version is not null && version == previous?.version;
 
     public FileStream? Open(string name)
     {
@@ -91,4 +102,15 @@ public sealed class BemPreviewFiles
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint capacity, uint flags);
+
+    private const int FileIdInfo = 18;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdentity
+    {
+        public ulong Volume;
+        public Guid Id;
+    }
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass,
+        out FileIdentity identity, uint size);
 }

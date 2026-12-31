@@ -16,6 +16,8 @@
 
 - Windows 从管理器设置中的游戏程序路径定位游戏目录。Android 从框架作用域读取包名，用游戏 APK 和对应的 `files/VFS` 提取角色。Android 首次提取需要授予管理器 Root 权限。
 - 第一次预览角色时会在本机生成一份包含模型、贴图、骨架和动作的 GLB。后续可以复用该角色的缓存。原版模型不可用时仍能查看 BEM 自带内容，纯贴图包可能没有可显示的网格。
+- 两端会并行处理资源清单、贴图和动作。首次打开其他角色时，管理器会复用当前游戏版本的角色依赖列表。游戏清单变化或列表损坏时会重新读取。
+- 在同一预览页调整选项时，若宿主确认原版模型文件未变，页面会复用已读取的模型和贴图，并按新选项重新计算绑定。切换角色或替换模型文件会重新读取。
 - 当 Windows 没有可用的游戏安装时，开发者也可通过 `BE_PREVIEW_ADB` 指定 ADB，使用 `BE_PREVIEW_SERIAL` 和 `BE_PREVIEW_PACKAGE` 指定设备及游戏包名。
 - 使用 Windows 创作工具时，运行 `BetterEndfieldNext.BemTools.exe preview package.bem --game "D:\Arknights Endfield"`，打开终端显示的本机地址。预览需要 Node.js 18 或以上版本，提取角色还需要 .NET 10 运行时。工具中的调整不会写回原包。
 

@@ -17,7 +17,7 @@ internal static class Program
         {
             if (args.Contains("--help") || args.Contains("-h"))
             {
-                Console.WriteLine("BetterEndfield.NativePreview --export-glb <character> --output-glb <file> [--game <dir> | --android --adb <adb> [--serial s] [--package p] [--adb-root]]");
+                Console.WriteLine("BetterEndfield.NativePreview --export-glb <character> --output-glb <file> [--plan-cache <file>] [--game <dir> [--apk <file>] | --android --adb <adb> [--serial s] [--package p] [--adb-root]]");
                 return 0;
             }
             if (args.Contains("--list"))
@@ -92,12 +92,16 @@ internal static class Program
         string? game = android is null ? (Option(args, "--game") ?? Environment.GetEnvironmentVariable("BE_GAME_DIR") ?? FindGame()) : "";
         if (android is null && (string.IsNullOrWhiteSpace(game) || !Directory.Exists(game)))
             throw new DirectoryNotFoundException("Cannot find the installed game directory. Pass --game or set BE_GAME_DIR.");
-        string unpacker = Option(args, "--unpacker") ?? Path.Combine(repository, "tools", "EndfieldUnpacker");
         Directory.CreateDirectory(work);
         string? apk = Option(args, "--apk");
-        if (android is null && !string.IsNullOrWhiteSpace(apk))
-            return new GameFiles(work, new AndroidLayeredVfsOverlay(game ?? "", apk));
-        return new GameFiles(repository, game ?? "", work, unpacker, android);
+        VfsOverlay source = android != null ? new AndroidVfsOverlay(android)
+            : !string.IsNullOrWhiteSpace(apk) ? new AndroidLayeredVfsOverlay(game!, apk)
+            : new WindowsVfsOverlay(game!);
+        try
+        {
+            return new GameFiles(work, source, Option(args, "--plan-cache"), Option(args, "--export-glb") ?? Option(args, "--check"));
+        }
+        catch { source.Dispose(); throw; }
     }
 
     private static string? FindGame()

@@ -41,11 +41,25 @@
       draws: [{ indicesBlob: '2.bin', textures: [], count: 3 }]
     }))
   }
-  let version = 0, id
+  let version = 0, id, modelReads = 0
+  function originalModel() {
+    const payload = new TextEncoder().encode(JSON.stringify({
+      asset: {version:'2.0'}, nodes: ['A','B'].map((name,mesh)=>({name,mesh})),
+      meshes: ['A','B'].map(name=>({name,primitives:[]}))
+    }))
+    const bytes = new Uint8Array(20 + Math.ceil(payload.length / 4) * 4).fill(32)
+    new Uint32Array(bytes.buffer,0,5).set([0x46546c67,2,bytes.length,bytes.length-20,0x4e4f534a])
+    bytes.set(payload,20)
+    return bytes.buffer
+  }
   window.fetch = async path => {
     const file = path.split('/').pop()
     check(path === '/data/' + id + '/' + file, 'unexpected resource request')
     if (file === 'scene.json') return { ok: true, json: async () => structuredClone(scene) }
+    if (file === 'game-0.bin') {
+      modelReads++
+      return {ok:true, arrayBuffer:async()=>originalModel()}
+    }
     check(Object.hasOwn(blobs, file), 'unexpected file ' + file)
     return { ok: true, arrayBuffer: async () => blobs[file].buffer }
   }
@@ -54,15 +68,16 @@
     check(message?.type === type, 'expected ' + type + ', received ' + JSON.stringify(message))
     return message
   }
-  async function load(selection, parameters, resource = scene.resources[0]?.id ?? '') {
+  async function load(selection, parameters, resource = scene.resources[0]?.id ?? '', reuse = false) {
     const message = receive('load')
     check(message.selection === selection && message.parameters === parameters, 'draft payload')
     check((message.resource || scene.resources[0]?.id || '') === resource && message.gpu.maxTextureSize > 0, 'resource or GPU')
     check(el('save').disabled && el('reload').disabled, 'load in progress')
     Object.assign(scene, { resource, selection: selection ?? saved.selection, parameters: parameters ?? saved.parameters })
     scene.bem.resourceId = resource
+    const previous = id
     id = String(++version).padStart(32, '0')
-    await window.bemPreviewLoad(id)
+    await window.bemPreviewLoad(id, reuse ? previous : '')
     check(receive('loaded').id === id && !messages.length, 'load acknowledgement')
     check(el('name').textContent === scene.package.name, 'package identity')
     check(el('resourceRow').hidden === (scene.resources.length < 2), 'resource selector visibility')
@@ -162,21 +177,31 @@
       checkNoPanel()
       return 'PASS'
     }
+    scene.local = {model:{blob:'game-0.bin'}}
+    Object.assign(scene.bem, {kind:'character',targetId:'chr_0000_test'})
     await load()
+    const base = stage.scene.baseModel
+    check(modelReads===1 && base && stage.meshes[0].skin, 'initial GLB load')
     check(el('mode').textContent === (query.get('lang') === 'en' ? 'Model preview' : '模型预览'), 'localized model heading')
     check(getComputedStyle(el('layout')).flexDirection === (innerWidth <= 540 ? 'column' : 'row'), 'panel placement')
     check(el('player').hidden && !el('actions').hidden && first('aside').offsetWidth, 'BEM controls')
     check(el('save').disabled && !slider(), 'saved state and conditional slider')
     select(option(), 'on')
-    await load('coat:on', 'scale:200')
+    await load('coat:on', 'scale:200', 'world', true)
+    const next = stage.scene.baseModel
+    check(modelReads===1 && next.doc===base.doc && next.cache!==base.cache && next.id===id,
+      'unchanged GLB must share parsed data while isolating scene state')
     check(slider().value === '200', 'hidden parameter was forgotten')
     slider().value = '750'
     slider().dispatchEvent(new Event('input'))
     check(first('#options output').textContent === '75.0%' && !messages.length, 'slider update before commit')
     select(slider(), '750')
-    await load('coat:on', 'scale:750')
+    await load('coat:on', 'scale:750', 'world', true)
+    check(modelReads===1 && stage.scene.baseModel.doc===base.doc, 'repeated GLB reuse')
     select(el('resource'), 'ui')
-    await load('coat:on', 'scale:750', 'ui')
+    scene.bem.targetId='chr_0001_other'
+    await load('coat:on', 'scale:750', 'ui', true)
+    check(modelReads===2 && stage.scene.baseModel.doc!==base.doc, 'another character reused the previous GLB')
 
     el('texture').click()
     el('side').click()
@@ -222,6 +247,7 @@
       !option().disabled && el('save').disabled && el('status').hasAttribute('data-error'), 'failed switch lost prior scene')
     select(option(), 'off')
     await load('coat:off', 'scale:750', 'ui')
+    check(modelReads===3, 'replaced GLB must be read without host confirmation')
     check(!slider() && !el('save').disabled, 'unsaved state')
     el('reload').click()
     await load(undefined, undefined, 'ui')

@@ -271,7 +271,8 @@ public final class BemPreviewActivity extends ModuleActivity {
             scenes.keySet().removeIf(key->!key.equals(id) && !key.equals(previous));
             File[] folders=new File(directory,"data").listFiles();
             if(folders!=null) for(File folder:folders) if(!folder.getName().equals(id) && !folder.getName().equals(previous)) remove(folder);
-            callback("bemPreviewLoad",id);
+            String reuseScene=previous!=null && files.canReuseModel(scenes.get(previous))?previous:"";
+            script("window.bemPreviewLoad("+JSONObject.quote(id)+","+JSONObject.quote(reuseScene)+")");
         } catch(Exception exception) {
             remove(output);callback("bemPreviewError",exception.getMessage()==null?"Preview failed":exception.getMessage());
         }

@@ -126,12 +126,14 @@ window.bemPreviewError=function(message){
  $('saveStatus').textContent=t('配置未应用，请调整选项或还原已保存','Settings not applied. Adjust options or restore saved settings');
  status(t('预览更新失败 · ','Preview update failed · ')+message,true);
 };
-window.bemPreviewLoad=async function(id){
+window.bemPreviewLoad=async function(id,reuseScene){
  const version=++sceneVersion;
  try{
   if(disposed)return;
   const response=await fetch('/data/'+encodeURIComponent(id)+'/scene.json');if(!response.ok)throw Error('scene '+response.status);
-  const scene=await BemGame.prepare(await response.json(),id);if(disposed||version!==sceneVersion)return;
+  // Only the host can confirm that this scene maps the same physical GLB.
+  const previous=reuseScene && reuseScene===stage?.sceneId ? stage.scene : null;
+  const scene=await BemGame.prepare(await response.json(),id,previous);if(disposed||version!==sceneVersion)return;
   const camera=stage&&resource===scene.resource?{...stage.camera,target:[...stage.camera.target]}:null;
   const playback=camera?motion?.snapshot():null;
   motion?.reset();

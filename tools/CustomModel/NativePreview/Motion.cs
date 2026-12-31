@@ -12,18 +12,19 @@ namespace NativePreview;
 internal sealed record Motion(string Name, float Duration, bool Loop, byte[] Buffer, int[] Tracks, byte[] Channels, LegacyMotion? Legacy)
 {
 	public sealed record Decoded(int tracks, int frames, int width, float rate, int version);
+	public sealed record Samples(int Frames, float Rate, float[] Values);
 
 	public static Motion Bind(AnimationClip clip, Dictionary<uint, int> resolved)
 	{
 		AnimClipAclCompressedBuffer aclCompressedBuffer = clip.m_AclCompressedBuffer;
-		LegacyMotion legacyMotion = ((aclCompressedBuffer != null && aclCompressedBuffer.Version == -1) ? new LegacyMotion(clip) : null);
+		LegacyMotion? legacyMotion = aclCompressedBuffer?.Version == -1 ? new LegacyMotion(clip) : null;
 		if (legacyMotion == null && (aclCompressedBuffer == null || aclCompressedBuffer.Version != 10 || aclCompressedBuffer.TransformBufferData.Length == 0))
 		{
 			throw new InvalidDataException("Unsupported motion stream.");
 		}
 		IGrouping<uint, GenericBinding>[] array = (from b in clip.m_ClipBindingConstant.genericBindings.Where((GenericBinding b) => b.typeID == ClassIDType.Transform).ToArray()
 			group b by b.path).ToArray();
-		if ((legacyMotion == null && array.Length != aclCompressedBuffer.OutputTrackCount) || array.Length == 0)
+		if ((legacyMotion == null && array.Length != aclCompressedBuffer?.OutputTrackCount) || array.Length == 0)
 		{
 			throw new InvalidDataException($"Unresolved track layout ({array.Length}/{aclCompressedBuffer?.OutputTrackCount}).");
 		}
@@ -61,16 +62,17 @@ internal sealed record Motion(string Name, float Duration, bool Loop, byte[] Buf
 		return new Motion(clip.m_Name, clip.m_MuscleClip.m_StopTime - clip.m_MuscleClip.m_StartTime, clip.m_MuscleClip.m_LoopTime, aclCompressedBuffer?.TransformBufferData ?? Array.Empty<byte>(), array2, array3, legacyMotion);
 	}
 
-	public Decoded Decode(string scratch, string output, List<Bone> bones)
+	public Samples Decode(string scratch, List<Bone> bones)
 	{
 		if (Legacy != null)
 		{
-			return Legacy.Decode(output, bones, Tracks);
+			return Legacy.Decode(bones, Tracks);
 		}
 		string text = Path.Combine(scratch, "clip-" + Guid.NewGuid().ToString("N") + ".acl");
-		File.WriteAllBytes(text, Buffer);
+		string output = Path.ChangeExtension(text, ".bin");
 		try
 		{
+			File.WriteAllBytes(text, Buffer);
 			Decoded decoded;
 			if (OperatingSystem.IsAndroid())
 			{
@@ -131,12 +133,14 @@ internal sealed record Motion(string Name, float Duration, bool Loop, byte[] Buf
 					}
 				}
 			}
-			File.WriteAllBytes(output, MemoryMarshal.AsBytes(array.AsSpan()));
-			return decoded;
+			// The sampler still owns its file interface. Keep the expanded pose
+			// in memory instead of writing and reading a second, larger file.
+			return new Samples(decoded.frames, decoded.rate, array);
 		}
 		finally
 		{
 			try { File.Delete(text); } catch (IOException) { }
+			try { File.Delete(output); } catch (IOException) { }
 		}
 	}
 }
