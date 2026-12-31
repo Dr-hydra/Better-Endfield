@@ -69,7 +69,7 @@ public final class XposedEntry extends XposedModule {
                         boolean releaseRetiredResources=settings.getBoolean(BemInstaller.RELEASE_RETIRED_RESOURCES,false);
                         boolean fastLoading=settings.getBoolean(BemInstaller.FAST_LOADING,true);
                         boolean forceApply=settings.getBoolean(BemInstaller.FORCE_APPLY,false);
-                        int probe=settings.getInt(BemInstaller.PROBE_LEVEL,0);
+                        int probe=BemInstalledResources.validProbeLevel(settings.getInt(BemInstaller.PROBE_LEVEL,0));
                         boolean installedPrepared=false;
                         BemInstalledResources.Source modelSource=
                             name -> new ParcelFileDescriptor.AutoCloseInputStream(openRemoteFile(name));

@@ -13,6 +13,7 @@ final class BemInstalledResources {
     static volatile String configuration="";
     static volatile int probeLevel;
     static volatile String probeDirectory="";
+    static int validProbeLevel(int level) { return level >= 1 && level <= 3 ? level : 0; }
     static String prepare(Context context,String index,Source source,Consumer<String> log) throws Exception {
         return prepare(context,index,source,log,false);
     }
@@ -44,7 +45,7 @@ final class BemInstalledResources {
     static String prepare(Context context,BemHotSwitchUpdate.Selection selected,Source source,Consumer<String> log,
             boolean skipValidation,boolean hotSwitch,boolean fastLoading,boolean pruneUnused,boolean cloneSupport,
             boolean releaseRetiredResources,boolean forceApply,int probe) throws Exception {
-        if(probe<0 || probe>3) probe=0;
+        probe=validProbeLevel(probe);
         java.util.Set<String> used=new java.util.HashSet<>();
         JSONArray entries=BemOptions.exclusive(new JSONArray(selected.index()));StringBuilder paths=new StringBuilder(),appearances=new StringBuilder(),options=new StringBuilder(),parameters=new StringBuilder();
         File root=new File(context.getFilesDir(),"betterendfieldnext/installed-models");

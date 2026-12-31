@@ -204,15 +204,39 @@ final class OverlaySettingsPage extends OverlayUi {
         fovLabel.setText(Math.round(fov) + "°");
         updating = false;
     }
+    // The card view, simple view and quick controls all arrive on the game
+    // main looper. Keep the request across tab changes without retaining an Activity.
+    private static boolean probePending;
+    static boolean probePending() { return probePending; }
     static void requestProbe(android.content.Context context) {
         boolean queued = false;
         try {
             queued = BemInstalledResources.probeLevel > 0 && RuntimeBootstrap.loaded()
                     && NativeCommandBridge.requestModelSceneProbe();
         } catch (LinkageError ignored) {}
-        Toast.makeText(context, queued
-                ? Text.of("场景探针已排队，输出目录为 ") + BemInstalledResources.probeDirectory
-                : Text.of("场景探针未就绪或正在导出"), Toast.LENGTH_LONG).show();
+        if (queued) probePending = true;
+        Toast.makeText(context, Text.of(queued ? "场景探针已排队" : "场景探针未就绪或正在导出"),
+                Toast.LENGTH_SHORT).show();
+    }
+    static void observeProbe(android.content.Context context, RuntimeSnapshot snapshot) {
+        if (!probePending) return;
+        String file = snapshot.probeFile();
+        if (file.isEmpty() && !snapshot.probeError()) return;
+        probePending = false;
+        Toast.makeText(context, file.isEmpty() ? Text.of("场景探针导出失败，请检查日志和可用空间")
+                : Text.of("已保存场景报告") + "\n" + file, Toast.LENGTH_LONG).show();
+    }
+    static void copyProbePath(android.content.Context context, String name) {
+        if (name.isEmpty() || BemInstalledResources.probeDirectory.isEmpty()) return;
+        String path = new java.io.File(BemInstalledResources.probeDirectory, name).getAbsolutePath();
+        try {
+            android.content.ClipboardManager clipboard = context.getSystemService(android.content.ClipboardManager.class);
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText(Text.of("场景报告路径"), path));
+            Toast.makeText(context, Text.of("已复制报告路径"), Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException unavailable) {
+            new android.app.AlertDialog.Builder(context).setTitle(Text.of("场景报告路径")).setMessage(path)
+                    .setPositiveButton(android.R.string.ok, null).show();
+        }
     }
     private void renderModels() {
         ++render; mutations.clear(); root.removeAllViews();

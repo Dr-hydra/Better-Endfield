@@ -167,6 +167,18 @@ final class Text {
         put("冻结时间", "Freeze time");
         put("游戏视野", "Game FOV");
         put("模型管理", "Models");
+        put("导出在场角色", "Export characters");
+        put("基础信息", "Basic");
+        put("渲染详情", "Rendering");
+        put("完整诊断", "Full diagnostics");
+        put("场景探针已排队", "Scene probe queued");
+        put("场景探针未就绪或正在导出", "Scene probe is not ready or is already exporting");
+        put("正在导出场景报告", "Exporting scene report");
+        put("已保存场景报告", "Scene report saved");
+        put("场景探针导出失败，请检查日志和可用空间", "Scene probe export failed. Check the log and free space.");
+        put("场景报告路径", "Scene report path");
+        put("复制报告路径", "Copy report path");
+        put("已复制报告路径", "Report path copied");
         put("简版", "Basic");
         put("卡片", "Cards");
         put("搜索", "Search");

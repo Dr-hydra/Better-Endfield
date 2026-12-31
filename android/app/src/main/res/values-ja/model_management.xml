@@ -14,9 +14,12 @@
     <string name="bem_compatibility_mode">旧パッケージ互換モード（BEM 1.x）</string>
     <string name="bem_probe">シーンプローブ</string>
     <string name="bem_probe_off">オフ</string>
-    <string name="bem_probe_roles">キャラクター一覧</string>
-    <string name="bem_probe_renderers">キャラクターとレンダラー</string>
-    <string name="bem_probe_full">ボーンとマテリアルの詳細</string>
+    <string name="bem_probe_level">取得レベル（ゲーム再起動後に反映）</string>
+    <string name="bem_probe_roles">基本情報 · キャラクター、インスタンス、バインド状態</string>
+    <string name="bem_probe_renderers">描画詳細 · メッシュ、ボーン、マテリアル、テクスチャ</string>
+    <string name="bem_probe_full">完全診断 · 物理、アニメーション、タスク、メモリを含む</string>
+    <string name="bem_probe_overlay">ゲーム内にオーバーレイを表示（クイック操作 → キャラクターを出力）</string>
+    <string name="bem_probe_output">JSON レポート · ゲームファイル / betterendfieldnext/scene-probes/</string>
     <string name="bem_global_changes">全体への変更</string>
     <string name="bem_enable_global">全体への変更を有効化</string>
     <string name="bem_global_warning">次のモデルは全体への変更を含み、他のキャラクターや共有リソースに影響する場合があります。</string>

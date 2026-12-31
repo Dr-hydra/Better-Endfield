@@ -59,7 +59,8 @@ final class GameOverlay extends OverlayUi {
     private OverlayModelSurface modelSurface;
     private String modelCharacter = "";
     private boolean simpleModels, syncingSwitches;
-    private TextView status, summary, frozenNotice;
+    private TextView status, summary, frozenNotice, probeCapture, probeFile;
+    private int shownProbeLevel;
     private Switch hudSwitch, pauseSwitch, cameraSwitch;
     private CameraSlider speedSlider, fovSlider;
     private float cameraSpeed = 5f, cameraFov = 60f;
@@ -79,8 +80,10 @@ final class GameOverlay extends OverlayUi {
             reconcileHost();
             OverlayFeatures current = readFeatures();
             if (!current.panel() && !preview) { pause(); return; }
-            if (!current.equals(shown) || !AppLanguage.tag().equals(shownLanguage)) rebuild();
-            else if (isOpen()) refreshState();
+            // The model configuration may finish preparing after the panel opens.
+            if (!current.equals(shown) || !AppLanguage.tag().equals(shownLanguage) ||
+                    (!preview && shownProbeLevel != BemInstalledResources.probeLevel)) rebuild();
+            else if (isOpen() || (!preview && OverlaySettingsPage.probePending())) refreshState();
             main.postDelayed(this, 500);
         }
     };
@@ -272,7 +275,7 @@ final class GameOverlay extends OverlayUi {
         media = null; player = null;
         speedSlider = fovSlider = null;
         cameraSwitch = hudSwitch = pauseSwitch = null;
-        summary = frozenNotice = null;
+        summary = frozenNotice = probeCapture = probeFile = null;
         cancelGestures.clear(); heldControls.clear();
         dragGestures.removeIf(gesture -> !gesture.clickable);
         body.removeAllViews(); header.removeAllViews(); navigation.removeAllViews();
@@ -282,6 +285,8 @@ final class GameOverlay extends OverlayUi {
         clearPage();
         shown = readFeatures();
         shownLanguage = AppLanguage.tag();
+        shownProbeLevel = preview ? BemInstalledResources.validProbeLevel(
+                FrameworkSettings.open(activity).getInt(BemInstaller.PROBE_LEVEL, 0)) : BemInstalledResources.probeLevel;
         handle.tint(style.accent());
         handle.setBackground(surface(style.tile(), docked ? 7 : 15, style.line()));
         handle.setContentDescription(Text.of("快捷控制，点按展开，拖动移动"));
@@ -434,11 +439,29 @@ final class GameOverlay extends OverlayUi {
             cameraSwitch = runtimeToggle(Text.of("自由镜头"), Hotkeys.FREE_CAMERA);
             body.addView(switchRow(Text.of("自由镜头"), ControlIcon.CAMERA, cameraSwitch), stacked(7));
         }
+        if (shownProbeLevel > 0) {
+            probeCapture = action(probeLabel(), () -> {
+                if (preview) { toast(Text.of("预览模式")); return; }
+                OverlaySettingsPage.requestProbe(activity);
+            });
+            body.addView(probeCapture, stacked(7));
+            probeFile = action("", () -> OverlaySettingsPage.copyProbePath(activity, snapshot.probeFile()));
+            probeFile.setVisibility(View.GONE);
+            body.addView(probeFile, stacked(5));
+        }
         summary = text("", 13, style.muted());
         summary.setOnLongClickListener(v -> { showDiagnostics(); return true; });
         body.addView(summary, stacked(12));
         body.addView(strip(action(Text.of("增强设置"), this::openSettings),
                 action(Text.of("运行状态"), this::showDiagnostics)), stacked(9));
+    }
+
+    private String probeLabel() {
+        return Text.of("导出在场角色") + " · " + Text.of(switch (shownProbeLevel) {
+            case 1 -> "基础信息";
+            case 2 -> "渲染详情";
+            default -> "完整诊断";
+        });
     }
 
     private Switch runtimeToggle(String title, int key) {
@@ -684,11 +707,25 @@ final class GameOverlay extends OverlayUi {
     }
 
     private void refreshState() {
-        if (!isOpen()) return;
+        if (!isOpen() && (preview || !OverlaySettingsPage.probePending())) return;
         if (!preview && RuntimeBootstrap.loaded()) {
             try { snapshot = RuntimeSnapshot.parse(NativeCommandBridge.runtimeStatus()); bridgeError = false; }
             catch (RuntimeException | LinkageError error) { snapshot = RuntimeSnapshot.offline(); bridgeError = true; }
         } else snapshot = RuntimeSnapshot.offline();
+        if (!preview) OverlaySettingsPage.observeProbe(activity, snapshot);
+        if (!isOpen()) return;
+        if (probeCapture != null) {
+            boolean writing = snapshot.probeWriting();
+            String title = writing ? Text.of("正在导出场景报告") : probeLabel();
+            if (!title.contentEquals(probeCapture.getText())) probeCapture.setText(title);
+            available(probeCapture, !writing);
+            String file = snapshot.probeFile();
+            probeFile.setVisibility(file.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!file.isEmpty()) {
+                String caption = Text.of("复制报告路径") + "\n" + file;
+                if (!caption.contentEquals(probeFile.getText())) probeFile.setText(caption);
+            }
+        }
         String hint = preview ? Text.of("预览模式") : !snapshot.connected ? Text.of("等待运行时连接") :
                 snapshot.cameraActive(8) ? Text.of("冻结中") : Text.of("已连接");
         if (selectedTab == MODELS && !preview) {

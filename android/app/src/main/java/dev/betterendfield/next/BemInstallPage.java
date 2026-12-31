@@ -118,6 +118,7 @@ final class BemInstallPage {
                 .append(settings.getBoolean(BemInstaller.RELEASE_RETIRED_RESOURCES, false))
                 .append(settings.getBoolean(BemInstaller.FAST_LOADING, true))
                 .append(settings.getInt(BemInstaller.PROBE_LEVEL, 0))
+                .append(settings.getBoolean(ModuleSettings.OVERLAY_ENABLED, false))
                 .append(settings.getBoolean(BemInstaller.KEEP_LOCAL_COPIES, true))
                 .append(settings.getBoolean(BemInstaller.FORCE_APPLY, false))
                 .append('\u0001').append(library.revision())
@@ -189,20 +190,7 @@ final class BemInstallPage {
                     activity.getString(R.string.bem_force_apply), busy);
 
             android.content.SharedPreferences settings = FrameworkSettings.open(activity);
-            String[] levels={activity.getString(R.string.bem_probe_off),activity.getString(R.string.bem_probe_roles),
-                    activity.getString(R.string.bem_probe_renderers),activity.getString(R.string.bem_probe_full)};
-            int current=Math.max(0,Math.min(3,settings.getInt(BemInstaller.PROBE_LEVEL,0)));
-            rows.add(new BemChoice("probe_level",activity.getString(R.string.bem_probe),levels[current],
-                    ()->new android.app.AlertDialog.Builder(activity).setTitle(R.string.bem_probe)
-                            .setSingleChoiceItems(levels,current,(dialog,which)->{
-                                dialog.dismiss();
-                                if (current==which) return;
-                                if (!settings.edit().putInt(BemInstaller.PROBE_LEVEL,which).commit()) {
-                                    saveError(new IllegalStateException(Text.of("实验选项保存失败")));return;
-                                }
-                                BemInstaller.status=Text.of("实验设置已保存，重启游戏后生效。");
-                                render();
-                            }).setNegativeButton(android.R.string.cancel,null).show()));
+            probeRows(rows, settings, busy);
             rows.add(new BemCaption("storage_caption", activity.getString(R.string.bem_storage)));
             rows.add(new BemToggle("keep_local_copies",
                     activity.getString(R.string.bem_keep_local_copies),
@@ -241,6 +229,32 @@ final class BemInstallPage {
         }
 
         state.submit(rows);
+    }
+
+    private void probeRows(List<BemRow> rows, android.content.SharedPreferences settings, boolean busy) {
+        String[] levels = { activity.getString(R.string.bem_probe_off), activity.getString(R.string.bem_probe_roles),
+                activity.getString(R.string.bem_probe_renderers), activity.getString(R.string.bem_probe_full) };
+        int current = BemInstalledResources.validProbeLevel(settings.getInt(BemInstaller.PROBE_LEVEL, 0));
+        rows.add(new BemCaption("probe_caption", activity.getString(R.string.bem_probe)));
+        rows.add(new BemChoice("probe_level", activity.getString(R.string.bem_probe_level), levels[current],
+                () -> new android.app.AlertDialog.Builder(activity).setTitle(R.string.bem_probe_level)
+                        .setSingleChoiceItems(levels, current, (dialog, which) -> {
+                            dialog.dismiss();
+                            if (current == which) return;
+                            if (!settings.edit().putInt(BemInstaller.PROBE_LEVEL, which).commit()) {
+                                saveError(new IllegalStateException(Text.of("实验选项保存失败")));
+                                return;
+                            }
+                            BemInstaller.status = Text.of("已保存，下次启动游戏时生效。");
+                            render();
+                        }).setNegativeButton(android.R.string.cancel, null).show(), true));
+        if (current > 0) {
+            // Reflect the same game panel setting as the enhancement page.
+            // Selecting a probe level never changes the user's overlay preference.
+            experimentRow(rows, "probe_overlay", ModuleSettings.OVERLAY_ENABLED,
+                    activity.getString(R.string.bem_probe_overlay), busy);
+            rows.add(new BemText("probe_output", activity.getString(R.string.bem_probe_output)));
+        }
     }
 
     private void experimentRow(List<BemRow> rows, String id, String key, String title, boolean busy) {

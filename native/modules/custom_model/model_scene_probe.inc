@@ -3,6 +3,11 @@
 // never changes model selection, renderer state, texture policy or LOD.
 enum class SceneProbePhase { Off, Ready, Requested, Busy };
 std::atomic<SceneProbePhase> g_scene_probe_phase{SceneProbePhase::Off};
+#if defined(__ANDROID__)
+// Report only the final file name to the game-side overlay. The asynchronous
+// writer has no Activity, JNI reference or dependency on the manager process.
+extern "C" void BetterEndfieldNext_AndroidSceneProbeFinished(const char* filename) noexcept;
+#endif
 
 bool RequestSceneProbe() {
     auto expected=SceneProbePhase::Ready;
@@ -366,7 +371,11 @@ void WriteSceneProbe(std::filesystem::path root,std::string header,std::string c
         out.open(temp,std::ios::binary|std::ios::trunc);
         out<<header<<characters<<"]}\n";
         out.close();
-        std::filesystem::rename(temp,root/(name+".json"));
+        const auto filename=name+".json";
+        std::filesystem::rename(temp,root/filename);
+#if defined(__ANDROID__)
+        BetterEndfieldNext_AndroidSceneProbeFinished(filename.c_str());
+#endif
     } catch (...) {
         std::error_code ignored;std::filesystem::remove(temp,ignored);throw;
     }
@@ -420,6 +429,9 @@ void TickSceneProbe() noexcept {
             WriteSceneProbe,SceneProbeDirectory(),std::move(header),std::move(characters)));
     } catch (...) {
         StopSceneProbe();
+#if defined(__ANDROID__)
+        BetterEndfieldNext_AndroidSceneProbeFinished(nullptr);
+#endif
         Log("Model scene probe unavailable. Replacement remains active.");
     }
 }

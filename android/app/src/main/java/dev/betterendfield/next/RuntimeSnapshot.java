@@ -33,6 +33,12 @@ final class RuntimeSnapshot {
     }
     boolean cameraActive(int bit) { return (number("camera.active") & bit) != 0; }
     boolean hudHidden() { return "1".equals(values.get("ui.hud_hidden")); }
+    boolean probeWriting() { return "pending".equals(values.get("model.scene_probe")); }
+    boolean probeError() { return "error".equals(values.get("model.scene_probe")); }
+    String probeFile() {
+        String name = values.get("model.scene_probe");
+        return name != null && name.matches("scene-[0-9]+-[0-9]+\\.json") ? name : "";
+    }
     boolean failed() { return values.values().stream().anyMatch(value -> value.startsWith("failed")); }
     String summary() {
         if (!connected) return Text.of("等待运行时连接");

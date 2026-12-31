@@ -14,9 +14,12 @@
     <string name="bem_compatibility_mode">Compatibility mode for BEM 1.x</string>
     <string name="bem_probe">Scene probe</string>
     <string name="bem_probe_off">Off</string>
-    <string name="bem_probe_roles">Characters</string>
-    <string name="bem_probe_renderers">Characters and renderers</string>
-    <string name="bem_probe_full">Full skeletons and materials</string>
+    <string name="bem_probe_level">Capture level (restart game)</string>
+    <string name="bem_probe_roles">Basic · characters, instances and bindings</string>
+    <string name="bem_probe_renderers">Rendering · meshes, bones, materials and textures</string>
+    <string name="bem_probe_full">Full diagnostics · includes physics, animation, jobs and memory</string>
+    <string name="bem_probe_overlay">Show in-game overlay (Quick controls → Export characters)</string>
+    <string name="bem_probe_output">JSON reports · Game files / betterendfieldnext/scene-probes/</string>
     <string name="bem_global_changes">Global changes</string>
     <string name="bem_enable_global">Enable global changes</string>
     <string name="bem_global_warning">These models declare global changes that may affect other characters or shared resources.</string>

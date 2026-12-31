@@ -143,7 +143,21 @@ public final class BemOverlayPreparationTest {
                 false,false,true,false,false,false,false,2);
         check(probeOnly.contains(";packages=;appearances=;") && probeOnly.endsWith(";probe_level=2"),
                 "probe required a model or hot switching");
-        System.out.println("PASS BEM 2.0 fixed, options, single-resource selection, legacy conflicts, independent plans and probe-only startup");
+        check(BemInstalledResources.validProbeLevel(-1)==0 && BemInstalledResources.validProbeLevel(4)==0
+                && BemInstalledResources.validProbeLevel(1)==1 && BemInstalledResources.validProbeLevel(3)==3,
+                "invalid probe settings must not enable collection or show a live control");
+        String status = "BE_RUNTIME_V1\nruntime=startup_complete\nmodel.scene_probe=";
+        RuntimeSnapshot pending = RuntimeSnapshot.parse(status + "pending\n");
+        check(pending.probeWriting() && pending.probeFile().isEmpty(), "queued capture was reported as saved");
+        RuntimeSnapshot error = RuntimeSnapshot.parse(status + "error\n");
+        check(error.probeError() && !error.failed() && error.probeFile().isEmpty(),
+                "failed export was mistaken for a module failure or a completed report");
+        String report = "scene-1798713467000-7321.json";
+        check(RuntimeSnapshot.parse(status + report + "\n").probeFile().equals(report)
+                && RuntimeSnapshot.parse(status + "scene-1798713467000-7321.tmp\n").probeFile().isEmpty()
+                && RuntimeSnapshot.parse(status + "../" + report).probeFile().isEmpty(),
+                "overlay report path must use the completed JSON filename");
+        System.out.println("PASS BEM 2.0 fixed, options, single-resource selection, legacy conflicts, independent plans, probe-only startup and export status");
         System.out.println("PASS BEM 1.4 overlay preparation: multi-resource character/forms/weapons, Android conflicts, Windows-only filtering and aligned selections");
     }
 

@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include <string>
@@ -65,6 +66,7 @@ struct Session {
     std::atomic_bool started{false};
     std::atomic_bool connected{false};
     RuntimeStatus status;
+    std::mutex scene_probe_mutex;
     Il2CppRuntime runtime;
     std::vector<std::unique_ptr<Module>> modules;
     int lock_fd = -1;
@@ -273,9 +275,25 @@ extern "C" JNIEXPORT void JNICALL
 Java_dev_betterendfield_next_NativeCommandBridge_pcMouseDirectTouch(JNIEnv*, jclass, jboolean active) {
     betterendfieldnext::SetAndroidPcDirectTouch(active == JNI_TRUE);
 }
+// Publish the queued state before even a very fast writer can report a result.
+// The overlay already reads this snapshot while open. Never call Java from
+// the file writer and never scan the game directory for an assumed new file.
+extern "C" void BetterEndfieldNext_AndroidSceneProbeFinished(const char* filename) noexcept {
+    try {
+        auto& session = betterendfieldnext::State();
+        std::lock_guard lock(session.scene_probe_mutex);
+        session.status.Set("model.scene_probe", filename ? filename : "error");
+    } catch (...) { /* Reporting must not affect model delivery. */ }
+}
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_betterendfield_next_NativeCommandBridge_requestModelSceneProbe(JNIEnv*, jclass) {
-    return betterendfieldnext::AndroidRequestModelSceneProbe() ? JNI_TRUE : JNI_FALSE;
+    try {
+        auto& session = betterendfieldnext::State();
+        std::lock_guard lock(session.scene_probe_mutex);
+        if (!betterendfieldnext::AndroidRequestModelSceneProbe()) return JNI_FALSE;
+        session.status.Set("model.scene_probe", "pending");
+        return JNI_TRUE;
+    } catch (...) { return JNI_FALSE; }
 }
 
 extern "C" JNIEXPORT jstring JNICALL

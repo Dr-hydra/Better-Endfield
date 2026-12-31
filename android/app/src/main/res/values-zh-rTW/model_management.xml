@@ -14,9 +14,12 @@
     <string name="bem_compatibility_mode">舊版套件相容模式（BEM 1.x）</string>
     <string name="bem_probe">場景探針</string>
     <string name="bem_probe_off">關閉</string>
-    <string name="bem_probe_roles">角色清單</string>
-    <string name="bem_probe_renderers">角色與渲染器</string>
-    <string name="bem_probe_full">完整骨骼與材質</string>
+    <string name="bem_probe_level">擷取等級（重新啟動遊戲後生效）</string>
+    <string name="bem_probe_roles">基本資訊 · 角色、實例與綁定狀態</string>
+    <string name="bem_probe_renderers">算繪詳情 · 網格、骨骼、材質與貼圖</string>
+    <string name="bem_probe_full">完整診斷 · 含物理、動畫、任務與記憶體</string>
+    <string name="bem_probe_overlay">在遊戲中顯示懸浮視窗（快捷控制 → 匯出在場角色）</string>
+    <string name="bem_probe_output">JSON 報告 · 遊戲檔案目錄 / betterendfieldnext/scene-probes/</string>
     <string name="bem_global_changes">全域修改</string>
     <string name="bem_enable_global">啟用全域修改</string>
     <string name="bem_global_warning">以下模型聲明了全域修改，可能影響其他角色或共用資源。</string>
