@@ -34,7 +34,7 @@ Without a compatible Windows host the built-in JavaScript viewer remains availab
 
 ```sh
 # from the release tarball
-dsh plugin --profile web add ./dsh-bem-creator-1.7.6.tgz
+dsh plugin --profile web add ./dsh-bem-creator-1.7.7.tgz
 
 # from a checkout
 dsh plugin --profile web add ./tools/CustomModel/dsh-plugin
@@ -53,7 +53,7 @@ Restart the harness afterwards.
 
 ```sh
 dsh plugin --profile desktop remove dsh-bem-creator
-dsh plugin --profile desktop add "F:\path\to\dsh-bem-creator-1.7.6.tgz"
+dsh plugin --profile desktop add "F:\path\to\dsh-bem-creator-1.7.7.tgz"
 ```
 
 Pass an **absolute path**, not a `file:` URL — the `file:` prefix drops the drive

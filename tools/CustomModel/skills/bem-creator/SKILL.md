@@ -119,7 +119,7 @@ viewer can still inspect package content. Verify materials and runtime effects i
 
 ## BEM Version Capabilities & Obsolete Rules Clearance
 
-Do not rely on outdated rules from older BEM 1.0–1.2 historical logs. The current system supports BEM 1.0–1.6 (BEM Tools 1.7.6):
+Do not rely on outdated rules from older BEM 1.0–1.2 historical logs. The current system supports BEM 1.0–1.6 (BEM Tools 1.7.7):
 - **Weapons & Static Meshes (1.4+)**: Non-character props, swords, sheaths, and static items are supported via explicit multi-resource roots. Do not mark weapon/prop mods as failed.
 - **Expanded Option Limits (1.2+)**: Max option groups is 64 (not 4); max choices per group is 64; per-component candidate draws is 4096 (not 512). Do not fail packages with large reachable state spaces.
 - **Two different draw limits — do not quote the wrong one**: 4096 is the *candidate* ceiling (per component, and 4096 across the whole package counting component rules + draws + texture-slot candidates). The *active* ceiling is **256 draws in any single reachable state** (`bem_v11.py:394`, `Selected draw limit exceeded`). A 1551-draw package is legal because its draws belong to mutually exclusive states; the same draws in one state are rejected. Quote 4096 when you mean declarations and 256 when you mean what renders.
@@ -149,11 +149,11 @@ extra package (the standard library provides zstd); on older interpreters run
 
 Run `--version` and `--help` to check the available commands. Do not assume the
 game runtime or creator profiles support a newer format because the extension matches.
-The toolchain in this tree is **BEM Tools 1.7.6**, which reads and writes **BEM 1.0–1.6**,
+The toolchain in this tree is **BEM Tools 1.7.7**, which reads and writes **BEM 1.0–1.6**,
 including complete skeletons, animation mapping and prop offsets. `bem_tool.py --version` is the authority; the
 `1.5.x` numbers that appear in older notes refer to earlier distributions that lacked
 1.4 or 1.5, so do not treat them as describing this tree. Verify with
-`BEM Tools 1.7.6 / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6`.
+`BEM Tools 1.7.7 / BEM 1.0+1.1+1.2+1.3+1.4+1.5+1.6`.
 
 Read [the creator guide](references/BEM_CREATOR_GUIDE.en.md) for tools, export task projects,
 editable projects, sliders, importing and distribution. Read [the format specification](references/BEM_FORMAT_SPEC.en.md)
@@ -227,7 +227,7 @@ than produced by a supported path.
 **Where the toolchain lives.** The terminal launcher, CLI, catalogs, profiles and skills are published
 as `BEM-Tools-<version>-win-x64.zip`, with a separate CLI-only
 `BEM-Tools-<version>-android-arm64.tar.gz` for Android hosts, on the GitHub releases page of
-`https://github.com/Dr-hydra/Better-Endfield` (release `v4.4.5` carries BEM Tools 1.7.6). Those are
+`https://github.com/Dr-hydra/Better-Endfield` (release `v4.4.6` carries BEM Tools 1.7.7). Those are
 the only supported downloads; do not invent a mirror.
 
 The **native-asset dump path is partly in the repository and partly not**, and the split matters:
@@ -339,7 +339,7 @@ contain several independently managed packages. Multiple packages for one charac
 may be installed, but only one legacy package per character can be enabled. Source key combinations need reviewed reachability
 and resource mapping; do not blindly enumerate them as complete appearances.
 
-BEM Tools 1.7.6 supports BEM 1.4 explicit resources and static meshes, plus BEM 1.6 skeleton packages; see
+BEM Tools 1.7.7 supports BEM 1.4 explicit resources and static meshes, plus BEM 1.6 skeleton packages; see
 `references/BEM_V1_4_SPEC.md`. One 1.4 package owns a character or weapon ID and may declare
 multiple resource roots with separate component contracts. Conflict checks use resources
 on the current platform; updates preserve target kind/id. Windows currently executes only

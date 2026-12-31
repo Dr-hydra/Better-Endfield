@@ -1,5 +1,9 @@
 # 更新日志
 
+## 4.4.6 Better Endfield Next
+
+- 修复了模型预览器中部分角色的眼部骨骼绑定异常。
+
 ## 4.4.5 Better Endfield Next
 
 ### Windows 与 Android
