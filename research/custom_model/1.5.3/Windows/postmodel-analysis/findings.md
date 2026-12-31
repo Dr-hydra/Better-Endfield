@@ -3,7 +3,7 @@
 ## 输入与范围
 
 - 工作树：`dev/custom-model-design`，检查时 HEAD `cb8a2bef`。
-- 二进制：`E:\Endfield Game\GameAssembly.dll`。
+- 输入来自同一 Windows 客户端的二进制和元数据快照，路径以采样工作区为准。
 - 符号参考：主工作区 `research/il2cpp-dumps/20260903-pc-current/IL2CPP_Dump_Normal`。
 - IDA 9.2，`-a -A` 关闭自动分析；8 个具名目标，加 3 个必要的直接被调函数。没有全库交叉引用扫描，没有运行游戏，没有修改模块或部署 DLL。
 - 当前 dump 的目标入口均命中 DLL 的 PE 异常表函数起点。此检查支持使用这些入口分析，不能代替运行时版本验证。

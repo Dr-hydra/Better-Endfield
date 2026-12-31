@@ -15,7 +15,7 @@
 旧测试默认不进入 CMake 目标列表。需要研究历史行为时，单独配置研究构建目录：
 
 ```powershell
-cmake -S native -B build-legacy-research -DBETTER_ENDFIELD_BUILD_LEGACY_CUSTOM_MODEL_RESEARCH=ON
+cmake -S native -B build-legacy-research -DBETTER_ENDFIELD_NEXT_BUILD_LEGACY_CUSTOM_MODEL_RESEARCH=ON
 cmake --build build-legacy-research --config Release --target BetterEndfield.CustomModelLifecycleTests
 ```
 

@@ -1,6 +1,6 @@
-# BEM 离线链路检查
+# Better Endfield Next 4.0.3 模型离线验证
 
-日期：2026-10-15。Windows 客户端 1.6.3 / BE 4.0.3；手机导出样本来自 Android 1.6.4。本记录覆盖包与配置链路及生产绑定逻辑的模拟回归，不把主机模拟测试等同于游戏实测。
+本记录针对当时的测试样本。真实游戏交付另见[双端核对范围](../../../../../docs/custom_model/research/1.6.3/bem-chain-audit/BEM_CHAIN_AUDIT.md)。
 
 ## 结果
 
@@ -39,25 +39,3 @@ BEM 1.4 的顶层 `target.platform` 沿用格式规定的 `windows-x64`，**实�
 | native `mod_registry` / receiver | 按资源和平台生成 adapter；逐组件 renderer kind/path、mesh/index/material/bone 与 LOD 合同仍必须成立，`skip_validation` 不绕过身份矛盾 |
 
 不同前端的默认启用交互没有被误认为格式矛盾：Windows 新导入默认禁用，Android 新安装记录默认启用；两边明确保存的 `enabled` 均进入 native 配置。首启、热切换、停用恢复采用该保存状态。
-
-## 真实凛包导入与实机准备
-
-源文件：`inputs/1.6.4/Android/bem-validation/tohsaka-rin-aglina-1.2.6-device.bem`，10,077,562 字节，BEM header **1.0**。未重新打包。
-
-用当前发布构建内实际 `tools/BemConverter/BetterEndfieldNext.BemConverter.exe` 做严格暂存校验，再由当前生产 `BemPackageService.ImportAsync` 导入。初始禁用检查通过，然后明确启用并保存热切换。新的 native parser 同样接受该原包：10 个组件、15 张纹理。
-
-- 包 ID：`native.hiragara.tohsaka-rin.aglina.prototype`
-- target：`character:chr_0013_aglina`，支持当前 Windows 平台。
-- 隔离 Root：`build/bem-chain-audit-4.0.3/live/local/BetterEndfieldNext/catalog/custom-model`
-- 包：上述 Root 下 `packages/native.hiragara.tohsaka-rin.aglina.prototype.bem`，导入后仍为 10,077,562 字节。
-- 配置：上述 Root 下 `runtime.ini`；`enabled=true`、`appearance=rin`、`hot_switch=true`、`skip_validation=false`，`fast_loading=false`、`clone_support=false`。
-
-导入入口保留为 `ManagerChecks --import-real <isolated settings root> <converter install root> <source.bem>`。它只接受当前工作区 `build/bem-chain-audit-4.0.3` 内的空隔离库，避免写真实模型库。测试不会清理这份特意留给实机验证的库。
-
-本代理未启动游戏、未安装 XInput、未改用户真实库、未修改发布包。Windows 实机加载/停用恢复由根代理另行记录；Android 因手机尚未下载语言资源，本轮仅静态及离线验证。
-
-## 复现入口
-
-统一构建目录：`build/bem-chain-audit-4.0.3`。native CMake targets：`BetterEndfieldNext.CustomModelBindingTests`、`BetterEndfieldNext.BemV14ResourceTests`、`BetterEndfieldNext.BemValidate`、`BetterEndfieldNext.AndroidWorldBindingTests`。
-
-合成 BEM 1.0 来自 `tools/CustomModel/test_bem_v1.py:fixture()`，1.4 来自 `examples/multi-resource/create_project.py --native-fixtures`，派生输入保留在 `build/bem-chain-audit-4.0.3/fixtures`。C# 项目运行时传 `-p:BEWorkspaceBuildRoot=G:\Better Endfield\build\bem-chain-audit-4.0.3`。Java 主机输出在该 build 根的 `android-host`，JSON 依赖是工作区已有 `toolchains/testing/android/json-20250517.jar`。

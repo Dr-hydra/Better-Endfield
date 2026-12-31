@@ -1,4 +1,4 @@
-"""Move the reviewed documentation set, rewrite local references, and check it offline.
+"""Check current documentation offline, or reproduce the original one-time migration.
 
 No build, game access, resource refresh, deployment, or edits outside the declared
 documentation outputs are performed. The inventory is read once, not discovered
@@ -668,6 +668,66 @@ def prepare(workspace, inventory: Path, known: set[str]) -> tuple[dict[str, byte
     return originals, catalog, state
 
 
+def check_current(workspace) -> dict:
+    """Check the current checkout without the original inventory or migration artifacts."""
+    root = workspace.root
+
+    def listed(*flags):
+        data = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", *flags])
+        return set(data.decode("utf-8").split("\0")) - {""}
+
+    files = listed("--cached", "--others", "--exclude-standard") - listed("--deleted")
+    known = files | {d.as_posix() for name in files for d in PurePosixPath(name).parents}
+    mapping = json.loads(checked(root, "config/documents.json").read_text(encoding="utf-8-sig"))["documents"]
+    redirects = json.loads(checked(root, "config/document-path-migrations.json").read_text(encoding="utf-8-sig"))
+    errors = []
+    for name, path in mapping.items():
+        if path not in files or workspace.document(name) != checked(root, path):
+            errors.append(f"Document lookup failed: {name} -> {path}")
+    for old, path in redirects.items():
+        if path not in files:
+            errors.append(f"Missing migration target: {old} -> {path}")
+
+    # Follow the public navigation, not third-party READMEs or generated data.
+    pending = ["docs/INDEX.md", "README.md", "README.en.md", "CHANGELOG.md"]
+    visited = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        if name not in files:
+            errors.append(f"Missing entry point: {name}")
+            continue
+        text = checked(root, name).read_text(encoding="utf-8-sig")
+        fenced = False
+        for number, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith(("```", "~~~")):
+                fenced = not fenced
+                continue
+            if fenced:
+                continue
+            for pattern in (LINK, REF_LINK):
+                for match in pattern.finditer(line):
+                    target, _ = normalize_target(name, match["target"])
+                    if target is None:
+                        continue
+                    if target not in known:
+                        errors.append(f"{name}:{number}: missing {match['target']}")
+                    elif target.endswith(".md") and not target.startswith(
+                        ("native/shared/third_party/", "tools/CustomModel/skills/")
+                    ):
+                        pending.append(target)
+
+    for name in sorted(files - visited):
+        if name.startswith("docs/") and name.endswith(".md"):
+            errors.append(f"No link from docs/INDEX.md or repository README: {name}")
+    if errors:
+        raise ValueError("\n".join(errors))
+    return {"result": "passed", "documents_checked": len(visited),
+            "public_filename_entries": len(mapping), "rewrite_entries": len(redirects)}
+
+
 def check(workspace, known: set[str]) -> dict:
     root = workspace.root
     catalog = json.loads(checked(root, "config/document-catalog.json").read_text(encoding="utf-8-sig"))
@@ -741,6 +801,9 @@ def main() -> None:
     parser.add_argument("--workspace-config", type=Path)
     args = parser.parse_args()
     workspace = load_workspace(config_path=args.workspace_config)
+    if args.mode == "check":
+        print(json_text(check_current(workspace)))
+        return
     configure_plan(workspace)
     root = workspace.root
     if root.name.lower().endswith("_legacy"):
@@ -749,9 +812,6 @@ def main() -> None:
     if legacy and (root == legacy or legacy in root.parents):
         parser.error("The active repository overlaps legacy rollback data")
     known = tracked(root)
-    if args.mode == "check":
-        print(json_text(check(workspace, known)))
-        return
     if not args.inventory:
         parser.error("plan/simulate/apply require --inventory (the reviewed purpose CSV)")
     originals, catalog, state = prepare(workspace, args.inventory.resolve(), known)

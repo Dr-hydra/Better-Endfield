@@ -6,7 +6,7 @@
 输入是安装目录 VFS 或已经提取的 AssetBundle；输出是带来源身份和明确缺口的 JSON。
 只读游戏文件，不注入、不启动游戏、不执行 Mod 脚本、不修改 Shader、不计算产物哈希。
 
-三层入口：
+## 处理流程
 
 1. `tools/CustomModel/extract_native_bundles.py`：从当前 StreamingAssets＋Persistent 覆盖层提取
    manifest，精确选择角色 world/UI 资源并遍历依赖闭包。复用已有 VFS 代码。
@@ -46,17 +46,16 @@
 保留 512 MiB 单块、2 GiB 总大小限制，检查剩余输入，解压失败不再发布缓冲区。
 脚本不修改外部 checkout；源代码不符合预期时拒绝套用补丁。
 
-从开发工作树运行，下面 `$backend`、`$unpacker`、`$resconv` 应指向本机已有工具：
+
+在仓库根目录执行。`$studioSource`、`$unpacker`、`$resconv` 和 `$gamePath` 分别指向已有的后端源码、解包工具、ResConv 与本机游戏目录。以下示例使用庄方宜的资源标识，输出到单独的本地目录。
 
 ```powershell
-python tools/CustomModel/prepare_native_backend.py --source 'E:\Dr.Hydra\Better Endfield Next\tools\EndfieldStudio' --output artifacts/native-parser/backend-source
+python tools/CustomModel/prepare_native_backend.py --source "$studioSource" --output artifacts/native-parser/backend-source
 dotnet build artifacts/native-parser/backend-source/AnimeStudio/AnimeStudio.csproj -c Release -f net8.0 -p:CopyLocalLockFileAssemblies=true -o artifacts/native-parser/backend
 $backend = (Resolve-Path artifacts/native-parser/backend).Path
 dotnet build tools/CustomModel/NativeAssetReader/NativeAssetReader.csproj -c Release "-p:AnimeStudioDir=$backend" -o artifacts/native-parser/reader-fixed
 
-$unpacker = 'E:\Dr.Hydra\Better Endfield Next\tools\EndfieldUnpacker'
-$resconv = 'E:\Dr.Hydra\Better Endfield Next\tools\FkArkEnd\ResConv\bin\Release\net10.0\ResConv.exe'
-python tools/CustomModel/extract_native_bundles.py --game 'E:\Endfield Game' --character chr_0030_zhuangfy --unpacker $unpacker --resconv $resconv --output artifacts/native-parser/zhuangfangyi-inputs
+python tools/CustomModel/extract_native_bundles.py --game "$gamePath" --character chr_0030_zhuangfy --unpacker $unpacker --resconv $resconv --output artifacts/native-parser/zhuangfangyi-inputs
 
 dotnet artifacts/native-parser/reader-fixed/NativeAssetReader.dll artifacts/native-parser/zhuangfangyi-inputs artifacts/native-parser/zhuangfangyi-raw.json
 python tools/CustomModel/parse_native_models.py artifacts/native-parser/zhuangfangyi-raw.json --output artifacts/native-parser/zhuangfangyi-database.json
@@ -74,8 +73,8 @@ CLI 成功表示资料库已生成，不表示所有引用完整；看 `offline_
 ## 运行时观测合并接口
 
 `parse_native_models.py --observations observed.json` 支持后续接入针对性 dump。
-现已接入可选的定向资源交付探针，见[运行时采集步骤](research/1.5.3/runtime-probes/CUSTOM_MODEL_RUNTIME_PROBE_ZHUANGFANGYI.md)。
-庄方宜 world/UI 的八个目标 renderer 已完成真实采集并合入资料库。
+
+采样方法见[开发工具](../../tools/CustomModel/developer-tools/README.md)，覆盖范围见[历史输入说明](research/INDEX.md)。示例结构如下。
 
 ```json
 {
@@ -100,57 +99,11 @@ CLI 成功表示资料库已生成，不表示所有引用完整；看 `offline_
 运行时观测存到 `runtime_layout`，不覆盖 `serialized_layout`。
 顶点声明观测不会自动把 Mod 的骨架与材质映射标记为已验证，`conversion_ready` 保持 false。
 
-## 当前实测结果
-
-### 佩丽卡既有 Bundle 集合
-
-读到 51 个 Mesh、51 个 renderer。46 个 renderer 的离线引用完整；5 个脸部 renderer
-有公共贴图引用缺失。新输出保留了普通按名导出可能丢失的重复身份。
-本次直接 type tree 读取能记录到头发流的 16/12/12 存储声明，但仍不据此取消运行时布局核对。
-
-### 当前安装版本庄方宜
-
-从当前 VFS 提取 world/UI 及依赖共 89 包，无提取缺项。
-修复后读取到 49 个 Mesh、64 个 renderer（world 52、UI 12），64 个 renderer 离线引用全部完整。
-仍有一个 `initial/9f92bbd1e0f2191cffd3be18.ab` 内尾段识别错误保留在 `backend_errors`，
-未造成这些 renderer 的引用缺失；不据此宣称全部 Bundle 内对象无错误。
-
-#### 公共脸部高光复核
-
-已确认上述缺项是读取后端误判，不是游戏缺少资源。对本次从当前 VFS 提取的
-`main/fad70f510dbf5f5582d409ba.ab`，使用已有 `EndfieldUnpacker/AnimeStudio-net10/AnimeStudio.CLI.exe`
-单包导出成功，得到 `T_actor_common_face_01_hl_M`（512×512）。此前管理员材质审计记录的
-对象身份为 `cab-b6bb3cc4483165082b296844684c52da:-2443816471313249430`，
-与庄方宜缺失引用完全一致；格式 BC7，10 级 mip。当前导出的 PNG 与此前管理员导出的 PNG
-尺寸、模式、全部像素字节一致，未计算产物哈希。
-
-通用读取器当前使用的 net8 后端拒绝 `compressedSize=2890, uncompressedSize=131072`
-的合法块：其 `VFSFile.ReadBlocks` 检查要求解压大小不超过整个文件（4160 字节）的 20 倍，
-此处 `131072 > 83200`，造成误判。替代 CLI 的成功导出证明当前游戏资源可离线解出。
-证据在 `artifacts/native-parser/highlight-current.log` 和 `highlight-current/Texture2D/`。
-随后已完成独立 staging 后端修复，并重新读取同一组 89 包，资料库现已包含该对象。
-原始图和资料库 source 记录 `backend_patch=bounded-vfs-blocks-v1`，区分旧后端结果。
-实际单包验证：正常文件解析出 1 个 Texture2D、无错误；截断 64 字节后退出码 2，未发布纹理。
-
-Mod 的四个 LOD0 原索引数，在 world/UI 两侧都找到了候选：
-
-| 原索引数 | Mesh | bones | 序列化 stride | 材质槽 |
-| ---: | --- | ---: | --- | ---: |
-| 52332 | S_actor_zhuangfy_hair_01_lod0 | 53 | 16/12/12 | 2 |
-| 7014 | S_actor_zhuangfy_body_01_lod0 | 61 | 16/20/12 | 1 |
-| 156318 | S_actor_zhuangfy_cloth_01_lod0 | 207 | 16/20/12 | 1 |
-| 13452 | S_actor_zhuangfy_cloth_02_lod0 | 22 | 16/20/12 | 1 |
-
-头发有 `M_actor_zhuangfy_hair_01` 与 `M_actor_zhuangfy_hairt_01` 两个材质槽，不能自动只保留第一个。
-候选关系尚不等于 Mod 分组/材质语义验证通过。
-
-产物在分支 `artifacts/native-parser/`：原始图、规范化资料库、提取快照及 `zhuangfangyi-summary.md`。
-真实游戏数据不提交；后续 profile 只选用必要的已核实字段。
 
 ## 从资料库准备转换 profile
 
 ```powershell
-python tools/CustomModel/prepare_native_profile.py 'artifacts/converter-new-mods/061fe0/庄方怡' --database artifacts/native-parser/zhuangfangyi-database.json --world chr_0030_zhuangfy_postmodel --ui chr_0030_zhuangfy_uimodel --output artifacts/native-parser/zhuangfangyi-profile-preparation.json
+python tools/CustomModel/prepare_native_profile.py "$sourceMod" --database artifacts/native-parser/zhuangfangyi-database.json --world chr_0030_zhuangfy_postmodel --ui chr_0030_zhuangfy_uimodel --output artifacts/native-parser/zhuangfangyi-profile-preparation.json
 ```
 
 输出包含候选组件、完整材质/贴图目录、选中的默认绘制段、全局贴图覆盖和 `profile_draft`。
@@ -158,22 +111,8 @@ python tools/CustomModel/prepare_native_profile.py 'artifacts/converter-new-mods
 相同 Transform ID 和 bindpose，不按同名或相同骨骼数量猜测。世界/UI 再核对 Mesh 身份、
 骨骼相对路径顺序和材质槽身份。草稿始终 `verified=false`，不把离线存储声明当运行时观测。
 
-庄方宜四个候选组件的 world/UI 对照一致，八组合并骨架均可映射，全部 673 个组内编号有来源。
-Mod 的 UV 输入 stride 为头发 12、其他三件 20，现已和世界/UI 实际运行时声明核对一致。
-Normal 通道实际是 Float32×1，不能因为占用同样的四字节便填写成 UNorm8×4。
-头发一 submesh、两材质槽：报告给出有依据的重复材质绘制候选，lowering 已支持单个源 draw 的
-`repeat_material_slots`，最终配方已据此保留两个原生材质槽。
-
-`finalize_native_profile.py` 将真实观测、资料库、原生纹理字节与显式材质配方合并为最终 profile。
-它不会推断材质意图：配方必须覆盖选中状态；保留源贴图须有一致字节或明确绑定证据。
-庄方宜已生成真实 BEMPC25 包、启用 Adapter 并部署测试安装，用户随后确认“看上去是正常的”。
-十项全局覆盖对应八份唯一原生 DDS，核实依据是 mip 字节、格式和目标材质，未重算 3DMigoto GPU hash。
-身体首段存在槽位语义适配，详见[验证记录及完整生成命令](research/1.5.3/zhuangfangyi/CUSTOM_MODEL_ZHUANGFANGYI_VALIDATION.md)。
+`$sourceMod` 代表本地待转换目录。`finalize_native_profile.py` 将已核对的观测、原生资料、纹理字节与显式材质配方合并。离线解析完成后仍需核对实际包的目标、材质与骨骼对应关系。原始游戏内容及个人工程留在本机。
 
 ## 验证
 
-解析器构建通过（0 警告/0 错误）。8 项针对性测试通过：
-跨文件引用、同名与同 PathID 隔离、重复身份、层级环、缺贴图后继续保留其他属性、
-骨骼/矩阵有效性、HG 标记保留、序列化/运行时布局并存及过期观测拒绝、依赖闭包和 NPC 排除。
-以上为解析器阶段验证；后续 Shader/材质证据新增四项针对性测试通过，真实包已通过生产解析并部署。
-未重跑既有游戏场景；用户已确认默认转换包整体显示正常，具体动作/技能覆盖未单独确认。
+关注跨文件引用、同名与同 PathID 隔离、重复身份、层级环、缺失纹理、骨骼与矩阵、序列化和运行时布局并存及过期观测拒绝。对应[解析测试](../../tools/CustomModel/test_native_models.py)与[配方测试](../../tools/CustomModel/test_native_profile.py)。

@@ -1,56 +1,42 @@
-# 外置游戏资源：读取接口与基础资源迁移
+# 核心资源包
 
-## 已实现范围
+[分发机制](DISTRIBUTION.md) · [构建输入](BUILDING.md#准备基础资源) · [本地模型预览](../custom_model/BEM_PREVIEW.md)
 
-- 角色预设 / 名称、语音索引、战斗字典、Windows 战斗语义 / Buff 来源 / 头像 / 武器图标、动作姿态、Android 法线规则改走外置基础包。
-- Windows 原生悬浮窗、战斗和动作消费者同步迁移。Android 游戏进程通过现有授权桥接获取只读描述符，不开放任意文件路径，不要求所有文件访问权限；动作副本按资源版本及长度更新，不仅看大小。
-- Android “关于”页增加“导入资源包”，后台解压校验后启用。同版本不同内容拒绝覆盖；重复导入相同的已安装旧包可以切回该版。
-- 已接入统一分发索引、双端资源自动更新/手动导入/固定回退；协议与复现步骤见 [统一分发](DISTRIBUTION.md)。
+核心包提供角色与动作预设、语音索引和平台需要的其他数据。Windows 还包含战斗字典、语义、Buff 来源和图标。Android 游戏进程通过授权桥获取只读数据。角色预览使用本机游戏资源，无需单独的预览包。
 
-## 目录与选择
+## 版本与内容
 
-Windows 根目录为程序旁的 `resources/`；Android 为应用私有目录 `files/betterendfieldnext/resources/`，通过文件选择器导入，不要求用户访问私有目录。
-
-```text
-resources/
-  state.json
-  core/windows/1.6.3.1/manifest.json
-  core/android/1.6.4.1/manifest.json
-```
-
-示例版本来自仓库输入快照，不证明设备当前游戏版本。每端只安装自己的包。目录名为四段数字，必须与 manifest 一致。`state.json` 的 `core.windows`（安卓用 `.android`）字段可固定版本。未固定则选本平台数值最高的可读取包；固定版缺失不悄悄升级。
-
-Windows 基础数据按进程生命周期加载，更新后重启程序及游戏侧模块。Android 导入重建管理界面，游戏副本在重新加载配置 / 会话时刷新。
-
-## 协议
-
-包根为 `manifest.json`，主要字段：
+`BE-Core-Windows-<版本>.zip` 或 `BE-Core-Android-<版本>.zip` 的根目录直接包含 `manifest.json` 和数据目录。协议由 [BuildResourcePacks.py](../../scripts/BuildResourcePacks.py) 写入。
 
 | 字段 | 含义 |
 | --- | --- |
-| schemaVersion / kind | `1` / `betterendfield-resource-pack` |
-| packageType / platform | `core`；`windows` 或 `android` |
-| version / gameVersion | 四位资源版本 / 目标平台三位版本基线 |
-| source | 来源和验证边界，不是设备实时版本 |
-| files | 相对路径到字节长度的 JSON 对象，不列 manifest 自身 |
+| `schemaVersion`、`kind` | `1`、`betterendfield-resource-pack` |
+| `packageType`、`platform` | `core` 以及 `windows` 或 `android` |
+| `gameVersion`、`version` | 三段游戏输入基线、四段资源版本。第四段由[修订表](../../config/resource-packs.json)按平台独立维护 |
+| `source` | 构建时的输入来源，不能据此判断玩家设备上的实际版本 |
+| `files` | 以相对路径为键、字节长度为值的清单，不含 `manifest.json` 自身 |
 
-读取器只允许清单内文件并校验长度、路径；导入检查 ZIP 完整性与额外文件。默认不计算产物哈希。基础目录包括 `model/`、`voice/`、`combat/`、`actions/`、`icons/`。Android 法线规则维护源迁到 `android/resources/android-normal-rules.json`。OptiScaler 可信锁定清单继续随软件保留，不纳入可替换游戏数据。
+例如 `1.7.2.4` 表示基于游戏输入 `1.7.2` 的第 4 个资源修订。版本比较按数值逐段进行。客户端检查平台、清单、相对路径、文件数量和长度，拒绝用不同内容覆盖同一版本。
 
-## 打包
+## 安装、更新与回退
+
+Windows 使用应用目录中的 `resources/`，Android 使用应用私有目录中的 `files/betterendfieldnext/resources/`。各自的包放在 `core/<平台>/<版本>/`。安装或升级软件后，随包标记使客户端启用内置基线并恢复基础包自动更新。同次安装期间，手动导入和更新会保留新的选择。
+
+- 在线检查按平台、`core` 类型和支持的资源接口选择最新可用版本。固定的版本跳过自动更新。`state.json` 使用 `core.windows`、`core.android` 和相应的 `auto.` 标志记录选择。
+- 回退时从应用的资源导入入口选择该平台旧版 ZIP。Windows 导入后可取消「固定版本」恢复自动更新。Android 可通过更新操作恢复。直接把两个版本解压到同一目录会破坏清单一致性。
+- 更新在临时目录中校验后再提交版本选择，清理发生在提交之后。更新中断时先检查应用显示的当前版本。已启动的游戏仍可能持有旧资源，重启游戏再验证显示效果。
+
+桌面选择与安装见 [GameResourceStore](../../ui/BetterEndfieldNext.Core/Services/GameResourceStore.cs) 和 [DistributionService](../../ui/BetterEndfieldNext.Core/Services/DistributionService.cs)。Android 见 [GameResourceStore](../../android/app/src/main/java/dev/betterendfield/next/GameResourceStore.java) 与 [DistributionUpdater](../../android/app/src/main/java/dev/betterendfield/next/DistributionUpdater.java)。原生读取见 [game_resources.h](../../native/shared/game_resources.h)。
+
+## 生成与验证
+
+仅修改程序时可以直接[恢复公开包中的生成输入](BUILDING.md#准备基础资源)。游戏资源更新时，Windows 先用 `./scripts/UpdateResourceManifests.ps1 -Plan` 查看输入和输出。按需使用 [Windows 输入刷新](../../scripts/RefreshEndfieldResourceInputs.py) 和 [Android 输入导出](../../scripts/ExportDeviceResources.py) 准备新的平台快照。记录来源和快照，保留人工修正。战斗数据另见[导出工具](../../tools/CombatDataExporter/README.md)。
+
+准备好对应输入后，在仓库根目录运行所需平台的命令。
 
 ```powershell
-python scripts/BuildResourcePacks.py --platform windows --type core --output temp/resource-packs/resources --archives temp/resource-packs/zips
-python scripts/BuildResourcePacks.py --platform android --type core --output temp/resource-packs/resources --archives temp/resource-packs/zips
+python -B scripts/BuildResourcePacks.py --platform windows --type core --output build/resource-packs --archives build/resource-pack-archives
+python -B scripts/BuildResourcePacks.py --platform android --type core --output build/resource-packs --archives build/resource-pack-archives
 ```
 
-- 默认前三位取平台输入，第四位由 `config/resource-packs.json` 按类型 / 平台 / 游戏版本独立维护，新基线默认 `.1`；可用 `--version` 显式指定。同版本内容不同必须自增，不覆盖已生成目录。Android 基础包初始开发过程已递增到 `1.6.4.2`，避免覆盖之前测试产物；不分发 Windows 专用战斗数据。
-- `--workspace-config` 复用工作区路径；MSBuild 可显式传角色预设、语音索引、战斗字典路径。
-- ZIP 根直接放 manifest 和内容。Windows 解压到对应类型 / 平台 / 版本目录；Android 从“关于”导入。
-- Windows Build / Publish 自动放置基础目录。Android preBuild 生成外置基础目录与 ZIP，位于工作区 build 根的 `resource-packs/`、`resource-pack-archives/`，APK 内置对应版本的基础包。
-
-## 验证与边界
-
-- `scripts/tests/test_game_resource_packs.py`：清单、长度、路径、四位版本、同版本不同内容和平台校验。
-- `ui/tests/GameResourceStoreTests/`：版本数值比较、平台过滤、回退固定、固定版缺失、非法路径和坏长度。
-- `native/tests/bem_preview_cli_tests.py`：验证游戏模型映射、不可用时的降级行为和旧素材目录隔离。
-- 编译 Windows UI / native 消费模块与 Android Java / native / APK，并检查 APK 不再含旧内嵌数据。实机导入、游戏进程跨 UID 读取和显示体验需后续设备验证，构建成功不代替实机验收。
+`--output` 保存目录结构，`--archives` 另写 ZIP。通过[打包测试](../../scripts/tests/test_game_resource_packs.py)和[桌面存储测试](../../ui/tests/GameResourceStoreTests/)检查清单、版本选择、非法路径及回退。Android 文件选择器、游戏进程读取和实际画面需要另行在设备上确认。

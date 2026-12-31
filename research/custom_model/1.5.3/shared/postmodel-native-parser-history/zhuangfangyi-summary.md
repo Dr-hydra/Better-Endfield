@@ -29,6 +29,5 @@
 生产包解析及三角色配置路由通过，测试目录和实际 catalog 已部署。
 准备阶段草稿不作为当前放行状态。用户反馈“看上去是正常的”，默认包实机外观检查通过。
 具体动作/技能覆盖未单独确认；生成时 render_verified=false 保留，人工结论以验证记录为准。
-完整记录见 `docs/CUSTOM_MODEL_ZHUANGFANGYI_VALIDATION_20260917.md`。
 
 读取器还保留一个 initial 包尾段错误，64 个 renderer 的所需引用均已解析。

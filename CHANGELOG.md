@@ -1,6 +1,10 @@
 # 更新日志
 
+按软件版本倒序记录变化。标记为预发布或草稿的条目不代表正式版已推送。安装包见 [GitHub Releases](https://github.com/Dr-hydra/Better-Endfield/releases)。
+
 ## 4.4.7-pre.1 Better Endfield Next 预发布版
+
+此版本供手动测试，沿用 4.4.6 的基础资源。Windows 模块接口已更新，请完整安装并重启游戏。
 
 - Windows 和 Android 新增统一的日志级别、按模块设置、导出和清空功能。默认记录信息、警告和错误，排查问题时可单独提高相关模块的级别。
 - 改进运行中的配置更新，减少无关设置打断音乐、媒体屏和 MMD 播放的情况。
@@ -189,7 +193,36 @@ Better Endfield Next **4.3.1** / BEM Tools & DSH **1.7.2**（资源包不重发�
 - 运行时开发诊断默认关闭，可按需开启骨架与挂点采样。
 - BEM Tools / DSH 插件升级至 1.7.2，支持 BEM 1.6 工程读写与校验。
 
-## 4.1.9 Better Endfield Next
+## 4.2.5 Better Endfield Next
+
+- 修复部分 Android 设备因缺少 `Files.readString` 或 `Files.writeString` 接口，在启动和恢复资源下载时崩溃的问题。
+
+## 4.2.4 Better Endfield Next
+
+- Windows 和 Android 安装或升级后启用随包基础资源，清除旧版固定选择。同一次安装期间保留用户在线更新、手动导入和回退的选择。
+- 资源检查按平台和资源接口版本选择最新兼容包，避免跨游戏基线重复下载。Android 检查更新时不再要求已安装官服客户端。
+
+## 4.2.3 Better Endfield Next
+
+- 双端基础资源更新至 1.7.2.2，补充米米诺、小刻、短语音索引和 Windows 战斗资料，修复明河变体重复和新版字符串池解析。BEM Tools 与 DSH 1.7.1 增加小刻资料。
+- Windows MMD 支持 Ogg Vorbis 音轨、队员各自原地起舞、位移缩放至 0% 和逐槽位白色描边。修复停止后切换动作偶发卡死。
+- 自动签名发布改由推送 `v*` 标签触发，手动运行工作流仅构建。
+
+## 4.2.2 Better Endfield Next
+
+- Android 遇到主世界 LOD1 缺少的保留材质槽时跳过该槽，避免整个模型回退。
+- Android 导入时根据设备支持的纹理格式选择直接使用、ASTC 转换或 RGBA32 转换。已安装的包可手动转换，导入报告增加格式和设备能力统计。
+- Android 关于页支持导出诊断报告。没有 root 权限时仍会导出模块状态，并注明游戏日志缺失的原因。
+
+## 4.2.1 Better Endfield Next
+
+- 相机增强页将「镜头画面」移到顶部，自由视角操作说明移到对应设置旁，功能行为保持不变。
+
+## 4.2.0 Better Endfield Next
+
+- 双端模型管理支持查看和批量补全游戏版本基线，只写入可以从资料批次确认且尚未记录的基线。已有模型的显示行为保持不变。
+- BEM Tools 与 DSH 1.6.8 支持打包时写入基线，增加 `set-baseline` 命令，Blender 导出器同步支持基线资料。
+
 ## 4.1.9 Better Endfield Next
 
 Better Endfield Next **4.1.9** / BEM Tools & DSH **1.6.7**（资源包不重发）
@@ -247,16 +280,16 @@ Better Endfield Next **4.1.7** / BEM Tools & DSH **1.6.5**（资源包不重发�
 
 Better Endfield Next **4.1.6** / BEM Tools & DSH **1.6.5**（资源包不重发）
 
-## 预览资源提示
+### 预览资源提示
 
 - Windows / Android 模型预览在未安装预览资源包时显示明确提示，指引前往「关于」页点击「下载预览资源」并在下载完成后重新打开；提示不阻断携带自带模型资源的包进行预览，中英文齐备。
 
-## 寻访导出
+### 寻访导出
 
 - 修复 Windows 寻访面板点击「导出」崩溃（#36）：导出改用明确的公共属性 DTO，避免发布混淆移除构造参数名后 JSON 序列化抛异常。导出格式与旧文件导入保持兼容。
 - 导出补齐序列化、权限与文件操作异常处理，失败时显示错误并恢复按钮。
 
-## 构建与测试
+### 构建与测试
 
 - DSH 打包冒烟测试按 UTF-8 读取子进程输出，修复 cp936 控制台下遇到非 GBK 字符即判定打包失败。
 - 新增寻访导出与缓存回归测试，覆盖导出结构、导出/导入往返、旧格式兼容、自动缓存与失败保留，并在混淆后的程序集上复现并验证 #36 的修复。
@@ -288,33 +321,30 @@ Better Endfield Next **4.1.4** / BEM Tools & DSH **1.6.5**
 
 Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 
-## 双端外观组合
+### 双端外观组合
 
 - 从多个已安装 BEM 包选择部件来源，保留来源的切换选项、绑定条件与默认值；版本自动从来源推导，修订号差异不再直接阻止兼容组合。
 - 按来源选项名称分组并可展开绘制段；支持一键启用/停用、批量操作和多段高亮。重叠段按选择保留，不自动裁剪、补缝或消除穿插。
 - Body 按骨骼权重细分头、颈、躯干、骨盆及四肢等区域；支持预览中手动调整三角形归属、撤销、恢复自动划分。来源不存在的区域不会凭空生成。
 - BEM 1.4 大招与武器作为可选整体项；多输出组合可连续导入。不支持的形变、驱动及材质覆盖会明确拒绝，不静默丢弃。
 
-## 交互预览
+### 交互预览
 
 - 已安装包新增预览入口，可切换选项、查看绑定部件、旋转、缩放、平移及保存。Windows 支持多个独立窗口，组合界面预览常驻；Android 组合预览按需打开，支持触摸编辑。
 - 支持 BCn（含 BC7）与 ASTC 贴图预览，减少重复解析与切换等待，并自动补全缺失的原生头部预览部件。
 - 移除改为卡片右侧垃圾桶图标，与预览分开；配套中英文本地化。
 - Windows 预览使用 WebView2；运行时缺失只影响预览，主程序仍可启动。
 
-## 模型加载修复
+### 模型加载修复
 
 - 合入先前提交：同步热切换过程的材质缓存与资源替换状态，修复过期材质复用及相关资源竞态。
 - 新增可选的退役模型资源清理实验，沿用实验功能开关与配置流程。
 
-## BEM Tools 1.6.4
+### BEM Tools 1.6.4
 
 - 新增 compose CLI；Windows 独立工具包随附原生组合引擎，可生成 PC / Android 目标包。
 - bem-creator skill 增加组合文档及 Python 标准库脚本，支持计划、精简摘要、预览草稿与最终构建。
 - Windows 工具包、Android CLI 源码包与 DSH 插件统一升级至 1.6.4。Android CLI 源码包不包含原生组合引擎；手机组合通过 Android 应用提供。
-
-
-完整记录见 [4.1.3 发布记录](docs/workspace/releases/4.1.3/RELEASE_4_1_3.md)。
 
 ## 4.1.2 Better Endfield Next
 
@@ -351,6 +381,8 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - **产物版本对齐 1.6.3**：`BEM-Tools-1.6.3-win-x64.zip`、`BEM-Tools-1.6.3-android-arm64.tar.gz` 与 `dsh-bem-creator-1.6.3.tgz` 三件产物同版本发布。DSH 插件版本由 `BuildDshPlugin.py` 与 `bem_tool.py` 的 `TOOL_VERSION` 强校验，两者不一致会直接构建失败，本轮双方均为 1.6.3，版本号本身未变，只把发布记录补齐。
 
 ## 4.1.1 Better Endfield Next
+
+祀的持续冲刺参考了 [zhuran24 在 Issue #32 提供的研究](https://github.com/Dr-hydra/Better-Endfield/issues/32)，涉及墨兽动画同步与材质消散时钟。
 
 - **材质包加载提速（日志器重写）**：修复不带动画驱动的纯材质包加载时明显卡顿的问题。根因不在驱动路径（无 `drivers` 时逐帧调用全部早退），而在加载过程中每处理一个材质、每构建一张贴图都写一条日志，而 `Logger::Write` 每条都用 `ofstream` 打开再析构一次文件——Windows 实时防护会在 write-open 时扫描整份文件，实测本机单条「打开-追加-关闭」10.6 ms 且随文件变大继续变慢。`Logger` 改为持有 `std::ofstream` 成员（`Initialize` 打开一次，每行 `flush()`，失败时在 `Write` 内重试），崩溃后日志尾部仍完整；`Applied BEM 1.5 material overrides` 改为每个组件汇总一条（`draws=` / `slots=` 与 `properties=`），贴图 `built t=` 明细改为每次上传事务只打第一张，其余进 `textureFormats` 直方图由事务汇总行输出。实测每行成本 10.6 ms → 0.02 ms（450–600×）。行为变化：日志文件在程序运行期间保持打开，运行中删除日志不会重建文件，需清空日志请先退出程序。
 
@@ -413,7 +445,6 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - **Android 会客室媒体屏崩溃修复**：解决手机版会客室媒体屏播放视频时闪退的问题。针对 Android Vulkan 渲染模式下 Unity 原生 VideoPlayer 引发的底层驱动崩溃，自动回退并接入 Android NDK 原生 MediaCodec / libmediandk.so 解码流水线，直连 SurfaceTexture 纹理渲染，彻底根治视频播放闪退。
 - **桌面端新角色头像与战斗字典增量同步**：增量提取并规范化补充新角色「祀（chr_0036_jsspsi）」与「明河（chr_0037_minghe）」的高清头像资源，完整嵌入桌面端 UI 程序集；重新运行增量流水线同步战斗字典，角色总数增量更新至 36 位，同步刷新 Native Overlay 与 Web 字典定义。
 
-附件与验证边界见 [4.0.6 发布记录](docs/workspace/releases/4.0.6/RELEASE_4_0_6.md)。
 ## 4.0.5 Better Endfield Next
 
 - **多启动器自动识别与切换**：支持官服及各渠道服启动器自动扫描与下拉列表切换，支持手动选择并记住自定义启动器路径，支持从列表移除。
@@ -422,8 +453,6 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - **BEM Tools 升级 1.5.5**：将 4.0.4 补充包的角色资料直接整合入完整包，无需单独覆盖补丁；保留昼雪、祀、明河的 Windows 1.6.3 目标合同、profiles 与 keep-only 创作起点工程。
 - **Windows 串流与触控输入优化**：集成 Unity 输入系统独立指针路由策略（AllPointersAsIs），彻底根治 iOS / Moonlight 串流及触屏多指输入时 UI 按钮按下不释放卡死的问题；新增 mouse_to_touch_enabled 配置开关，实现原生触控与鼠标模拟转换解耦。（感谢 @orangetooth 的逆向分析与 @yumi233 的适配提交，详见 Issue #29 与 [触控修复说明](docs/ui/TOUCH_POINTER_REUSE_FIX.md)）。
 - **Android 媒体屏管理界面风格统一**：重构媒体屏增强页面，统一为 Better Endfield 原生 UI 风格，完善媒体导入提示与状态布局。
-
-附件与验证边界见 [4.0.5 发布记录](docs/workspace/releases/4.0.5/RELEASE_4_0_5.md)。
 
 ## 4.0.4 Better Endfield Next
 
@@ -434,8 +463,6 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - BEM Tools 更新为 1.5.4，同步分发昼雪当前世界/详情资料、11 个索引身份、41 个纹理身份和 24 部件的 keep-only 显式工程；提供独立工具 ZIP 与角色资料补丁。8/12 个部件符合现有来源转换布局，未支持项继续保留边界。
 - 修复持续冲刺模块因可选的 `AnimatorStateInfo.get_loop` 接口缺失而整体无法加载的问题；该诊断值缺失或读取失败时显示 `unknown`，核心状态、时间和长度仍需正常读取。纳入用户已完成的修复，本轮只编译，未重复冲刺测试。
 - Android 版本同步为 4.0.4（40004），生成本地 APK，**本次不发布 Android 附件**；语音资源后续补充。昼雪兼容与本轮角色运行时资料仅有 Windows 证据。
-
-附件与验证边界见 [4.0.4 发布记录](docs/workspace/releases/4.0.4/RELEASE_4_0_4.md)。
 
 ## 4.0.3 Better Endfield Next
 
@@ -448,7 +475,10 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - BEM Tools 升级 1.5.3，正式角色库新增祀的目标与部分来源识别资料，附带祀和明河三种形态的 5 套 Windows 显式资源工程。保持现有不支持部件、keep-only 和未完成替换验证状态，独立工具与 BE 内置资料同步更新。
 - Steam 覆盖层、计时及完整 Steam 客户端启动流程尚未实测。
 
-本地安装包、验证范围和研究依据见 [4.0.3 发布记录](docs/workspace/releases/4.0.3/RELEASE_4_0_3.md)。
+## 4.0.2 Better Endfield Next
+
+- 会客室媒体屏新增图片和视频来源，可分别控制大屏和桌面屏幕，并调整画面适配、分辨率和帧率。
+- Windows 支持投影本地窗口、转发键鼠、暂停游戏背景音乐和自定义投影热键。不同窗口的输入兼容性取决于来源程序。
 
 ## 4.0.1 Better Endfield Next
 
@@ -461,8 +491,6 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - 双端彻底移除第三方模块装载器、管理页面、网页桥、扩展配置与 SDK / Echo 打包项，迁移到独立项目 [Endfield Mod Loader](https://github.com/Dr-hydra/Endfield-Mod-Loader)。通用 Host、内置模块加载、共享 Hook 链及创意工坊保留。
 - BEM 原生布料物理及制作端权重、裁剪试验作为废弃研究归档到 `legacy/native-bem-cloth-20261010/`，不参与当前构建。
 
-完整附件与验证范围见 [4.0.1 发布记录](docs/workspace/releases/4.0.1/RELEASE_4_0_1.md)。
-
 ## 4.0.0 Better Endfield Next
 
 - 产品更名为 Better Endfield Next，保留原 Logo，更新双端安装身份、内部模块/通信标识和发布签名。与旧版独立，需卸载后重新安装；Android 重新启用框架模块和游戏作用域，不迁移旧设置。
@@ -472,8 +500,6 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - Android 支持单个 BEM 和包含多个 BEM 的 ZIP，校验后可勾选导入项，支持子目录及文件管理器打开/分享；逐包处理冲突和失败，保留已成功导入的模型。
 - 修正 Windows 仅开启时间冻结时的相机模块启用条件，使冻结能独立运行。
 - 双端 Release、Android lint、签名核对、桌面启动和相关离线回归已通过；游戏内效果待实机验收。Windows 目前使用内部自签证书。
-- 完整安装说明、附件与验证范围见 [4.0.0 发布记录](docs/workspace/releases/4.0.0/RELEASE_4_0_0.md)。
-
 
 ## 3.5.4（草稿，未正式发布）
 
@@ -518,9 +544,9 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 
 ## 3.5.0
 
+- Android 关闭模型校验时，允许限定在对应 LOD 区域的 `_8` 和 `_20` 后缀回退。骨骼别名按 `world` 和 `ui` 资源分别匹配。
 - Android 接入跨 LOD 资源关系及宽松命名兼容，Renderer/Mesh 名与资源限定骨骼别名沿用实际目标匹配。
-- BEM 创作者工具增加 Blender 工程导出入口、可移动工作区及四篇英文创作者文档；BEM Tools 升至 1.5.0。
-- 原始发布范围与验证记录见 [3.5.0 发布记录](docs/workspace/releases/3.5.0/RELEASE_3_5_0.md)。
+- BEM 创作者工具增加 Blender 工程导出入口、可移动工作区及四篇英文创作者文档，Windows 创作者窗口增加工作区入口；BEM Tools 升至 1.5.0。
 
 ## 3.4.4
 
@@ -560,7 +586,6 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 
 - 双端新增默认关闭的模型热切换和加载优化实验；创作者工程支持保存参数并重复导出，BEM Tools 升至 1.4.0，随包分发 33 角色资料。
 - 修复 Windows 相机扩展按键、Android 外部导入连接等待与 PC 风格 UI 状态漂移；放宽两项 BEM 校验，并提供开发者关闭模型校验选项。
-- 完整说明见 [3.4.1 发布记录](docs/workspace/releases/3.4.1/RELEASE_3_4_1.md)。
 
 ## 3.4.0（仅 Windows）
 
@@ -692,12 +717,3 @@ Better Endfield Next **4.1.3** / BEM Tools **1.6.4**
 - 优化游戏及注入器路径自动发现，并支持向游戏传递自定义启动参数。
 - 新增本机 PCK 语音 Catalog 生成器，支持按角色和目标语言生成。
 - B 服通过运行时契约和本机资源目录适配，不依赖官服二进制样本。
-## 3.5.0
-
-- Android 模型加载接入当前资源快照的 UI LOD0 → World LOD1 精确关系表，支持已核实的 Renderer/Mesh 名称差异。
-- 保留关闭模型校验的原有宽松路径，并增加受角色、资源根、组件路径和 LOD 区域限制的 `_8` / `_20` 后缀回退。
-- BEM 骨骼别名在运行时按 `world` / `ui` 资源分别匹配。
-- BEM Tools 升至 1.5.0，增加可移动创作者工作区、英文文档和 Blender 工程导出器首版。
-- PC 创作者窗口增加标准工作区入口。
-- Windows 与 Android Release 构建、Android Lint 与 APK 签名检查通过；随版本发布 BEM Tools 1.5.0、第三方模块 SDK 与双端 Echo 示例。
-

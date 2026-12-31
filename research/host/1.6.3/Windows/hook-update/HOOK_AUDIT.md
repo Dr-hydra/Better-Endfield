@@ -1,6 +1,6 @@
 # 1.6.3 Windows 挂钩审计（2026-10-15）
 
-客户端：`G:\Arknights Endfield`，GameAssembly PE 标识 `6abd2a51-1349d000`（时间戳/映像大小，不是哈希）。分析输入为定向元数据 `targeted-metadata.json`，没有生成全量 dump 或全量 IDA 数据库。
+该样本来自 Windows 1.6.3 的定向元数据。结果仅用于客户端版本间对照，静态检查不能代替实际运行验证。
 
 ## 清单与扫描
 

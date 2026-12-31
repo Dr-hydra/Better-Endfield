@@ -1,44 +1,6 @@
-# Android 1.6.4 BEM 链路定向核查
+# Android 1.6.4 模型接口与布局样本
 
-2026-10-15；设备 `78572d34`，游戏 `com.hypergryph.endfield` **1.6.4 / 61 / arm64-v8a**，BE 4.0.3。用户确认语言资源尚未下载，手机无法进入游戏；本轮停止手机开屏/启动/配置试验，只使用已取得的新版代码与 metadata、只读设备现有包和设置做静态检查。
-
-## 当前结论
-
-本轮所查 BEM 实现没有发现需要更换函数或原生网格布局的新版差异：**69 项方法合同、10 项 Unity 字段合同全部匹配**；同一安装的 `libunity.so` 中，生产探针要求的两种独立具名序列一致确认 `m_BonesPerVertex=0x1C0`。
-
-这不是 Android BEM 运行时验收。当前包与 Android UI LOD0→world LOD1 对应表仍引用旧资源 snapshot；没有加载 1.6.4 的实际 UI/world donor 骨骼、材质与网格，也没有执行绑定 commit 或恢复。新代码合同通过不能证明这些资源身份未变化。
-
-## 当前现有包与只读导出
-
-设备登记了一项启用包：
-
-| 项目 | 值 |
-| --- | --- |
-| package_id | `native.hiragara.tohsaka-rin.aglina.prototype` |
-| package version | `1.2.6` |
-| BEM 容器 | `1.0`，magic `BEM\0PKG\0` |
-| 目标 | 洁尔佩塔 `chr_0013_aglina` |
-| 当前选项 | `enabled=true`、appearance `rin` |
-| 字节数 | `10,077,562` |
-| generation | `6800d797-bf69-4b5f-ba23-3c967104ea7e` |
-
-设备原文件：
-
-```text
-/data/user/0/com.hypergryph.endfield/files/betterendfieldnext/installed-models/6800d797-bf69-4b5f-ba23-3c967104ea7e.bem
-```
-
-已仅导出该文件到：
-
-```text
-inputs/1.6.4/Android/bem-validation/tohsaka-rin-aglina-1.2.6-device.bem
-```
-
-来源、文件大小、登记的目标与选择保存在同目录 `source.json`，未计算 hash。通过现有 `bem_v1.read_package(..., decode=False)` 读取包结构和 manifest，不展开贴图或整包资源。
-
-**实际 manifest 的 `target.platform` 是 `windows-x64`**，profile=`chr_0013_aglina-pc`，revision=`20260920-identities1`，snapshot=`2954fa80-23c1-1579-2b22-4ecfd6d70418`，world/UI 目标分别为 `chr_0013_aglina_postmodel` / `chr_0013_aglina_uimodel`。这是 Android 现有 legacy 适配器支持的 PC 目标 BEM，不是含四份独立资源的 BEM 1.4 包。安装登记的 Windows/Android 四个 `resource_keys` 是 native 旧格式适配登记生成的，不代表包内含四份显式平台资源。
-
-原 manifest 已保存为本目录 `device-package-manifest.json`。它可用于 Windows 同包代表性验证；Windows 的结果须单独报告，不能外推手机 donor 身份已验证。
+2026 年 10 月，对照国服客户端 1.6.4（61，arm64-v8a）和 Better Endfield Next 4.0.3。该组结果覆盖静态接口与宿主测试，不包含手机游戏内加载结论。对照[双端样本摘要](../../../../../docs/custom_model/research/1.6.3/bem-chain-audit/BEM_CHAIN_AUDIT.md)。
 
 ## GUI 到 Host 的生产路径
 
@@ -94,11 +56,3 @@ inputs/1.6.4/Android/bem-validation/tohsaka-rin-aglina-1.2.6-device.bem
 上述是源码与离线合同证据，不是已经在新版手机资源上执行过。若实际 target path、骨骼、材质或 donor 身份改变，运行时校验仍可能拒绝替换并保留原资源；本轮未关闭这些校验。
 
 并行离线回归已完成：使用 JDK 21 / `--release 17` 编译生产设置类，`OverlayWritePolicyTest` 与 `BemHotSwitchUpdateTest` 均通过；`AndroidWorldBindingTests` **213 项通过**，binding `--android-discovery` 的显式 LOD1 与 legacy 配对场景也通过。执行记录见 [离线验证](../../../1.6.3/Windows/bem-chain-audit/offline-validation.md)。这些使用离线 fixture，不计作手机新版 donor 运行结果。
-
-## 运行证据边界
-
-只读查看的是上轮 **10:02** 的 BE 专属 diagnostics，曾记录当前包目标、`Resource runtime enabled: mods=1`、`Android MeshData replacement transaction ready`。这些说明此前一次初始化成功，**未包含该包资源 `Resource committed` 或 `Android renderer commit/restore PASS`**，不是本次 BEM 运行验收。本轮未产生新的手机加载日志。
-
-目前可以确认新版挂点、托管 MeshData API、实际 Unity 私有骨骼字段准入与代码恢复链；尚不能确认 1.6.4 Android 实际 UI/world donor、外观效果、LOD1 动作、切场景与运行时恢复。待手机具备进入目标场景的资源后，用现有凛包做一次 UI donor → world LOD1 → 恢复即可，无需重新全量扫描。
-
-本轮没有修改生产 native 代码或设备设置，也没有下载语言包、全量资源或计算产物哈希。

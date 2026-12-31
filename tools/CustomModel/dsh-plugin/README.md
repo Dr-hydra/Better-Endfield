@@ -53,7 +53,8 @@ Restart the harness afterwards.
 
 ```sh
 dsh plugin --profile desktop remove dsh-bem-creator
-dsh plugin --profile desktop add "F:\path\to\dsh-bem-creator-1.7.7.tgz"
+$plugin = (Resolve-Path .\dsh-bem-creator-1.7.7.tgz).Path
+dsh plugin --profile desktop add "$plugin"
 ```
 
 Pass an **absolute path**, not a `file:` URL — the `file:` prefix drops the drive

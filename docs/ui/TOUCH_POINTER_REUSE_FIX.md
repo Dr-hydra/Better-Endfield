@@ -1,6 +1,6 @@
-# Windows 串流触控：UI 按下后不释放
+# Windows 串流触控的指针释放
 
-## 方案来源与本次整合范围
+## 方案来源
 
 本修复的指针复用问题分析及现成方案依据来自
 [orangetooth/endfield-touch-patch](https://github.com/orangetooth/endfield-touch-patch)，
@@ -8,9 +8,8 @@
 与同一提交的 `profiles.json`。该项目的第四处修改取消了通往统一指针复用路径的条件跳转，
 用于避免后续鼠标位置事件清掉尚未处理的触摸抬起状态。
 
-这里沿用其修复思路，在 Better Endfield 的 UI 模块中实现运行时适配。
-这不是提交者或问题报告者原创的触控方案；问题报告者提供了复现场景及本机实测验证。
-本改动没有复制或分发游戏 DLL，也没有移植上游补丁的固定文件偏移或汇编字节。
+
+该策略参考上游的指针复用分析。项目只在运行时调整输入系统行为，不分发游戏二进制文件。
 
 ## 复现场景
 
@@ -37,29 +36,12 @@ Windows PC 版启用手机 UI，通过 iOS Moonlight / Sunshine 串流操作。
 - 仅接入 Windows 路径，不改变 Android 的 PC 布局实现。
 
 该方案继续使用 Better 的手机 UI 开关和启动流程，不直接修改磁盘上的 `GameAssembly.dll`。
-它仍属于非官方运行时修改，不代表规避完整性检查、反作弊或账号风险。
 
-## 验证
+## 验证范围
 
-报告问题的用户在 Endfield 1.6.3 / Better Endfield Next 4.0.4 / iOS Moonlight + Sunshine
-环境安装本地整合构建后确认问题消失。实机反馈针对本地整合构建；
-本次提交仅提取指针策略及其接入，不包含单独的鼠标释放容错或诊断改动。
+问题报告者在游戏 1.6.3、Better Endfield Next 4.0.4 和 iOS Moonlight / Sunshine 组合下反馈整合版本有效。此反馈覆盖该环境。其他设备应核对单指按下后移出、多指交替、鼠标与触控混用、失焦和关闭手机布局后的指针恢复。
 
-`BetterEndfieldNext.TouchPointerPolicyTests` 使用假的 Host 和一个简化路由模型，检查策略在
-原方法之前生效、参数及返回值透传、多指与鼠标记录分离、多个实例各自恢复、后续游戏设置、
-对象保留失败、停止时清理、元数据缺失及动态枚举值。
-这些测试不是 Unity 或 iOS 串流的端到端测试。
-
-Windows 本机可构建并运行：
-
-```powershell
-cmake -S native -B build/native -A x64
-cmake --build build/native --config Release --target BetterEndfieldNext.UiModule BetterEndfieldNext.TouchPointerPolicyTests
-.\build\native\Release\BetterEndfieldNext.TouchPointerPolicyTests.exe
-```
-
-上面的路径对应 Visual Studio 等多配置生成器；单配置生成器的测试可执行文件直接位于
-`build/native/BetterEndfieldNext.TouchPointerPolicyTests.exe`。
+[指针策略实现](../../native/modules/ui/touch_pointer_policy.cpp) · [显示与输入说明](../modules/INTERFACE.md)
 
 ## 致谢
 

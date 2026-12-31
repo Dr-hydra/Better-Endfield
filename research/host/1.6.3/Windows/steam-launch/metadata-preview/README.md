@@ -2,10 +2,10 @@
 
 This small console links the current production parser and ACF generator. It reads a saved SteamCMD appinfo response (or normalized metadata), validates it, and writes only `normalized-metadata.json` and `preview-only.acf` in the explicit output directory. It does not instantiate `SteamIntegrationService`, discover Steam, write Steam configuration, cache production settings, or launch processes.
 
-From the repository root in PowerShell:
+From the repository root, set `$metadataFile` to a saved input and `$outputDirectory` to a scratch directory. Then run the following command in PowerShell.
 
 ```powershell
-dotnet run --project research/host/1.6.3/Windows/steam-launch/metadata-preview/SteamMetadataPreview.csproj -c Release '-p:BEWorkspaceBuildRoot=G:\Better Endfield\build\steam-metadata-1.6.3' -- research/host/1.6.3/Windows/steam-launch/steamcmd-info-4732690.json research/host/1.6.3/Windows/steam-launch
+dotnet run --project research/host/1.6.3/Windows/steam-launch/metadata-preview/SteamMetadataPreview.csproj -c Release -- "$metadataFile" "$outputDirectory"
 ```
 
 Checks are limited to the production metadata validation, normalized identity round-trip, and generated ACF identity/depot manifest round-trip. IDs remain strings throughout. All compiler output is redirected to `build/steam-metadata-1.6.3` by the command above. Change that absolute build root when moving the repository.

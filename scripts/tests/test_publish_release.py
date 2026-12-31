@@ -14,6 +14,25 @@ SCRIPT = Path(__file__).resolve().parents[1]/'PublishRelease.py'
 spec = importlib.util.spec_from_file_location('publish_release_under_test', SCRIPT)
 publisher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
+notes_spec = importlib.util.spec_from_file_location('release_notes', SCRIPT.parent/'ci'/'release_notes.py')
+notes = importlib.util.module_from_spec(notes_spec)
+notes_spec.loader.exec_module(notes)
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    def test_version_boundaries(self):
+        changelog = ('# Changes\n## 4.4.7-pre.1 Preview\n预览\n## 4.4.7 Stable\n'
+                     '### Windows\n正式\n~~~md\n## 4.4.7 Sample\n~~~\n'
+                     '## 4.4.70\nOther\n## 4.4.6（修复）\nEarlier')
+        self.assertEqual(notes.release_notes(changelog, 'v4.4.7'),
+                         '### Windows\n正式\n~~~md\n## 4.4.7 Sample\n~~~\n')
+        self.assertEqual(notes.release_notes(changelog, '4.4.7-pre.1'), '预览\n')
+        self.assertEqual(notes.release_notes(changelog, '4.4.6'), 'Earlier\n')
+
+    def test_missing_duplicate_or_empty_release(self):
+        for changelog in ('## 4.4.7-pre.1\npreview', '## 4.4.7\nA\n## 4.4.7\nB', '## 4.4.7\n\n## 4.4.6\nC'):
+            with self.subTest(changelog=changelog), self.assertRaises(ValueError):
+                notes.release_notes(changelog, '4.4.7')
 
 
 class Response(io.BytesIO):

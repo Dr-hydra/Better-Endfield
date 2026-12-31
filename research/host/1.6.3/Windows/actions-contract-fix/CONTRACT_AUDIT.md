@@ -1,6 +1,6 @@
 # Actions contract audit, Endfield 1.6.3 Windows
 
-Read directly from the installed `G:\Arknights Endfield\GameAssembly.dll` and
+These observations use the Windows 1.6.3 `GameAssembly.dll` and
 `Endfield_Data\il2cpp_data\Metadata\global-metadata.dat`. The audit expands the
 actions module's `constexpr char` names before comparing descriptors. It does
 not rely on the older literal-only contract audit, start the game, alter the
@@ -36,9 +36,3 @@ This confirms the static method/field/enum contract only. Native hook execution,
 generic invocations, runtime hash initialization, and actual dash behavior still
 require a fresh game run. Character IDs, perform IDs, VFX names, animation timing,
 and action logic IDs are asset data and cannot be verified from PE metadata.
-
-Reproduce:
-
-```powershell
-python 'G:\Better Endfield\research\host\1.6.3\Windows\actions-contract-fix\audit_actions_contracts.py' --repo 'G:\Better Endfield' --game 'G:\Arknights Endfield' --output 'G:\Better Endfield\research\host\1.6.3\Windows\actions-contract-fix\actions-contract-audit.json'
-```

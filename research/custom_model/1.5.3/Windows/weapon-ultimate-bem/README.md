@@ -1,6 +1,6 @@
 # 武器与庄方宜大招：离线研究证据
 
-完整结论见 `docs/custom_model/research/1.5.3/weapon-ultimate/BEM_WEAPON_ULTIMATE_FEASIBILITY.md`。
+历史样本分为[大招资源转换](efmi-conversion/README.md)与[武器资源转换](weapon-conversion/README.md)。本目录中的相对产物名用于说明采样过程，原始游戏资源和本地工程未随文档提供。
 
 - `summary.json`：从当前 Windows VFS 定向提取的 8 个目标、133 个 bundle 的精简审计；233 个 SMR 与 4 个静态 Renderer。
 - `audit.py`：读取本地 `native-extended.json`，重建摘要；不改游戏、不计算产物哈希。

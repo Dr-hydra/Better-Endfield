@@ -1,6 +1,6 @@
 # Android 1.6.4 定向挂点与初始化核查
 
-日期：2026-10-15。设备 `78572d34` / `25102RKBEC` / `myron`，安装包 `com.hypergryph.endfield`，**versionName=1.6.4、versionCode=61、arm64-v8a**。此次实际 Android 版本不是 Windows 的 1.6.3，因此输入与报告按 1.6.4 单独记录。
+2026 年 10 月，Android 国服 1.6.4（61，arm64-v8a）样本。旧目录名中的 1.6.3 指较早的预估版本，采集结果以实际安装的客户端为准。
 
 ## 结论
 

@@ -143,5 +143,5 @@ python scripts/GenerateCustomVoices.py --from-index core/voice/custom-voices.jso
 
 - 作者使用的清单版本仍为 `1`，双端管理器自动生成一个内部运行目录。常规 Media ID 使用 v3。含有外部音源的包使用 v4，并可同时包含常规 Media ID。
 - 档案条目按原始外部音源路径匹配，忽略语言段。共用媒体的短事件单独按事件 ID 匹配。新接口不可用时保留原播放路径。
-- 已验证本机生成、导入和模拟调用，实际听测范围见[实施计划](PROFILE_VOICE_PLAN.md)。
+- 生成、导入和模拟调用可离线验证。游戏内的音量、时长和停播时机需单独听测，参见[路由和验证方法](VOICE_CUSTOM_LANGUAGE_SYSTEM.md#证据边界与回归)。
 - 本规范仍为草案，字段、扩展名与版本号可在开发完成前调整。

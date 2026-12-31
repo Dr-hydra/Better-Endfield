@@ -1,8 +1,8 @@
-# Windows 1.6.3 BEM 运行时接口定向审计
+# Windows 1.6.3 模型接口样本
 
-2026-10-15。范围：当前 `G:\Arknights Endfield` 与共享生产 `native/modules/custom_model`。本轮没有发现需要修改的新版 Windows BEM 方法或字段合同；这不是所有现有模型包已实机验收的结论。
+对照时间为 2026 年 10 月，采样对象为 Better Endfield Next 4.0.3 对应的 Windows 客户端和当时的共享源码。以下“当前”均指这次取样。
 
-## 本轮结果
+## 方法与布局
 
 | 检查 | 结果 | 证据边界 |
 | --- | --- | --- |
@@ -13,7 +13,8 @@
 | Native Mesh `m_BonesPerVertex` | **0x1C8，2 个独立序列化函数一致** | 直接调用生产 `ResolveNativeMeshLayout` 对当前 UnityPlayer 的普通字节映射分析；未 `LoadLibrary`，未执行游戏 DLL |
 | 值类型内存布局 | 当前 `SubMeshDescriptor`、`VertexAttributeDescriptor`、`Bounds`、`Matrix4x4`、`BoneWeight`、`BoneWeight1` 与使用的结构相符 | 只增量提取缺少的三个相关类型，无全量 dump/IDA 库 |
 
-输入新鲜性通过先前证据的文件大小和修改时间比对确认；未计算任何新产物哈希。机器可读结果为 [contracts.json](contracts.json)、[value-layouts.json](value-layouts.json) 和 [native-layout-result.json](native-layout-result.json)。
+
+`contracts.json`、`value-layouts.json` 和 `native-layout-result.json` 是当时采集生成的本地结果，未在本目录分发。表格保留与版本适配有关的统计和不确定性。
 
 ## 资源加载到绑定的链路
 
@@ -52,11 +53,3 @@ Mesh 原生字段解析器不是读取固定版本偏移：它定位 `m_BonesPer
 - 正式 catalog 未覆盖，pending/staging 仍是研究资料。
 
 旧包运行时仍按原 Mesh、骨骼路径/顺序、材质槽和资源根验证。若大版本改动了某个角色资源，即使这里的接口全部有效，该角色包仍可能拒绝或需要更新。最小实机补充应是现有真实旧角色包的一次开屏交付、观察 Mesh/材质/骨骼绑定、然后关闭并确认恢复；不需要为此再次采集全部 352 条新角色记录。
-
-## 可复用入口
-
-- `audit_contracts.py`：对当前 Windows 方法表复用既有元数据，汇总挂点、原生 icall 名称和布局证据。
-- `current_player_layout.cpp` / `CMakeLists.txt`：将当前 PE 读入 RVA 对齐的普通 byte vector，直接复用生产布局解析器；不加载或执行 DLL。
-- `build/Release/bem-current-player-layout.exe "G:\Arknights Endfield\UnityPlayer.dll"`：本次实际运行结果已保存，不必无改动重复检查。
-
-本审计只在本研究目录写入脚本、报告和辅助构建文件，未更改任何生产 native 代码或正式 catalog。

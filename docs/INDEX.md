@@ -1,25 +1,26 @@
-# 项目文档导航
+# Better Endfield Next 文档
 
-现行说明按模块维护；版本研究放在 `docs/<module>/research/<game-version>/<topic>/`。用户已确认九月初更新后为 1.5.3，此前资料使用 pre-1.5.3；同版热更新由资源快照区分。通用 BEM 格式、工具与替身测试不绑定游戏版本。研究、已实施阶段、部分取代结论与既有归档保留原文的验证范围和来源。
+[项目首页](../README.md) · [English](../README.en.md) · [下载正式版](https://github.com/Dr-hydra/Better-Endfield/releases/latest) · [更新日志](../CHANGELOG.md)
 
-| 模块 | 入口 |
+## 使用软件
+
+| 我想做什么 | 从这里开始 |
 | --- | --- |
-| 自定义模型与 BEM | [custom_model](custom_model/INDEX.md) |
-| 相机与 MMD（含历史第一人称研究） | [camera](camera/INDEX.md) |
-| 动作与特殊冲刺 | [actions](actions/INDEX.md) |
-| 战斗数据 | [combat_stats](combat_stats/INDEX.md) |
-| Host 与内置模块 | [host](host/INDEX.md) |
-| 语音 | [voice](voice/INDEX.md) |
-| 音乐输入与 OmniMix | [music](music/INDEX.md) |
-| Android 平台 | [android](android/INDEX.md) |
-| 界面与显示 | [ui](ui/INDEX.md) |
-| 登录展示模型 | [model](model/INDEX.md) |
-| 网页与后端 | [web](web/INDEX.md) |
-| 工作区与发布记录 | [workspace](workspace/INDEX.md) |
+| 第一次安装或升级 | [Windows 加载方式](../README.md#windows) · [Android 安装与作用域](../android/README.md) · [Steam 国服启动](host/STEAM_CN_LAUNCH.md) |
+| 找到一个功能 | [双端功能对照](../README.md#功能一览) · [全部模块](modules/INDEX.md) |
+| 调整显示和交互 | [开屏、界面与按键](modules/INTERFACE.md) · [显示增强](ui/DISPLAY_PIPELINE.md) · [会客室媒体屏](modules/MEDIA_SCREEN.md) |
+| 导入模型、动作或配音 | [模型管理](user/MODELS.md) · [MMD 作品](modules/CAMERA.md#导入作品) · [角色配音](voice/VOICE_CUSTOM_LANGUAGE_SYSTEM.md) |
+| 管理记录和分享 | [战斗与寻访数据去向](web/WEB_BACKEND_ARCHITECTURE.md) |
+| 处理故障或提交反馈 | [日志与排障](user/DIAGNOSTICS.md) · [Diagnostics in English](user/DIAGNOSTICS.en.md) · [资源更新与回退](workspace/RESOURCE_PACKS.md#安装更新与回退) |
 
-## 清单与引用
+## 创作内容
 
-- [文档用途、状态、版本与来源清单](../config/document-catalog.json)
-- [公开文件名到源码位置](../config/documents.json)：安装目录文档名保持原 basename。
-- [全量旧路径到新路径映射](../config/document-path-migrations.json)：供外部消费者、代码注释和证据引用集成。
-- [迁移方法与离线检查](workspace/DOCUMENT_MIGRATION.md)
+- [BEM 创作者指南](custom_model/BEM_CREATOR_GUIDE.md) · [English creator guide](custom_model/BEM_CREATOR_GUIDE.en.md) · [格式、兼容性和网页 SDK](custom_model/INDEX.md)
+- [语音包制作与清单格式](voice/VOICE_REPLACEMENT_PACKAGE_SPEC.md) · [OmniMix 接口](music/OMNIMIX.md)
+
+## 开发与维护
+
+- **理解项目**　[运行时架构](architecture/RUNTIME.md) → [模块与数据](modules/INDEX.md) → [原生接口](host/GAME_INTERFACES.md)或[桌面 RPC](../ui/BetterEndfieldNext.Host/Rpc/README.md)
+- **从源码构建**　[开发入口](workspace/INDEX.md) · [工作区配置](workspace/CONFIGURATION.md) · [构建](workspace/BUILDING.md) · [测试](workspace/TESTING.md)
+- **发布与适配**　[发布机制](workspace/DISTRIBUTION.md) · [核心资源](workspace/RESOURCE_PACKS.md) · [研究证据](research/INDEX.md)
+- **项目约定**　[提交署名](workspace/COMMIT_POLICY.md) · [许可证](../LICENSE) · [第三方声明](../THIRD_PARTY_NOTICES.md) · [名称与标识](../NAME_AND_LOGO.md)

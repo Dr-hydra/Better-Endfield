@@ -1,21 +1,36 @@
-# 工作区配置与日常入口
+# 工作区配置
 
-当前游戏资料为1.5.3，更新前资料归pre-1.5.3；同版热更新记录资源快照。工作区源码在本目录，旧目录仅作回退备份。
+[文档导航](../INDEX.md) · [构建](BUILDING.md) · [测试](TESTING.md) · [目录与资料管理](WORKSPACE_POLICY.md)
 
-配置读取顺序：workspace.defaults.json → workspace.local.json（本机，不提交Git）→ 显式脚本参数。游戏目录默认从注册表自动发现，本机BE实际测试目标配置为E:\Better Endfield Next。
+开发脚本使用 [workspace.defaults.json](../../config/workspace.defaults.json)。这些设置决定工具、输入和输出位置。玩家在应用内保存的设置见[运行时架构](../architecture/RUNTIME.md)。
 
-常用入口：
+## 本机覆盖
 
-```powershell
-python scripts/workspace_doctor.py
-python scripts/run_workspace_tests.py --list
-python scripts/run_workspace_tests.py --module workspace --plan
-& scripts/UpdateResourceManifests.ps1 -Plan
-& scripts/Clean-Workspace.ps1
-& scripts/BuildBetterEndfieldNext.ps1 -Configuration Release
-& scripts/BuildWeb.ps1
+默认从仓库根目录的 `config/workspace.local.json` 加载本机差异。可复制 [示例](../../config/workspace.local.example.json) 后只保留需要修改的项。相对路径以工作区根目录为基准，独立工作区可以各用一份本机配置。
+
+```json
+{
+  "paths": { "build": "build", "temp": "temp" },
+  "tools": { "android_sdk": "toolchains/android/sdk" }
+}
 ```
 
-Clean默认只列出计划，-Apply才清理temp/build/cache；输入、研究、工具、发布包和安装目录禁止作为清理对象。构建脚本统一输出build，发行保留releases；部署单独执行。具体构建入口和本机验证记录见[构建说明](BUILDING.md)。
+支持工作区配置参数的脚本按以下顺序选取**一份**覆盖文件，再与默认配置合并。
 
-[完整规范](WORKSPACE_POLICY.md)、[测试管理](TESTING.md)、[研究资料清单](../../config/research-catalog.json)、[文档导航](../INDEX.md)。有用研究资料已经复制到新工作区；legacy没有正常输入依赖。
+1. 命令行指定的 `--workspace-config` 或 PowerShell 的 `-WorkspaceConfig`。
+2. 环境变量 `BE_WORKSPACE_CONFIG`。
+3. 默认的 `config/workspace.local.json`。
+
+`game.install_dir` 可指定游戏路径，未指定时按[发现规则](../../config/game-discovery.json)尝试自动查找。`test.be_install_dir` 和 `test.android_serial` 只在需要访问实际安装或设备的测试中填写。签名配置、凭据和个人路径留在本机。
+
+## 在仓库根目录检查
+
+```powershell
+python -B scripts/workspace_doctor.py
+python -B scripts/run_workspace_tests.py --list
+python -B scripts/run_workspace_tests.py --module workspace --plan
+./scripts/UpdateResourceManifests.ps1 -Plan
+./scripts/Clean-Workspace.ps1
+```
+
+诊断脚本会检查多种工具、原始资源输入和内置文档。只构建某个平台时，按目标判断哪些缺项需要补齐。例如使用已发布基础包构建的开发者不需要重采集完整游戏输入。资源更新和清理命令在上述用法下只展示计划。

@@ -1,7 +1,7 @@
 # 庄方宜 EFMI 大招扩展：独立 BEM 1.4 样包
 
-G 盘已有两套明确的大招 EFMI 源。本次从原始 `.buf` 和 `.dds` 重建独立扩展，
-不覆盖 `G:/zmd_bem/成品`，不修改原包 ID 或转换台账。
+两个旧版 EFMI 样本分别使用原始 `.buf` 和 `.dds` 重建独立的大招扩展。
+
 
 | 来源 | 新包范围 | 有限选项 | 局部纹理 |
 | --- | --- | --- | ---: |
@@ -58,20 +58,3 @@ M0184 同 hash 的 global `this` 只有跨包旁证，没有直接 slot 证据�
 
 没有安装、启动游戏或进行对象池/开大切换/视觉验收；`runtime_verified`、`render_verified`
 均为 false。当前样包仅声明 Windows LOD0，不是 Android donor 证据。
-
-## 复跑
-
-先用本仓库正式 NativeAssetReader 对相邻 `inputs/` 运行 `--resource-identities`，
-输出本目录 `native-identities.json`；`--texture-bytes native-textures` 为额外逐字节比较提供原始纹理。
-本地原始游戏图谱、材质字节和生成 BEM 均被 Git 忽略。
-
-```powershell
-python research/custom_model/1.5.3/Windows/weapon-ultimate-bem/efmi-conversion/audit_inputs.py
-python research/custom_model/1.5.3/Windows/weapon-ultimate-bem/efmi-conversion/audit_original_textures.py
-python research/custom_model/1.5.3/Windows/weapon-ultimate-bem/efmi-conversion/build_extensions.py
-python research/custom_model/1.5.3/Windows/weapon-ultimate-bem/efmi-conversion/validate_extensions.py
-```
-
-可复跑脚本只解析数据，不执行源 Mod 的脚本、广告或 INI 命令。
-`M0178-conversion-report.json` / `M0184-conversion-report.json` 保存完整映射和限制；
-`M0178-readback-validation.json` / `M0184-readback-validation.json` 与相应 native 日志保存验收证据。

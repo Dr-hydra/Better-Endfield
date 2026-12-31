@@ -1,6 +1,4 @@
-# BEM 自由组合：PC 首轮实现
-
-更新：2026-10-27。此文描述已落地的首轮范围；完整双端规划见研究目录中的 BEM_COMPOSER_DUAL_PLATFORM_PLAN.md，尚未完成的阶段不作为当前能力。
+# BEM 部件组合工具（Windows）
 
 ## 使用入口
 
@@ -64,8 +62,8 @@ PC「角色与武器 · BEM」→「组合已安装包」。选择同一角色�
       "author": "Author",
       "version": "1",
       "sources": [
-        {"path": "D:/models/a.bem", "selection": "outfit:a", "parameters": ""},
-        {"path": "D:/models/b.bem", "selection": "", "parameters": ""}
+        {"path": "<model-directory>/a.bem", "selection": "outfit:a", "parameters": ""},
+        {"path": "<model-directory>/b.bem", "selection": "", "parameters": ""}
       ]
     }
 
@@ -97,13 +95,6 @@ Windows 完整发布需要仓库已有的 resources/generated 产物；工作树
 构建先写同卷独立 stage，逐 payload 复制，生成完整包后复用 ReadBemPackageInfo/LoadBem 校验。原生多值决策图证明合法状态下每个部件／贴图槽恰好一个候选，覆盖每个可达操作、draw、贴图槽候选与有效选项的合法见证状态，再逐资源加载这些状态；不会把不可达的单项切换当成构建错误，也不会漏掉非默认来源里的非默认变体。逐资源同时生效的 draw／索引预算使用有界符号优化，搜索超限时采用保守上界；决策图上限为 250000 节点。验证完成再原子发布新目录。输出已存在、选择无效、来源变化、取消、读写或校验失败均不覆盖源包和已发布目录。
 
 独立组的内存/贴图预算同时计算「各组最坏值之和」与「所有候选引用的唯一资源并集」，取两个安全上界中的较小值。超过保守上界会拒绝生成；复杂选择可能仍有误拒绝，后续可进一步收紧上界，不能放宽成漏检。
-
-## 后续验收
-
-- 真实游戏内普通部件混搭、贴图覆盖、大招与武器显示，以及游戏内切换尚需实机验收；结构校验不证明接缝、裁切或美术效果正确。
-- 参数形变需要真实快照烘焙或完整参数命名空间与引用重写，不能只修改 default。
-- 1.5 需要覆盖材质、driver bindings、音频 payload 和 root offset 全部引用，当前不静默降级。
-- 多包 bundle、原子项快照降级、Android JNI/UI 与数值进度后续实现。
 
 ### 预览刷新与正式生成
 

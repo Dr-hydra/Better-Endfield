@@ -7,7 +7,7 @@ remains metadata only. It does not write installed game assets.
 Build with the compatible AnimeStudio backend already provisioned for the workspace:
 
 ```powershell
-dotnet build tools/CustomModel/NativeAssetReader/NativeAssetReader.csproj -c Release -p:AnimeStudioDir="G:/Better Endfield/toolchains/native-asset-reader/identities"
+dotnet build tools/CustomModel/NativeAssetReader/NativeAssetReader.csproj -c Release "-p:AnimeStudioDir=$((Resolve-Path toolchains/native-asset-reader/identities).Path)"
 ```
 
 The normal `extract_native_bundles.py --character chr_...` mode includes world/UI

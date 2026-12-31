@@ -1,6 +1,6 @@
 # 祀高质量过渡数据生成工具
 
-`build_quality_data.py` 生成 `native/modules/actions/jsspsi_quality_data.h`，即动作模块可选项 `jsspsi_quality` 用的内置数据：祀和身下墨兽的身体接缝差，以及尾巴、后发的附属件循环。数据编进模块，运行时不读、不写任何文件。选项怎么用这些数据，见 [特殊冲刺动画持续播放](../../../docs/actions/SPECIAL_DASH_CONTINUOUS_ANIMATION.md) 的「祀的可选高质量过渡」。
+[生成脚本](build_quality_data.py)写出 `native/modules/actions/jsspsi_quality_data.h`。`jsspsi_quality` 使用其中的骑手与墨兽接缝修正、尾巴和后发循环。数据编入模块，运行时无需读取外部采样文件。参见[祀与墨兽同步](../../../docs/actions/SPECIAL_DASH_CONTINUOUS_ANIMATION.md#祀与墨兽同步)。
 
 下文 u 是祀第 0 层冲刺状态的归一化时间，0–1 对应剪辑的 0–5.667 秒；回绕区间是 target 0.126 到 begin 0.315；圈内相位 φ = frac((u − 0.126)/(0.315 − 0.126))。
 
@@ -15,7 +15,7 @@
 | `--capture` | `capture_jsspsi-20261018-180810-right.bin`，原版录制 BECAP001 | 数据分支 `inputs/` | `ca706331474b3671a1074190f085c23a8fb33220bd5cf0f1dc82281741ccf612` |
 | `--catalog` | `tools/CustomModel/catalog/chr_0036_jsspsi.json`，蒙皮骨目录 | 本仓库 | `ec7c85d4a3f9a8ef5da5b4d9df0cf3a55955d45f5b918a6119ff6307c595df27` |
 
-- 接缝差表和附属件表都是完整版做出来的东西，格式见完整版分支上的 `docs/actions/research/1.6.3/jsspsi-dash/JSSPSI_SUSTAINED_DASH.md` 附录 A 和 `JSSPSI_ACCESSORY_LOOP.md` §3.1。接缝差表按骨的叶名作键，附属件表的 1024 个样本是完整版从全组表重采样来的（`JSSPSI_ACCESSORY_LOOP.md` §3.2）。
+- 接缝差表按骨骼叶名查找。附属件输入由原始全组表重采样为每圈 1,024 个样本。输入格式与字段校验见[生成器](build_quality_data.py)。
 - `--capture` 只用来取 Transform 的路径：把叶名换成从各自 Animator 根起的完整路径（祀用分组 0，身下墨兽用分组 1，即 inkbiter01），运行时按路径 `Transform.Find`，不用枚举整棵树。
 - `--compare-right`、`--compare-left` 可选，只用于误差报告：给生成完整版附属件表时选中的两份录制（右侧 `capture_jsspsi-20261018-180810-right.bin`、左侧录制 3 `capture_jsspsi-20261018-180728-left.bin`，同在数据分支 `inputs/`）。
 
@@ -53,7 +53,7 @@ python3 -B tools/actions/jsspsi_quality/build_quality_data.py \
 | 160 | 77 KB | 0.086° / 1.00 mm | 0.070° / 0.34 mm |
 | 192 | 92 KB | 0.060° / 1.00 mm | 0.037° / 0.26 mm |
 
-右侧链末端 1.00 mm 的底是「位置取一圈平均」带来的（`tail_10_jnt` 不蒙皮，它的局部位置决定尾尖点），与样本数无关。128 时蒙皮骨误差不到 0.13°，链末端约 1 mm；作为对照，原生物理权重约 0.01 时布料写回本身就会让骨头偏 0.5° 左右（完整版 `JSSPSI_SUSTAINED_DASH.md` §6），所以取 128。
+右侧链末端约 1.00 mm 的误差主要来自以一圈平均值替代局部位置。`tail_10_jnt` 不参与蒙皮，其局部位置决定尾尖的位置。采用 128 个样本时，蒙皮骨的角度误差小于 0.13°，链末端位置误差约 1 mm。
 
 ## 结果（仓库里这份头文件）
 
@@ -69,7 +69,7 @@ python3 -B tools/actions/jsspsi_quality/build_quality_data.py \
 
 数据量按 64 位目标 ABI 计算：`sizeof(QualityNode)=16`、`alignof(QualityNode)=8`，460 个节点的数组为 7,360 字节，名字含结尾零共 7,595 字节；每节点的 6 字节填充已计入。`quality_data_tests.cpp` 用 C++ `sizeof`/`alignof` 断言校验节点和总描述符布局。这里的名字逐节点计数，链接器可能合并相同字符串；节对齐、重定位、代码及运行时容器不计入，数字不代表 DLL 增量。KB 按 1,000 字节计。生成器的统计不参与数组生成，同一批输入仍生成上面的 SHA-256。
 
-「借用段」是附属件循环里直接取原版的两段：φ 从 0 到 u3 那段取原版第三步（u 0.315 起），φ 从 uk 到 1 那段取原版第二步的末段；连接段是合成的，没有原版可比。各组的 u3、uk 见完整版 `JSSPSI_ACCESSORY_LOOP.md` §2.1，工具里写死为同样的值。
+「借用段」是附属件循环里直接取原版的两段：φ 从 0 到 u3 那段取原版第三步（u 0.315 起），φ 从 uk 到 1 那段取原版第二步的末段；连接段是合成的，没有原版可比。各组的 u3、uk 取值见[生成器](build_quality_data.py)。
 
 ## 什么时候要重新生成
 

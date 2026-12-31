@@ -8,12 +8,12 @@
 - `build/bem14/samples/probes/Nait3D-GaeBolg-weapon-only-Windows-LOD1.bem`
   **仅是离线 donor 探针**。当前 Windows runtime 拒绝该 LOD，不能推荐启用；
   Windows LOD1 的证据不能改标为 Android。
-- 原始构建产物留在本目录 `output/`，未覆盖 `G:/zmd_bem/成品`，未修改游戏、
-  源 Mod 或 Release，未安装设备，未计算产物哈希。
+
+
 
 ## 源与当前游戏身份
 
-源为 `G:/zmd/艾维文娜/艾维文娜-邓·斯凯斯的兔女郎 by Nait3D/` 内独立的
+来源为样本内独立的
 `Nait3D-CohesiveTraction_GaeBolg/Nait3D-CohesiveTraction_GaeBolg/mod.ini`。
 这里仅转换该独立武器子包，不代表其外层角色服装 Mod 已完整转换。
 
@@ -57,7 +57,7 @@ DX11 Texture2D 描述规则重建 EFMI hash 后精确对应。没有伪造本次
 
 ## 盘点及其他候选
 
-只读扫描了 `G:/zmd` 的 1274 个 INI 和 `G:/zmd_bem/成品` 的 503 个 BEM；
+旧资料包括 1,274 份 INI 和 503 份 BEM。
 已有成品没有独立 weapon 目标。本次分两批提取 160 个精确武器 prefab 的闭包，
 用于找真实源 hash 对应，随后停止扩大提取。
 
@@ -74,23 +74,3 @@ DX11 Texture2D 描述规则重建 EFMI hash 后精确对应。没有伪造本次
 
 Android 默认 LOD1 的实现边界与 Windows 离线图谱分开。当前没有这两把武器的
 真实 Android LOD1 mesh/material/bone 证据；候选未声明 `android-arm64`。
-
-## 重跑与验证
-
-从仓库根目录运行，保留源与提取目录；若 snapshot 更新，应建立新提取目录复审，
-不覆盖旧版本身份记录：
-
-```powershell
-python -X utf8 research/custom_model/1.5.3/Windows/weapon-ultimate-bem/weapon-conversion/inventory.py
-python -X utf8 research/custom_model/1.5.3/Windows/weapon-ultimate-bem/weapon-conversion/identify_weapons.py --families misc lance pistol
-python -X utf8 research/custom_model/1.5.3/Windows/weapon-ultimate-bem/weapon-conversion/convert_lance.py
-python -X utf8 research/custom_model/1.5.3/Windows/weapon-ultimate-bem/weapon-conversion/verify_manager_pairs.py
-```
-
-最后一步需已构建 `ManagerChecks`，并已有大招两个研究包。它用实际生产 C# 解析器
-仅读六个真实 BEM：两个旧角色包、两个大招扩展包、长枪两种 donor 候选。
-15 组冲突检查覆盖旧角色与大招并存、大招之间互斥、武器与角色并存、长枪两个
-资源相同的 donor 版本互斥；不触碰真实安装库，也不启用 LOD1 探针。
-
-小结和检查状态见 `summary.json`。大型 source inventory、原生图谱、精确 profile、
-完整日志和 BEM 均只在本机保留。

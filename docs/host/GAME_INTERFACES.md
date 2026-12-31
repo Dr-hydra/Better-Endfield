@@ -1,6 +1,6 @@
 # Better Endfield Next Runtime Interfaces
 
-本文记录重构后的进程内接口协议。Host 按元数据定位方法和字段，不保存客户端固定地址或文件哈希白名单。部分模块仍有原生结构布局、枚举及字段回退常量，需要随客户端版本核对；当前 Windows 1.6.3 的检查和修复见[更新记录](research/1.6.3/hook-update/GAME_UPDATE_1_6_3.md)。
+本文说明 Windows 进程内 Host 和内置模块的接口。管理器、RPC 后端与 Android 的关系见[运行时架构](../architecture/RUNTIME.md)。ABI 定义见 [ModuleApi.h](../../native/shared/include/BetterEndfieldNext/ModuleApi.h)。Host 按元数据定位方法和字段。部分原生结构布局、枚举和字段回退常量仍需随游戏版本核对。
 
 ## Host 与模块
 
@@ -13,7 +13,7 @@
 
 ### 日志级别和诊断
 
-Windows 在「设置 → 日志与诊断」中设置，Android 在「关于 → 日志与诊断」中设置。两端均可在高级设置中为单个模块指定级别，选择「跟随全局」即可取消覆盖。设为 Debug 时会同时记录 Info、Warn 和 Error。默认全局级别为 Info。
+用户操作、清空与导出步骤见[日志与排障](../user/DIAGNOSTICS.md)。以下示例保留默认信息级别，单独让配音模块输出 Debug、相机模块输出 Trace。
 
 ```ini
 [Logging]
@@ -142,7 +142,7 @@ Catalog 不包含 `GameAssembly.dll` 身份条件。B 服只要提供可解析�
 
 ## 战斗数据模块
 
-`BetterEndfieldNext.CombatStats.dll` 是第四个独立模块，默认关闭。它动态解析：
+`BetterEndfieldNext.CombatStats.dll` 默认关闭。伤害归属、快照和存储见[战斗数据契约](../combat_stats/COMBAT_RUNTIME_CONTRACTS.md)。该模块动态解析以下接口。
 
 - `Gameplay.Beyond.dll / Beyond.Gameplay.Core.BattleManager.BattleRecorder.RecordDamage`
 - `UI.Gameplay.Beyond.dll / Beyond.UI.DamageTextCtrl._OnHpChanged`
@@ -171,7 +171,7 @@ F12（可配置）只切换共享状态，不注入输入处理；悬浮窗相�
 
 隐藏伤害数字只在开关开启时跳过最终 UI 控制器的 `_OnHpChanged`，同时兼容旧版与 V2
 `DamageTextCtrl`；不触碰 `DamagePackData`、`Modifier.Apply`、BattleRecorder、生命值或韧性处理。
-若任一契约在 B 服缺失，模块只禁用对应能力，其他三个模块继续运行。
+特定客户端缺少可选契约时，模块只禁用对应的能力。
 
 ## 音乐模块
 
@@ -212,7 +212,7 @@ generation 或 Seek generation 变化都会先清空旧流再绑定新流。策�
 
 `BetterEndfieldNext.Injector.exe` 启动目标程序，并通过普通映像 Bootstrap 在启动阶段加载 Host；Host 根据自身 DLL 路径找到软件根目录。注入器支持在 `--` 后接收并转发游戏参数。
 
-`payloads/xinput1_4.dll` 是唯一会部署到游戏目录的代理。它用 PE forwarder 转发 Windows XInput 1.4 API，仅从 `%LocalAppData%\BetterEndfieldNext\BetterEndfieldNext.ini` 的 `[Loader] install_root` 定位 Host，不包含旧代理配置回退。
+`payloads/xinput1_4.dll` 是XInput 自启动方式部署到游戏目录的加载代理。它用 PE forwarder 转发 Windows XInput 1.4 API，仅从 `%LocalAppData%\BetterEndfieldNext\BetterEndfieldNext.ini` 的 `[Loader] install_root` 定位 Host，不包含旧代理配置回退。
 
 ### XInput 代理时序
 
@@ -225,7 +225,7 @@ generation 或 Seek generation 变化都会先清空旧流再绑定新流。策�
 
 ## 界面增强与移动端 UI 模块
 
-`BetterEndfieldNext.UiModule.dll` 分别检查输入布局、UID 隐藏和 HUD 遮罩的能力。触控转换只在需要时启动，失焦释放当前接触。仅恢复由模块隐藏且没有收到游戏后续关闭请求的对象。配置立即保存，已经加载的模块按节热更新。启动时整个模块被禁用时，首次启用需重新进入游戏。移动端接口详见 [移动界面专题](../ui/MOBILE_UI_REVERSING.md)。
+`BetterEndfieldNext.UiModule.dll` 分别检查输入布局、UID 隐藏和 HUD 遮罩的能力。触控转换只在需要时启动，失焦释放当前接触。仅恢复由模块隐藏且没有收到游戏后续关闭请求的对象。配置立即保存，已经加载的模块按节热更新。启动时整个模块被禁用时，首次启用需重新进入游戏。移动端接口详见 [界面与输入](../modules/INTERFACE.md)。
 
 模块通过 Hook 拦截以下三层运行时契约：
 

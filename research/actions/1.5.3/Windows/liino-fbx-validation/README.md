@@ -2,21 +2,7 @@
 
 用与洁尔佩塔 v3 相同的流水线处理 `chr_0035_liino`，脚本已参数化。
 
-## 复现
-
-```
-python tmp_analysis/extract_liino_animation_inputs.py                  # Controller / Perform 配置
-python tmp_analysis/extract_liino_animation_inputs.py --controller-deps # 依赖包
-tmp_analysis/BundleTreeDump/bin/Release/net9.0/BundleTreeDump.exe dump <bundle> tmp_analysis/liino-controller-raw "" 91
-tmp_analysis/CharFbxProbe/bin/Release/net9.0/CharFbxProbe.exe <bundles> tmp_analysis/liino-fbx-validation --char liino --char-id chr_0035_liino --frames 174
-python tmp_analysis/prepare_bake.py --char liino --avatar tmp_analysis/liino-fbx-validation/avatar.json \
-  --clips tmp_analysis/liino-clip-raw --samples tmp_analysis/liino-samples \
-  --out tmp_analysis/liino-fbx-validation --left CAB-fd73 --right CAB-b1f8 --frames 174
-"D:\Unity Hub\Unity\editor\2022.3.62f3\Editor\Unity.exe" -batchmode -nographics \
-  -projectPath tmp_analysis\aglina-fbx-validation\UnityBake -executeMethod CharBakeV1.Run \
-  -bakeOutput tmp_analysis\liino-fbx-validation -logFile tmp_analysis\liino-fbx-validation\unity-bake.log
-tmp_analysis/CharFbxProbe/bin/Release/net9.0/CharFbxProbe.exe <bundles> tmp_analysis/liino-fbx-validation --char liino --char-id chr_0035_liino --frames 174 --baked
-```
+源动画经 Humanoid 通道核对后导出。在当前工作区复核低位滑翔循环时，参阅[姿态样本与生成入口](../../../../../docs/actions/SPECIAL_DASH_CONTINUOUS_ANIMATION.md#梨诺的低位循环)。
 
 ## 资源定位
 

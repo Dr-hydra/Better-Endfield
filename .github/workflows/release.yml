@@ -171,11 +171,8 @@ jobs:
           }
           Copy-Item -LiteralPath $installer -Destination $stage
 
-          $notes = "docs/workspace/releases/$version/RELEASE_" + ($version -replace '\.', '_') + ".md"
-          if (-not (Test-Path -LiteralPath $notes -PathType Leaf)) {
-            throw "Release notes are missing: $notes"
-          }
-          Copy-Item -LiteralPath $notes -Destination (Join-Path $stage 'notes.md')
+          python -X utf8 scripts/ci/release_notes.py $version --output (Join-Path $stage 'notes.md')
+          if ($LASTEXITCODE -ne 0) { throw "Cannot extract release notes for $version from CHANGELOG.md" }
 
           @{
             version    = $version

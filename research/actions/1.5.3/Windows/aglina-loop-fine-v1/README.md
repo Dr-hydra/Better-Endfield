@@ -1,6 +1,6 @@
 # 特殊冲刺 Loop 细修版（基于修正映射的第三版烘焙）
 
-2026-09-13。输入为 `aglina-fbx-validation-v3` 的修正重建。用户要求在路线已通的前提下从原始完整动作重做一版细修。
+2026 年 9 月的细修样本。输入来自修正通道映射后的[完整动作重建](../../../../custom_model/1.5.3/Windows/aglina-fbx-validation-v3/README.md)。
 
 ## 动作特征
 
@@ -24,12 +24,3 @@
 | 端点位置 / 旋转差 | 0 / 0 | — |
 
 尖峰只出现在下颌、牙齿（打包时交还原生面部系统）和左手武器挂点 `wep_L` / `IK_Weapon_L_001`（原动作里这两根骨骼自身就有 0.23 m/帧² 的位移跳变，接缝处 0.22 与之相当）。
-
-## 验证与查看
-
-- Blender 导入后 104 个采样时刻骨骼位置转换误差左约 0.0016 mm、右约 0.0014 mm；首尾差 0；第 4 轮对应姿态差 0（`blender-loop-validation.json`）。
-- `aglina_loop_before_after_4cycles.mp4`：左边 v1 粗修（旧映射），右边本版细修，连续四轮。
-- `seam_102–106.png`：接缝前后逐帧截图。
-- `aglina_spdash_{left,right}_loop_test.{fbx,blend}`、`*_uncorrected.fbx`（直接裁剪，仅对照）。
-
-复现：`make_aglina_loop_fine.py [A B W]`（默认 22 125 22）→ `AglinaFbxProbe --baked --loop [--uncorrected]` → `preview_aglina_loop_fine.py`。

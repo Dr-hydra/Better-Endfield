@@ -6,7 +6,7 @@ Codec and Lang dependencies in the local Gradle cache. An explicit directory tak
 
 ```powershell
 ./native/tests/android_mmd_import/Run.ps1
-./native/tests/android_mmd_import/Run.ps1 -DependencyDirectory C:/path/to/jars
+./native/tests/android_mmd_import/Run.ps1 -DependencyDirectory ./local-jars
 ```
 
 Checks actual bone/morph/camera classification, invalid VMD section lengths,

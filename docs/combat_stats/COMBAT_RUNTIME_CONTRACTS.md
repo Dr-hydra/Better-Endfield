@@ -1,11 +1,16 @@
-# Combat Runtime Contracts
+# 战斗记录、伤害归属与数据契约
 
-本文记录战斗数据模块（`BetterEndfieldNext.CombatStats.dll`）下一阶段实现所依赖的游戏内数据结构与获取链，
-用于 rDPS 增伤归属、角色装备/武器/技能/潜能快照、关卡元数据和分类维度。
+[模块导航](../modules/INDEX.md) · [战斗语义与来源](../../manifests/combat/README.md) · [网页快照](../web/WEB_BACKEND_ARCHITECTURE.md)
 
-字段偏移来自 `tools/EndfieldDumper/IL2CPP_Dump_Normal/Gameplay.Beyond.dll.cs`（游戏版本 1.4.4 的 dump），
-仅作为当前版本的参考值；运行时仍通过 `il2cpp_field_get_offset` 按字段名解析，不硬编码地址，
-也不依赖 `GameAssembly.dll` 哈希。B 服/官服只要保留下述类名与字段契约即可复用。
+[原生记录器](../../native/modules/combat_stats/module.cpp)和[桌面历史服务](../../ui/BetterEndfieldNext.Core/Services/CombatHistoryService.cs)使用 **schema 15**。理解一条记录时，先看完整性与来源，再看归属结果。下文的类、字段和伤害计算说明保留了早期 Windows 客户端样本的研究依据。样本中出现的偏移和枚举不能当作新版本常量，实际解析、命名和缺失处理以当前记录器为准。
+
+## 存储与完整性
+
+Windows 在 `%LocalAppData%\BetterEndfieldNext\combat-sessions` 下保存 `combat-*.json`。保存线程先写同目录临时文件，成功后提交最终文件。保存失败时有有限次数的重试。网页分析会另外生成 BEC1 快照，快照无法还原本地逐次命中的完整原始证据。
+
+`completeness` 用于区分低伤害和数据缺失。`queued` 记录入队数，`dropped` 表示队列丢失，`omittedDamage`、`omittedActions` 和 `omittedStatuses` 表示明细省略，`truncatedAttribution` 标记归属信息截断。发现丢失时，分析结果应连同缺失范围一起解释。缺失字段与数值为零不能混为一谈。
+
+记录内已有的 `category` 优先。旧版 schema 15 记录缺少这一项时，桌面和网页按[伤害分类规则](../../native/modules/combat_stats/damage_category.h)补全。`sourceEntityId` 保留原始来源，`creditedActorId` 只记录证据可确认的角色。后者无法确认时保留未知状态。
 
 ## 原则
 
@@ -134,7 +139,7 @@ ModifyDamageScaleZone(side, zoneName, value)
   引用，并与来源角色的战斗开始配置快照交叉验证。ID 前缀、时间接近和“当前仅装备
   一个候选项”均不能作为归属依据；不能唯一验证时写入 `unknown`。
 
-schema 11 分开保存原始 `sourceEntityId` 与经验证的 `creditedActorId`。投射物和
+记录分开保存原始 `sourceEntityId` 与经验证的 `creditedActorId`。投射物和
 `AbilityEntity` 的原始实体标识不得因角色 ID 归一化而丢失；只有运行时直接来源或
 唯一静态技能映射能够证明角色归属时，才填写 `creditedActorId`。
 
@@ -259,21 +264,11 @@ TableCfg（`research/table-dump/Table/`）两跳映射：
 `BuffTable.json` 为空，**buff 没有中文名，客户端里根本不存在这个字符串**。`StrIdNumTable` 帮不上忙：
 它是 string id → 紧凑整数的注册表（`char_id` 里 `chr_0004_pelica → 10`），与本地化无关；
 2871/2872 个 buff id 在里面有编号，拿编号查 `I18nTextTable_CN` 命中 0。显示名只能由
-`buffDisplay()` 从来源反推，详见 `BUFF_TABLE_EXPORT.md`。
+`buffDisplay()` 从来源反推，详见[Buff 资源表](BUFF_TABLE_EXPORT.md)。
 游戏另有 `I18nTextTable_EN/JP/KR/TC/...`，可一并支持多语言。建议构建期生成紧凑 `id → 中文名` 索引随模块分发。
 
-## 存储结构
 
-事件流 + 汇总，二进制紧凑存储：
-
-- 伤害事件：时间戳、攻击者、技能、伤害、hp 变化、类型、暴击、rDPS 归属列表。
-- buff 生命周期：开始（buffId、来源、目标、时长）、结束（buff 实例 id）。
-- session 汇总：总伤害、各角色/各 zone 聚合。
-
-实时阶段把每次 `ModifyDamageScaleZone` 写值聚合成伤害事件的最终归属，不落盘底层写值。
-一场典型战斗约 200 KB ~ 低 MB 级。
-
-## 伤害公式（2026-09-03 客户端反汇编，rDPS 归因的依据）
+## 伤害公式（2026-09-03 客户端样本，rDPS 归因的依据）
 
 `BattleFormula.CalculateDamage(ref pack, ref isCritical, ref isBlocked, ref reportInfo)`：
 
@@ -335,7 +330,7 @@ final = clamp(((base + [5]) × max(0, 1 + [6]) + [7]) × [8])
 计入 `otherModifiers`。`HashSet` 按 IL2CPP 布局直读：`_slots 0x18`、`_count 0x20`、`_lastIndex 0x24`，
 Slot 16 字节 `{hashCode, next, value@8}`，已用槽 `hashCode >= 0`；枚举数与 `_count` 不符即判失败并回退映射。
 
-## 每次命中的证据账本与归因（schema 14，2026-09-05 起）
+## 每次命中的证据账本与归因
 
 每个 `damage` 效果带 `ledger`，内容是这次命中在游戏内被写过的全部数值证据，
 **不经语义目录过滤、不区分来源是否己方**，`rdpsShares` 由其派生：
@@ -397,7 +392,7 @@ diagnostics.attribution                    hits, hitsWithExternal, liveSetFailur
 
 共享该编号的还有：覆盖层分段（`kRdpsContributionCount = 13`）、`characters[].rdpsByContribution[]`、
 `timeline[].rdpsByContribution[]`、桌面端 `CombatRdpsCategories`、web `CONTRIBUTION_CATEGORIES`。
-改这张表必须同步全部五处，并 bump schema。
+修改枚举时同步检查生产端、桌面读取、悬浮窗及网页消费者。格式不兼容时需要调整 schema。
 
 ### 操作（`actions[]`）
 
@@ -449,7 +444,7 @@ keyed / key    identifierType==StackingKey 时，多个 buff id 共用同一组�
 `meanMultiplier` 回答的是「这场里这个 buff 实际把伤害乘了多少」。它的对照面——
 「这个 buff 本来配了多少」——不能从 BuffData 配置里读：配置里 1023 个数值中有 833 个
 （81%）不是字面量而是黑板键（`{"k":"rate"}`），量级由技能等级、潜能、词条档位在挂载时
-决定，静态表里根本没有那个数（见 `BUFF_TABLE_EXPORT.md`）。
+决定，静态表不提供这个运行时数值，详见[Buff 资源表](BUFF_TABLE_EXPORT.md)。
 
 所以标称量级只能在运行时取，来源有两个：
 

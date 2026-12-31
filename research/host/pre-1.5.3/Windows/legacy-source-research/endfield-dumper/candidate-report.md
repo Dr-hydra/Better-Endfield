@@ -1,6 +1,6 @@
 # Opening silhouette candidate report
 
-- Run: `E:\Dr.Hydra\EF-Start-Change\tools\EndfieldDumper`
+- This archived report describes a local pre-1.5.3 sample. Local output paths have been omitted.
 - Generated UTC: 08/02/2026 21:11:55 +00:00
 - Static assemblies: 170 normal / 170 AI
 
