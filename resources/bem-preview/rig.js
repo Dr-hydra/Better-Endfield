@@ -139,6 +139,26 @@ window.BemRig = (() => {
       return pose;
     }
 
+    // NativePreview skips shadow meshes, but a BEM palette can still borrow
+    // their joints. Keep each joint paired with its own inverse bind matrix.
+    // Never guess between namesakes or conflicting mesh spaces.
+    sharedJoint(names,donors) {
+      let match;
+      for (const {skin} of donors.values()) {
+        if (!skin) continue;
+        for (let i=0;i<skin.bones.length;i++) {
+          const bone=skin.bones[i],name=this.nodes[bone]?.name;
+          if (!names.includes(name)) continue;
+          const bind=skin.bindposes[i];
+          if (this.source.names.get(name)!==bone || !bind) return null;
+          if (match && (match.bone!==bone ||
+              bind.some((v,k)=>Math.abs(v-match.bind[k])>1e-5))) return null;
+          match={bone,bind};
+        }
+      }
+      return match;
+    }
+
     bind(skin,donors) {
       if (!skin) return null;
       const {jointsBlob,weightsBlob}=skin;
@@ -154,8 +174,14 @@ window.BemRig = (() => {
       const bones=[],bindposes=[];
       for (const b of skin.bones) {
         const donor=donors.get(b.component);
-        if (!donor?.skin) return null;
         const names=[b.name,...((ui ? b.uiAliases : b.worldAliases) || [])];
+        if (!donor?.skin) {
+          const shared=this.sharedJoint(names,donors);
+          if (!shared) return null;
+          bones.push(shared.bone);
+          bindposes.push(shared.bind);
+          continue;
+        }
         const matches=i=>names.includes(this.nodes[donor.skin.bones[i]]?.name);
         let slot=b.index;
         if (!matches(slot)) {
