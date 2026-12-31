@@ -9,7 +9,8 @@ CXX="${CXX:-clang++}"
 JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}"
 A=android/app/src/main/cpp
 S=native/shared/android_compat
-flags=(-std=c++20 -UNDEBUG -pthread -g -I"$A" -I"$S" -I"$S/include" -Inative/shared/host -Inative/tests/android_rebuild/stubs)
+host_flags=(-std=c++20 -UNDEBUG -pthread -g -I"$A" -Inative/shared/include -Inative/tests/android_rebuild/stubs)
+flags=("${host_flags[@]}" -I"$S" -I"$S/include" -Inative/shared/host)
 
 run_startup() {
     "$CXX" "${flags[@]}" native/tests/android_rebuild/startup_policy_test.cpp -o "$BUILD/startup"
@@ -22,7 +23,7 @@ run_input() {
 }
 
 run_hooks() {
-    "$CXX" "${flags[@]}" -Inative/shared/include native/tests/android_rebuild/hook_test.cpp "$A/core/hook_broker.cpp" -o "$BUILD/hooks"
+    "$CXX" "${host_flags[@]}" native/tests/android_rebuild/hook_test.cpp "$A/core/hook_broker.cpp" -o "$BUILD/hooks"
     "$BUILD/hooks"
 }
 
@@ -54,9 +55,9 @@ run_jni() {
 run_syntax() {
     # Shared translation units must really compile on the Android branch of the platform shim.
     for source in native/modules/{camera,ui,actions,model}/module.cpp; do
-     "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/shared/include -Inative/modules/ui -fsyntax-only "$source"
+     "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/modules/ui -fsyntax-only "$source"
     done
-    "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/shared/include -Inative/modules/custom_model -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -fsyntax-only "$A/native_bridge.cpp"
+    "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/modules/custom_model -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -fsyntax-only "$A/native_bridge.cpp"
 }
 
 run_camera() {
@@ -64,16 +65,16 @@ run_camera() {
     objects=()
     for source in native/modules/camera/eiem/eiem_body.cpp native/modules/camera/eiem/eiem_slot{0,1,2,3}.cpp; do
      object="$BUILD/$(basename "$source").o"
-     "$CXX" "${flags[@]}" "${eiem[@]}" -D__ANDROID__ -fno-char8_t -Inative/shared/include -c "$source" -o "$object"
+     "$CXX" "${flags[@]}" "${eiem[@]}" -D__ANDROID__ -fno-char8_t -c "$source" -o "$object"
      objects+=("$object")
     done
-    "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/shared/include -Inative/modules/ui native/tests/android_rebuild/camera_test.cpp "${objects[@]}" native/shared/host/pose_lease.cpp "$S/android_win32.cpp" "$S/android_frame.cpp" -ldl -o "$BUILD/camera"
+    "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/modules/ui native/tests/android_rebuild/camera_test.cpp "${objects[@]}" native/shared/host/pose_lease.cpp "$S/android_win32.cpp" "$S/android_frame.cpp" -ldl -o "$BUILD/camera"
     "$BUILD/camera"
 }
 
 run_ui() {
     test=$1
-     "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/shared/include -Inative/modules/ui "native/tests/android_rebuild/${test}_test.cpp" "$S/android_win32.cpp" "$S/android_frame.cpp" "$S/touch_input_android.cpp" -ldl -o "$BUILD/$test"
+     "$CXX" "${flags[@]}" -D__ANDROID__ -Inative/modules/ui "native/tests/android_rebuild/${test}_test.cpp" "$S/android_win32.cpp" "$S/android_frame.cpp" "$S/touch_input_android.cpp" -ldl -o "$BUILD/$test"
      "$BUILD/$test"
 }
 

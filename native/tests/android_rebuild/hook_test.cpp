@@ -1,5 +1,6 @@
 #include "core/hook_broker.h"
 #include "core/log.h"
+#include "core/code_patch_posix.h"
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -7,6 +8,9 @@
 #include <vector>
 #include <iostream>
 namespace betterendfieldnext {
+// This fixture supplies synthetic installation results and never modifies code.
+void ResetCodePatchFailure() {}
+bool CodePatchFailed() { return false; }
 void LogError(const char*,const char*) {}
 int RuntimeLogEnabled(void*,const char*,BE_LogLevel){return 0;}
 void RuntimeLog(void*,const char*,BE_LogLevel,const char*){assert(false);}

@@ -144,7 +144,7 @@ def main():
     main_sources = repo / "android/app/src/main/java/dev/betterendfield/next"
     sources += [str(main_sources / name) for name in (
         "FrameworkBootstrapActivity.java", "ModulePackageReplacedReceiver.java", "FrameworkServiceWait.java",
-        "Text.java", "UiLanguagePolicy.java")]
+        "Text.java", "UiLanguagePolicy.java", "AppLog.java", "LogSettings.java")]
     sources.append(str(repo / "android/app/src/testHost/java/dev/betterendfield/next/AppLanguage.java"))
     sources.append(str(repo / "android/app/src/testHost/java/dev/betterendfield/next/FrameworkBootstrapHostTest.java"))
     classes = output / "classes"

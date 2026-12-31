@@ -116,7 +116,7 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
         deps = classpath(archive=True, json=True, json_jar=args.json_jar,
                          directory=args.dependency_directory, download=build if args.download else None)
         sources = [java / f'{name}.java' for name in (
-            'BemInstaller', 'BemPackageAssets', 'BemWebModel', 'BemOptions', 'BemParameters',
+            'AppLog', 'LogSettings', 'BemInstaller', 'BemPackageAssets', 'BemWebModel', 'BemOptions', 'BemParameters',
             'BemInstalledResources', 'BemImportStream', 'BemImportArchive', 'BemHotSwitchUpdate',
             'OverlayWritePolicy', 'FrameworkServiceWait')]
         tests = ('BemImportStreamTest', 'BemImportArchiveTest', 'BemPackageStateTest')
