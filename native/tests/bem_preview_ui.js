@@ -93,6 +93,23 @@
       scene.controls = { composable: true, optionGroups: [], parameters: [] }
       Object.assign(saved, { selection: '', parameters: '' })
       const rest = [0, 0, 0, 1, 0, 0, 0, 1, 1, 1]
+      // A body can reference the omitted eye-shadow mesh for a cheek joint.
+      // The face uses the same joint at a different palette index.
+      const cheek = { name: 'Cheek', path: 'Root/Cheek', parent: 0, rest }
+      const shared = new BemRig({}, {order: [{name: 'Root', path: 'Root', parent: -1, rest}, cheek]})
+      const body = {palettes: [], bones: [{component: 0, index: 0, name: 'Root'}, {component: 9, index: 12, name: 'Cheek'}]}
+      const cheekBind = BemGltf.identity.slice()
+      cheekBind[13] = -1
+      const donors = new Map([
+        [0, {skin: {bones: [0], bindposes: [BemGltf.identity]}}],
+        [10, {skin: {bones: [0, 1], bindposes: [BemGltf.identity, cheekBind]}}]
+      ])
+      const recovered = shared.bind(body, donors)
+      check(recovered?.bones.join() === '0,1' && recovered.bindposes[1] === cheekBind, 'missing shadow donor')
+      donors.set(11, {skin: {bones: [1], bindposes: [BemGltf.identity]}})
+      check(!shared.bind(body, donors), 'ambiguous inverse bind matrices')
+      donors.set(9, {skin: {bones: [1], bindposes: [cheekBind]}})
+      check(shared.bind(body, donors)?.bindposes[1] === cheekBind, 'explicit donor has priority')
       scene.bem.skeletons = [{ resourceId: 'world', nodes: [{
         path: 'Rig', parent: null, sourcePath: 'Root', sourceRest: rest, targetRest: rest, driver: 'retarget_source'
       }] }]
