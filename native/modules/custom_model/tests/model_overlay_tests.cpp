@@ -9,6 +9,7 @@
 #include "../mod_registry.h"
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <thread>
 #include <atomic>
 
@@ -185,6 +186,16 @@ void ResourceTargetTests(const std::filesystem::path& parent) {
     Check(Management::Conflicts(legacy,otherLegacy),"Two old packages must retain same-character exclusivity");
     const auto& weapon=library.Find("Mod.pkg.weapon")->metadata->info;
     Check(Management::TargetKey(legacy)!=Management::TargetKey(weapon),"Weapon and character owner filters collided");
+    std::istringstream combat(R"({"weapons":{"wpn_pistol_0013":{"name":"明日之星"},
+        "wpn_sword_0022":"狼之绯","other":{"name":"测试","nameEn":"Test"},"unknown":{"name":" "}}})");
+    Management::WeaponNames names(combat);
+    Check(names.Label("wpn_pistol_0013",false)=="武器 · 明日之星" && names.Label("wpn_sword_0022",false)=="武器 · 狼之绯",
+          "Weapon filter lost combat dictionary labels");
+    Check(names.Label("other",true)=="Weapon · Test" && names.Label("wpn_pistol_0013",true)=="Weapon · 明日之星",
+          "Weapon name language fallback changed");
+    std::istringstream broken("{");
+    Check(names.Label("unknown",false)=="武器 · unknown" && Management::WeaponNames(broken).Label("wpn_new",false)=="武器 · wpn_new",
+          "Missing weapon labels must fall back to target IDs");
     auto sharedAndroid=weapon;sharedAndroid.package_id="pkg.shared.android";sharedAndroid.resource_keys={"windows-x64:other_sword","android-arm64:sword"};
     auto dualPlatform=weapon;dualPlatform.resource_keys.push_back("android-arm64:sword");
     Check(!Management::Conflicts(dualPlatform,sharedAndroid),"Windows overlay conflict included another platform");

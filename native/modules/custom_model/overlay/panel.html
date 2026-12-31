@@ -72,7 +72,7 @@ window.addEventListener('error',firstRenderFailed);
 <script>
 'use strict';
 const $=s=>document.querySelector(s), bridge=window.chrome?.webview;
-let data={items:[]}, selected='', role='', active=false, savedScroll=0, zoom=100, en=false;
+let data={items:[]}, selected='', targetFilter='', active=false, savedScroll=0, zoom=100, en=false;
 const t=(a,b)=>en?b:a;
 function el(tag,parent,cls='',text=''){
   const node=document.createElement(tag);node.className=cls;node.textContent=text;
@@ -137,17 +137,16 @@ function list(){
     const count=items.filter(p=>!v||p.enabled).length;
     button(nav,label+'  '+count,()=>{active=v;change()},v===active?'on':'');
   }
-  const select=el('select',nav);select.add(new Option(t('全部角色','All targets'),''));
-  const roles=new Map();
-  for(const p of items)if(!roles.has(p.role))roles.set(p.role,/\b(?:chr|char|wpn)_/i.test(p.role)?p.name:p.role);
-  for(const [key,label] of roles)select.add(new Option(label,key));
-  select.value=role;select.onchange=()=>{role=select.value;change()};
+  const select=el('select',nav);select.add(new Option(t('全部模型','All models'),''));
+  const targets=new Map(items.map(p=>[p.targetKey,p.role]));
+  for(const [key,label] of targets)if(key&&label)select.add(new Option(label,key));
+  select.value=targetFilter;select.onchange=()=>{targetFilter=select.value;change()};
   preference('compatibilityMode',t('旧包兼容模式（BEM 1.x）','Compatibility mode for BEM 1.x'),!!data.compatibilityMode,
     t('开启后旧包使用旧运行时，关闭时优先使用 2.0。','Use the legacy runtime for older packages. Turn off to try 2.0 first.')+
     (data.hotSwitch===false?t('重启游戏后生效。',' Restart the game to apply.'):''));
   const grid=el('div',main,'grid');
   for(const p of items){
-    if((active&&!p.enabled)||(role&&role!==p.role))continue;
+    if((active&&!p.enabled)||(targetFilter&&targetFilter!==p.targetKey))continue;
     const c=el('article',grid,'card'+(p.enabled?' active':''));
     const b=button(c,'',()=>openPage(p.id),'open');b.setAttribute('aria-label',p.name);
     art(b,p);el('b',c,'',p.name);toggle(c,p);
@@ -266,7 +265,7 @@ function render(){
   const y=main.scrollTop;
   const p=data.items.find(p=>p.id===selected);
   if(!p)selected='';
-  if(!data.items.some(x=>x.role===role))role='';
+  if(!data.items.some(x=>x.targetKey===targetFilter))targetFilter='';
   $('#title').textContent=p?t('模型详情','Model details'):t('模型管理','Models');
   $('#back').hidden=!p;nav.hidden=!!p;
   nav.replaceChildren();main.replaceChildren();foot.replaceChildren();
@@ -323,7 +322,7 @@ if(bridge){
     ['0035_liino','梨诺','夜间行动','Orbit']
   ];
   const items=samples.map(([icon,role,name,author],i)=>({
-    id:String(i+1),role,name,author,version:'1.0',enabled:i===0||i===4,
+    id:String(i+1),targetKey:'character:chr_'+icon,role,name,author,version:'1.0',enabled:i===0||i===4,
     image:'../../../../web/public/icons/characters/chr_'+icon+'.png',
     groups:['外观','头饰'].map((name,j)=>({id:String(j),name,value:'0',
       choices:(j?['显示','隐藏']:['经典','月白','夜色']).map((name,k)=>({id:String(k),name}))})),
@@ -336,7 +335,7 @@ if(bridge){
     if(cmd==='close'){if(selected)openPage('');else window.close();return}
     if(cmd==='all')items.forEach(x=>x.enabled=false);
     if(cmd==='compatibilityMode')compatibilityMode=value==='true';
-    if(cmd==='enable')items.forEach(x=>{if(x.role===p.role)x.enabled=x===p});
+    if(cmd==='enable')items.forEach(x=>{if(x.targetKey===p.targetKey)x.enabled=x===p});
     if(cmd==='disable')p.enabled=false;
     if(cmd==='param')p.params[0].value=value;
     if(cmd==='choice')p.groups[key].value=value;

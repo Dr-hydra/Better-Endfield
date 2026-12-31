@@ -20,13 +20,9 @@ std::string Artwork(const std::filesystem::path& file) {
 std::string Avatar(std::string id){
     if(id=="chr_0002_endminm"||id=="chr_0003_endminf")id="chr_9000_endmin";
     if(id.empty()||id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")!=id.npos)return {};
-    static const auto module=[]{
-        wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);
-        return std::filesystem::path(exe).parent_path();
-    }();
     static std::map<std::string,std::filesystem::path> files;
     auto& file=files[id];
-    if(file.empty())file=BetterEndfieldNext::Resources::CoreFile(module,
+    if(file.empty())file=BetterEndfieldNext::Resources::CoreFile(ModuleDirectory(),
         std::string(id.starts_with("wpn_")?"icons/items/":"icons/avatars/")+id+".png");
     return Artwork(file);
 }
@@ -83,9 +79,10 @@ void Publish(){
         auto image=Artwork(dir/"thumbnail.webp");
         if(image.empty())image=Artwork(dir/"preview.png");
         const auto avatar=Avatar(info.target_id);
-        const auto role=TargetName(Management::TargetKey(info));
+        const auto target=info.target_id.empty()?std::string{}:Management::TargetKey(info);
+        const auto role=TargetName(target);
         Json item={{"name",info.name.empty()?Management::PathUtf8(m.path.stem()):info.name},
-            {"role",NarrowText(role.c_str(),role.size())},{"id",p.section},{"enabled",p.enabled},
+            {"targetKey",target},{"role",NarrowText(role.c_str(),role.size())},{"id",p.section},{"enabled",p.enabled},
             {"globalScope",info.HasGlobalScope()},{"review",p.NeedsApproval()},{"revision",std::to_string(m.revision)},
             {"prepare",Management::NeedsLocalPreparation(info)},
             {"invalid",!m.error.empty()},{"error",m.error.empty()?p.error:m.error},

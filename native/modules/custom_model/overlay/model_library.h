@@ -3,6 +3,8 @@
 #include "../runtime_ini.h"
 #include "../../../shared/third_party/nlohmann/json.hpp"
 #include <filesystem>
+#include <istream>
+#include <map>
 #include <memory>
 #include <set>
 #if defined(_WIN32)
@@ -73,6 +75,35 @@ inline bool CanChoose(const Package& package,const std::string& group,const std:
 enum class ActionKind {Enable,Disable,DisableAll,Option,Appearance,Parameter,Defaults,Patch,CompatibilityMode};
 struct Action {ActionKind kind;std::string section,id,value;};
 inline std::string TargetKey(const BemPackageInfo& info) {return info.target_kind+":"+info.target_id;}
+
+// The core combat dictionary can store either a plain name or an item record.
+// Keep only weapon labels in memory; package titles describe the replacement,
+// not the equipped weapon shared by every package in a filter.
+class WeaponNames {
+    std::map<std::string,std::string> names,english;
+public:
+    explicit WeaponNames(std::istream& input) {
+        if(!input)return;
+        const auto dictionary=Json::parse(input,nullptr,false);
+        const auto weapons=dictionary.find("weapons");
+        if(weapons==dictionary.end()||!weapons->is_object())return;
+        for(const auto& [id,entry]:weapons->items()) {
+            const auto add=[&](auto& table,const Json& value) {
+                if(!value.is_string())return;
+                const auto& text=value.get_ref<const std::string&>();
+                if(text.find_first_not_of(" \t\r\n")!=text.npos)table.emplace(id,text);
+            };
+            if(entry.is_string())add(names,entry);
+            if(const auto name=entry.find("name");name!=entry.end())add(names,*name);
+            if(const auto name=entry.find("nameEn");name!=entry.end())add(english,*name);
+        }
+    }
+    std::string Label(const std::string& id,bool en) const {
+        if(en)if(const auto it=english.find(id);it!=english.end())return "Weapon · "+it->second;
+        const auto it=names.find(id);
+        return std::string(en?"Weapon · ":"武器 · ")+(it==names.end()?id:it->second);
+    }
+};
 inline bool SupportsWindows(const BemPackageInfo& info) {
     return info.resources.empty() || std::any_of(info.resource_keys.begin(),info.resource_keys.end(),[](const auto& key){return key.starts_with("windows-x64:");});
 }

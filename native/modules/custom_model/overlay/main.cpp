@@ -70,16 +70,22 @@ bool IsEnglish() {
     return english;
 }
 const wchar_t* T(const wchar_t* zh,const wchar_t* en) {return IsEnglish()?en:zh;}
+const std::filesystem::path& ModuleDirectory() {
+    static const auto directory=[] {
+        wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
+        return std::filesystem::path(executable).parent_path();
+    }();
+    return directory;
+}
 std::wstring CharacterName(const std::string& id) {
     static std::map<std::string,std::string> chinese,english;
     static bool loaded=false;
     if(!loaded) {
-        loaded=true;wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
-        const auto directory=std::filesystem::path(executable).parent_path();
+        loaded=true;
         for(const auto& [filename,target]:std::initializer_list<std::pair<const wchar_t*,std::map<std::string,std::string>*>>{
                 {L"model/character-names.json",&chinese},{L"model/character-names-en.json",&english}}) {
             try {
-                const auto names=Management::Json::parse(Settings::ReadFile(BetterEndfieldNext::Resources::CoreFile(directory,std::filesystem::path(filename).string())));
+                const auto names=Management::Json::parse(Settings::ReadFile(BetterEndfieldNext::Resources::CoreFile(ModuleDirectory(),std::filesystem::path(filename).string())));
                 if(names.is_object()) for(const auto& [key,value]:names.items())
                     if(value.is_string()) target->emplace(key,value.get<std::string>());
             } catch(const std::exception&) { }
@@ -90,7 +96,13 @@ std::wstring CharacterName(const std::string& id) {
 }
 std::wstring TargetName(const std::string& key) {
     const auto split=key.find(':');const auto id=split==key.npos?key:key.substr(split+1);
-    if(key.starts_with("weapon:"))return std::wstring(T(L"武器 · ",L"Weapon · "))+UI::Wide(id);
+    if(key.starts_with("weapon:")) {
+        static const auto weapons=[] {
+            std::ifstream input(BetterEndfieldNext::Resources::CoreFile(ModuleDirectory(),"combat/combat-dictionary.json"));
+            return Management::WeaponNames(input);
+        }();
+        return UI::Wide(weapons.Label(id,IsEnglish()));
+    }
     if(key.starts_with("character:"))return CharacterName(id);
     return UI::Wide(key);
 }
