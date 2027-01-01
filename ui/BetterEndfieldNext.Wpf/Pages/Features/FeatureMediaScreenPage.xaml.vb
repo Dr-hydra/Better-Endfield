@@ -106,8 +106,11 @@ Partial Public Class FeatureMediaScreenPage
         Automation.AutomationProperties.SetName(box, TrSource(label))
         AddHandler box.HotkeyCaptured, Async Sub(value)
             If Loading Then Return
-            If value <> "NONE" AndAlso {HotkeyBox, PauseHotkeyBox, ControlHotkeyBox}.Any(
-                Function(other) other IsNot box AndAlso String.Equals(other.Hotkey, value, StringComparison.OrdinalIgnoreCase)) Then
+            ' 视频暂停和窗口操控不会同时生效。只检查当前模式下实际使用的按键。
+            Dim secondary As MyHotkeyBox = If(IsSource("video"), PauseHotkeyBox, If(IsSource("window"), ControlHotkeyBox, Nothing))
+            Dim other = If(box Is HotkeyBox, secondary, If(box Is secondary, HotkeyBox, Nothing))
+            If EnabledToggle.Checked AndAlso value <> "NONE" AndAlso other IsNot Nothing AndAlso
+                    String.Equals(other.Hotkey, value, StringComparison.OrdinalIgnoreCase) Then
                 Hint(Tr("Media.KeyConflict"), HintType.Red)
                 Return
             End If

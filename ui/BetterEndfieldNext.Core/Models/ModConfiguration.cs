@@ -94,6 +94,7 @@ internal sealed class ModConfiguration
 
 
     public string VoiceLanguageRules { get; set; } = string.Empty;
+    public string UnrecognizedVoiceRules { get; private set; } = string.Empty;
 
     public bool MusicReplacementEnabled { get; set; } = false;
 
@@ -203,45 +204,75 @@ internal sealed class ModConfiguration
 
     public static ModConfiguration CreateDefaults() => new();
 
+    private static string[] VoiceRows(string value) =>
+        value.Split(['\r', '\n', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static bool TryVoiceRule(string rule, out string speaker, out string language)
+    {
+        int separator = rule.IndexOfAny([':', '=']);
+        speaker = separator > 0 ? rule[..separator].Trim() : "";
+        language = separator > 0 ? rule[(separator + 1)..].Trim().ToUpperInvariant() switch
+        {
+            "CHINESE" or "CN" or "ZH" => "Chinese",
+            "ENGLISH" or "EN" => "English",
+            "JAPANESE" or "JP" or "JA" => "Japanese",
+            "KOREAN" or "KO" or "KR" => "Korean",
+            "FOLLOWGLOBAL" or "GLOBAL" or "DEFAULT" => "FollowGlobal",
+            _ => ""
+        } : "";
+        return speaker is not ("" or "." or "..") && speaker.IndexOfAny(['\0', '/', '\\']) < 0 && language.Length > 0;
+    }
+
+    // An unsupported line must not invalidate the entire native routing table.
+    // Keep the original spelling so an updated editor can recover it later.
+    internal void LoadVoiceRules(string rules, string unrecognized)
+    {
+        var active = new List<string>();
+        var retained = new List<string>();
+        foreach (var row in VoiceRows(rules).Concat(VoiceRows(unrecognized)))
+            (TryVoiceRule(row, out _, out _) ? active : retained).Add(row);
+        VoiceLanguageRules = string.Join(Environment.NewLine, active);
+        UnrecognizedVoiceRules = string.Join(Environment.NewLine, retained);
+    }
+
+    // Edit the latest document under the voice preparation lock. Only the
+    // chosen speaker's duplicates are coalesced, never the rest of the list.
+    internal void EditVoiceRule(string speaker, string? language)
+    {
+        if (string.IsNullOrWhiteSpace(speaker) || speaker.IndexOfAny([':', '=', ',', ';', '\n', '\r']) >= 0 ||
+            (language != null && language.IndexOfAny([',', ';', '\n', '\r']) >= 0) ||
+            !TryVoiceRule($"{speaker}:{language ?? "FollowGlobal"}", out var id, out var canonical))
+            throw new ArgumentException("配音规则格式错误。");
+        var entries = VoiceRows(VoiceLanguageRules).ToList();
+        entries.RemoveAll(row => TryVoiceRule(row, out var key, out _) &&
+            id.Equals(key, StringComparison.OrdinalIgnoreCase));
+        if (language != null) entries.Add($"{id}:{canonical}");
+        VoiceLanguageRules = string.Join(Environment.NewLine, entries);
+    }
+
+    internal void RemoveUnrecognizedVoiceRule(string row)
+    {
+        var retained = VoiceRows(UnrecognizedVoiceRules).ToList();
+        retained.Remove(row);
+        UnrecognizedVoiceRules = string.Join(Environment.NewLine, retained);
+    }
+
     // The native router uses a case-insensitive speaker identity. Repeated
     // entries keep their original position and the last requested language.
     internal static Dictionary<string, string> ParseVoiceRules(string value)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var rule in value.Split(['\r', '\n', ',', ';'],
-                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var rule in VoiceRows(value))
         {
-            int separator = rule.IndexOfAny([':', '=']);
-            if (separator <= 0 || rule.Contains('\0'))
+            if (!TryVoiceRule(rule, out var speaker, out var language))
                 throw new ArgumentException($"配音规则格式错误：{rule}");
-            string speaker = rule[..separator].Trim();
-            string language = rule[(separator + 1)..].Trim();
-            result[speaker] = language.ToUpperInvariant() switch
-            {
-                "CHINESE" or "CN" or "ZH" => "Chinese",
-                "ENGLISH" or "EN" => "English",
-                "JAPANESE" or "JP" or "JA" => "Japanese",
-                "KOREAN" or "KO" or "KR" => "Korean",
-                "FOLLOWGLOBAL" or "GLOBAL" or "DEFAULT" => "FollowGlobal",
-                _ => throw new ArgumentException($"不支持的配音语言：{language}")
-            };
+            result[speaker] = language;
         }
         return result;
     }
 
     internal static string NormalizeVoiceRules(string value) =>
         string.Join(',', ParseVoiceRules(value).Select(pair => $"{pair.Key}:{pair.Value}"));
-
-    private string SavedVoiceRules()
-    {
-        try { return NormalizeVoiceRules(VoiceLanguageRules); }
-        // A malformed legacy rule must not prevent disabling the router or
-        // saving a different module. Explicit edits are validated at the RPC.
-        catch (ArgumentException)
-        {
-            return string.Join(',', VoiceLanguageRules.ReplaceLineEndings("\n").Split('\n'));
-        }
-    }
 
     internal void ValidateReplacement()
     {
@@ -256,12 +287,29 @@ internal sealed class ModConfiguration
             !Valid(SitSpecialPath, SitSpecialPathHash) || !Valid(SitToWalkPath, SitToWalkPathHash) ||
             !Valid(FinalPath, FinalPathHash))
             throw new ArgumentException("开屏角色或动作资源不完整，请重新选择预设。");
-        if (Scale is < 0.05 or > 10)
-            throw new ArgumentException("开屏角色缩放比例须在 0.05–10 之间。");
+        CheckNumber(Scale, 0.05, 10);
+        ValidateCrossfade();
+    }
+
+    internal static double CheckNumber(double value, double min, double max)
+    {
+        // Match the precision written by ToIni before validating the interval.
+        value = Math.Round(value, 8);
+        if (!double.IsFinite(value) || value < min || value > max)
+            throw new ArgumentException($"开屏数值须在 {min}–{max} 之间。");
+        return value;
+    }
+
+    internal void ValidateCrossfade()
+    {
         if (!UseCrossfade) return;
-        if (LoopEnd < LoopStart + 0.05)
+        LoopStart = CheckNumber(LoopStart, 0, 30);
+        LoopEnd = CheckNumber(LoopEnd, 0.05, 60);
+        // The native parser compares single-precision endpoints. In particular
+        // a valid 0.10 to 0.15 interval must survive the round trip.
+        if ((float)LoopEnd < (float)LoopStart + 0.05f)
             throw new ArgumentException("循环区间至少需要 0.05 秒。");
-        CrossfadeDuration = Math.Min(CrossfadeDuration, (LoopEnd - LoopStart) * 0.5);
+        CrossfadeDuration = CheckNumber(Math.Min(CrossfadeDuration, (LoopEnd - LoopStart) * 0.5), 0.01, 30);
     }
 
     public string ToIni(string? language = null)
@@ -325,7 +373,8 @@ internal sealed class ModConfiguration
         text.AppendLine($"voice_router_enabled={Boolean(VoiceRouterEnabled)}");
         text.AppendLine($"voice_custom_replacements={Boolean(VoiceCustomReplacementsEnabled)}");
         text.AppendLine($"replace_narrative_voice={Boolean(ReplaceNarrativeVoice)}");
-        text.AppendLine($"voice_language_rules={SavedVoiceRules()}");
+        text.AppendLine($"voice_language_rules={string.Join(',', VoiceRows(VoiceLanguageRules))}");
+        text.AppendLine($"unrecognized_voice_rules={string.Join(',', VoiceRows(UnrecognizedVoiceRules))}");
         text.AppendLine();
         text.AppendLine("[betterendfieldnext.music]");
         text.AppendLine("schema_version=1");

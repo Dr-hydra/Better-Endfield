@@ -459,8 +459,8 @@ internal static class ConfigurationService
             values,
             "replace_narrative_voice",
             configuration.ReplaceNarrativeVoice);
-        configuration.VoiceLanguageRules = VoiceRulesForEditor(
-            Text(values, "voice_language_rules", configuration.VoiceLanguageRules));
+        configuration.LoadVoiceRules(Text(values, "voice_language_rules", ""),
+            Text(values, "unrecognized_voice_rules", ""));
         configuration.MusicReplacementEnabled = Boolean(
             values,
             "music_replacement_enabled",
@@ -600,10 +600,4 @@ internal static class ConfigurationService
                 value.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
                 value.Equals("on", StringComparison.OrdinalIgnoreCase)
              : fallback;
-
-    private static string VoiceRulesForEditor(string value) => string.Join(
-        Environment.NewLine,
-        value.Split(
-            [',', ';'],
-            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 }

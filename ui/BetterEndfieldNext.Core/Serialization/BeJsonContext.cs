@@ -7,7 +7,7 @@ using BetterEndfieldNext.Core.Services;
 namespace BetterEndfieldNext.Core.Serialization;
 
 public sealed record PingResultDto(bool Pong, int Pid);
-public sealed record OkResultDto(bool Ok, string? Key = null, string? ActionId = null, int? TotalCount = null);
+public sealed record OkResultDto(bool Ok, string? Key = null, string? ActionId = null, int? TotalCount = null, string? Warning = null);
 public sealed record ToastEventDto(string Message);
 public sealed record ProgressEventDto(string TaskId, int Percent, string Message);
 public sealed record ModuleStateChangedEventDto(List<OverviewJumpCardDto> ActiveFeatures);

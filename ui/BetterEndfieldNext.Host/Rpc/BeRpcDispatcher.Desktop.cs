@@ -548,7 +548,7 @@ public sealed partial class BeRpcDispatcher
             await ConfigurationService.SaveModConfigurationAsync(_injectorPath, app, mod);
             EmitConfigChanged("mod.Character");
             EmitModuleStateChanged(app, mod, await ConfigurationService.LoadDisplayConfigurationAsync());
-            return DesktopResult(new { characterId, actionId });
+            return DesktopResult(new { characterId, actionId, mod.LoopStart, mod.LoopEnd, mod.CrossfadeDuration });
         }
         finally { _configurationGate.Release(); }
     }
@@ -765,8 +765,7 @@ public sealed partial class BeRpcDispatcher
                 await MmdLibraryService.UpdateOffsetAsync(work, RequiredParameter(parameters, "audioOffset").GetDouble());
             else
             {
-                MmdLibraryService.Delete(work);
-                await UpdateDefaultWorkAsync(work.Folder, "");
+                await MmdLibraryService.DeleteAsync(work, () => UpdateDefaultWorkAsync(work.Folder, ""));
             }
             return DesktopResult(new { ok = true });
         }
@@ -1377,17 +1376,23 @@ public sealed partial class BeRpcDispatcher
         finally { _voiceGate.Release(); }
     }
 
-    private static IEnumerable<VoiceCatalogRequest> VoiceRequests(ModConfiguration mod)
+    private static IEnumerable<VoiceCatalogRequest> VoiceRequests(ModConfiguration mod, string previousRules)
     {
         if (!mod.VoiceRouterEnabled) yield break;
+        var previous = ModConfiguration.ParseVoiceRules(previousRules);
         foreach (var (speaker, language) in ModConfiguration.ParseVoiceRules(mod.VoiceLanguageRules))
         {
             if (language.Equals("FollowGlobal", StringComparison.OrdinalIgnoreCase)) continue;
             string? id = speaker == "*" ? null : PresetOptions.CharacterNamesZh.Keys
                 .Order(StringComparer.OrdinalIgnoreCase)
                 .FirstOrDefault(key => key.Equals(speaker, StringComparison.OrdinalIgnoreCase) ||
-                    VoiceSpeakerAlias(key).Equals(speaker, StringComparison.OrdinalIgnoreCase))
-                ?? throw new ArgumentException($"角色“{speaker}”不在当前语音映射清单中。");
+                    VoiceSpeakerAlias(key).Equals(speaker, StringComparison.OrdinalIgnoreCase));
+            if (id == null && speaker != "*")
+            {
+                // Old or newer catalogs may name speakers missing from this build.
+                if (previous.TryGetValue(speaker, out var saved) && saved == language) continue;
+                throw new ArgumentException($"角色“{speaker}”不在当前语音映射清单中。");
+            }
             yield return new VoiceCatalogRequest(speaker, id, language);
         }
     }

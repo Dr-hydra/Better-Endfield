@@ -169,10 +169,41 @@ internal static class MmdLibraryService
         }
     }
 
-    public static void Delete(MmdWork work)
+    public static async Task DeleteAsync(MmdWork work, Func<Task> clearDefault)
     {
         string directory = WorkDirectory(work.Folder);
-        if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        if (!Directory.Exists(directory)) { await clearDefault(); return; }
+        if (new DirectoryInfo(directory).LinkTarget is not null)
+            throw new IOException("无法从作品库中递归删除链接目录。");
+
+        // As with imports, an intermediate directory keeps the work out of
+        // the scanner. No file is removed until the settings write succeeds.
+        string pending = Path.Combine(LibraryRoot, ".be-remove-" + Guid.NewGuid().ToString("N"));
+        string staged = Path.Combine(pending, work.Folder);
+        Directory.CreateDirectory(pending);
+        try
+        {
+            Directory.Move(directory, staged);
+            try { await clearDefault(); }
+            catch (Exception failure)
+            {
+                try { Directory.Move(staged, directory); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException($"无法恢复作品目录，已保留原文件。请检查 {staged}", failure);
+                }
+                throw;
+            }
+            Directory.Delete(staged, recursive: true);
+        }
+        finally
+        {
+            try { Directory.Delete(pending); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning("保留 MMD 暂存目录 {0}。", pending);
+            }
+        }
     }
 
     private static void CheckOffset(double offset)

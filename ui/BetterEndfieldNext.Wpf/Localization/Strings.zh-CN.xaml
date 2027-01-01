@@ -40,6 +40,7 @@
     <sys:String x:Key="Loc.Voice.Japanese">日语</sys:String>
     <sys:String x:Key="Loc.Voice.Korean">韩语</sys:String>
     <sys:String x:Key="Loc.Voice.FollowGlobal">跟随游戏</sys:String>
+    <sys:String x:Key="Loc.Voice.Unrecognized">未识别 · 已保留</sys:String>
     <sys:String x:Key="Loc.Voice.Saved">已更新 {0} 的配音语言（{1}）。</sys:String>
     <sys:String x:Key="Loc.Voice.PackSummary">已启用 {0}/{1} · 重复语音以上方为准</sys:String>
     <sys:String x:Key="Loc.Voice.PackActive">生效 {0}/{1} 条</sys:String>
@@ -86,6 +87,7 @@
     <sys:String x:Key="Loc.Combat.Skipped">已跳过 {0} 条无法读取、{1} 条格式错误、{2} 条版本不支持的记录</sys:String>
     <sys:String x:Key="Loc.Combat.PartialTotals">总量可能不完整</sys:String>
     <sys:String x:Key="Loc.Combat.PartialDetails">明细不完整</sys:String>
+    <sys:String x:Key="Loc.Settings.LanguageSyncPending">界面语言将在重启后生效。游戏内语言暂时未同步，下次保存功能设置时会重试。</sys:String>
     <sys:String x:Key="Loc.Combat.Failed">读取失败，请刷新重试。</sys:String>
     <sys:String x:Key="Loc.Combat.Filtered">已筛选</sys:String>
     <sys:String x:Key="Loc.Combat.HideFilters">收起筛选</sys:String>

@@ -390,24 +390,26 @@ public sealed partial class BeRpcDispatcher
         {
             var app = await ConfigurationService.LoadAppSettingsAsync();
             var draft = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-            var baseline = (draft.VoiceRouterEnabled, draft.VoiceLanguageRules);
+            var baseline = (draft.VoiceRouterEnabled, draft.VoiceLanguageRules, draft.UnrecognizedVoiceRules);
             ApplyKnownPatch(key, value, app, draft, new DisplayConfiguration(), 0);
-            using var prepared = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, VoiceRequests(draft).ToArray(), ct);
+            using var prepared = await VoiceCatalogService.PrepareAsync(app.GameExecutablePath, VoiceRequests(draft, baseline.VoiceLanguageRules).ToArray(), ct);
 
             await _configurationGate.WaitAsync(ct);
             try
             {
                 var latest = await ConfigurationService.LoadAppSettingsAsync();
                 var mod = await ConfigurationService.LoadModConfigurationAsync(_injectorPath);
-                if (baseline != (mod.VoiceRouterEnabled, mod.VoiceLanguageRules) ||
+                if (baseline != (mod.VoiceRouterEnabled, mod.VoiceLanguageRules, mod.UnrecognizedVoiceRules) ||
                     (prepared.FileNames.Count > 0 && !string.Equals(latest.GameExecutablePath, app.GameExecutablePath, StringComparison.OrdinalIgnoreCase)))
                     throw new IOException("配音设置或游戏路径已改变，请刷新后重试。");
                 mod.VoiceRouterEnabled = draft.VoiceRouterEnabled;
-                mod.VoiceLanguageRules = draft.VoiceLanguageRules;
+                mod.LoadVoiceRules(draft.VoiceLanguageRules, draft.UnrecognizedVoiceRules);
                 await VoiceCatalogService.CommitAsync(prepared, ct,
                     () => ConfigurationService.SaveModConfigurationAsync(_injectorPath, latest, mod));
                 EmitConfigChanged(key);
                 EmitModuleStateChanged(latest, mod, await ConfigurationService.LoadDisplayConfigurationAsync());
+                if (key == "mod.VoiceLanguageRules" && value.ValueKind == JsonValueKind.Object)
+                    return DesktopResult(new { ok = true, key, mod.VoiceLanguageRules, mod.UnrecognizedVoiceRules });
                 return JsonSerializer.SerializeToElement(new OkResultDto(true, Key: key), BeJsonContext.Default.OkResultDto);
             }
             finally { _configurationGate.Release(); }
@@ -451,8 +453,10 @@ public sealed partial class BeRpcDispatcher
         if (key is "mod.MobileUiEnabled" or "mod.HideUidEnabled" or "mod.HideHudEnabled")
             mod.UiEnhancementEnabled = mod.MobileUiEnabled || mod.HideUidEnabled || mod.HideHudEnabled;
 
-        if (key is "mod.ModelReplacementEnabled" or "mod.OriginalTitleGender" or "mod.Scale" or "mod.UseCrossfade" or "mod.CrossfadeDuration")
+        if (key is "mod.ModelReplacementEnabled" or "mod.OriginalTitleGender")
             mod.ValidateReplacement();
+        bool loopEdit = key is "mod.UseCrossfade" or "mod.LoopRegion" or "mod.LoopStart" or "mod.LoopEnd" or "mod.CrossfadeDuration";
+        if (loopEdit) mod.ValidateCrossfade();
         if (key is "mod.MediaScreen.Hotkey" or "mod.MediaScreen.PauseHotkey" or "mod.MediaScreen.ControlHotkey" or
             "mod.MediaScreen.Enabled" or "mod.MediaScreen.Source")
             mod.MediaScreen.ValidateBindings();
@@ -470,7 +474,7 @@ public sealed partial class BeRpcDispatcher
 
         if (writeMod)
             await ConfigurationService.SaveModConfigurationAsync(injectorPath, app, mod);
-        string resultMessage = "配置已保存";
+        string? warning = null;
         if (key.StartsWith("app.", StringComparison.Ordinal))
         {
             await ConfigurationService.SaveAppSettingsAsync(app, linkGacha: key == "app.GachaEnabled");
@@ -480,17 +484,19 @@ public sealed partial class BeRpcDispatcher
                 try { await ConfigurationService.SaveLauncherLanguageAsync(app.Language); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
                 {
-                    resultMessage = "语言已保存，游戏内语言将在下次保存功能配置时同步。";
+                    warning = "language_sync_pending";
                 }
             }
         }
         if (key.StartsWith("display.", StringComparison.Ordinal))
             await ConfigurationService.SaveDisplayConfigurationAsync(display);
 
-        EmitToast(resultMessage);
+        EmitToast(warning is null ? "配置已保存" : "语言已保存，游戏内语言将在下次保存功能配置时同步。");
         EmitModuleStateChanged(app, mod, display);
         EmitConfigChanged(key);
-        return JsonSerializer.SerializeToElement(new OkResultDto(true, Key: key), BeJsonContext.Default.OkResultDto);
+        if (loopEdit)
+            return DesktopResult(new { ok = true, key, mod.LoopStart, mod.LoopEnd, mod.CrossfadeDuration });
+        return JsonSerializer.SerializeToElement(new OkResultDto(true, Key: key, Warning: warning), BeJsonContext.Default.OkResultDto);
     }
 
     // Called under _configurationGate. An installed proxy loads even if an older
@@ -759,10 +765,10 @@ public sealed partial class BeRpcDispatcher
                 mod.OriginalTitleGender = gender;
                 return true;
             case "mod.FinalAction": mod.FinalAction = value.GetString() ?? ""; return true;
-            case "mod.StartYaw": mod.StartYaw = value.GetDouble(); return true;
-            case "mod.Scale": mod.Scale = value.GetDouble(); return true;
-            case "mod.SitLoopSpeed": mod.SitLoopSpeed = value.GetDouble(); return true;
-            case "mod.FinalSpeed": mod.FinalSpeed = value.GetDouble(); return true;
+            case "mod.StartYaw": mod.StartYaw = ModConfiguration.CheckNumber(value.GetDouble(), -360, 360); return true;
+            case "mod.Scale": mod.Scale = ModConfiguration.CheckNumber(value.GetDouble(), 0.05, 10); return true;
+            case "mod.SitLoopSpeed": mod.SitLoopSpeed = ModConfiguration.CheckNumber(value.GetDouble(), 0.00000001, 10); return true;
+            case "mod.FinalSpeed": mod.FinalSpeed = ModConfiguration.CheckNumber(value.GetDouble(), 0.00000001, 10); return true;
             case "mod.FinalLoop": mod.FinalLoop = value.GetBoolean(); return true;
             case "mod.ForceLoop": mod.ForceLoop = value.GetBoolean(); return true;
             case "mod.UseCrossfade": mod.UseCrossfade = value.GetBoolean(); return true;
@@ -828,14 +834,19 @@ public sealed partial class BeRpcDispatcher
                     throw new ArgumentException("无效的渲染后端。");
                 display.RenderBackend = renderBackend;
                 return true;
-            case "mod.TurnDuration": mod.TurnDuration = value.GetDouble(); return true;
-            case "mod.ForwardLeanSample": mod.ForwardLeanSample = value.GetDouble(); return true;
-            case "mod.SitSpecialSpeed": mod.SitSpecialSpeed = value.GetDouble(); return true;
-            case "mod.SitToWalkSpeed": mod.SitToWalkSpeed = value.GetDouble(); return true;
+            case "mod.TurnDuration": mod.TurnDuration = ModConfiguration.CheckNumber(value.GetDouble(), 0.1, 15); return true;
+            case "mod.ForwardLeanSample": mod.ForwardLeanSample = ModConfiguration.CheckNumber(value.GetDouble(), 0, 5); return true;
+            case "mod.SitSpecialSpeed": mod.SitSpecialSpeed = ModConfiguration.CheckNumber(value.GetDouble(), 0.00000001, 10); return true;
+            case "mod.SitToWalkSpeed": mod.SitToWalkSpeed = ModConfiguration.CheckNumber(value.GetDouble(), 0.00000001, 10); return true;
             case "mod.FinalNativeLoop": mod.FinalNativeLoop = value.GetBoolean(); return true;
-            case "mod.LoopStart": mod.LoopStart = value.GetDouble(); return true;
-            case "mod.LoopEnd": mod.LoopEnd = value.GetDouble(); return true;
-            case "mod.CrossfadeDuration": mod.CrossfadeDuration = value.GetDouble(); return true;
+            case "mod.LoopRegion":
+                mod.LoopStart = ModConfiguration.CheckNumber(RequiredParameter(value, "loopStart").GetDouble(), 0, 30);
+                mod.LoopEnd = ModConfiguration.CheckNumber(RequiredParameter(value, "loopEnd").GetDouble(), 0.05, 60);
+                mod.CrossfadeDuration = ModConfiguration.CheckNumber(RequiredParameter(value, "crossfadeDuration").GetDouble(), 0.01, 30);
+                return true;
+            case "mod.LoopStart": mod.LoopStart = ModConfiguration.CheckNumber(value.GetDouble(), 0, 30); return true;
+            case "mod.LoopEnd": mod.LoopEnd = ModConfiguration.CheckNumber(value.GetDouble(), 0.05, 60); return true;
+            case "mod.CrossfadeDuration": mod.CrossfadeDuration = ModConfiguration.CheckNumber(value.GetDouble(), 0.01, 30); return true;
             case "app.GameExecutablePath":
                 string game = value.GetString() ?? "";
                 app.GameExecutableHistory = MergePaths(app.GameExecutablePath, game, app.GameExecutableHistory);
@@ -853,7 +864,16 @@ public sealed partial class BeRpcDispatcher
             case "app.SteamIntegration.LibraryPath": app.SteamIntegration.LibraryPath = value.GetString() ?? ""; return true;
             case "app.SteamIntegration.AutoUpdateMetadata": app.SteamIntegration.AutoUpdateMetadata = value.GetBoolean(); return true;
             case "app.SteamIntegration.LaunchAsAdministrator": app.SteamIntegration.LaunchAsAdministrator = value.GetBoolean(); return true;
-            case "mod.VoiceLanguageRules": mod.VoiceLanguageRules = ModConfiguration.NormalizeVoiceRules(value.GetString() ?? ""); return true;
+            case "mod.VoiceLanguageRules":
+                if (value.ValueKind == JsonValueKind.String)
+                    mod.VoiceLanguageRules = ModConfiguration.NormalizeVoiceRules(value.GetString() ?? "");
+                else if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("removeRaw", out var rawRule))
+                    mod.RemoveUnrecognizedVoiceRule(rawRule.GetString() ?? "");
+                else if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("speaker", out var speaker) &&
+                    value.TryGetProperty("language", out var language))
+                    mod.EditVoiceRule(speaker.GetString() ?? "", language.GetString());
+                else throw new ArgumentException("配音规则格式错误。");
+                return true;
             case "mod.UiEnhancementEnabled": mod.UiEnhancementEnabled = value.GetBoolean(); return true;
             case "mod.FreeCameraExtras.KeyframeFile": mod.FreeCameraExtras.KeyframeFile = value.GetString() ?? ""; return true;
             case "mod.FreeCameraExtras.VmdMotionFile": mod.FreeCameraExtras.VmdMotionFile = value.GetString() ?? ""; return true;
@@ -900,9 +920,15 @@ public sealed partial class BeRpcDispatcher
             case "mod.MediaScreen.AudioEnabled": mod.MediaScreen.AudioEnabled = value.GetBoolean(); return true;
             case "mod.MediaScreen.PauseWindowBgm": mod.MediaScreen.PauseWindowBgm = value.GetBoolean(); return true;
             case "mod.MediaScreen.Loop": mod.MediaScreen.Loop = value.GetBoolean(); return true;
-            case "mod.MediaScreen.Gain": mod.MediaScreen.Gain = value.GetDouble(); return true;
-            case "mod.MediaScreen.SlideInterval": mod.MediaScreen.SlideInterval = value.GetDouble(); return true;
-            case "mod.MediaScreen.Fps": mod.MediaScreen.Fps = (int)Math.Round(value.GetDouble()); return true;
+            case "mod.MediaScreen.Gain":
+                mod.MediaScreen.Gain = Math.Clamp(value.GetDouble(), 0, MediaScreenConfiguration.MaxGain);
+                return true;
+            case "mod.MediaScreen.SlideInterval":
+                mod.MediaScreen.SlideInterval = Math.Clamp(value.GetDouble(), 1, MediaScreenConfiguration.MaxInterval);
+                return true;
+            case "mod.MediaScreen.Fps":
+                mod.MediaScreen.Fps = (int)Math.Clamp(Math.Round(value.GetDouble()), 1, MediaScreenConfiguration.MaxFps);
+                return true;
             case "mod.WeaponAppearance.Enabled": mod.WeaponAppearance.Enabled = value.GetBoolean(); return true;
             case "mod.WeaponAppearance.ReplaceWeapon": mod.WeaponAppearance.ReplaceWeapon = value.GetBoolean(); return true;
             case "mod.WeaponAppearance.WeaponMode": mod.WeaponAppearance.WeaponMode = WeaponAppearanceConfiguration.Mode(value.GetString()); return true;

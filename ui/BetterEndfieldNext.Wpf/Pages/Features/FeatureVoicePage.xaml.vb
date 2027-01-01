@@ -24,6 +24,7 @@ Partial Public Class FeatureVoicePage
     Private ReadOnly Backend As DesktopRpc
     ''' <summary>规则表：speaker → (显示名, 规范语言)。顺序即写入顺序。</summary>
     Private ReadOnly Rules As New List(Of VoiceRule)
+    Private Unrecognized As String() = Array.Empty(Of String)()
     Private Loading As Boolean
 
     Private NotInheritable Class VoiceRule
@@ -59,7 +60,7 @@ Partial Public Class FeatureVoicePage
             RouterToggle.SetChecked(DesktopRpc.Field(modSection, "voiceRouterEnabled").ValueKind = JsonValueKind.True, False)
             NarrativeToggle.SetChecked(DesktopRpc.Field(modSection, "replaceNarrativeVoice").ValueKind = JsonValueKind.True, False)
             Await LoadCharactersAsync()
-            ParseRules(DesktopRpc.ValueText(modSection, "voiceLanguageRules"))
+            ParseRules(modSection)
             BuildRules()
             SyncLanguageFromRule()
             ShowPacks(Await Backend.CallAsync("voice.listPacks"))
@@ -186,7 +187,10 @@ Partial Public Class FeatureVoicePage
     End Function
 
     ''' <summary>解析 <c>speaker=Language</c> 文本；分隔符与别名容忍度对齐 WinUI3 的 <c>TryNormalizeVoiceLanguageRules</c>。</summary>
-    Private Sub ParseRules(source As String)
+    Private Sub ParseRules(snapshot As JsonElement)
+        Dim source = DesktopRpc.ValueText(snapshot, "voiceLanguageRules")
+        Unrecognized = DesktopRpc.ValueText(snapshot, "unrecognizedVoiceRules").
+            Split({vbCr, vbLf}, StringSplitOptions.RemoveEmptyEntries)
         Rules.Clear()
         If String.IsNullOrWhiteSpace(source) Then Return
         For Each entry In source.Split({vbCr, vbLf, ","c, ";"c}, StringSplitOptions.RemoveEmptyEntries Or StringSplitOptions.TrimEntries)
@@ -244,14 +248,20 @@ Partial Public Class FeatureVoicePage
     End Function
 
     Private Sub BuildRules()
-        ConfiguredCard.Title = TrFormat("Voice.Configured", Rules.Count)
+        Dim total = Rules.Count + Unrecognized.Length
+        ConfiguredCard.Title = TrFormat("Voice.Configured", total)
         RulesPanel.Children.Clear()
-        EmptyHint.Visibility = If(Rules.Count = 0, Visibility.Visible, Visibility.Collapsed)
+        EmptyHint.Visibility = If(total = 0, Visibility.Visible, Visibility.Collapsed)
         For Each rule In Rules
             Dim remove = RemoveButton("删除")
             Dim speaker = rule.Speaker
             AddHandler remove.Click, Async Sub() Await CommitRulesAsync(speaker, Nothing)
             RulesPanel.Children.Add(EntryRow(rule.DisplayName, DisplayOf(rule.Language), remove))
+        Next
+        For Each row In Unrecognized
+            Dim remove = RemoveButton("删除")
+            AddHandler remove.Click, Async Sub() Await CommitRulesAsync(Nothing, Nothing, row)
+            RulesPanel.Children.Add(EntryRow(row, Tr("Voice.Unrecognized"), remove))
         Next
     End Sub
 
@@ -297,20 +307,15 @@ Partial Public Class FeatureVoicePage
         Await CommitRulesAsync(speaker, language)
     End Function
 
-    Private Async Function CommitRulesAsync(speaker As String, language As String) As Task
+    Private Async Function CommitRulesAsync(speaker As String, language As String, Optional removeRaw As String = Nothing) As Task
         Await Backend.RunAsync(Async Function()
-            Dim entries = Rules.Where(Function(rule) Not String.Equals(rule.Speaker, speaker, StringComparison.OrdinalIgnoreCase)).
-                Select(Function(rule) $"{rule.Speaker}={rule.Language}").ToList()
-            If language IsNot Nothing Then entries.Add($"{speaker}={language}")
-            Await Backend.PatchAsync("mod.VoiceLanguageRules", String.Join(vbCrLf, entries))
-            If language Is Nothing Then
-                Rules.RemoveAll(Function(rule) String.Equals(rule.Speaker, speaker, StringComparison.OrdinalIgnoreCase))
-            Else
-                Upsert(speaker, language)
-                Hint(TrFormat("Voice.Saved", ResolveName(speaker), DisplayOf(language)), HintType.Green)
-            End If
+            ' 只提交本次编辑，其他角色以 Host 最新读取的设置为准。
+            Dim edit As Object = If(removeRaw Is Nothing,
+                CObj(New With {.speaker = speaker, .language = language}), New With {.removeRaw = removeRaw})
+            ParseRules(Await Backend.PatchAsync("mod.VoiceLanguageRules", edit))
             BuildRules()
             SyncLanguageFromRule()
+            If language IsNot Nothing Then Hint(TrFormat("Voice.Saved", ResolveName(speaker), DisplayOf(language)), HintType.Green)
         End Function, RuleSection)
     End Function
 End Class

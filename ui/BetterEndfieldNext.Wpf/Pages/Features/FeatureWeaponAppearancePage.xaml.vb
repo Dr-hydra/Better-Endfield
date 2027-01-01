@@ -3,9 +3,7 @@ Imports System.Text.Json
 ''' <summary>
 ''' 管理员外观：宏愿武器、管理员角色与战斗特效的外观覆写。
 ''' <para>
-''' 分区层级与字段对齐 WinUI3 版 <c>Views/WeaponAppearancePage</c>。七个配置键全部走
-''' <c>config.patch</c>（前缀 <c>mod.WeaponAppearance.</c>）。特效没有独立样式——
-''' <c>EffectsMode</c> 由开关推导（开 = <c>ink</c>，关 = <c>default</c>）。
+''' 可在关闭时预设外观。Host 在提交特效开关时同步更新 <c>EffectsMode</c>。
 ''' </para>
 ''' </summary>
 Partial Public Class FeatureWeaponAppearancePage
@@ -61,7 +59,6 @@ Partial Public Class FeatureWeaponAppearancePage
             SelectByTag(CharacterModeCombo, DesktopRpc.ValueText(appearance, "characterMode"))
         Finally
             Loading = False
-            SyncAvailability()
         End Try
     End Function
 
@@ -75,30 +72,14 @@ Partial Public Class FeatureWeaponAppearancePage
         If match IsNot Nothing Then combo.SelectedValue = match.Tag
     End Sub
 
-    ''' <summary>可用性对齐 WinUI3 的 <c>UpdateAvailability</c>：总开关关掉后下面全部禁用。</summary>
-    Private Sub SyncAvailability()
-        Dim master = EnabledToggle.Checked
-        ReplaceWeaponToggle.IsEnabled = master
-        WeaponModeCombo.IsEnabled = master AndAlso ReplaceWeaponToggle.Checked
-        ReplaceCharacterToggle.IsEnabled = master
-        CharacterModeCombo.IsEnabled = master AndAlso ReplaceCharacterToggle.Checked
-        ReplaceEffectsToggle.IsEnabled = master
-    End Sub
-
     Private Async Function OnToggleAsync(user As Boolean, key As String, box As MyCheckBox) As Task
-        SyncAvailability()
         If Not user OrElse Loading Then Return
         Dim desired = box.Checked
         Await Backend.RunAsync(Async Function()
             Try
                 Await Backend.PatchAsync(key, desired)
-                '特效开关要连带写模式，否则后端仍按旧模式渲染。
-                If key = "mod.WeaponAppearance.ReplaceEffects" Then
-                    Await Backend.PatchAsync("mod.WeaponAppearance.EffectsMode", If(desired, "ink", "default"))
-                End If
             Catch
                 box.SetChecked(Not desired, False)
-                SyncAvailability()
                 Throw
             End Try
         End Function)

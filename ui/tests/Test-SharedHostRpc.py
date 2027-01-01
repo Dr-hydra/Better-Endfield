@@ -142,9 +142,12 @@ def check_configuration_safety(client, root):
         assert settings.read_bytes() == before
         client.call("config.patch", key="app.Theme", value="Dark")
         assert json.loads(settings.read_bytes())["Theme"] == "Dark"
+        result = client.call("config.patch", key="app.Language", value="zh-CN")
+        assert result["ok"] and result["warning"] == "language_sync_pending"
     finally:
         kernel.CloseHandle(handle)
     assert ini.read_text(encoding="utf-16") == generated
+    assert "warning" not in client.call("config.patch", key="app.Language", value="en-US")
     assert not list(profile.glob("*.tmp")) and not list(profile.glob("*.bak"))
     client.call("config.patch", key="app.LoaderMode", value=None)
     assert client.call("config.get")["app"]["loaderMode"] == "none"
@@ -152,6 +155,26 @@ def check_configuration_safety(client, root):
     client.call("config.patch", key="mod.VoiceLanguageRules", value="*=JP, *=GLOBAL")
     client.call("config.patch", key="mod.VoiceRouterEnabled", value=True)
     assert "voice_language_rules=*:FollowGlobal" in ini.read_text(encoding="utf-16")
+    rules = "OldSpeaker=kr,Missing:Future,broken,ALIAS=en,alias=DEFAULT,*=GLOBAL"
+    ini.write_text(ini.read_text(encoding="utf-16").replace("voice_language_rules=*:FollowGlobal",
+                   "voice_language_rules=" + rules), encoding="utf-16")
+    # Only one speaker is changed. An unmapped older speaker cannot invalidate
+    # the other rows or force preparation of a catalog with a guessed ID.
+    def edit_voice(**change):
+        return client.call("config.patch", key="mod.VoiceLanguageRules", value=change)
+    patched = edit_voice(speaker="*", language="FollowGlobal")
+    assert patched["voiceLanguageRules"].splitlines() == ["OldSpeaker=kr", "ALIAS=en", "alias=DEFAULT", "*:FollowGlobal"]
+    assert patched["unrecognizedVoiceRules"].splitlines() == ["Missing:Future", "broken"]
+    assert client.call("config.get")["mod"]["unrecognizedVoiceRules"] == patched["unrecognizedVoiceRules"]
+    persisted = ini.read_text(encoding="utf-16")
+    assert "voice_language_rules=OldSpeaker=kr,ALIAS=en,alias=DEFAULT,*:FollowGlobal" in persisted
+    assert "unrecognized_voice_rules=Missing:Future,broken" in persisted
+    for bad in ("*=Future", {"speaker": "*", "language": "CN,*=EN"}, {"speaker": "unlisted", "language": "EN"}):
+        assert client.error("config.patch", key="mod.VoiceLanguageRules", value=bad)["code"] == -32602
+    assert ini.read_text(encoding="utf-16") == persisted
+    assert edit_voice(speaker="aLiAs", language=None)["voiceLanguageRules"].splitlines() == ["OldSpeaker=kr", "*:FollowGlobal"]
+    assert edit_voice(removeRaw="broken")["unrecognizedVoiceRules"] == "Missing:Future"
+    assert not edit_voice(removeRaw="Missing:Future")["unrecognizedVoiceRules"]
     client.call("config.patch", key="mod.VoiceRouterEnabled", value=False)
     client.call("config.patch", key="mod.VoiceLanguageRules", value="")
     for source, mmd, enabled, local in (("video", False, True, True), ("window", False, True, False),
@@ -191,6 +214,15 @@ def check_configuration_safety(client, root):
     client.call("config.patch", key="mod.MediaScreen.Enabled", value=False)
     client.call("config.patch", key="mod.MediaScreen.ControlHotkey", value="ALT+-")
     client.call("config.patch", key="mod.MediaScreen.Hotkey", value="-")
+    client.call("config.patch", key="mod.MediaScreen.Resolution", value={"width": 128, "height": 128})
+    for key, value in (("Fps", 10), ("SlideInterval", 300), ("Gain", 0.25)):
+        client.call("config.patch", key="mod.MediaScreen." + key, value=value)
+    current = client.call("config.get")["mod"]["mediaScreen"]
+    assert [current[k] for k in ("width", "height", "fps", "slideInterval", "gain")] == [128,128,10,300,0.25]
+    for key, value in (("Fps", -1), ("SlideInterval", 3601), ("Gain", 3)):
+        client.call("config.patch", key="mod.MediaScreen." + key, value=value)
+    on_disk = ini.read_text(encoding="utf-16").split("[betterendfieldnext.media_screen]")[1].split("[")[0].splitlines()
+    assert {"fps=1", "slide_interval=3600", "gain=2"} <= set(on_disk)
 
 
 def check_desktop_settings(client, root):
@@ -199,6 +231,24 @@ def check_desktop_settings(client, root):
     client.call("actions.selectPreset", characterId=preset["id"], actionId=action["id"],
                 enableReplacement=True, resetLoop=True)
     ini = root / "profile/BetterEndfieldNext.ini"
+    client.call("config.patch", key="mod.Scale", value=0.25)
+    client.call("config.patch", key="mod.UseCrossfade", value=True)
+    region = {"loopStart": 4.0, "loopEnd": 4.5, "crossfadeDuration": 0.8}
+    result = client.call("config.patch", key="mod.LoopRegion", value=region)
+    assert result["crossfadeDuration"] == 0.25
+    saved = ini.read_bytes()
+    for key, value in (("mod.LoopStart", 4.6), ("mod.LoopEnd", 4.04), ("mod.Scale", 11),
+                       ("mod.LoopRegion", dict(region, loopStart=5.0))):
+        assert client.error("config.patch", key=key, value=value)["code"] == -32602
+    assert ini.read_bytes() == saved
+    client.call("config.patch", key="mod.LoopEnd", value=4.1)
+    loop = client.call("config.get")["mod"]
+    assert loop["loopStart"] == 4 and loop["loopEnd"] == 4.1 and loop["crossfadeDuration"] == 0.05
+    assert loop["scale"] == 0.25
+    client.call("config.patch", key="mod.UseCrossfade", value=False)
+    client.call("config.patch", key="mod.LoopStart", value=6)
+    assert client.error("config.patch", key="mod.UseCrossfade", value=True)["code"] == -32602
+    client.call("config.patch", key="mod.LoopEnd", value=7)
     original = ini.read_text(encoding="utf-16")
     client.call("config.patch", key="mod.Logging.Level", value="warn")
     client.call("config.patch", key="mod.Logging.Modules.music", value="debug")
@@ -804,6 +854,17 @@ def main():
             assert saved["extraMotions"] == ["", "motion3.vmd", ""]
             assert saved["extraFaces"] == ["", "face3.vmd", ""]
             desktop.call("mmd.remove", folder=camera["folder"])
+            # A blocked write to the default selection must not destroy the work.
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateFileW.restype = wintypes.HANDLE
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.CreateFileW(str(profile / "BetterEndfieldNext.ini"), 0x80000000, 1, None, 3, 0, None)
+            assert handle != wintypes.HANDLE(-1).value
+            try:
+                assert desktop.error("mmd.remove", folder=work["folder"])["code"] == -32000
+                assert set_file.exists() and desktop.call("mmd.list")[0]["folder"] == work["folder"]
+            finally:
+                kernel.CloseHandle(handle)
             desktop.call("mmd.remove", folder=work["folder"])
             assert desktop.call("mmd.list") == []
             assert desktop.call("config.get")["mod"]["freeCameraExtras"]["mmdWork"] == ""

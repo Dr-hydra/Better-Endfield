@@ -53,19 +53,24 @@ Partial Public Class FeatureModelPage
         AddHandler ActionCombo.SelectionChanged, Async Sub(sender, e) Await OnActionChangedAsync()
         BindNumber(StartYawBox, "mod.StartYaw", -360.0, 360.0)
         BindNumber(TurnDurationBox, "mod.TurnDuration", 0.1, 15.0)
-        BindNumber(ScaleBox, "mod.Scale", 0.5, 2.0)
+        BindNumber(ScaleBox, "mod.Scale", 0.05, 10.0)
         BindNumber(LeanSampleBox, "mod.ForwardLeanSample", 0.0, 5.0)
-        BindNumber(SitLoopSpeedBox, "mod.SitLoopSpeed", 0.1, 4.0)
-        BindNumber(SitSpecialSpeedBox, "mod.SitSpecialSpeed", 0.1, 4.0)
-        BindNumber(SitToWalkSpeedBox, "mod.SitToWalkSpeed", 0.1, 4.0)
-        BindNumber(FinalSpeedBox, "mod.FinalSpeed", 0.1, 4.0)
-        BindNumber(LoopStartBox, "mod.LoopStart", 0.0, 30.0)
-        BindNumber(LoopEndBox, "mod.LoopEnd", 0.05, 60.0)
-        BindNumber(CrossfadeDurationBox, "mod.CrossfadeDuration", 0.01, 10.0)
+        BindNumber(SitLoopSpeedBox, "mod.SitLoopSpeed", 0.00000001, 10.0)
+        BindNumber(SitSpecialSpeedBox, "mod.SitSpecialSpeed", 0.00000001, 10.0)
+        BindNumber(SitToWalkSpeedBox, "mod.SitToWalkSpeed", 0.00000001, 10.0)
+        BindNumber(FinalSpeedBox, "mod.FinalSpeed", 0.00000001, 10.0)
+        ' 在三个输入框之间移动时仍在编辑同一个区间，离开后才整体提交。
+        AddHandler LoopFields.LostKeyboardFocus, Async Sub(sender, e)
+            If Not Loading AndAlso Not LoopFields.IsKeyboardFocusWithin Then Await CommitLoopAsync()
+        End Sub
     End Sub
 
     Private Sub BindNumber(box As MyTextBox, key As String, minimum As Double, maximum As Double)
-        AddHandler box.LostKeyboardFocus, Async Sub(sender, e) Await CommitNumberAsync(box, key, minimum, maximum)
+        Dim previous As String = Nothing
+        AddHandler box.GotKeyboardFocus, Sub() previous = box.Text
+        AddHandler box.LostKeyboardFocus, Async Sub(sender, e)
+            If Not Loading AndAlso previous <> box.Text Then Await CommitNumberAsync(box, key, minimum, maximum, previous)
+        End Sub
     End Sub
 
     Friend Async Function LoadAsync() As Task
@@ -89,9 +94,7 @@ Partial Public Class FeatureModelPage
             SitSpecialSpeedBox.Text = NumberText(modSection, "sitSpecialSpeed")
             SitToWalkSpeedBox.Text = NumberText(modSection, "sitToWalkSpeed")
             FinalSpeedBox.Text = NumberText(modSection, "finalSpeed")
-            LoopStartBox.Text = NumberText(modSection, "loopStart")
-            LoopEndBox.Text = NumberText(modSection, "loopEnd")
-            CrossfadeDurationBox.Text = NumberText(modSection, "crossfadeDuration")
+            ShowLoop(modSection)
 
             Dim logo = DesktopRpc.ValueText(modSection, "logoThemeColor")
             LogoColor.SetColor(If(String.IsNullOrWhiteSpace(logo), "FFC928", logo))
@@ -116,7 +119,7 @@ Partial Public Class FeatureModelPage
     Private Shared Function NumberText(section As JsonElement, key As String) As String
         Dim value = DesktopRpc.Field(section, key)
         If value.ValueKind <> JsonValueKind.Number Then Return ""
-        Return value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture)
+        Return value.GetDouble().ToString("0.########", CultureInfo.InvariantCulture)
     End Function
 
     Private Shared Function Choice(label As String, id As String) As MyComboBoxItem
@@ -285,11 +288,12 @@ Partial Public Class FeatureModelPage
     End Function
 
     Private Async Function SelectPresetAsync(enable As Boolean) As Task
-        Await Backend.CallAsync("actions.selectPreset", New With {
+        Dim saved = Await Backend.CallAsync("actions.selectPreset", New With {
             .characterId = TryCast(CharacterCombo.SelectedValue, String),
             .actionId = TryCast(ActionCombo.SelectedValue, String),
             .enableReplacement = enable, .resetLoop = Not enable
         })
+        ShowLoop(saved)
     End Function
 
     Private Async Function OnToggleAsync(user As Boolean, key As String, box As MyCheckBox) As Task
@@ -301,7 +305,8 @@ Partial Public Class FeatureModelPage
                     SelectedOriginalGender() < 0 AndAlso ActionCombo.SelectedValue IsNot Nothing Then
                     Await SelectPresetAsync(True)
                 Else
-                    Await Backend.PatchAsync(key, desired)
+                    Dim saved = Await Backend.PatchAsync(key, desired)
+                    If key = "mod.UseCrossfade" Then ShowLoop(saved)
                 End If
             Catch
                 box.SetChecked(Not desired, False)
@@ -310,19 +315,60 @@ Partial Public Class FeatureModelPage
         End Function)
     End Function
 
-    Private Async Function CommitNumberAsync(box As MyTextBox, key As String, minimum As Double, maximum As Double) As Task
-        If Loading Then Return
-        Dim parsed As Double
-        If Not Double.TryParse(box.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, parsed) OrElse
-           Not Double.IsFinite(parsed) OrElse parsed < minimum OrElse parsed > maximum Then
-            Hint(TrFormat("Camera.Range", minimum, maximum), HintType.Red)
-            Await ReloadSafelyAsync()
+    Private LastLoop As JsonElement
+
+    Private Sub ShowLoop(snapshot As JsonElement)
+        LastLoop = snapshot
+        LoopStartBox.Text = NumberText(snapshot, "loopStart")
+        LoopEndBox.Text = NumberText(snapshot, "loopEnd")
+        CrossfadeDurationBox.Text = NumberText(snapshot, "crossfadeDuration")
+    End Sub
+
+    Private Shared Function ReadNumber(box As MyTextBox, minimum As Double, maximum As Double, ByRef value As Double) As Boolean
+        If Double.TryParse(box.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, value) AndAlso
+           Double.IsFinite(value) AndAlso value >= minimum AndAlso value <= maximum Then Return True
+        Hint(TrFormat("Camera.Range", minimum, maximum), HintType.Red)
+        Return False
+    End Function
+
+    Private Async Function CommitLoopAsync() As Task
+        If LastLoop.ValueKind <> JsonValueKind.Object Then Return
+        If LoopStartBox.Text = NumberText(LastLoop, "loopStart") AndAlso
+           LoopEndBox.Text = NumberText(LastLoop, "loopEnd") AndAlso
+           CrossfadeDurationBox.Text = NumberText(LastLoop, "crossfadeDuration") Then Return
+        Dim first As Double, last As Double, duration As Double
+        If Not ReadNumber(LoopStartBox, 0, 30, first) OrElse Not ReadNumber(LoopEndBox, 0.05, 60, last) OrElse
+           Not ReadNumber(CrossfadeDurationBox, 0.01, 30, duration) Then
+            ShowLoop(LastLoop)
             Return
         End If
-        box.Text = parsed.ToString("0.###", CultureInfo.InvariantCulture)
         Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync(key, parsed)
-        End Function)
+            Try
+                Dim saved = Await Backend.PatchAsync("mod.LoopRegion", New With {
+                    .loopStart = first, .loopEnd = last, .crossfadeDuration = duration})
+                ShowLoop(saved)
+            Catch
+                ShowLoop(LastLoop)
+                Throw
+            End Try
+        End Function, LoopFields)
+    End Function
+
+    Private Async Function CommitNumberAsync(box As MyTextBox, key As String, minimum As Double, maximum As Double, previous As String) As Task
+        Dim parsed As Double
+        If Not ReadNumber(box, minimum, maximum, parsed) Then
+            box.Text = previous
+            Return
+        End If
+        Await Backend.RunAsync(Async Function()
+            Try
+                Await Backend.PatchAsync(key, parsed)
+                box.Text = Math.Round(parsed, 8).ToString("0.########", CultureInfo.InvariantCulture)
+            Catch
+                box.Text = previous
+                Throw
+            End Try
+        End Function, box)
     End Function
 
     ''' <summary>校验失败后回读后端值；RPC 未连接时静默跳过，不抛未捕获异常。</summary>

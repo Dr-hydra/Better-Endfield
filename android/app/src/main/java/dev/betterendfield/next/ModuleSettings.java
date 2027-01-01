@@ -44,6 +44,7 @@ final class ModuleSettings {
     private static final String CAMERA_FOLLOW_CHARACTER = "camera_follow_character";
     static final String MMD_ENABLED = "mmd_enabled";
     static final String MMD_WORK = "mmd_work";
+    private static final String MMD_SEEK_SECONDS = "mmd_seek_seconds";
     static final String PC_UI_ENABLED = "pc_ui_enabled";
     static final String CAMERA_CONFIGURATION = "camera_configuration";
     static final String[] MOTION_PRESETS = {"orbit", "dolly_zoom", "crane", "truck"};
@@ -107,8 +108,8 @@ final class ModuleSettings {
         return preferences(context).getBoolean(OVERLAY_ENABLED, false);
     }
 
-    static void setOverlayEnabled(Context context, boolean enabled) {
-        save(context, Map.of(OVERLAY_ENABLED, enabled));
+    static boolean setOverlayEnabled(Context context, boolean enabled) {
+        return save(context, Map.of(OVERLAY_ENABLED, enabled));
     }
 
     record OverlayAppearance(float transparency, boolean autoSnap) {
@@ -133,13 +134,13 @@ final class ModuleSettings {
         return getOverlayAppearance(preferences(context)).autoSnap();
     }
 
-    static void setOverlayTransparency(Context context, float transparency) {
+    static boolean setOverlayTransparency(Context context, float transparency) {
         float bounded = new OverlayAppearance(transparency, false).transparency();
-        save(context, Map.of(OVERLAY_TRANSPARENCY, bounded));
+        return save(context, Map.of(OVERLAY_TRANSPARENCY, bounded));
     }
 
-    static void setOverlayAutoSnap(Context context, boolean enabled) {
-        save(context, Map.of(OVERLAY_AUTO_SNAP, enabled));
+    static boolean setOverlayAutoSnap(Context context, boolean enabled) {
+        return save(context, Map.of(OVERLAY_AUTO_SNAP, enabled));
     }
 
     // ---------------------------------------------------------------- interface
@@ -156,12 +157,12 @@ final class ModuleSettings {
         return preferences(context).getBoolean(PC_UI_ENABLED, false);
     }
 
-    static void setPcUiEnabled(Context context, boolean enabled) {
-        setInterfaceSettings(context, isHideUidEnabled(context), isHideHudEnabled(context), enabled);
+    static boolean setPcUiEnabled(Context context, boolean enabled) {
+        return setInterfaceSettings(context, isHideUidEnabled(context), isHideHudEnabled(context), enabled);
     }
 
-    static void setInterfaceSettings(Context context, boolean hideUid, boolean hideHud) {
-        setInterfaceSettings(context, hideUid, hideHud, isPcUiEnabled(context));
+    static boolean setInterfaceSettings(Context context, boolean hideUid, boolean hideHud) {
+        return setInterfaceSettings(context, hideUid, hideHud, isPcUiEnabled(context));
     }
 
     private static boolean setInterfaceSettings(Context context, boolean hideUid, boolean hideHud, boolean pc) {
@@ -215,26 +216,26 @@ final class ModuleSettings {
         return preferences(context).getBoolean(CAMERA_FOLLOW_CHARACTER, false);
     }
 
-    static synchronized void setGlobalFovEnabled(Context context, boolean enabled) {
-        try { saveGlobalFov(context, enabled, null); }
-        catch (java.io.IOException error) { throw new IllegalStateException(error); }
+    static boolean setGlobalFovEnabled(Context context, boolean enabled) {
+        return updateGlobalFov(context, enabled, null);
     }
 
-    static synchronized void setGlobalFieldOfView(Context context, double value) {
-        if (!Double.isFinite(value)) return;
-        try { saveGlobalFov(context, null, Math.max(5, Math.min(150, value))); }
-        catch (java.io.IOException error) { throw new IllegalStateException(error); }
+    static boolean setGlobalFieldOfView(Context context, double value) {
+        return Double.isFinite(value) && updateGlobalFov(context, null, Math.max(5, Math.min(150, value)));
     }
 
-    static synchronized void saveGlobalFov(Context context, Boolean enabled, Double value) throws java.io.IOException {
+    static void saveGlobalFov(Context context, Boolean enabled, Double value) throws java.io.IOException {
+        if (!updateGlobalFov(context, enabled, value)) throw new java.io.IOException(Text.of("FOV 保存失败"));
+    }
+
+    private static synchronized boolean updateGlobalFov(Context context, Boolean enabled, Double value) {
         boolean nextEnabled = enabled == null ? isGlobalFovEnabled(context) : enabled;
         String nextValue = value == null ? getGlobalFieldOfView(context) : number(value);
-        if (!saveCamera(context, Map.of(CAMERA_GLOBAL_FOV_ENABLED, nextEnabled, CAMERA_GLOBAL_FOV, nextValue), null))
-            throw new java.io.IOException(Text.of("FOV 保存失败"));
+        return saveCamera(context, Map.of(CAMERA_GLOBAL_FOV_ENABLED, nextEnabled, CAMERA_GLOBAL_FOV, nextValue), null);
     }
 
-    static void setCameraFollowCharacter(Context context, boolean enabled) {
-        saveCamera(context, Map.of(CAMERA_FOLLOW_CHARACTER, enabled), null);
+    static boolean setCameraFollowCharacter(Context context, boolean enabled) {
+        return saveCamera(context, Map.of(CAMERA_FOLLOW_CHARACTER, enabled), null);
     }
 
     static boolean isMmdEnabled(Context context) {
@@ -258,7 +259,15 @@ final class ModuleSettings {
     }
 
     static String getMmdSeekSeconds(Context context) {
-        return preferences(context).getString("mmd_seek_seconds", "5");
+        return number(mmdSeekSeconds(preferences(context)));
+    }
+
+    static double mmdSeekSeconds(SharedPreferences settings) {
+        try {
+            return bounded(parse(settings.getString(MMD_SEEK_SECONDS, "5"), 5), 0.5, 60, 5);
+        } catch (ClassCastException malformed) {
+            return 5;
+        }
     }
 
     static String getMmdMusicGain(Context context) {
@@ -334,19 +343,26 @@ final class ModuleSettings {
         // game-files default, rather than receiving the module app's private path.
     }
 
-    static void setMmdSettings(Context context, String work, boolean loop, boolean music,
+    static boolean setMmdSettings(Context context, String work, boolean loop, boolean music,
             double seek, double gain, double offset) {
-        setMmdSettings(context, work, loop, music, seek, gain, offset, null);
+        return setMmdSettings(context, work, loop, music, seek, gain, offset, null);
     }
 
-    static void setMmdSettings(Context context, String work, boolean loop, boolean music,
+    static boolean setMmdSettings(Context context, String work, boolean loop, boolean music,
             double seek, double gain, double offset, CameraExtras extras) {
-        if (!work.isEmpty() && !work.matches("[a-f0-9-]{36}"))
-            throw new IllegalArgumentException(Text.of("无效的作品编号"));
-        saveCamera(context, Map.of(MMD_WORK, work, "mmd_loop", loop, "mmd_music_enabled", music,
-                "mmd_seek_seconds", number(bounded(seek, 0.5, 60, 5)),
-                "mmd_music_gain", number(bounded(gain, 0, 1, 1)),
-                "mmd_audio_offset", number(bounded(offset, -600, 600, 0))), extras);
+        // Only an explicit choice edits the work. An unavailable library must
+        // not turn a change to loop or gain into a request to clear it.
+        Map<String, Object> patch = new HashMap<>();
+        if (work != null) {
+            if (!work.isEmpty() && !work.matches("[a-f0-9-]{36}")) return false;
+            patch.put(MMD_WORK, work);
+        }
+        patch.put("mmd_loop", loop);
+        patch.put("mmd_music_enabled", music);
+        patch.put(MMD_SEEK_SECONDS, number(bounded(seek, 0.5, 60, 5)));
+        patch.put("mmd_music_gain", number(bounded(gain, 0, 1, 1)));
+        patch.put("mmd_audio_offset", number(bounded(offset, -600, 600, 0)));
+        return saveCamera(context, patch, extras);
     }
 
     static synchronized boolean removeMmdWork(Context context, String folder, String nextIndex) {
@@ -354,9 +370,9 @@ final class ModuleSettings {
         return saveCamera(context, Map.of(MmdInstaller.INDEX, nextIndex, MMD_WORK, ""), null);
     }
 
-    static void setCameraSettings(Context context, boolean disableDither, boolean freeCamera,
+    static boolean setCameraSettings(Context context, boolean disableDither, boolean freeCamera,
             boolean worldPause, double movementSpeed, double fieldOfView) {
-        saveCamera(context, Map.of(CAMERA_DITHER, disableDither, CAMERA_FREE, freeCamera,
+        return saveCamera(context, Map.of(CAMERA_DITHER, disableDither, CAMERA_FREE, freeCamera,
                 CAMERA_PAUSE, worldPause, CAMERA_SPEED, number(movementSpeed), CAMERA_FOV, number(fieldOfView)), null);
     }
 
@@ -390,7 +406,7 @@ final class ModuleSettings {
                         + "mmd_work=" + values.getOrDefault(MMD_WORK, "") + "\n"
                         + "mmd_loop=" + loop + "\n"
                         + "mmd_music_enabled=" + !Boolean.FALSE.equals(values.get("mmd_music_enabled")) + "\n"
-                        + "mmd_seek_seconds=" + values.getOrDefault("mmd_seek_seconds", "5") + "\n"
+                        + "mmd_seek_seconds=" + values.getOrDefault(MMD_SEEK_SECONDS, "5") + "\n"
                         + "mmd_music_gain=" + values.getOrDefault("mmd_music_gain", "1") + "\n"
                         + "mmd_audio_offset=" + values.getOrDefault("mmd_audio_offset", "0") + "\n"
                         + cameraExtrasConfiguration(extras, mmd, loop)
@@ -595,8 +611,8 @@ final class ModuleSettings {
         return preferences(context).getBoolean(DISPLAY_ENABLED, true);
     }
 
-    static void setDisplayEnabled(Context context, boolean enabled) {
-        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context), getDisplayOrientation(context), enabled);
+    static boolean setDisplayEnabled(Context context, boolean enabled) {
+        return setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context), getDisplayOrientation(context), enabled);
     }
 
     static String getDisplayOrientation(Context context) {
@@ -604,12 +620,12 @@ final class ModuleSettings {
         return value == null || value.trim().isEmpty() ? DISPLAY_OFF : value;
     }
 
-    static void setDisplayResolution(Context context, String resolution) {
-        setDisplaySettings(context, resolution, getDisplayFrameRate(context));
+    static boolean setDisplayResolution(Context context, String resolution) {
+        return setDisplaySettings(context, resolution, getDisplayFrameRate(context));
     }
 
-    static void setDisplayFrameRate(Context context, String frameRate) {
-        setDisplaySettings(context, getDisplayResolution(context), frameRate);
+    static boolean setDisplayFrameRate(Context context, String frameRate) {
+        return setDisplaySettings(context, getDisplayResolution(context), frameRate);
     }
 
     /** Exact pixels for a stored value, which may be "WxH" or a multiplier. */
@@ -631,8 +647,8 @@ final class ModuleSettings {
         return new int[]{(int) Math.round(size[0] * scale), (int) Math.round(size[1] * scale)};
     }
 
-    static void setDisplayOrientation(Context context, String orientation) {
-        setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context),
+    static boolean setDisplayOrientation(Context context, String orientation) {
+        return setDisplaySettings(context, getDisplayResolution(context), getDisplayFrameRate(context),
                 orientation);
     }
 
@@ -671,13 +687,13 @@ final class ModuleSettings {
         return portrait ? new int[]{shortSide, longSide} : new int[]{longSide, shortSide};
     }
 
-    static void setDisplaySettings(Context context, String resolution, String frameRate) {
-        setDisplaySettings(context, resolution, frameRate, getDisplayOrientation(context));
+    static boolean setDisplaySettings(Context context, String resolution, String frameRate) {
+        return setDisplaySettings(context, resolution, frameRate, getDisplayOrientation(context));
     }
 
-    static void setDisplaySettings(Context context, String resolution, String frameRate,
+    static boolean setDisplaySettings(Context context, String resolution, String frameRate,
             String orientation) {
-        setDisplaySettings(context, resolution, frameRate, orientation, isDisplayEnabled(context));
+        return setDisplaySettings(context, resolution, frameRate, orientation, isDisplayEnabled(context));
     }
 
     private static boolean setDisplaySettings(Context context, String resolution, String frameRate,
@@ -769,8 +785,20 @@ final class ModuleSettings {
         return preferences(context).getString(VOICE_RULES, "");
     }
 
-    static void setVoiceRules(Context context, String rules) {
-        save(context, Map.of(VOICE_RULES, rules == null ? "" : rules));
+    static boolean setVoiceRules(Context context, String rules) {
+        return save(context, Map.of(VOICE_RULES, rules == null ? "" : rules));
+    }
+
+    // Change just one speaker, leaving unknown entries from other versions intact.
+    static synchronized boolean setVoiceRule(Context context, String speaker, String language) {
+        java.util.StringJoiner rules = new java.util.StringJoiner(";");
+        for (String entry : getVoiceRules(context).split(";")) {
+            int separator = entry.indexOf(':');
+            if (separator > 0 && speaker.equalsIgnoreCase(entry.substring(0, separator))) continue;
+            if (!entry.isEmpty()) rules.add(entry);
+        }
+        if (language != null) rules.add(speaker + ":" + language);
+        return setVoiceRules(context, rules.toString());
     }
 
     // The original preference stays the active list, including for older readers.

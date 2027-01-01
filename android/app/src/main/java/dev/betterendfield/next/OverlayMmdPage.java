@@ -32,7 +32,7 @@ final class OverlayMmdPage extends OverlayUi {
     private String librarySignature = "";
 
     OverlayMmdPage(Activity activity, Palette style, boolean preview, BooleanSupplier canSend,
-                   ScrollView viewport, LinearLayout body) {
+                   ScrollView viewport, LinearLayout body, double seekSeconds) {
         super(activity, style);
         this.preview = preview;
         this.canSend = canSend;
@@ -81,10 +81,11 @@ final class OverlayMmdPage extends OverlayUi {
                 if (commit && activeMmd()) sendMmd(4, 0, duration() * bar.getProgress() / 1000d, "");
             }
         });
+        String step = ModuleSettings.number(seekSeconds) + " " + Text.of("秒");
         player.addView(strip(
-                mmdButton(Text.of("−5 秒"), 3, 0, -5, "", this::activeMmd),
+                mmdButton("−" + step, 3, 0, -seekSeconds, "", this::activeMmd),
                 mmdButton(Text.of("播放"), 1, 0, 0, "", () -> mmd.optInt("state") != 1),
-                mmdButton(Text.of("+5 秒"), 3, 0, 5, "", this::activeMmd),
+                mmdButton("+" + step, 3, 0, seekSeconds, "", this::activeMmd),
                 mmdButton(Text.of("停止"), 2, 0, 0, "", () -> mmd.optInt("state") != 0),
                 mmdButton(Text.of("循环"), 7, 0, 0, "", () -> true)));
         player.addView(title(Text.of("镜头模式")), stacked(6));

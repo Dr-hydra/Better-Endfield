@@ -103,6 +103,7 @@ public final class MainActivity extends ModuleActivity {
     private boolean voicePacksBusy;
     private String voiceIndexError = "";
     private String voiceStatus = "";
+    private String voiceRuleStatus = "";
 
     private ModelPresetIndex modelIndex;
     private BemSettingsState modelState;
@@ -940,7 +941,8 @@ public final class MainActivity extends ModuleActivity {
         if (page == null) return;
         page.removeAllViews();
         if (BuildConfig.DEBUG && getIntent().hasExtra("voice_rules")) {
-            ModuleSettings.setVoiceRules(this, getIntent().getStringExtra("voice_rules"));
+            if (!ModuleSettings.setVoiceRules(this, getIntent().getStringExtra("voice_rules")))
+                voiceRuleStatus = Text.of("设置保存失败");
         }
         voiceLanguageLabels = new String[]{
                 Text.of("跟随游戏"), Text.of("中文"), "English", Text.of("日本語"), Text.of("한국어")
@@ -972,6 +974,7 @@ public final class MainActivity extends ModuleActivity {
         } else if (!voiceIndexError.isEmpty()) {
             rows.add(new BemText("voice_error", voiceIndexError));
         }
+        if (!voiceRuleStatus.isEmpty()) rows.add(new BemText("voice_rule_status", voiceRuleStatus));
         rows.add(new BemCaption("replacement_caption", Text.of("自定义语音包")));
         if (voicePacksBusy) {
             rows.add(new BemText("replacement_busy", Text.of("正在更新语音包…")));
@@ -1054,7 +1057,7 @@ public final class MainActivity extends ModuleActivity {
                     voicePickLanguage = languagePosition(parseRules(
                             ModuleSettings.getVoiceRules(this))
                             .getOrDefault(voicePickCharacter, "FollowGlobal"));
-                    voiceStatus = "";
+                    voiceRuleStatus = "";
                     renderVoicePage();
                 })
                 .setNegativeButton(android.R.string.cancel, null)
@@ -1062,12 +1065,18 @@ public final class MainActivity extends ModuleActivity {
     }
 
     private void pickVoiceLanguage() {
+        String[] labels = voiceLanguageLabels.clone();
+        if (voicePickCharacter != null && voiceIndex != null) {
+            for (int i = 1; i < labels.length; ++i) {
+                if (!voiceIndex.hasLanguage(voicePickCharacter, i - 1)) labels[i] += Text.of("（索引缺失）");
+            }
+        }
         new AlertDialog.Builder(this)
                 .setTitle(Text.of("配音语言"))
-                .setSingleChoiceItems(voiceLanguageLabels, voicePickLanguage, (dialog, which) -> {
+                .setSingleChoiceItems(labels, voicePickLanguage, (dialog, which) -> {
                     dialog.dismiss();
                     voicePickLanguage = which;
-                    voiceStatus = "";
+                    voiceRuleStatus = "";
                     renderVoicePage();
                 })
                 .setNegativeButton(android.R.string.cancel, null)
@@ -1142,39 +1151,28 @@ public final class MainActivity extends ModuleActivity {
 
     private void addVoiceRule() {
         if (voicePickCharacter == null) {
-            voiceStatus = Text.of("请先选择角色。");
-            renderVoicePage();
-            return;
-        }
-        Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
-        if (voicePickLanguage <= 0) {
+            voiceRuleStatus = Text.of("请先选择角色。");
+        } else {
             // Removing a rule inherits the wildcard. An explicit choice to use
             // game audio must survive subsequent changes to that wildcard.
-            if ("*".equals(voicePickCharacter)) rules.remove("*");
-            else rules.put(voicePickCharacter, "FollowGlobal");
-            voiceStatus = voiceCharacterName() + Text.of(" 已恢复跟随游戏全局语言。");
-        } else {
-            rules.put(voicePickCharacter, LANGUAGE_VALUES[voicePickLanguage]);
-            voiceStatus = voiceCharacterName() + Text.of(" 将使用 ")
-                    + voiceLanguageLabels[voicePickLanguage] + Text.of("。");
+            String language = voicePickLanguage == 0 && "*".equals(voicePickCharacter)
+                    ? null : LANGUAGE_VALUES[voicePickLanguage];
+            if (!ModuleSettings.setVoiceRule(this, voicePickCharacter, language))
+                voiceRuleStatus = Text.of("设置保存失败");
+            else if (voicePickLanguage == 0)
+                voiceRuleStatus = voiceCharacterName() + Text.of(" 已恢复跟随游戏全局语言。");
+            else if (voiceIndex == null || !voiceIndex.hasLanguage(voicePickCharacter, voicePickLanguage - 1))
+                voiceRuleStatus = Text.of("规则已保存，当前索引中缺少对应配音。");
+            else
+                voiceRuleStatus = voiceCharacterName() + Text.of(" 将使用 ")
+                        + voiceLanguageLabels[voicePickLanguage] + Text.of("。");
         }
-        writeVoiceRules(rules);
+        renderVoicePage();
     }
 
     private void removeVoiceRule(String speaker) {
-        Map<String, String> rules = parseRules(ModuleSettings.getVoiceRules(this));
-        rules.remove(speaker);
-        voiceStatus = voiceCharacterName(speaker) + Text.of(" 的规则已删除。");
-        writeVoiceRules(rules);
-    }
-
-    private void writeVoiceRules(Map<String, String> rules) {
-        StringBuilder serialized = new StringBuilder();
-        for (Map.Entry<String, String> entry : rules.entrySet()) {
-            if (serialized.length() > 0) serialized.append(';');
-            serialized.append(entry.getKey()).append(':').append(entry.getValue());
-        }
-        ModuleSettings.setVoiceRules(this, serialized.toString());
+        voiceRuleStatus = ModuleSettings.setVoiceRule(this, speaker, null)
+                ? voiceCharacterName(speaker) + Text.of(" 的规则已删除。") : Text.of("设置保存失败");
         renderVoicePage();
     }
 

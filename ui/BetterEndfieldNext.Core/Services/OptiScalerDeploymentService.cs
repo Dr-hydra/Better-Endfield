@@ -211,8 +211,8 @@ internal static class OptiScalerDeploymentService
 
         var previous = await ReadManifestAsync(paths);
         var preexisting = new HashSet<string>(previous?.PreexistingFiles ?? [], StringComparer.OrdinalIgnoreCase);
-        var staged = new List<(string Temporary, string Target, string? Original)>();
-        var committed = new Stack<(string Target, string? Backup)>();
+        var staged = new List<(string Temporary, string Target, string? Original, string Written)>();
+        var committed = new Stack<(string Target, string? Backup, string Written)>();
         var managed = new List<DeployedFile>();
         var tempFiles = new List<string>();
         try
@@ -250,12 +250,12 @@ internal static class OptiScalerDeploymentService
                 string hash = await ComputeSha256Async(temporary);
                 if (!hash.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"{file.Source} 的校验值与锁定清单不符，已中止部署。");
-                staged.Add((temporary, target, original));
+                staged.Add((temporary, target, original, hash));
                 managed.Add(new(file.Target, hash));
                 preexisting.Remove(file.Target);
             }
 
-            foreach (var (temporary, target, original) in staged)
+            foreach (var (temporary, target, original, written) in staged)
             {
                 string? backup = null;
                 if (original is null) File.Move(temporary, target);
@@ -266,26 +266,41 @@ internal static class OptiScalerDeploymentService
                     backup = temporary + ".bak";
                     File.Replace(temporary, target, backup);
                 }
-                committed.Push((target, backup));
+                committed.Push((target, backup, written));
             }
             await WriteManifestAsync(paths, managed.ToArray(), preexisting.ToArray());
         }
-        catch
+        catch (Exception failure)
         {
-            foreach (var (target, backup) in committed)
+            var conflicts = new List<string>();
+            foreach (var (target, backup, written) in committed)
             {
-                if (backup is null) File.Delete(target);
-                else File.Move(backup, target, overwrite: true);
+                try { await RestoreUnchangedAsync(target, backup, written); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    conflicts.Add(backup is null ? target : $"{target} ({backup})");
+                }
             }
+            if (conflicts.Count != 0)
+                throw new IOException("部署未完成，以下文件已更改或被占用，未能回滚：" + string.Join("、", conflicts), failure);
             throw;
         }
         finally
         {
             foreach (string temporary in tempFiles) TryDelete(temporary);
         }
-        foreach (var (_, backup) in committed) if (backup is not null) TryDelete(backup);
+        foreach (var (_, backup, _) in committed) if (backup is not null) TryDelete(backup);
         return new(OptiScalerDeploymentState.Installed, $"显示增强组件已部署，版本 {paths.Lock.Version}。",
             false, managed.Count > 0, paths.Lock.Version);
+    }
+
+    internal static async Task RestoreUnchangedAsync(string path, string? backup, string written)
+    {
+        if (new FileInfo(path).LinkTarget is not null ||
+            !string.Equals(written, await ComputeSha256Async(path), StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"回滚前文件已更改，已保留现有文件和备份。请检查 {path} {backup}");
+        if (backup is null) File.Delete(path);
+        else File.Move(backup, path, overwrite: true);
     }
 
     private static IEnumerable<LockedFile> DeploymentFiles(DeploymentPaths paths, DeploymentManifest? manifest)
@@ -358,15 +373,16 @@ internal static class OptiScalerDeploymentService
         }
 
         string backup = path + "." + Guid.NewGuid().ToString("N") + ".bak";
-        ini.Save(backup);
+        // Record exactly what we wrote, even if an external editor saves
+        // between the atomic replace and publication of the ownership manifest.
+        string hash = Convert.ToHexString(SHA256.HashData(ini.Save(backup)));
         try
         {
-            string hash = await ComputeSha256Async(path);
             var files = manifest.Files.Select(item => item.Name.Equals(ConfigFileName, StringComparison.OrdinalIgnoreCase)
                 ? item with { Sha256 = hash } : item).ToArray();
             await WriteManifestRawAsync(paths.ManifestPath, manifest with { Files = files });
         }
-        catch { File.Move(backup, path, overwrite: true); throw; }
+        catch { await RestoreUnchangedAsync(path, backup, hash); throw; }
         TryDelete(backup);
     }
 

@@ -48,7 +48,7 @@ public final class MediaScreenActivity extends ModuleActivity {
     private boolean enabled, audio, loop, wallScreen, deskScreen;
     private int sourceMode, fitMode, resolutionPreset;
     private int captureFps = 60;
-    private boolean loading, busy;
+    private boolean pending, busy;
     private MediaScreenFiles.Selection selection;
     private volatile boolean cancelled;
     private String stateText = "";
@@ -57,8 +57,16 @@ public final class MediaScreenActivity extends ModuleActivity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         settings = FrameworkSettings.open(this);
-        loading = true;
+        loadSettings();
 
+        ComposeView view = new ComposeView(this);
+        BemSettings.bind(view, Text.of("会客室媒体屏"), Text.of("‹"), this::finish, rows, true);
+        setContentView(view);
+        refresh();
+        render();
+    }
+
+    private void loadSettings() {
         Map<String, String> values = MediaScreenSettings.values(MediaScreenSettings.current(settings));
         enabled = !values.isEmpty() && "true".equals(values.get("enabled"));
         wallScreen = !"false".equals(values.get("wall_screen_enabled")) && !"0".equals(values.get("wall_screen_enabled"));
@@ -73,20 +81,13 @@ public final class MediaScreenActivity extends ModuleActivity {
         widthField.setText(values.getOrDefault("width", "1920"));
         heightField.setText(values.getOrDefault("height", "1080"));
         try { captureFps = Math.max(1, Math.min(120, Integer.parseInt(values.getOrDefault("fps", "60")))); }
-        catch (NumberFormatException ignored) {}
+        catch (NumberFormatException ignored) { captureFps = 60; }
         resolutionPreset = RESOLUTIONS.length;
         for (int i = 0; i < RESOLUTIONS.length; i++) {
             if (widthField.getText().equals(Integer.toString(RESOLUTIONS[i][0]))
                     && heightField.getText().equals(Integer.toString(RESOLUTIONS[i][1]))) resolutionPreset = i;
         }
         selection = MediaScreenFiles.Selection.from(values);
-        loading = false;
-
-        ComposeView view = new ComposeView(this);
-        BemSettings.bind(view, Text.of("会客室媒体屏"), Text.of("‹"), this::finish, rows, true);
-        setContentView(view);
-        refresh();
-        render();
     }
 
     private void render() {
@@ -105,11 +106,21 @@ public final class MediaScreenActivity extends ModuleActivity {
                 if (!save()) { enabled = false; render(); }
             } else {
                 handler.removeCallbacks(saveTask);
+                pending = false;
+                enabled = false;
                 try {
-                    MediaScreenSettings.disable(settings);
-                    enabled = false;
+                    try {
+                        if (!FrameworkSettings.commit(settings, draft().changes(selection)))
+                            throw new IOException(Text.of("设置保存失败"));
+                    } catch (IllegalArgumentException invalidDraft) {
+                        // An unfinished field must never prevent turning the screen off.
+                        MediaScreenSettings.disable(settings);
+                        loadSettings();
+                    }
                     refresh();
-                } catch (IOException error) {stateText = error.getMessage();}
+                } catch (IOException error) {
+                    saveFailed();
+                }
                 render();
             }
         }));
@@ -126,7 +137,10 @@ public final class MediaScreenActivity extends ModuleActivity {
                     })
                     .setNegativeButton(Text.of("取消"), null).show();
         }));
-        list.add(new BemAction("import", Text.of("导入媒体文件"), true, this::choose));
+        String importLabel = sourceMode == 1
+                ? String.format(Text.of("导入轮播图片（最多 %d 张）"), MediaScreenFiles.LIMIT - selection.replace(1, "").names().size())
+                : Text.of("导入媒体文件");
+        list.add(new BemAction("import", importLabel, true, this::choose));
         list.add(new BemText("state", stateText));
         list.add(new BemToggle("audio", Text.of("播放视频声音"), audio, usable, checked -> {
             audio = checked;
@@ -191,6 +205,7 @@ public final class MediaScreenActivity extends ModuleActivity {
     private BemRow input(String id, String title, BemField field, boolean usable) {
         return new BemInput(id, title, field, "", value -> {
             if (!usable) return;
+            pending = true;
             handler.removeCallbacks(saveTask);
             handler.postDelayed(saveTask, 450);
         });
@@ -223,17 +238,27 @@ public final class MediaScreenActivity extends ModuleActivity {
 
     private boolean save() {
         handler.removeCallbacks(saveTask);
-        if (loading || busy) return false;
+        if (busy) return false;
+        pending = false;
         try {
-            if (!FrameworkSettings.commit(settings, draft().changes(selection))) throw new IOException(Text.of("设置保存失败"));
+            if (!FrameworkSettings.commit(settings, draft().changes(selection))) {
+                saveFailed();
+                return false;
+            }
             refresh();
             return true;
-        } catch (Exception error) {
-            stateText = error.getMessage() == null ? Text.of("设置值无效") : error.getMessage();
+        } catch (IllegalArgumentException invalid) {
+            stateText = Text.of("设置值无效");
             return false;
         } finally {
             render();
         }
+    }
+
+    private void saveFailed() {
+        loadSettings();
+        stateText = Text.of("设置保存失败");
+        Toast.makeText(this, stateText, Toast.LENGTH_SHORT).show();
     }
 
     private void refresh() {
@@ -245,7 +270,7 @@ public final class MediaScreenActivity extends ModuleActivity {
             stateText = Text.of("未选择媒体文件");
         } else {
             String filename = selectedPath.startsWith("@") ? selectedPath.substring(1) : selectedPath;
-            stateText = Text.of("已就绪：") + filename;
+            stateText = Text.of("已选择 ") + filename;
         }
     }
 
@@ -255,7 +280,7 @@ public final class MediaScreenActivity extends ModuleActivity {
     }
 
     @Override public void onPause() {
-        save();
+        if (pending) save();
         super.onPause();
     }
 
@@ -334,6 +359,7 @@ public final class MediaScreenActivity extends ModuleActivity {
                 }
                 runOnUiThread(() -> {
                     if (cancelled) return;
+                    loadSettings();
                     stateText = Text.of("导入失败：") + error.getMessage();
                     setBusy(false);
                 });

@@ -10,6 +10,7 @@ Partial Public Class FeatureCombatPage
     Private ReadOnly Expanded As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
     Private Sessions As CombatHistoryEntry() = {}
     Private HistoryWarnings As String = ""
+    Private HistoryUsesRdps As Boolean
     Private RefreshVersion As Integer
     Private Loading As Boolean
     Private UpdatingFilters As Boolean
@@ -108,33 +109,43 @@ Partial Public Class FeatureCombatPage
         RefreshVersion += 1
         Dim request = RefreshVersion
         HistoryStatus.Text = Tr("Combat.Loading")
+        Dim useRdps = RdpsToggle.Checked
+        Dim items As New List(Of CombatHistoryEntry)
+        Dim warnings As String = ""
         Try
-            Dim items As New List(Of CombatHistoryEntry)
             Dim cursor As String = ""
             Do
-                Dim result = Await Backend.CallAsync("combat.listPage", New With {.useRdps = RdpsToggle.Checked, .cursor = cursor})
+                Dim result = Await Backend.CallAsync("combat.listPage", New With {.useRdps = useRdps, .cursor = cursor})
                 If request <> RefreshVersion Then Return
                 items.AddRange(DesktopRpc.Field(result, "entries").Deserialize(Of CombatHistoryEntry())(DesktopRpc.JsonOptions))
                 Dim unreadable = DesktopRpc.Field(result, "unreadable").GetInt32()
                 Dim invalid = DesktopRpc.Field(result, "invalid").GetInt32()
                 Dim unsupported = DesktopRpc.Field(result, "unsupported").GetInt32()
-                HistoryWarnings = If(unreadable + invalid + unsupported > 0,
+                warnings = If(unreadable + invalid + unsupported > 0,
                                      " · " & TrFormat("Combat.Skipped", unreadable, invalid, unsupported), "")
                 cursor = DesktopRpc.ValueText(result, "cursor")
             Loop While Not String.IsNullOrEmpty(cursor)
-            Sessions = items.ToArray()
-            Expanded.IntersectWith(Sessions.Select(Function(entry) entry.Id))
-            BuildFilters()
-            ApplyFilters()
+            ShowHistory(items, useRdps, warnings)
         Catch
             If request <> RefreshVersion Then Return
-            Sessions = {}
-            SessionsPanel.Children.Clear()
-            ExpandButton.Visibility = Visibility.Collapsed
+            ' Keep the last complete snapshot, including its DPS mode. On
+            ' first load the pages already received are still useful.
+            If Sessions.Length = 0 AndAlso items.Count > 0 Then
+                ShowHistory(items, useRdps, warnings)
+            End If
             HistoryStatus.Text = Tr("Combat.Failed")
             Throw
         End Try
     End Function
+
+    Private Sub ShowHistory(items As List(Of CombatHistoryEntry), useRdps As Boolean, warnings As String)
+        Sessions = items.ToArray()
+        HistoryUsesRdps = useRdps
+        HistoryWarnings = warnings
+        Expanded.IntersectWith(Sessions.Select(Function(entry) entry.Id))
+        BuildFilters()
+        ApplyFilters()
+    End Sub
 
     Private Sub BuildFilters()
         Dim names As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
@@ -214,7 +225,7 @@ Partial Public Class FeatureCombatPage
         SessionsPanel.Children.Clear()
         HistoryStatus.Text = If(firstDay > lastDay, Tr("Combat.DateOrder"),
             If(Sessions.Length = 0, Tr("Combat.Empty"), If(matches.Length = 0, Tr("Combat.NoMatch"),
-               TrFormat("Combat.Count", matches.Length, If(RdpsToggle.Checked, "rDPS", "DPS")))))
+               TrFormat("Combat.Count", matches.Length, If(HistoryUsesRdps, "rDPS", "DPS")))))
         HistoryStatus.Text &= HistoryWarnings
         Const preview = 3
         ExpandButton.Visibility = If(matches.Length > preview, Visibility.Visible, Visibility.Collapsed)
@@ -228,6 +239,7 @@ Partial Public Class FeatureCombatPage
         Await Backend.RunAsync(Async Function()
             Try
                 Await Backend.CallAsync("combat.remove", New With {.id = id})
+                ShowHistory(Sessions.Where(Function(item) item.Id <> id).ToList(), HistoryUsesRdps, HistoryWarnings)
             Catch ex As BetterEndfieldNext.Core.Rpc.RpcCallException
                 Hint(TrSource(ex.Message), HintType.Red)
             End Try

@@ -48,6 +48,8 @@ final class Text {
         put("循环与缩放", "Loop and scale");
         put("设置角色语言", "Character voice settings");
         put("配音语言", "Voice language");
+        put("（索引缺失）", " (missing from index)");
+        put("规则已保存，当前索引中缺少对应配音。", "Rule saved. The current index has no matching voice.");
         put("已配置角色", "Configured characters");
         put("角色", "Character");
         put("上移", "Move up");
@@ -198,9 +200,7 @@ final class Text {
         put("作品库", "Library");
         put("不选作品", "No work");
         put("MMD 播放进度", "MMD playback position");
-        put("−5 秒", "−5 s");
         put("播放", "Play");
-        put("+5 秒", "+5 s");
         put("停止", "Stop");
         put("循环", "Loop");
         put("镜头模式", "Camera mode");
@@ -809,6 +809,9 @@ final class Text {
         put("图片轮播", "Image slideshow");
         put("视频文件", "Video file");
         put("导入媒体文件", "Import media file");
+        put("导入轮播图片（最多 %d 张）", "Import slideshow images (up to %d)");
+        put("媒体读取失败，请重新导入", "Media unavailable. Import again.");
+        put(" · 已跳过不可用图片", " · Unavailable images skipped");
         put("未选择文件", "No file selected");
         put("播放视频声音", "Play video audio");
         put("启用视频内置音频流", "Use the video's built-in audio track");

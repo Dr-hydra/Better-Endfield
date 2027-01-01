@@ -200,6 +200,7 @@
     <sys:String x:Key="Loc.Voice.Japanese">Japanese</sys:String>
     <sys:String x:Key="Loc.Voice.Korean">Korean</sys:String>
     <sys:String x:Key="Loc.Voice.FollowGlobal">Follow Game</sys:String>
+    <sys:String x:Key="Loc.Voice.Unrecognized">Unrecognized · kept</sys:String>
     <sys:String x:Key="Loc.Voice.Saved">Voice language for {0} updated to {1}.</sys:String>
     <sys:String x:Key="Loc.Source.按角色配音">Per-Character Voice</sys:String>
     <sys:String x:Key="Loc.Source.启用按角色配音">Enable per-character voice</sys:String>
@@ -280,6 +281,7 @@
     <sys:String x:Key="Loc.Combat.Skipped">Skipped {0} unreadable, {1} invalid and {2} unsupported records</sys:String>
     <sys:String x:Key="Loc.Combat.PartialTotals">Partial totals</sys:String>
     <sys:String x:Key="Loc.Combat.PartialDetails">Partial details</sys:String>
+    <sys:String x:Key="Loc.Settings.LanguageSyncPending">The interface language will change on restart. The in-game language will sync the next time you save a feature setting.</sys:String>
     <sys:String x:Key="Loc.Combat.Failed">Could not load combat history. Refresh to try again.</sys:String>
     <sys:String x:Key="Loc.Combat.Filtered">Filtered</sys:String>
     <sys:String x:Key="Loc.Combat.HideFilters">Hide filters</sys:String>

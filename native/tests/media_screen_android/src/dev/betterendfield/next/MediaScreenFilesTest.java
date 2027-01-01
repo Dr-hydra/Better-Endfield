@@ -63,6 +63,16 @@ public final class MediaScreenFilesTest {
         Files.writeString(unmanaged.toPath(), "keep");
         prepare(context, "@media-" + new UUID(0, 8) + ".jpg", manifest(NAME, 4), bytes);
         check(cached.isFile(), "failed switch removed the previous active cache");
+        JSONArray damaged = new JSONArray(manifest(video, 4)).put("not an entry")
+                .put(new JSONObject().put("remote", "../outside.png").put("bytes", 4))
+                .put(new JSONObject().put("remote", "media-" + new UUID(0, 9) + ".jpg").put("bytes", 0));
+        MediaScreenFiles.prepare(context, "enabled=true\nsource=video\nsource_path=@" + video + "\n",
+                damaged.toString(), name -> {check(name.equals(video), "invalid metadata opened"); return new ByteArrayInputStream(bytes);}, message -> {});
+        check(MediaScreenFiles.configuration.contains(video) && cached.exists() && MediaScreenFiles.issue == MediaScreenFiles.Issue.NONE,
+                "bad inactive metadata blocked video, flagged the active source or pruned cache");
+        String ambiguous = new JSONArray(manifest(NAME, 0)).put(new JSONObject().put("remote", NAME).put("bytes", 4)).toString();
+        prepare(context, "@" + NAME, ambiguous, bytes);
+        check(MediaScreenFiles.configuration.isEmpty() && cached.exists(), "invalid first copy of active duplicate was ignored");
         MediaScreenFiles.prepare(context, "enabled=true\nsource=video\nsource_path=@" + video + "\nimage_paths=@" + NAME + "\n",
                 manifest(video, 4), name -> {check(name.equals(video), "inactive slides opened"); return new ByteArrayInputStream(bytes);}, message -> {});
         check(MediaScreenFiles.configuration.contains(video) && !MediaScreenFiles.configuration.contains(NAME), "missing slides blocked video");
@@ -80,9 +90,28 @@ public final class MediaScreenFilesTest {
             two, name -> new ByteArrayInputStream(bytes), message -> {});
         check(MediaScreenFiles.configuration.contains("image_paths=" + cached.getAbsolutePath() + "|") &&
             !MediaScreenFiles.configuration.contains("@media-"), "slideshow token rewrite");
+        String badSlide = "media-" + new UUID(0, 10) + ".jpg";
+        String stale = "media-" + new UUID(0, 11) + ".jpg";
+        Path previous = Files.write(cached.toPath().resolveSibling(stale), bytes);
+        String three = new JSONArray(two).put(new JSONObject().put("remote", badSlide).put("bytes", 4)).toString();
+        MediaScreenFiles.prepare(context, "enabled=true\nsource=slideshow\nimage_paths=@" + NAME + "|@" + badSlide + "|@../escape.jpg|@" + second + "\n",
+                three, name -> {check(name.equals(badSlide), "invalid slide read"); throw new IOException("offline");}, message -> {});
+        check(MediaScreenFiles.configuration.contains("image_paths=" + cached.getAbsolutePath() + "|"
+                + new File(cached.getParentFile(), second).getAbsolutePath() + "\n") && Files.exists(previous),
+                "bad slide lost healthy siblings, changed order or pruned the previous selection");
+        check(MediaScreenFiles.issue == MediaScreenFiles.Issue.PARTIAL_SLIDES, "partial slideshow looked complete");
+        MediaScreenFiles.prepare(context, "enabled=true\nsource=slideshow\nimage_paths=@" + badSlide + "\n",
+                three, name -> new ByteArrayInputStream(new byte[2]), message -> {});
+        check(MediaScreenFiles.configuration.isEmpty() && Files.exists(previous) && MediaScreenFiles.issue == MediaScreenFiles.Issue.UNAVAILABLE,
+                "all bad slides published, missing error or pruned cache");
+        MediaScreenFiles.prepare(context, "enabled=true\nsource=video\nsource_path=\n", "[]",
+                name -> {throw new AssertionError("empty source opened files");}, message -> {});
+        check(MediaScreenFiles.configuration.isEmpty() && MediaScreenFiles.issue == MediaScreenFiles.Issue.NO_SELECTION,
+                "empty video selection indistinguishable from unreadable files");
         MediaScreenFiles.prepare(context, "enabled=false\nsource=video\n", manifest(video, 4),
                 name -> {throw new AssertionError("disabled configuration opened files");}, message -> {});
-        check(MediaScreenFiles.configuration.isEmpty(), "disabled INI left a configuration");
+        check(MediaScreenFiles.configuration.isEmpty() && MediaScreenFiles.issue == MediaScreenFiles.Issue.NONE,
+                "disabled INI left a configuration or stale error");
         MediaScreenFiles.prepare(context, "", "malformed", name -> { throw new AssertionError("disabled configuration opened files"); }, message -> {});
         check(MediaScreenFiles.configuration.isEmpty(), "disabled preparation kept stale configuration");
         Path link = new File(files, "betterendfieldnext/media/" + second + ".tmp").toPath();
@@ -91,6 +120,6 @@ public final class MediaScreenFilesTest {
             prepare(context, "@" + second, manifest(second, 5), bytes);
             check(MediaScreenFiles.configuration.isEmpty() && Files.isSymbolicLink(link), "symlink cache entry followed");
         } catch (FileSystemException | UnsupportedOperationException unavailable) { System.out.println("SKIP symlink creation: host permission/filesystem"); }
-        System.out.println("PASS Android media: private-path copy, cache reuse, bounds, token validation, atomic failure and slideshow rewrite");
+        System.out.println("PASS Android media: private-path copy, cache reuse, limits, atomic failure, inactive metadata, partial slides and cleanup");
     }
 }

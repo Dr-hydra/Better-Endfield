@@ -9,7 +9,7 @@ import java.util.Map;
 /** Host-only execution of production ModuleSettings/FrameworkSettings with isolated preferences. */
 public final class ModuleSettingsFovTest {
     private static final Map<String, Object> values = new HashMap<>();
-    private static boolean failNextCommit, throwNextCommit;
+    private static boolean failNextCommit, throwNextCommit, throwNextEdit, throwOnRestore;
     private static int commits;
     static void rejectNextCommit() { failNextCommit = true; }
     static SharedPreferences preferences() {
@@ -17,7 +17,10 @@ public final class ModuleSettingsFovTest {
                 new Class<?>[]{SharedPreferences.class}, (proxy, method, arguments) -> {
                     String name = method.getName();
                     if (name.equals("getAll")) return new HashMap<>(values);
-                    if (name.equals("edit")) return editor();
+                    if (name.equals("edit")) {
+                        if (throwNextEdit) { throwNextEdit = false; throw new IllegalStateException("editor unavailable"); }
+                        return editor();
+                    }
                     if (name.startsWith("get")) return values.getOrDefault(arguments[0], arguments[1]);
                     if (name.equals("contains")) return values.containsKey(arguments[0]);
                     throw new AssertionError("Unexpected preference call: " + name);
@@ -52,12 +55,19 @@ public final class ModuleSettingsFovTest {
         throwNextCommit = true;
         check(!FrameworkSettings.commit(FrameworkSettings.open(context), Map.of("unrelated", "new"))
                 && before.equals(values), "throwing preference write left an optimistic value");
+        throwNextEdit = true;
+        check(!FrameworkSettings.commit(FrameworkSettings.open(context), Map.of("unrelated", "new"))
+                && before.equals(values), "editor creation failure escaped or changed preferences");
+        throwOnRestore = failNextCommit = true;
+        check(!FrameworkSettings.commit(FrameworkSettings.open(context), Map.of("unrelated", "new"))
+                && before.equals(values), "restore failure escaped or reported success");
         values.remove("camera_global_fov"); values.remove("camera_global_fov_enabled"); values.remove(ModuleSettings.CAMERA_CONFIGURATION);
         before = new HashMap<>(values); failNextCommit = true;
         try { ModuleSettings.saveGlobalFov(context, true, 60.0); throw new AssertionError("Failed first commit accepted"); }
         catch (java.io.IOException expected) {}
         check(before.equals(values), "rollback created previously absent keys");
         settings(context);
+        rejectedEdits(context, prefs);
         media(prefs);
         System.out.println("PASS atomic module settings, FOV rollback, independent selection, disable and import cancellation");
     }
@@ -97,8 +107,8 @@ public final class ModuleSettingsFovTest {
         check(commits == ++count && "".equals(values.get(ModuleSettings.DISPLAY_CONFIGURATION)), "display shutdown split");
         Map<String,Object> before = new HashMap<>(values);
         failNextCommit = true;
-        ModuleSettings.setDisplayEnabled(app, true);
-        check(values.equals(before), "display failure left a new master switch");
+        check(!ModuleSettings.setDisplayEnabled(app, true) && values.equals(before),
+                "display failure acknowledged or left a new master switch");
         ModuleSettings.setAppearanceSettings(app, true, false, "ink", false, "ink", false);
         check("".equals(values.get(ModuleSettings.APPEARANCE_CONFIGURATION)), "empty appearance loaded");
         ModuleSettings.setAppearanceSettings(app, true, true, "future", false, "default", false);
@@ -117,6 +127,55 @@ public final class ModuleSettingsFovTest {
         check(next.invalidScale() && next.scale() == 10 && next.end() == 1 && next.fade() == 0.5, "independent scale or loop clamp");
         check(!next.edit("0.05", "bad", "bad", "", false).invalidLoop(), "disabled fade blocked input");
         check(next.edit("NaN", "not a number", "2", "0.25", true).end() == 2, "bad field blocked legal loop edit");
+    }
+    private static void rejectedEdits(Context app, SharedPreferences prefs) {
+        for (java.util.function.BooleanSupplier edit : java.util.List.<java.util.function.BooleanSupplier>of(
+                () -> ModuleSettings.setPcUiEnabled(app, false),
+                () -> ModuleSettings.setInterfaceSettings(app, true, true),
+                () -> ModuleSettings.setOverlayEnabled(app, true),
+                () -> ModuleSettings.setOverlayAutoSnap(app, true),
+                () -> ModuleSettings.setOverlayTransparency(app, 17),
+                () -> ModuleSettings.setGlobalFovEnabled(app, true),
+                () -> ModuleSettings.setGlobalFieldOfView(app, 75),
+                () -> ModuleSettings.setCameraFollowCharacter(app, true),
+                () -> ModuleSettings.setCameraSettings(app, true, true, true, 7.5, 83),
+                () -> ModuleSettings.setSustainedDashSettings(app, true, true, true, true, true, true),
+                () -> ModuleSettings.setAppearanceSettings(app, true, true, "ink", true, "default", true),
+                () -> ModuleSettings.setDisplayOrientation(app, "portrait"),
+                () -> ModuleSettings.setDisplayFrameRate(app, "120"),
+                () -> ModuleSettings.setDisplayResolution(app, "1280x720"),
+                () -> ModuleSettings.setVoiceRule(app, "chr_0001_a", "English"))) {
+            Map<String, Object> before = new HashMap<>(values);
+            rejectNextCommit();
+            check(!edit.getAsBoolean() && before.equals(values), "failed edit looked committed");
+        }
+        throwNextCommit = true;
+        check(!ModuleSettings.setGlobalFieldOfView(app, 90), "global FOV editor accepted a throwing commit");
+        check(ModuleSettings.setCameraSettings(app, false, false, false, 7.5, 83)
+                && ModuleSettings.setGlobalFieldOfView(app, 90)
+                && !ModuleSettings.isGlobalFovEnabled(app)
+                && "90".equals(ModuleSettings.getGlobalFieldOfView(app))
+                && "".equals(values.get(ModuleSettings.CAMERA_CONFIGURATION)), "preset activated a disabled camera");
+        String work = java.util.UUID.randomUUID().toString();
+        Map<String, Object> before = new HashMap<>(values);
+        rejectNextCommit();
+        check(!ModuleSettings.setMmdSettings(app, work, false, true, 2.5, 1, 0) && before.equals(values),
+                "failed work selection changed MMD settings");
+        check(ModuleSettings.setMmdSettings(app, work, false, true, 2.5, 1, 0)
+                && work.equals(ModuleSettings.getMmdWork(app)) && OverlayFeatures.read(prefs).mmdSeekSeconds() == 2.5,
+                "same work failed to retry or overlay ignored the configured seek step");
+        check(ModuleSettings.setMmdSettings(app, null, true, true, 1.5, 1, 0)
+                && work.equals(ModuleSettings.getMmdWork(app)), "unrelated edit cleared unavailable work");
+        values.put("mmd_seek_seconds", "bad");
+        check(OverlayFeatures.read(prefs).mmdSeekSeconds() == 5, "invalid seek step leaked into overlay");
+        String previous = "chr_0001_a:Japanese;future-format;chr_0002_b:future";
+        check(ModuleSettings.setVoiceRules(app, previous), "voice fixture");
+        rejectNextCommit();
+        check(!ModuleSettings.setVoiceRule(app, "chr_0001_a", null) && previous.equals(ModuleSettings.getVoiceRules(app)),
+                "failed deletion lost voice rules");
+        check(ModuleSettings.setVoiceRule(app, "chr_0001_a", null)
+                && "future-format;chr_0002_b:future".equals(ModuleSettings.getVoiceRules(app)),
+                "editing a rule damaged unrelated voice entries");
     }
     private static void media(SharedPreferences prefs) throws Exception {
         String video = "@media-" + java.util.UUID.randomUUID() + ".mp4";
@@ -188,6 +247,7 @@ public final class ModuleSettingsFovTest {
                         commits++;
                         pending.forEach((key, value) -> { if (value == null) values.remove(key); else values.put(key, value); });
                         if (throwNextCommit) { throwNextCommit = false; throw new IllegalStateException("test failure"); }
+                        if (throwOnRestore) { throwOnRestore = false; throwNextCommit = true; }
                         boolean success = !failNextCommit; failNextCommit = false; return success;
                     }
                     throw new AssertionError("Unexpected editor call: " + name);

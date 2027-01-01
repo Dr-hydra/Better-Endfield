@@ -82,6 +82,8 @@ public final class MmdLibraryActivity extends ModuleActivity {
 
     private void loadSettings() {
         enabled = ModuleSettings.isMmdEnabled(this);
+        String stored = ModuleSettings.getMmdWork(this);
+        selectedFolder = folders.contains(stored) ? stored : "";
         loop = ModuleSettings.isMmdLoop(this);
         music = ModuleSettings.isMmdMusicEnabled(this);
         ModuleSettings.CameraExtras extras = ModuleSettings.getCameraExtras(this);
@@ -110,25 +112,28 @@ public final class MmdLibraryActivity extends ModuleActivity {
 
         list.add(new BemCaption("mmd_caption", "MMD · CAMERA"));
         list.add(new BemToggle("enabled", getString(R.string.mmd_enable), enabled, enabled || available(), checked -> {
-            if (ModuleSettings.setMmdEnabled(this, checked)) enabled = checked;
-            else toast(Text.of("设置保存失败"));
+            if (!ModuleSettings.setMmdEnabled(this, checked)) toast(Text.of("设置保存失败"));
+            enabled = ModuleSettings.isMmdEnabled(this);
             render();
         }));
         list.add(new BemChoice("work", getString(R.string.mmd_active_work), workLabel(), () -> {
             if (!available() || folders.size() < 2) return;
-            String[] names = new String[folders.size()];
+            List<String> choices = new ArrayList<>(folders);
+            String[] names = new String[choices.size()];
             int selected = 0;
             for (int i = 0; i < names.length; i++) {
                 names[i] = i == 0 ? getString(R.string.mmd_no_selection) : workNames.get(i - 1);
-                if (folders.get(i).equals(selectedFolder)) selected = i;
+                if (choices.get(i).equals(selectedFolder)) selected = i;
             }
             new AlertDialog.Builder(this).setTitle(getString(R.string.mmd_active_work))
                     .setSingleChoiceItems(names, selected, (dialog, which) -> {
                         dialog.dismiss();
-                        String folder = folders.get(which);
-                        if (folder.equals(selectedFolder)) return;
-                        selectedFolder = folder;
-                        saveSettings();
+                        String folder = choices.get(which);
+                        if (!available() || !folders.contains(folder)) {
+                            toast(Text.of("设置已变更，请重试"));
+                            return;
+                        }
+                        if (!folder.equals(ModuleSettings.getMmdWork(this))) saveSettings(folder);
                     })
                     .setNegativeButton(Text.of("取消"), null).show();
         }));
@@ -209,8 +214,7 @@ public final class MmdLibraryActivity extends ModuleActivity {
             startActivity(new Intent(this, MmdImportActivity.class));
         }));
         String message = indexError == null ? MmdInstaller.status : indexError;
-        if (MmdInstaller.busy || indexError != null || MmdInstaller.failed)
-            list.add(new BemText("status", message));
+        if (!message.isEmpty()) list.add(new BemText("status", message));
         if (indexError != null) { rows.submit(list); return; }
         if (workNames.isEmpty()) {
             list.add(new BemText("empty", Text.of("暂无作品")));
@@ -257,6 +261,10 @@ public final class MmdLibraryActivity extends ModuleActivity {
     }
 
     private void saveSettings() {
+        saveSettings(null);
+    }
+
+    private void saveSettings(String work) {
         handler.removeCallbacks(save);
         pending = false;
         ModuleSettings.CameraExtras previous = ModuleSettings.getCameraExtras(this);
@@ -271,10 +279,16 @@ public final class MmdLibraryActivity extends ModuleActivity {
                 valid("target_height", targetHeightField, -5, 5, ModuleSettings.number(previous.targetHeight()), 1.2),
                 valid("segment", segmentSecondsField, 0.2, 60, ModuleSettings.number(previous.segmentSeconds()), 3),
                 keyframeLoop);
-        ModuleSettings.setMmdSettings(this, indexError == null ? selectedFolder : ModuleSettings.getMmdWork(this), loop, music,
+        boolean saved = ModuleSettings.setMmdSettings(this, work, loop, music,
                 valid("seek", seekField, 0.5, 60, ModuleSettings.getMmdSeekSeconds(this), 5),
                 valid("gain", gainField, 0, 1, ModuleSettings.getMmdMusicGain(this), 1),
                 valid("offset", offsetField, -600, 600, ModuleSettings.getMmdAudioOffset(this), 0), extras);
+        if (!saved) {
+            loadSettings();
+            toast(Text.of("设置保存失败"));
+        } else if (work != null) {
+            selectedFolder = work;
+        }
         render();
     }
 
@@ -324,13 +338,14 @@ public final class MmdLibraryActivity extends ModuleActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        loadSettings();
+        signature = "";
         handler.removeCallbacks(poll);
         handler.post(poll);
     }
 
     @Override protected void onPause() {
         flushEdits();
-        loadSettings();
         handler.removeCallbacks(poll);
         super.onPause();
     }

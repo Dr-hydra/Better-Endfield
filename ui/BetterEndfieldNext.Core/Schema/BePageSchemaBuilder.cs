@@ -546,7 +546,7 @@ internal static class BePageSchemaBuilder
                             },
                             new HudFieldSchema { Key = "mod.StartYaw", Label = "起始角度 (°)", Type = "slider", Value = J(mod.StartYaw), Min = -360, Max = 360, Step = 1, Unit = "°" },
                             new HudFieldSchema { Key = "mod.TurnDuration", Label = "转正时长 (秒)", Type = "slider", Value = J(mod.TurnDuration), Min = 0.1, Max = 15, Step = 0.1, Unit = "s" },
-                            new HudFieldSchema { Key = "mod.Scale", Label = "模型缩放", Type = "slider", Value = J(mod.Scale), Min = 0.5, Max = 2.0, Step = 0.05 },
+                            new HudFieldSchema { Key = "mod.Scale", Label = "模型缩放", Type = "slider", Value = J(mod.Scale), Min = 0.05, Max = 10.0, Step = 0.05 },
                             new HudFieldSchema { Key = "mod.ForwardLeanSample", Label = "前倾采样 (秒)", Type = "slider", Value = J(mod.ForwardLeanSample), Min = 0, Max = 5, Step = 0.1, Unit = "s" }
                         ]
                     },
@@ -556,10 +556,10 @@ internal static class BePageSchemaBuilder
                         Title = "播放速度",
                         Fields =
                         [
-                            new HudFieldSchema { Key = "mod.SitLoopSpeed", Label = "坐姿循环", Type = "slider", Value = J(mod.SitLoopSpeed), Min = 0.1, Max = 4.0, Step = 0.1 },
-                            new HudFieldSchema { Key = "mod.SitSpecialSpeed", Label = "坐姿小动作", Type = "slider", Value = J(mod.SitSpecialSpeed), Min = 0.1, Max = 4.0, Step = 0.1 },
-                            new HudFieldSchema { Key = "mod.SitToWalkSpeed", Label = "起身过渡", Type = "slider", Value = J(mod.SitToWalkSpeed), Min = 0.1, Max = 4.0, Step = 0.1 },
-                            new HudFieldSchema { Key = "mod.FinalSpeed", Label = "最后动作", Type = "slider", Value = J(mod.FinalSpeed), Min = 0.1, Max = 4.0, Step = 0.1 }
+                            new HudFieldSchema { Key = "mod.SitLoopSpeed", Label = "坐姿循环", Type = "slider", Value = J(mod.SitLoopSpeed), Min = 0.05, Max = 10.0, Step = 0.05 },
+                            new HudFieldSchema { Key = "mod.SitSpecialSpeed", Label = "坐姿小动作", Type = "slider", Value = J(mod.SitSpecialSpeed), Min = 0.05, Max = 10.0, Step = 0.05 },
+                            new HudFieldSchema { Key = "mod.SitToWalkSpeed", Label = "起身过渡", Type = "slider", Value = J(mod.SitToWalkSpeed), Min = 0.05, Max = 10.0, Step = 0.05 },
+                            new HudFieldSchema { Key = "mod.FinalSpeed", Label = "最后动作", Type = "slider", Value = J(mod.FinalSpeed), Min = 0.05, Max = 10.0, Step = 0.05 }
                         ]
                     },
                     new HudSectionSchema
@@ -573,7 +573,7 @@ internal static class BePageSchemaBuilder
                             new HudFieldSchema { Key = "mod.UseCrossfade", Label = "双 Playable 交叉混合", Type = "toggle", Value = J(mod.UseCrossfade) },
                             new HudFieldSchema { Key = "mod.LoopStart", Label = "循环起点 (秒)", Type = "slider", Value = J(mod.LoopStart), Min = 0, Max = 30, Step = 0.05, Unit = "s" },
                             new HudFieldSchema { Key = "mod.LoopEnd", Label = "循环终点 (秒)", Type = "slider", Value = J(mod.LoopEnd), Min = 0.05, Max = 60, Step = 0.05, Unit = "s" },
-                            new HudFieldSchema { Key = "mod.CrossfadeDuration", Label = "混合时长 (秒)", Type = "slider", Value = J(mod.CrossfadeDuration), Min = 0.01, Max = 10, Step = 0.05, Unit = "s" }
+                            new HudFieldSchema { Key = "mod.CrossfadeDuration", Label = "混合时长 (秒)", Type = "slider", Value = J(mod.CrossfadeDuration), Min = 0.01, Max = 30, Step = 0.05, Unit = "s" }
                         ]
                     }
                 ]
@@ -795,12 +795,12 @@ internal static class BePageSchemaBuilder
                                 new HudFieldSchema { Key = "mod.MediaScreen.AudioEnabled", Label = "启用视频音频", Type = "toggle", Value = J(ms.AudioEnabled) },
                                 new HudFieldSchema { Key = "mod.MediaScreen.PauseWindowBgm", Label = "窗口捕获时暂停游戏 BGM", Type = "toggle", Value = J(ms.PauseWindowBgm) },
                                 new HudFieldSchema { Key = "mod.MediaScreen.Loop", Label = "循环播放", Type = "toggle", Value = J(ms.Loop) },
-                                new HudFieldSchema { Key = "mod.MediaScreen.Gain", Label = "音量", Type = "slider", Value = J(ms.Gain), Min = 0.0, Max = 2.0, Step = 0.05 },
-                                new HudFieldSchema { Key = "mod.MediaScreen.SlideInterval", Label = "轮播间隔（秒）", Type = "slider", Value = J(ms.SlideInterval), Min = 1.0, Max = 120.0, Step = 1.0, Unit = "s" },
+                                new HudFieldSchema { Key = "mod.MediaScreen.Gain", Label = "音量", Type = "slider", Value = J(ms.Gain), Min = 0.0, Max = MediaScreenConfiguration.MaxGain, Step = 0.05 },
+                                new HudFieldSchema { Key = "mod.MediaScreen.SlideInterval", Label = "轮播间隔（秒）", Type = "slider", Value = J(ms.SlideInterval), Min = 1.0, Max = MediaScreenConfiguration.MaxInterval, Step = 1.0, Unit = "s" },
                                 // 画布宽高：WinUI3 是自定义分辨率输入框，上限受 MaxDimension / MaxPixels 约束。
-                                new HudFieldSchema { Key = "mod.MediaScreen.Width", Label = "画布宽度", Type = "slider", Value = J((double)ms.Width), Min = 320.0, Max = MediaScreenConfiguration.MaxDimension, Step = 16.0, Unit = "px" },
-                                new HudFieldSchema { Key = "mod.MediaScreen.Height", Label = "画布高度", Type = "slider", Value = J((double)ms.Height), Min = 240.0, Max = MediaScreenConfiguration.MaxDimension, Step = 16.0, Unit = "px" },
-                                new HudFieldSchema { Key = "mod.MediaScreen.Fps", Label = "窗口捕获帧率", Type = "slider", Value = J((double)ms.Fps), Min = 15.0, Max = MediaScreenConfiguration.MaxFps, Step = 5.0, Unit = "fps" },
+                                new HudFieldSchema { Key = "mod.MediaScreen.Width", Label = "画布宽度", Type = "slider", Value = J((double)ms.Width), Min = MediaScreenConfiguration.MinDimension, Max = MediaScreenConfiguration.MaxDimension, Step = 16.0, Unit = "px" },
+                                new HudFieldSchema { Key = "mod.MediaScreen.Height", Label = "画布高度", Type = "slider", Value = J((double)ms.Height), Min = MediaScreenConfiguration.MinDimension, Max = MediaScreenConfiguration.MaxDimension, Step = 16.0, Unit = "px" },
+                                new HudFieldSchema { Key = "mod.MediaScreen.Fps", Label = "窗口捕获帧率", Type = "slider", Value = J((double)ms.Fps), Min = 1.0, Max = MediaScreenConfiguration.MaxFps, Step = 1.0, Unit = "fps" },
                                 new HudFieldSchema { Key = "mod.MediaScreen.Hotkey", Label = "启停快捷键", Type = "keycap", Value = J(ms.Hotkey) },
                                 new HudFieldSchema { Key = "mod.MediaScreen.PauseHotkey", Label = "暂停热键", Type = "keycap", Value = J(ms.PauseHotkey) },
                                 new HudFieldSchema { Key = "mod.MediaScreen.ControlHotkey", Label = "控制热键", Type = "keycap", Value = J(ms.ControlHotkey) }

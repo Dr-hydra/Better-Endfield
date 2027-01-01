@@ -101,6 +101,11 @@ public final class VoicePackagesHostTest {
         JSONObject index = new JSONObject().put("schemaVersion",2).put("kind","betterendfield-voice-catalog-index")
                 .put("catalogs", new JSONArray().put(entry("chr_0001_a",0,0,12,23)));
         GameResourceStore.install(app,new ByteArrayInputStream(GameResourceStoreHostTest.core("1.1.1.1",index.toString())));
+        JSONObject partial = new JSONObject(index.toString());
+        partial.getJSONArray("catalogs").put("broken").put(new JSONObject().put("characterId", "chr_0001_a"));
+        VoiceCatalogIndex catalog = VoiceCatalogIndex.parse(new JSONObject(), partial);
+        check(catalog.hasLanguage("chr_0001_a", 0) && !catalog.hasLanguage("chr_0001_a", 1)
+                && !catalog.hasLanguage("*", 0), "picker misreported sparse catalog coverage");
         VoiceReplacementPackageService.install(app,app,pack("a",1,true));
         VoiceReplacementPackageService.install(app,app,pack("b",2,true));
         var packs = VoiceReplacementPackageService.list(app);

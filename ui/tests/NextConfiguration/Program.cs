@@ -111,6 +111,19 @@ static class Program
         Require(BetterEndfieldNext.Core.Services.HotkeyService.TryNormalize("CTRL+NUMPAD_MINUS", out string numpad)
             && numpad == "CTRL+SUBTRACT", "Numeric keypad must remain distinct from the main keyboard.");
         Require(ModConfiguration.NormalizeVoiceRules("*=JP,A=EN,a=global") == "*:Japanese,A:FollowGlobal", "Voice rule canonicalization diverged.");
+        var voice = new ModConfiguration();
+        voice.LoadVoiceRules("A=EN,a=DEFAULT,Other=JA,future=X,../bad=CN", "legacy,legacy");
+        voice.EditVoiceRule("A", "KR");
+        Require(voice.VoiceLanguageRules.ReplaceLineEndings(",") == "Other=JA,A:Korean" &&
+            voice.UnrecognizedVoiceRules.ReplaceLineEndings(",") == "future=X,../bad=CN,legacy,legacy",
+            "Single-speaker patch must retain unknown/invalid data without sending it to the game.");
+        voice.RemoveUnrecognizedVoiceRule("future=X");
+        voice.RemoveUnrecognizedVoiceRule("legacy");
+        Require(voice.UnrecognizedVoiceRules.ReplaceLineEndings(",") == "../bad=CN,legacy" &&
+            voice.ToIni().Contains("unrecognized_voice_rules=../bad=CN,legacy"), "Opaque rule removal was not selective.");
+        var loop = new ModConfiguration { UseCrossfade = true, LoopStart = 0.10, LoopEnd = 0.15, CrossfadeDuration = 1 };
+        loop.ValidateCrossfade();
+        Require(loop.CrossfadeDuration == 0.025, "Small valid loop was rejected or clamped incorrectly.");
         var legacy = FreeCameraExtras.FromValues(new Dictionary<string, string> {
             ["hotkey_layout"] = "1", ["roll_left_hotkey"] = "NUMPAD4", ["roll_right_hotkey"] = "CTRL+NUMPAD0",
             ["keyframe_add_hotkey"] = "NONE", ["mmd_stop_hotkey"] = "NUMPAD5",

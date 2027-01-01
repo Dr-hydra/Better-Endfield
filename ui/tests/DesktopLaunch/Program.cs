@@ -62,6 +62,22 @@ internal static class Program
             Check(!File.Exists(helper) && !File.Exists(proxy) && File.Exists(ini), "Failed manifest publication left installed files.");
         }
         Directory.Delete(receipt);
+        string backup = helper + ".original";
+        await File.WriteAllTextAsync(backup, "previous");
+        await File.WriteAllTextAsync(helper, "external edit");
+        string expected = Convert.ToHexString(SHA256.HashData("abc"u8));
+        foreach (var saved in new string?[] { backup, null })
+        {
+            try { await OptiScalerDeploymentService.RestoreUnchangedAsync(helper, saved, expected);
+                throw new Exception("A foreign edit was rolled back."); }
+            catch (IOException) { }
+            Check(await File.ReadAllTextAsync(helper) == "external edit" && await File.ReadAllTextAsync(backup) == "previous",
+                "Rollback changed the new file or consumed its backup.");
+        }
+        await File.WriteAllTextAsync(helper, "abc");
+        await OptiScalerDeploymentService.RestoreUnchangedAsync(helper, backup, expected);
+        Check(await File.ReadAllTextAsync(helper) == "previous", "Unchanged file was not rolled back.");
+        File.Delete(helper);
         await OptiScalerDeploymentService.InstallAsync(game, injector);
         await File.WriteAllTextAsync(helper, "foreign");
         try { await OptiScalerDeploymentService.UninstallAsync(game, injector); throw new Exception("Changed component deleted."); }

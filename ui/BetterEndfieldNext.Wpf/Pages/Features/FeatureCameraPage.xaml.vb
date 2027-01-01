@@ -350,7 +350,6 @@ Partial Public Class FeatureCameraPage
             Await LoadWorksAsync()
         Finally
             Loading = False
-            SyncEnabledState()
         End Try
     End Function
 
@@ -389,42 +388,6 @@ Partial Public Class FeatureCameraPage
         If match IsNot Nothing Then combo.SelectedValue = tag
     End Sub
 
-    ''' <summary>未启用对应总开关时，下方控件整体不可用（对齐 WinUI3 的 IsEnabled 绑定）。</summary>
-    Private Sub SyncEnabledState()
-        Dim free = FreeCameraToggle.IsChecked.GetValueOrDefault()
-        MouseLookToggle.IsEnabled = free
-        MouseInvertYToggle.IsEnabled = free
-        MouseSensitivityBox.IsEnabled = free
-        SmoothingBox.IsEnabled = free
-        MotionPresetCombo.IsEnabled = free
-        MotionSpeedBox.IsEnabled = free
-        OrbitSpeedBox.IsEnabled = free
-        MotionDurationBox.IsEnabled = free
-        MotionTargetHeightBox.IsEnabled = free
-        KeyframeSegmentBox.IsEnabled = free
-        KeyframeLoopToggle.IsEnabled = free
-        VmdCameraFileBox.IsEnabled = free
-        VmdBrowseButton.IsEnabled = free
-        VmdScaleBox.IsEnabled = free
-        VmdFovBiasBox.IsEnabled = free
-        VmdLoopToggle.IsEnabled = free
-
-        Dim mmd = MmdEnabledToggle.IsChecked.GetValueOrDefault()
-        MmdBodyToggle.IsEnabled = mmd
-        MmdTerrainToggle.IsEnabled = mmd
-        MmdFaceToggle.IsEnabled = mmd
-        MmdMusicToggle.IsEnabled = mmd
-        MmdOverlayToggle.IsEnabled = mmd
-        MmdOverlayVisibleToggle.IsEnabled = mmd
-        MmdLoopToggle.IsEnabled = mmd
-        MmdPerActorAnchorToggle.IsEnabled = mmd
-        MmdSquadFollowToggle.IsEnabled = mmd
-        MmdClothCombo.IsEnabled = mmd
-        MotionScaleSlider.IsEnabled = mmd
-        MusicGainSlider.IsEnabled = mmd
-        MmdSeekBox.IsEnabled = mmd
-    End Sub
-
 #Region "提交"
 
     Private Sub BindChoice(combo As MyComboBox, key As String)
@@ -458,14 +421,12 @@ Partial Public Class FeatureCameraPage
 
     Private Async Function OnToggleAsync(key As String, box As CheckBox, slot As Integer) As Task
         If Loading Then Return
-        SyncEnabledState()
         Dim desired = box.IsChecked.GetValueOrDefault()
         Await Backend.RunAsync(Async Function()
             Try
                 Await PatchSlotAsync(key, desired, slot)
             Catch
                 box.IsChecked = Not desired
-                SyncEnabledState()
                 Throw
             End Try
         End Function)

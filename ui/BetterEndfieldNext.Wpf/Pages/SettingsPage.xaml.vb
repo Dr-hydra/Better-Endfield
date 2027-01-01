@@ -477,8 +477,9 @@ Partial Public Class SettingsPage
         Dim tag = TryCast(LanguageCombo.SelectedValue, String)
         If tag Is Nothing Then Return
         Await Backend.RunAsync(Async Function()
-            Await Backend.PatchAsync("app.Language", tag)
-            Hint(TrSource("界面语言将在重启后生效。"), HintType.Blue)
+            Dim result = Await Backend.PatchAsync("app.Language", tag)
+            Hint(If(DesktopRpc.ValueText(result, "warning") = "language_sync_pending",
+                    Tr("Settings.LanguageSyncPending"), TrSource("界面语言将在重启后生效。")), HintType.Blue)
         End Function)
     End Function
 

@@ -16,7 +16,7 @@
         <local:MyCard Title="角色替换" CanSwap="True" Margin="{DynamicResource UiCardMargin}">
             <StackPanel Margin="{DynamicResource UiCardContentMargin}">
                 <local:MyCheckBox x:Name="ReplacementToggle" Text="启用角色替换" Margin="0,0,0,10"/>
-                <StackPanel IsEnabled="{Binding Checked, ElementName=ReplacementToggle}">
+                <StackPanel>
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="2*"/>
@@ -75,7 +75,7 @@
                             <local:MyCheckBox x:Name="ForceLoopToggle" Text="强制循环" Margin="0,0,10,0"/>
                             <local:MyCheckBox x:Name="CrossfadeToggle" Text="首尾交叉过渡" Margin="0,0,10,0"/>
                         </UniformGrid>
-                        <UniformGrid Columns="3" Margin="0,0,-12,0" IsEnabled="{Binding Checked, ElementName=CrossfadeToggle}">
+                        <UniformGrid x:Name="LoopFields" Columns="3" Margin="0,0,-12,0">
                             <StackPanel Margin="0,0,12,0">
                                 <TextBlock Text="循环起点 (秒)" Margin="0,0,0,5" TextWrapping="Wrap"/>
                                 <local:MyTextBox x:Name="LoopStartBox" Height="32"/>

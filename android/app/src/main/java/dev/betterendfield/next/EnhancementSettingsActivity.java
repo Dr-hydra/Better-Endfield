@@ -3,12 +3,16 @@ package dev.betterendfield.next;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.widget.Toast;
 
 import androidx.compose.ui.platform.ComposeView;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.DoublePredicate;
+import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 
 import dev.betterendfield.next.ui.BemAction;
 import dev.betterendfield.next.ui.BemCaption;
@@ -55,6 +59,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     private final Handler displayCommit = new Handler(Looper.getMainLooper());
     private Runnable pendingResolution;
     private Runnable pendingFrameRate;
+    private String resolutionError = "", frameRateError = "";
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -67,7 +72,6 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         }
         title = title();
         setTitle(title);
-        if (DISPLAY.equals(feature)) syncDisplayFields();
 
         ComposeView page = new ComposeView(this);
         BemSettings.bind(page, title, Text.of("‹"), this::finish, this.state, true);
@@ -77,8 +81,11 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        // The page reads storage on every return, so a change made elsewhere is
-        // never shown stale.
+        // Reload text controls as well when returning from another page.
+        if (DISPLAY.equals(feature)) {
+            syncResolutionFields();
+            syncFrameRateField();
+        }
         render();
     }
 
@@ -140,8 +147,9 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
                 () -> pickDisplayOption(Text.of("屏幕方向"), ORIENTATION_LABELS,
                         indexOf(ORIENTATION_VALUES, ModuleSettings.getDisplayOrientation(this)),
                         index -> {
-                            ModuleSettings.setDisplayOrientation(this, ORIENTATION_VALUES[index]);
-                            syncDisplayFields();
+                            boolean saved = ModuleSettings.setDisplayOrientation(this, ORIENTATION_VALUES[index]);
+                            if (pendingResolution == null && resolutionError.isEmpty()) syncResolutionFields();
+                            return saved;
                         })));
 
         rows.add(new BemCaption("resolution_caption", Text.of("渲染分辨率")));
@@ -152,7 +160,7 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
                         index -> applyResolutionPreset(RESOLUTION_PRESETS[index]))));
         rows.add(new BemInput("resolution_width", Text.of("宽（像素）"), resolutionWidth, "",
                 value -> scheduleResolutionCommit()));
-        rows.add(new BemInput("resolution_height", Text.of("高（像素）"), resolutionHeight, "",
+        rows.add(new BemInput("resolution_height", Text.of("高（像素）"), resolutionHeight, resolutionError,
                 value -> scheduleResolutionCommit()));
 
         rows.add(new BemCaption("frame_rate_caption", Text.of("帧率上限")));
@@ -162,11 +170,13 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
                 () -> pickDisplayOption(Text.of("帧率上限"), FRAME_RATE_PRESETS,
                         presetIndex(FRAME_RATE_PRESETS, ModuleSettings.getDisplayFrameRate(this)),
                         index -> {
-                            frameRate.setText(ModuleSettings.DISPLAY_OFF.equals(
-                                    FRAME_RATE_PRESETS[index]) ? "" : FRAME_RATE_PRESETS[index]);
-                            ModuleSettings.setDisplayFrameRate(this, FRAME_RATE_PRESETS[index]);
+                            if (pendingFrameRate != null) displayCommit.removeCallbacks(pendingFrameRate);
+                            pendingFrameRate = null;
+                            boolean saved = ModuleSettings.setDisplayFrameRate(this, FRAME_RATE_PRESETS[index]);
+                            syncFrameRateField();
+                            return saved;
                         })));
-        rows.add(new BemInput("frame_rate", Text.of("上限（留空为不干预）"), frameRate, "",
+        rows.add(new BemInput("frame_rate", Text.of("上限（留空为不干预）"), frameRate, frameRateError,
                 value -> scheduleFrameRateCommit()));
     }
 
@@ -175,22 +185,23 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         return pixels[0] > 0 ? pixels[0] + " × " + pixels[1] : Text.of("不干预");
     }
 
-    private void applyResolutionPreset(String preset) {
-        if (ModuleSettings.DISPLAY_OFF.equals(preset)) {
-            resolutionWidth.setText("");
-            resolutionHeight.setText("");
-            ModuleSettings.setDisplayResolution(this, ModuleSettings.DISPLAY_OFF);
-            return;
-        }
+    private boolean applyResolutionPreset(String preset) {
+        if (pendingResolution != null) displayCommit.removeCallbacks(pendingResolution);
+        pendingResolution = null;
+        boolean saved = ModuleSettings.setDisplayResolution(this, resolutionFor(preset));
+        syncResolutionFields();
+        return saved;
+    }
+
+    private String resolutionFor(String preset) {
+        if (ModuleSettings.DISPLAY_OFF.equals(preset)) return preset;
         int[] size = ModuleSettings.displaySize(this,
                 ModuleSettings.DISPLAY_ORIENTATION_PORTRAIT.equals(
                         ModuleSettings.getDisplayOrientation(this)));
         double scale = ModuleSettings.parse(preset, 1);
         int width = (int) Math.round(size[0] * scale);
         int height = (int) Math.round(size[1] * scale);
-        resolutionWidth.setText(String.valueOf(width));
-        resolutionHeight.setText(String.valueOf(height));
-        ModuleSettings.setDisplayResolution(this, width + "x" + height);
+        return width + "x" + height;
     }
 
     /** Saves only after the typing settles, so one edit is one disk write. */
@@ -200,15 +211,21 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
             pendingResolution = null;
             String width = resolutionWidth.getText().trim();
             String height = resolutionHeight.getText().trim();
-            if (width.isEmpty() && height.isEmpty()) {
-                ModuleSettings.setDisplayResolution(this, ModuleSettings.DISPLAY_OFF);
-            } else {
-                int parsedWidth = (int) Math.round(ModuleSettings.parse(width, 0));
-                int parsedHeight = (int) Math.round(ModuleSettings.parse(height, 0));
-                if (parsedWidth <= 0 || parsedHeight <= 0) return;
-                ModuleSettings.setDisplayResolution(this, parsedWidth + "x" + parsedHeight);
+            String resolution = ModuleSettings.DISPLAY_OFF;
+            if (!width.isEmpty() || !height.isEmpty()) {
+                long parsedWidth = Math.round(ModuleSettings.parse(width, 0));
+                long parsedHeight = Math.round(ModuleSettings.parse(height, 0));
+                if (parsedWidth <= 0 || parsedHeight <= 0 || parsedWidth > Integer.MAX_VALUE || parsedHeight > Integer.MAX_VALUE) {
+                    resolutionError = Text.of("设置值无效");
+                    render();
+                    return;
+                }
+                resolution = parsedWidth + "x" + parsedHeight;
             }
-            render();
+            resolutionError = "";
+            boolean saved = ModuleSettings.setDisplayResolution(this, resolution);
+            if (!saved) syncResolutionFields();
+            afterSave(saved);
         };
         displayCommit.postDelayed(pendingResolution, 400);
     }
@@ -219,31 +236,40 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
             pendingFrameRate = null;
             String value = frameRate.getText().trim();
             double rate = ModuleSettings.parse(value, -1);
-            if (!value.isEmpty() && (rate < 0 || rate > Integer.MAX_VALUE)) return;
-            ModuleSettings.setDisplayFrameRate(this,
+            if (!value.isEmpty() && (rate < 0 || rate > Integer.MAX_VALUE)) {
+                frameRateError = Text.of("设置值无效");
+                render();
+                return;
+            }
+            frameRateError = "";
+            boolean saved = ModuleSettings.setDisplayFrameRate(this,
                     value.isEmpty() ? ModuleSettings.DISPLAY_OFF : value);
-            render();
+            if (!saved) syncFrameRateField();
+            afterSave(saved);
         };
         displayCommit.postDelayed(pendingFrameRate, 400);
     }
 
-    /** Fills the fields from storage, used whenever the page opens. */
-    private void syncDisplayFields() {
+    private void syncResolutionFields() {
+        resolutionError = "";
         int[] pixels = ModuleSettings.displayPixels(this, ModuleSettings.getDisplayResolution(this));
         resolutionWidth.setText(pixels[0] > 0 ? String.valueOf(pixels[0]) : "");
         resolutionHeight.setText(pixels[0] > 0 ? String.valueOf(pixels[1]) : "");
+    }
+
+    private void syncFrameRateField() {
+        frameRateError = "";
         String rate = ModuleSettings.getDisplayFrameRate(this);
         frameRate.setText(ModuleSettings.DISPLAY_OFF.equals(rate) ? "" : rate);
     }
 
     private void pickDisplayOption(String title, String[] labels, int selected,
-            java.util.function.IntConsumer picked) {
+            IntPredicate picked) {
         new android.app.AlertDialog.Builder(this)
                 .setTitle(title)
                 .setSingleChoiceItems(labels, selected, (dialog, which) -> {
                     dialog.dismiss();
-                    picked.accept(which);
-                    render();
+                    afterSave(picked.test(which));
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
@@ -300,18 +326,19 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         toggle(rows, "camera_pause", getString(R.string.camera_pause),
                 ModuleSettings.isWorldPauseEnabled(this),
                 checked -> saveCameraSetting(R.string.camera_pause, checked, 0));
+        // These are preferences. Only their switches start the corresponding camera features.
         slider(rows, "camera_speed", getString(R.string.camera_speed_label), "",
                 ModuleSettings.SPEED_MINIMUM, ModuleSettings.SPEED_MAXIMUM,
-                ModuleSettings.parse(ModuleSettings.getCameraSpeed(this), 5), free,
+                ModuleSettings.parse(ModuleSettings.getCameraSpeed(this), 5),
                 value -> saveCameraSetting(R.string.camera_speed_label, false, value));
         slider(rows, "camera_fov", getString(R.string.camera_fov_label),
                 getString(R.string.degree_suffix),
                 ModuleSettings.FOV_MINIMUM, ModuleSettings.FOV_MAXIMUM,
-                ModuleSettings.parse(ModuleSettings.getCameraFieldOfView(this), 60), free,
+                ModuleSettings.parse(ModuleSettings.getCameraFieldOfView(this), 60),
                 value -> saveCameraSetting(R.string.camera_fov_label, false, value));
         slider(rows, "camera_global_fov_value", getString(R.string.camera_global_fov_value),
                 getString(R.string.degree_suffix), 5, 150,
-                ModuleSettings.parse(ModuleSettings.getGlobalFieldOfView(this), 60), globalFov,
+                ModuleSettings.parse(ModuleSettings.getGlobalFieldOfView(this), 60),
                 value -> ModuleSettings.setGlobalFieldOfView(this, value));
     }
 
@@ -339,23 +366,14 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     private void overlay(List<BemRow> rows) {
         toggle(rows, "overlay_enable", getString(R.string.overlay_enable),
                 ModuleSettings.isOverlayEnabled(this),
-                checked -> {
-                    ModuleSettings.setOverlayEnabled(this, checked);
-                    refreshOverlayPreview();
-                });
+                checked -> ModuleSettings.setOverlayEnabled(this, checked));
         toggle(rows, "overlay_auto_snap", getString(R.string.overlay_auto_snap),
                 ModuleSettings.isOverlayAutoSnap(this),
-                checked -> {
-                    ModuleSettings.setOverlayAutoSnap(this, checked);
-                    refreshOverlayPreview();
-                });
+                checked -> ModuleSettings.setOverlayAutoSnap(this, checked));
         slider(rows, "overlay_transparency", getString(R.string.overlay_transparency), "%",
                 0, ModuleSettings.OVERLAY_TRANSPARENCY_MAXIMUM,
-                ModuleSettings.getOverlayTransparency(this), true,
-                value -> {
-                    ModuleSettings.setOverlayTransparency(this, value.floatValue());
-                    refreshOverlayPreview();
-                });
+                ModuleSettings.getOverlayTransparency(this),
+                value -> ModuleSettings.setOverlayTransparency(this, (float) value));
         rows.add(new BemAction("overlay_preview", getString(R.string.overlay_preview), false,
                 () -> {
                     removeOverlayPreview();
@@ -417,34 +435,35 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
     }
 
     private void toggle(List<BemRow> rows, String id, String name, boolean checked,
-            java.util.function.Consumer<Boolean> changed) {
+            Predicate<Boolean> changed) {
         toggle(rows, id, name, checked, true, changed);
     }
 
     private void toggle(List<BemRow> rows, String id, String name, boolean checked,
-            boolean available, java.util.function.Consumer<Boolean> changed) {
-        rows.add(new BemToggle(id, name, checked, available, value -> {
-            changed.accept(value);
-            render();
-        }));
+            boolean available, Predicate<Boolean> changed) {
+        rows.add(new BemToggle(id, name, checked, available, value -> afterSave(changed.test(value))));
     }
 
     private void slider(List<BemRow> rows, String id, String name, String unit,
-            float minimum, float maximum, double current, boolean available,
-            java.util.function.Consumer<Double> changed) {
+            float minimum, float maximum, double current,
+            DoublePredicate changed) {
         float clamped = (float) Math.max(minimum, Math.min(maximum, current));
         float fraction = (clamped - minimum) / (maximum - minimum);
         String text = clamped >= 10f
                 ? String.format(Locale.ROOT, "%.0f%s", clamped, unit)
                 : String.format(Locale.ROOT, "%.1f%s", clamped, unit);
-        rows.add(new BemSlider(id, name, text, fraction, available, value -> {
-            changed.accept(minimum + (maximum - minimum) * (double) value);
-            render();
-        }));
+        rows.add(new BemSlider(id, name, text, fraction, true,
+                value -> afterSave(changed.test(minimum + (maximum - minimum) * (double) value))));
     }
 
-    private void saveAppearanceSetting(int option, boolean checked) {
-        ModuleSettings.setAppearanceSettings(this,
+    private void afterSave(boolean saved) {
+        if (!saved) Toast.makeText(this, Text.of("设置保存失败"), Toast.LENGTH_SHORT).show();
+        if (overlayPreview != null) overlayPreview.refreshAppearance();
+        render();
+    }
+
+    private boolean saveAppearanceSetting(int option, boolean checked) {
+        return ModuleSettings.setAppearanceSettings(this,
                 option == R.string.appearance_enable ? checked
                         : ModuleSettings.isAppearanceEnabled(this),
                 option == R.string.appearance_weapon_toggle ? checked
@@ -464,18 +483,14 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
 
     // Read the latest group immediately before saving. Never serialize untouched
     // sliders from their rounded UI values, or copy stale switches back to storage.
-    private void saveInterfaceSetting(int option, boolean checked) {
-        ModuleSettings.setInterfaceSettings(this,
+    private boolean saveInterfaceSetting(int option, boolean checked) {
+        return ModuleSettings.setInterfaceSettings(this,
                 option == R.string.ui_hide_uid ? checked : ModuleSettings.isHideUidEnabled(this),
                 option == R.string.ui_hide_hud ? checked : ModuleSettings.isHideHudEnabled(this));
     }
 
-    private void saveCameraSetting(int option, boolean checked, double value) {
-        if (option == R.string.camera_global_fov_value) {
-            ModuleSettings.setGlobalFieldOfView(this, value);
-            return;
-        }
-        ModuleSettings.setCameraSettings(this,
+    private boolean saveCameraSetting(int option, boolean checked, double value) {
+        return ModuleSettings.setCameraSettings(this,
                 option == R.string.camera_dither ? checked : ModuleSettings.isDisableDitherEnabled(this),
                 option == R.string.camera_free ? checked : ModuleSettings.isFreeCameraEnabled(this),
                 option == R.string.camera_pause ? checked : ModuleSettings.isWorldPauseEnabled(this),
@@ -485,8 +500,8 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
                         : ModuleSettings.parse(ModuleSettings.getCameraFieldOfView(this), 60));
     }
 
-    private void saveDashSetting(int option, boolean checked) {
-        ModuleSettings.setSustainedDashSettings(this,
+    private boolean saveDashSetting(int option, boolean checked) {
+        return ModuleSettings.setSustainedDashSettings(this,
                 option == R.string.dash_enable ? checked : ModuleSettings.isSustainedDashEnabled(this),
                 option == R.string.dash_liino_clean ? checked : ModuleSettings.isLiinoCleanDashEnabled(this),
                 option == R.string.dash_aglina ? checked : ModuleSettings.isDashCharacterEnabled(this, "aglina"),
@@ -499,9 +514,5 @@ public final class EnhancementSettingsActivity extends ModuleActivity {
         if (overlayPreview == null) return;
         overlayPreview.remove();
         overlayPreview = null;
-    }
-
-    private void refreshOverlayPreview() {
-        if (overlayPreview != null) overlayPreview.refreshAppearance();
     }
 }

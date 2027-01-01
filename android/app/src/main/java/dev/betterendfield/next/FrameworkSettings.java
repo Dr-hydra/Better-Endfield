@@ -201,11 +201,11 @@ final class FrameworkSettings {
     // SharedPreferences may already expose a failed commit in memory. Publish
     // only the final snapshot, restoring just the edited keys on write failure.
     static synchronized boolean commit(SharedPreferences prefs, Map<String, ?> changes) {
-        Map<String, ?> before = prefs.getAll();
-        SharedPreferences.Editor edit = prefs.edit();
-        changes.forEach((key, value) -> put(edit, key, value));
         committing = true;
         try {
+            Map<String, ?> before = prefs.getAll();
+            SharedPreferences.Editor edit = prefs.edit();
+            changes.forEach((key, value) -> put(edit, key, value));
             boolean committed;
             try {
                 committed = edit.commit();
@@ -223,6 +223,11 @@ final class FrameworkSettings {
                 if (!restore.commit() && local != null) AppLog.e("BetterEndfieldNext.Settings", "failed to restore settings");
                 return false;
             }
+        } catch (RuntimeException failure) {
+            // Creating the editor or restoring the previous values can also
+            // fail. Do not acknowledge or publish an unverified snapshot.
+            if (local != null) AppLog.e("BetterEndfieldNext.Settings", "settings edit or restoration failed", failure);
+            return false;
         } finally {
             committing = false;
         }

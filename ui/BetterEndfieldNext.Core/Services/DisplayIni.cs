@@ -84,12 +84,13 @@ internal sealed class DisplayIni
         _text = _text.Insert(end, extra);
     }
 
-    public void Save(string? backup = null)
+    public byte[] Save(string? backup = null)
     {
         string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, _text, _encoding);
+            byte[] written = [.. _encoding.GetPreamble(), .. _encoding.GetBytes(_text)];
+            File.WriteAllBytes(temp, written);
             if (File.Exists(_path))
             {
                 if (!_existed || !File.ReadAllBytes(_path).AsSpan().SequenceEqual(_original))
@@ -98,6 +99,7 @@ internal sealed class DisplayIni
             }
             else if (!_existed) File.Move(temp, _path);
             else throw new IOException("配置文件已更改，请刷新后重试。");
+            return written;
         }
         finally { File.Delete(temp); }
     }

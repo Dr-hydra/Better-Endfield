@@ -93,10 +93,19 @@ final class OverlayMediaPage extends OverlayUi {
         boolean muted = value.endsWith(":video:muted");
         boolean videoSource = bound && (value.endsWith(":video") || muted);
         video = preview || (videoSource && !loading);
-        source.setText(Text.of(videoSource ? "视频文件" : bound ? "图片轮播" : "会客室媒体屏"));
+        source.setText(Text.of(videoSource ? "视频文件" : value.endsWith(":image") ? "单张图片" :
+                bound ? "图片轮播" : "会客室媒体屏"));
         state.setText(preview ? Text.of("预览模式") : playing ? Text.of("播放中") : loading ? Text.of("加载中") :
                 paused ? Text.of("已暂停") : ended ? Text.of("播放结束") : value.startsWith("error:") ?
                 Text.of("操作失败：") + value.substring(6) : value.isEmpty() ? Text.of("控制不可用") : Text.of("空闲"));
+        if (!preview && !value.startsWith("error:")) {
+            if (!bound && MediaScreenFiles.issue == MediaScreenFiles.Issue.NO_SELECTION)
+                state.setText(Text.of("未选择媒体文件"));
+            if (!bound && MediaScreenFiles.issue == MediaScreenFiles.Issue.UNAVAILABLE)
+                state.setText(Text.of("媒体读取失败，请重新导入"));
+            if (MediaScreenFiles.issue == MediaScreenFiles.Issue.PARTIAL_SLIDES)
+                state.append(Text.of(" · 已跳过不可用图片"));
+        }
         if (muted && !preview) state.append(Text.of(" · 音轨不可用，已静音"));
         start.setText(Text.of(bound ? "恢复原画" : "开始"));
         start.setSelected(!bound);

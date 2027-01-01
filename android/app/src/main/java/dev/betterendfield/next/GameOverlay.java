@@ -298,7 +298,8 @@ final class GameOverlay extends OverlayUi {
         switch (selectedTab) {
             case QUICK -> addQuickControls();
             case CAMERA -> addCameraControls();
-            case MMD -> player = new OverlayMmdPage(activity, style, preview, this::canSend, content, body);
+            case MMD -> player = new OverlayMmdPage(activity, style, preview, this::canSend, content, body,
+                    shown.mmdSeekSeconds());
             case MEDIA -> media = new OverlayMediaPage(activity, style, preview, this::canSend, body);
             case MODELS, GLOBAL_FOV -> {
                 if (selectedTab == MODELS && Build.VERSION.SDK_INT >= 30 && !simpleModels) {

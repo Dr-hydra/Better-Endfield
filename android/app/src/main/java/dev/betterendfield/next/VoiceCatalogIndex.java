@@ -34,9 +34,26 @@ final class VoiceCatalogIndex {
         return catalogCount;
     }
 
+    boolean hasLanguage(String characterId, int language) {
+        for (CharacterChoice choice : characters) {
+            if (choice.characterId().equalsIgnoreCase(characterId))
+                return (choice.languages() & (1 << language)) != 0;
+        }
+        return false;
+    }
+
     static VoiceCatalogIndex load(Context context) throws Exception {
-        JSONObject names = new JSONObject(readAsset(context, "character-names.json"));
-        JSONObject root = new JSONObject(readAsset(context, "voice-catalog-index.json"));
+        JSONObject names;
+        try {
+            names = new JSONObject(readAsset(context, "character-names.json"));
+        } catch (IOException | org.json.JSONException error) {
+            AppLog.w("BetterEndfieldNext.Voice", "Character names unavailable, using IDs", error);
+            names = new JSONObject();
+        }
+        return parse(names, new JSONObject(readAsset(context, "voice-catalog-index.json")));
+    }
+
+    static VoiceCatalogIndex parse(JSONObject names, JSONObject root) throws IOException, org.json.JSONException {
         if (!VoiceCatalogRouteDecoder.supports(root.optInt("schemaVersion")) ||
                 !"betterendfield-voice-catalog-index".equals(root.optString("kind"))) {
             throw new IOException(Text.of("当前语音索引版本不受支持。"));
@@ -45,10 +62,11 @@ final class VoiceCatalogIndex {
         JSONArray catalogs = root.getJSONArray("catalogs");
         Map<String, Integer> coverage = new TreeMap<>();
         for (int index = 0; index < catalogs.length(); ++index) {
-            JSONObject catalog = catalogs.getJSONObject(index);
-            String characterId = catalog.getString("characterId");
-            int language = catalog.getInt("language");
-            if (!"*".equals(characterId) && language >= 0 && language < 4) {
+            JSONObject catalog = catalogs.optJSONObject(index);
+            if (catalog == null) continue;
+            String characterId = catalog.optString("characterId", "");
+            int language = catalog.optInt("language", -1);
+            if (("*".equals(characterId) || characterId.matches("(?i)chr_[a-z0-9_]+")) && language >= 0 && language < 4) {
                 coverage.merge(characterId, 1 << language, (left, right) -> left | right);
             }
         }
@@ -56,12 +74,11 @@ final class VoiceCatalogIndex {
         List<CharacterChoice> choices = new ArrayList<>();
         for (Map.Entry<String, Integer> entry : coverage.entrySet()) {
             String id = entry.getKey();
-            choices.add(new CharacterChoice(
-                    id,
-                    Text.of(names.optString(id, id)) + "  ·  " + id,
-                    entry.getValue()));
+            if ("*".equals(id)) continue;
+            String name = names.optString(id, "");
+            choices.add(new CharacterChoice(id, name.isBlank() ? id : Text.of(name) + "  ·  " + id, entry.getValue()));
         }
-        choices.add(new CharacterChoice("*", Text.of("其他角色（默认规则）"), 0x0f));
+        choices.add(new CharacterChoice("*", Text.of("其他角色（默认规则）"), coverage.getOrDefault("*", 0)));
         return new VoiceCatalogIndex(
                 Collections.unmodifiableList(choices), catalogs.length());
     }

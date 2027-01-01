@@ -15,11 +15,12 @@ record OverlayFeatures(
         boolean hideHud,
         boolean freeCamera,
         boolean worldPause,
-        boolean mmd) {
+        boolean mmd,
+        double mmdSeekSeconds) {
 
     OverlayFeatures(boolean panel, boolean hideHud, boolean freeCamera,
             boolean worldPause) {
-        this(panel, hideHud, freeCamera, worldPause, false);
+        this(panel, hideHud, freeCamera, worldPause, false, 5);
     }
 
     static OverlayFeatures read(SharedPreferences settings) {
@@ -29,11 +30,12 @@ record OverlayFeatures(
                 settings.getBoolean(ModuleSettings.UI_HIDE_HUD, false),
                 freeCamera,
                 settings.getBoolean(ModuleSettings.CAMERA_PAUSE, false),
-                settings.getBoolean(ModuleSettings.MMD_ENABLED, false));
+                settings.getBoolean(ModuleSettings.MMD_ENABLED, false),
+                ModuleSettings.mmdSeekSeconds(settings));
     }
 
     static OverlayFeatures off() {
-        return new OverlayFeatures(false, false, false, false, false);
+        return new OverlayFeatures(false, false, false, false);
     }
 
     boolean anyControl() {

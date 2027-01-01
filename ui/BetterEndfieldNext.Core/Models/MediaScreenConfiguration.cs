@@ -3,7 +3,8 @@ using System.Text;
 namespace BetterEndfieldNext.Core.Models;
 internal sealed class MediaScreenConfiguration
 {
-    public const int MaxDimension = 3840, MaxPixels = 3840 * 2160, MaxFps = 120;
+    public const int MinDimension = 64, MaxDimension = 3840, MaxPixels = 3840 * 2160, MaxFps = 120;
+    public const double MaxInterval = 3600, MaxGain = 2;
     public bool Enabled { get; set; }
     public bool WallScreenEnabled { get; set; } = true;
     public bool DeskScreenEnabled { get; set; } = true;
@@ -29,7 +30,7 @@ internal sealed class MediaScreenConfiguration
     public bool RequiresMusicModule => RequiresAudio || Enabled && (WallScreenEnabled || DeskScreenEnabled) && Source == "window" && PauseWindowBgm;
     internal void SetResolution(int width, int height)
     {
-        if (width is < 64 or > MaxDimension || height is < 64 or > MaxDimension || (long)width * height > MaxPixels)
+        if (width is < MinDimension or > MaxDimension || height is < MinDimension or > MaxDimension || (long)width * height > MaxPixels)
             throw new ArgumentException("媒体屏单边须在 64–3840 之间，像素总数不能超过 3840 × 2160。");
         Width = width;
         Height = height;
@@ -101,9 +102,9 @@ internal sealed class MediaScreenConfiguration
             WallScreenEnabled = Flag("wall_screen_enabled", true), DeskScreenEnabled = Flag("desk_screen_enabled", true),
             DeskFitMode = Text("desk_fit_mode", "fit") is "crop" ? "crop" : Text("desk_fit_mode", "fit") is "stretch" ? "stretch" : "fit",
             ImagePaths = Text("image_paths", ""), TargetObject = Text("target_object", "ReceptionRoomImagePoster"),
-            AudioEnabled = Flag("audio_enabled", true), PauseWindowBgm = Flag("pause_window_bgm", true), Loop = Flag("loop", true), Gain = Math.Clamp(Number("gain", 1), 0, 2),
-            SlideInterval = Math.Clamp(Number("slide_interval", 10), 1, 3600), Width = (int)Math.Clamp(Number("width", 1920), 64, MaxDimension),
-            Height = (int)Math.Clamp(Number("height", 1080), 64, MaxDimension), Fps = (int)Math.Clamp(Number("fps", 60), 1, MaxFps),
+            AudioEnabled = Flag("audio_enabled", true), PauseWindowBgm = Flag("pause_window_bgm", true), Loop = Flag("loop", true), Gain = Math.Clamp(Number("gain", 1), 0, MaxGain),
+            SlideInterval = Math.Clamp(Number("slide_interval", 10), 1, MaxInterval), Width = (int)Math.Clamp(Number("width", 1920), MinDimension, MaxDimension),
+            Height = (int)Math.Clamp(Number("height", 1080), MinDimension, MaxDimension), Fps = (int)Math.Clamp(Number("fps", 60), 1, MaxFps),
             Hotkey = Text("toggle_hotkey", LegacyHotkey()), PauseHotkey = Text("pause_hotkey", "CTRL+-"), ControlHotkey = Text("control_hotkey", "ALT+-"),
             WindowHandle = handle, WindowPid = pid
         };
