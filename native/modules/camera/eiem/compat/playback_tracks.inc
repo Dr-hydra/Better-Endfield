@@ -25,11 +25,7 @@ struct PlaybackTracks {
   void BindMorphs(const VmdFile& clip) {
     for (const auto* vowel : {u8"あ",u8"い",u8"う",u8"え",u8"お"}) AddMorph(clip, vowel);
     for (const auto& alias : kDirectVmdMouthAliases) AddMorph(clip, alias.name);
-#if defined(__ANDROID__)
-    for (const auto& rule : kAndroidMorphMap) AddMorph(clip, rule.source);
-#else
-    for (const auto& rule : g_extraMorphs) AddMorph(clip, rule.vmdNameUtf8);
-#endif
+    for (const auto& rule : kVmdMorphMap) AddMorph(clip, rule.source);
   }
 
   // Camera, lights, shadows and display flags are not body tracks. Only the

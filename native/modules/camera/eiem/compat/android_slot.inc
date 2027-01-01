@@ -44,7 +44,8 @@ namespace BE_EIEM_NS {
 #include "vmd_parser.h"
 #include "direct_vmd_pose.h"
 #include "direct_vmd_source_sample.h"
-#include "android_morph_map.h"
+#include "morph_map.h"
+#include "face_player.h"
 #include "playback_tracks.inc"
 
 namespace {
@@ -284,6 +285,7 @@ float naturalHeight = 0;
 VmdVec3 placement{};
 bool placementReady = false;
 uint64_t activeClipGeneration = 0;
+face_playback::Player face;
 #include "android_managed_features.inc"
 #include "android_terrain.inc"
 
@@ -300,6 +302,7 @@ int HumanBone(size_t i) {
 void ReleaseBones() {
   for (auto& bone : bones) bone.transform.Reset();
   avatarLocalPoses.clear();
+  face.bindPose.clear();
   baseScale = 0; naturalHeight = 0; placementReady = false;
 }
 void Stop(const char*) {
@@ -307,9 +310,8 @@ void Stop(const char*) {
   const bool wasActive = active;
   active = false;
   ResetTerrain();
-  const bool faceRestored = FaceRestore();
+  face.Stop();
   ClothRestore();
-  if (faceRestored) face = {};
   for (auto& channel : twists) for (auto& target : channel) {
     if (target.transform && Alive(target.transform.object)) Set(SetLocalRotation, target.transform.object, &target.entry);
     target.transform.Reset();
@@ -406,7 +408,7 @@ bool Capture() {
   if (!Read(GetEnabled, animator.object, animatorWasEnabled)) return false;
   CaptureTwists(nodes);
   CaptureCloth(nodes);
-  if (options.face && !CaptureFace()) Log("SMC disabled for this actor: named managed pose/snapshot contract unavailable");
+  if (options.face && !CaptureFace()) Log(std::string("VMD face unavailable: ") + face.Reason(), BE_Log_Warn);
   return true;
 }
 
@@ -529,7 +531,7 @@ bool Initialize(const BE_HostApiV2* value, BetterEndfieldNext::EiemSlot::HookTar
       if (&method <= &methods[ObjectAlive]) return false;
     }
   }
-  if (!metadata.Load()) Log("generic managed metadata exports absent; SMC feature disabled");
+  if (!metadata.Load()) Log("generic managed metadata exports absent");
   if (targets) {
     const BE_MethodDescriptorV1 spec{"RootMotion.dll", "RootMotion.FinalIK", "BipedIK", "UpdateSolver", "", "System.Void", 0};
     BE_ResolvedMethodV1 result{};
@@ -550,16 +552,13 @@ bool Initialize(const BE_HostApiV2* value, BetterEndfieldNext::EiemSlot::HookTar
   return true;
 }
 bool PrepareFace(BetterEndfieldNext::EiemSlot::FaceTargets* targets) {
-  if (targets) *targets = {};
-  // This adapter feeds SMC.SetPose/Update rather than intercepting native jobs.
-  if (!available || !metadata.Ready() || !host->resolve_class || !host->object_new || !host->string_new) return false;
-  const std::string params = std::string(kPoseType)+"|"+kTracker+"|System.Single";
-  BE_ResolvedClassV1 poseClass{},ctrlClass{};
-  return ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","SetPose",params.c_str(),"System.Void",3) &&
-      ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","CompleteJob","","System.Void",0) &&
-      ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","Update","System.Single","System.Void",1) &&
-      host->resolve_class(host->context,kGame,kPoseNs,"SkeletalMorphPose",&poseClass)==BE_Result_Ok && poseClass.class_info &&
-      host->resolve_class(host->context,kGame,kPoseNs,"MorphCtrlValue",&ctrlClass)==BE_Result_Ok && ctrlClass.class_info;
+  if (!available) return false;
+  if (!face.api.Resolve(host)) {
+    Log(std::string("VMD face metadata unavailable: ") + face.Reason(), BE_Log_Warn);
+    return false;
+  }
+  if (targets) targets->smc_update = face.api.update;
+  return true;
 }
 void SetOriginals(const BetterEndfieldNext::EiemSlot::Originals&) {}
 void SetOptions(const Options& value) {
@@ -573,11 +572,8 @@ void SetOptions(const Options& value) {
     if (!ClothRestore()) { Log("cloth mode change rejected: restoration pending"); return; }
     options = value; auto nodes = Tree(); CaptureCloth(nodes);
   } else options = value;
-  if (active && !options.face) { if (FaceRestore()) face = {}; }
-  else if (active && options.face && !face.ready) {
-    if (FaceRestore()) CaptureFace();
-    else Log("SMC re-enable rejected: restoration pending");
-  }
+  if (active && !options.face) face.Stop();
+  else if (active && !face.ready) CaptureFace();
 }
 void SetSharedAnchor(bool valid, const float position[3], const float rotation[4]) {
   if (!OnMainThread()) return;
@@ -615,7 +611,7 @@ void SetTarget(void* owner, void* anim, void* move) {
 bool Start(const char*) {
   if (!available || !OnMainThread() || LoadStatus() != LoadState::Ready) return false;
   if (active) return true;
-  if (!FaceRestore() || !ClothRestore()) { Log("start rejected: managed restoration pending"); return false; }
+  if (!ClothRestore()) { Log("start rejected: managed restoration pending"); return false; }
   uint32_t totalFrames, bodyFrames;
   {
     std::lock_guard lock(workerMutex);
@@ -675,9 +671,9 @@ void BeforeLeg(void*, void*) {}
 void AfterLeg(void*) {}
 bool GrounderActive(void*) { return false; }
 void GrounderUpdate(void*, void*) {}
-bool OwnsSmc(void*) { return false; }
-void SmcUpdate(void*, float, void*) {}
-void Job(void*, void*, void*, void*) {}
+void AfterSmcUpdate(void* smc) {
+  if (active && OnMainThread()) face.AfterUpdate(smc);
+}
 bool CameraReference(BetterEndfieldNext::EiemBody::CameraReference* out) {
   if (!out || !active || !placementReady) return false;
   auto reference = DirectVmdApplyWorldTranslationPlacement(anchor, placement);
@@ -706,7 +702,7 @@ const char* TerrainReason() {
 const Api kApi{Initialize, PrepareFace, SetOriginals, SetOptions, SetSharedAnchor,
   Load, LoadStatus, Duration, SetTarget, Start, Stop, Active, Busy, PublishClock, Shutdown,
   SolverManagerLateUpdate, BeforeFinalIk, SuppressFinalIk, AfterFinalIk, BeforeLeg, AfterLeg,
-  GrounderActive, GrounderUpdate, GrounderUpdate, OwnsSmc, OwnsSmc, SmcUpdate, Job, Job,
+  GrounderActive, GrounderUpdate, GrounderUpdate, AfterSmcUpdate,
   CameraReference, ClothPrepare, ClothReadback,TerrainAvailable,TerrainReason,FaceFallback,ApiCrowdPose};
 } // namespace
 } // namespace BE_EIEM_NS

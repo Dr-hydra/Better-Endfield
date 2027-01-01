@@ -21,17 +21,12 @@ struct HookTargets {
 };
 struct FaceTargets {
     void* smc_update = nullptr;
-    void* morph_job = nullptr;
-    void* special_job = nullptr;
 };
 // Host trampolines; slots that call "the original" internally use these.
 struct Originals {
     void* grounder_on_solver_update = nullptr;
     void* grounder_on_post_solver_update = nullptr;
     void* trig_on_update = nullptr;
-    void* smc_update = nullptr;
-    void* morph_job = nullptr;
-    void* special_job = nullptr;
 };
 
 struct Api {
@@ -62,12 +57,8 @@ struct Api {
     bool (*grounder_active)(void* grounder);
     void (*grounder_on_solver_update)(void* self, void* methodInfo);
     void (*grounder_on_post_solver_update)(void* self, void* methodInfo);
-    // Face: owns_smc may call Unity (main thread); claims_smc is a pointer check.
-    bool (*owns_smc)(void* smc);
-    bool (*claims_smc)(void* smc);
-    void (*smc_update)(void* self, float deltaTime, void* methodInfo);
-    void (*morph_job)(void* self, void* smc, void* data, void* methodInfo);
-    void (*special_job)(void* self, void* smc, void* data, void* methodInfo);
+    // Runs on the owner's main thread after native SMC evaluation.
+    void (*after_smc_update)(void* core);
     bool (*camera_reference)(EiemBody::CameraReference* reference);
     // BeyondBoneCloth.SetClothSimulateWeight: EIEM's guard against game writers
     // lowering the playback weight. prepare claims the call when the component

@@ -1,6 +1,6 @@
 // Controller aliases from upstream/smc_face.h (EIEM; see LICENSE.EIEM).
-struct AndroidMorphRule { const char* source; const char* targets[4]; };
-static constexpr AndroidMorphRule kAndroidMorphMap[] = {
+struct VmdMorphRule { const char* source; const char* targets[4]; };
+static constexpr VmdMorphRule kVmdMorphMap[] = {
   {"\xe3\x81\xbe\xe3\x81\xb0\xe3\x81\x9f\xe3\x81\x8d", {"eye_thinkcloseeyes_a_R_ctrl", "eye_thinkcloseeyes_a_L_ctrl"}},
   {"\xe7\xac\x91\xe3\x81\x84", {"eye_relax_a_R_ctrl", "eye_relax_a_L_ctrl"}},
   {"\xe3\x82\xa6\xe3\x82\xa3\xe3\x83\xb3\xe3\x82\xaf", {"eye_thinkcloseeyes_a_L_ctrl"}},

@@ -51,6 +51,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <utility>
 #include <vector>
 #include "MinHook.h"
 
@@ -80,7 +81,10 @@ static std::atomic<int> g_beClothMode{1}; // EiemBody::ClothMode
 #include "camera_player.h"
 #include "globals.h"
 #include "direct_vmd_runtime.h"
-#include "smc_face.h"
+#include "compat/morph_map.h"
+#include "compat/face_player.h"
+static face_playback::Player g_facePlayer;
+static void *g_confirmedSMC = nullptr; // Eye look-at ownership in ghost_rig.h
 #include "compat/playback_tracks.inc"
 
 // eiem.cpp prelude (1bc9baa).
@@ -322,7 +326,8 @@ static void MotionBackend_DisableDirectMainThread(
     GhostRigCleanupReason cleanupReason, const char *reason) {
   ClothRelease(reason ? reason : "direct-release");
   DirectVmdRuntime_RequestStop();
-  DirectVmdMorph_ResetMainThread(reason ? reason : "direct-release");
+  g_facePlayer.Stop();
+  g_confirmedSMC = nullptr;
   if (GhostRig_IsRequestedEnabled() || GhostRig_IsAliveForGui())
     GhostRig_RequestEnabled(false, cleanupReason);
   else
@@ -413,6 +418,7 @@ using namespace BetterEndfieldNext;
 bool g_beInitialized = false;
 bool g_beAvailable = false;
 bool g_beFaceReady = false;
+bool g_faceWarned = false;
 EiemBody::Options g_beOptions;
 std::string g_beLoadedMotion;
 
@@ -814,51 +820,27 @@ bool ResolveAll(EiemSlot::HookTargets *targets) {
 }
 
 bool PrepareFace(EiemSlot::FaceTargets *targets) {
-  if (g_beFaceReady && !targets) return true;
-  size_t ac = 0;
-  void **asms = Assemblies(ac);
-  if (!asms) return false;
-  void *smcClass = FindClass("Beyond.Gameplay.View.SkeletalMorph", "SkeletalMorphCore", asms, ac);
-  if (!smcClass) smcClass = FindClass("Beyond.Gameplay.View", "SkeletalMorphCore", asms, ac);
-  if (!smcClass) smcClass = FindClass("Beyond.Gameplay.Core", "SkeletalMorphCore", asms, ac);
-  if (!smcClass) {
-    BeHostLog("SkeletalMorphCore not found; VMD facial morphs unavailable");
+  if (!g_facePlayer.api.Resolve(g_beHost)) {
+    BeHostLog(std::string("VMD face metadata unavailable: ") + g_facePlayer.Reason());
     return false;
   }
-  ResolveSMCOffsets(smcClass);
-  // EIEM falls back to fixed offsets (SafeOff) when a field is missing; here a
-  // missing field disables the face path instead.
-  const struct { int offset; const char *name; } required[] = {
-      {OFF_allMorphs, "m_allMorphs"}, {OFF_bigList, "m_morphNameHashToMorphDataBoneBigList"},
-      {OFF_nativeHashMap, "m_morphNameHashToMorphData"}, {OFF_avatarData, "m_avatarData"},
-      {OFF_allBonesTransforms, "m_allBonesTransforms"}, {OFF_boneIDToIdx, "m_boneIDToIdx"},
-      {OFF_phonemesWeights, "m_phonemesWeights"}, {OFF_mainEmotion, "m_mainEmotion"},
-      {OFF_poseDictMorph, "m_poseDictMorph"}, {OFF_microExprWeights, "m_microExpressionWeights"},
-      {OFF_smcEyeLookAt, "enableEyeLookAtIK"}};
-  for (const auto &field : required) {
-    if (field.offset < 0) {
-      BeHostLog(std::string("SkeletalMorphCore.") + field.name +
-                " not found; VMD facial morphs unavailable");
-      return false;
-    }
+  if (targets) targets->smc_update = g_facePlayer.api.update;
+  if (!g_beFaceReady) {
+    g_facePlayer.resolveArray = [](void* array, const void*& length, const void*& item) {
+      void* cls = il2cpp_object_get_class(array);
+      length = FindMethod(cls, "get_Length", 0);
+      item = FindMethod(cls, "get_Item", 1);
+    };
+    // Eye look-at has a separate owner. Its optional flag must never be
+    // guessed from a different client version.
+    size_t ac = 0;
+    void **asms = Assemblies(ac);
+    void *klass = asms ? FindClass("Beyond.Gameplay.Core", "SkeletalMorphCore", asms, ac) : nullptr;
+    const char *names[]{"m_isEyeLookAtIKEnable", "enableEyeLookAtIK",
+                        "m_enableEyeLookAtIK", "_enableEyeLookAtIK"};
+    OFF_smcEyeLookAt = FindFieldInHierarchy(klass, names, int(std::size(names)), nullptr);
+    g_beFaceReady = true;
   }
-  g_skeletalMorphCoreClass = smcClass;
-  if (targets) {
-    void *it = nullptr;
-    while (void *m = il2cpp_class_get_methods(smcClass, &it)) {
-      const char *name = il2cpp_method_get_name(m);
-      if (!name) continue;
-      const int count = static_cast<int>(il2cpp_method_get_param_count(m));
-      if (!targets->smc_update && !strcmp(name, "Update") && count == 1)
-        targets->smc_update = CodeOf(m);
-      if (!targets->morph_job && !strcmp(name, "DoEvaluateMorphToBoneJob") && count == 2)
-        targets->morph_job = CodeOf(m);
-      if (!targets->special_job && !strcmp(name, "DoEvaluateSpecialMorphToBoneJob") && count == 2)
-        targets->special_job = CodeOf(m);
-    }
-    if (!targets->smc_update || !targets->morph_job || !targets->special_job) return false;
-  }
-  g_beFaceReady = true;
   return true;
 }
 
@@ -868,22 +850,8 @@ void ResetCharacterCaches() {
   g_fingerTransformsResolved = false;
   g_fingerRestCaptured = false;
   memset(g_fingerTransforms, 0, sizeof(g_fingerTransforms));
+  g_facePlayer.Stop();
   g_confirmedSMC = nullptr;
-  g_skeletalMorphCore = nullptr;
-  g_boneMapReady = false;
-  // trojan.h ResetFaceCache (1bc9baa).
-  g_faceBonesCaptured = false;
-  g_faceBoneRefs = nullptr;
-  g_mouthShapesResolved = false;
-  g_extraMorphsResolved = false;
-  g_bigListCaptured = false;
-  g_hashCorrelationDone = false;
-  g_capturedLen = 0;
-  g_smcResetRequested = true;
-  for (int i = 0; i < NUM_MOUTH_SHAPES; i++) g_mouthShapes[i].resolved = false;
-  for (int i = 0; i < NUM_EXTRA_MORPHS; i++)
-    for (int t = 0; t < g_extraMorphs[i].targetCount; t++)
-      g_extraMorphs[i].targets[t].resolved = false;
 }
 
 void ApplyOptions() {
@@ -894,16 +862,6 @@ void ApplyOptions() {
   s_directVmdTerrainDesiredEnabled.store(g_beOptions.terrain, std::memory_order_release);
   DirectVmdRuntime_SetMotionMultiplier(g_beOptions.motion_scale);
   g_beClothMode.store(static_cast<int>(g_beOptions.cloth), std::memory_order_release);
-}
-
-void *FirstFaceBone(void *smc) {
-  __try {
-    void *array = *reinterpret_cast<void **>((char *)smc + OFF_allBonesTransforms);
-    if (!array || *reinterpret_cast<int *>((char *)array + 24) <= 0) return nullptr;
-    return *reinterpret_cast<void **>((char *)array + 32);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return nullptr;
-  }
 }
 
 // --- Api ------------------------------------------------------------------------
@@ -929,12 +887,13 @@ void ApiSetOriginals(const EiemSlot::Originals &originals) {
   s_ghostOrigGrounderOnSolverUpdate = originals.grounder_on_solver_update;
   s_ghostOrigGrounderOnPostSolverUpdate = originals.grounder_on_post_solver_update;
   g_origIkTrigOnUpdate = originals.trig_on_update;
-  g_origSMCUpdate = reinterpret_cast<SMCUpdate_t>(originals.smc_update);
-  g_origMorphToBoneJob = reinterpret_cast<MorphToBoneJob_t>(originals.morph_job);
-  g_origSpecialMorphJob = reinterpret_cast<SpecialMorphJob_t>(originals.special_job);
 }
 
 void ApiSetOptions(const EiemBody::Options &options) {
+  if (!options.face && g_beOptions.face) {
+    g_facePlayer.Stop();
+    g_confirmedSMC = nullptr;
+  }
   g_beOptions = options;
   g_beAllowMovement = options.allow_movement;
   if (g_beAvailable) ApplyOptions();
@@ -954,8 +913,7 @@ void ApiLoad(const std::string &motion_utf8, const std::string &face_utf8) {
     BeHostLog("VMD motion path exceeds the worker request capacity");
     return;
   }
-  const bool faceEnabled = g_beOptions.face && g_beFaceReady &&
-      g_origSMCUpdate && g_origMorphToBoneJob && g_origSpecialMorphJob;
+  const bool faceEnabled = g_beOptions.face && g_beFaceReady;
   g_requestedFace = g_beOptions.face && !face_utf8.empty();
   g_sampleFace.store(faceEnabled, std::memory_order_release);
   g_beLoadedMotion = motion_utf8;
@@ -982,7 +940,10 @@ double ApiDurationSeconds() {
 
 void ApiSetTarget(void *entity, void *animator, void *movement) {
   g_beMainThreadId.store(GetCurrentThreadId(), std::memory_order_release);
-  if (entity != g_mainCharEntity) ResetCharacterCaches();
+  if (entity != g_mainCharEntity || animator != g_cachedAnimator) {
+    ResetCharacterCaches();
+    g_facePlayer.bindPose.clear();
+  }
   g_mainCharEntity = entity;
   g_cachedAnimator = animator;
   s_cachedEntity = movement ? entity : nullptr;
@@ -993,6 +954,7 @@ bool ApiStart(const char *reason) {
   if (!g_beAvailable) return false;
   g_beMainThreadId.store(GetCurrentThreadId(), std::memory_order_release);
   ApplyOptions();
+  g_faceWarned = false;
   return MotionBackend_EnterDirectMainThread(true, reason);
 }
 
@@ -1002,6 +964,8 @@ void ApiStop(const char *reason) {
       GhostRig_IsAliveForGui())
     MotionBackend_EnterNativeMainThread(GhostRigCleanupReason::Stop, reason);
   g_clockPlaying.store(false, std::memory_order_release);
+  g_facePlayer.Stop();
+  g_confirmedSMC = nullptr;
 }
 
 bool ApiActive() {
@@ -1020,6 +984,35 @@ void ApiPublishClock(double seconds, bool playing) {
   g_clockSeconds.store(seconds, std::memory_order_release);
   g_clockStamp.store(Qpc(), std::memory_order_release);
   g_clockPlaying.store(playing, std::memory_order_release);
+  if (!g_beOptions.face || !g_beFaceReady || !ApiActive() ||
+      !GhostRig_RequireMainThread("MMD.Face", false)) return;
+  DirectVmdSampleFrame frame;
+  uint64_t generation = 0;
+  uintptr_t owner = 0;
+  if (!DirectVmdRuntime_CopyLatestFrame(&frame) || !frame.valid ||
+      !GhostRig_GetDirectChannelIdentity(&generation, &owner) || !owner ||
+      owner != reinterpret_cast<uintptr_t>(g_mainCharEntity) ||
+      frame.ownerCharacter != owner || frame.rigGeneration != generation ||
+      frame.clipGeneration != DirectVmdRuntime_PublicClipGeneration()) {
+    g_facePlayer.Restore();
+    return;
+  }
+  const bool wasReady = g_facePlayer.ready;
+  const bool ok = g_facePlayer.Apply(g_mainCharEntity, frame,
+      GhostRig_GetTargetTransform(DirectVmdBoneId::LeftEye),
+      GhostRig_GetTargetTransform(DirectVmdBoneId::RightEye));
+  g_confirmedSMC = g_facePlayer.core.object;
+  if (!wasReady && g_facePlayer.ready) {
+    Log("[FACE] source=Avatar.skeleton bones=%zu controllers=%zu runtimeDeltas=%zu "
+        "configDeltas=%zu skippedOutliers=%zu peakDelta=%.5f configVsBind=%.5f",
+        g_facePlayer.bones.size(), g_facePlayer.controls.size(),
+        g_facePlayer.runtimeDeltas, g_facePlayer.configDeltas,
+        g_facePlayer.rejectedDeltas, g_facePlayer.peakDelta, g_facePlayer.configVsBind);
+  }
+  if (!ok && !g_faceWarned) {
+    g_faceWarned = true;
+    BeHostLog(std::string("VMD face unavailable: ") + g_facePlayer.Reason());
+  }
 }
 
 void ApiShutdown() {
@@ -1055,25 +1048,9 @@ void ApiGrounderOnPostSolverUpdate(void *self, void *methodInfo) {
   GhostRig_HookedGrounderOnPostSolverUpdate(self, methodInfo);
 }
 
-// An SMC belongs to this slot when its first face bone sits under the rig root.
-bool ApiOwnsSmc(void *smc) {
-  if (!g_sampleFace.load() || !g_beFaceReady || !smc || !GhostRig_IsRequestedEnabled() || !g_mainCharEntity)
-    return false;
-  void *root = GhostRig_GetOwnerRoot(reinterpret_cast<uintptr_t>(g_mainCharEntity));
-  void *bone = root ? FirstFaceBone(smc) : nullptr;
-  return bone && GhostRig_IsComponentUnderOwner(bone, root);
-}
-bool ApiClaimsSmc(void *smc) {
-  return g_sampleFace.load() && smc && (smc == g_confirmedSMC || smc == g_skeletalMorphCore);
-}
-void ApiSmcUpdate(void *self, float deltaTime, void *methodInfo) {
-  Hooked_SMCUpdate(self, deltaTime, methodInfo);
-}
-void ApiMorphJob(void *self, void *smc, void *data, void *methodInfo) {
-  Hooked_MorphToBoneJob(self, smc, data, methodInfo);
-}
-void ApiSpecialJob(void *self, void *smc, void *data, void *methodInfo) {
-  Hooked_SpecialMorphJob(self, smc, data, methodInfo);
+void ApiAfterSmcUpdate(void *smc) {
+  if (GetCurrentThreadId() == g_beMainThreadId.load(std::memory_order_acquire))
+    g_facePlayer.AfterUpdate(smc);
 }
 
 bool ApiCameraReference(EiemBody::CameraReference *reference) {
@@ -1137,8 +1114,8 @@ const EiemSlot::Api kApi{
     ApiActive, ApiBusy, ApiPublishClock, ApiShutdown,
     ApiSolverManagerLateUpdate, ApiBeforeFinalIk, ApiSuppressFinalIk, ApiAfterFinalIk,
     ApiBeforeLeg, ApiAfterLeg, ApiGrounderActive, ApiGrounderOnSolverUpdate,
-    ApiGrounderOnPostSolverUpdate, ApiOwnsSmc, ApiClaimsSmc, ApiSmcUpdate, ApiMorphJob,
-    ApiSpecialJob, ApiCameraReference, ApiClothWeightPrepare, ApiClothWeightReadback,ApiTerrainAvailable,ApiTerrainReason,ApiFaceFallback,ApiCrowdPose};
+    ApiGrounderOnPostSolverUpdate, ApiAfterSmcUpdate,
+    ApiCameraReference, ApiClothWeightPrepare, ApiClothWeightReadback,ApiTerrainAvailable,ApiTerrainReason,ApiFaceFallback,ApiCrowdPose};
 } // namespace
 } // namespace BE_EIEM_NS
 

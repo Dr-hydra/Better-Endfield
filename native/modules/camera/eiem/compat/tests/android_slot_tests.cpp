@@ -33,11 +33,21 @@ std::deque<std::string> fields;
 std::unordered_map<void*,Object*> payloadOwners;
 std::unordered_map<uint32_t,Object*> handles;
 uint32_t nextHandle = 1;
-int faceUpdates = 0, setPoseCalls = 0, poseWrites = 0, pinFailures = 0;
+int faceUpdates = 0, completedFaces = 0, poseWrites = 0, pinFailures = 0;
 int originalBipedCalls = 0, hookCalls = 0;
 void* bipedDetour = nullptr;
+void* smcDetour = nullptr;
 void OriginalBiped(void*,void*) { ++originalBipedCalls; }
-BE_Result HookFn(void*,const char*,void*,void* detour,void** original){++hookCalls;bipedDetour=detour;*original=reinterpret_cast<void*>(&OriginalBiped);return BE_Result_Ok;}
+void OriginalSmc(void* core,float,void*) {
+  ++faceUpdates;
+  static_cast<Object*>(core)->fields.at("test_mouth")->position.x=.83f;
+}
+BE_Result HookFn(void*,const char*,void* target,void* detour,void** original){
+  ++hookCalls;
+  if(target==reinterpret_cast<void*>(&OriginalBiped))bipedDetour=detour;
+  else {assert(target==reinterpret_cast<void*>(&OriginalSmc));smcDetour=detour;}
+  *original=target;return BE_Result_Ok;
+}
 std::string failMethod;
 float floorBase=0,floorSlope=0;bool floorWalkable=true;int floorQueries=0;
 Class* FindClass(const std::string& name, bool value = false) {
@@ -58,12 +68,16 @@ BE_Result Resolve(void*,const BE_MethodDescriptorV1* d,BE_ResolvedMethodV1* out)
   std::vector<std::string> params;std::string text=d->parameter_types?d->parameter_types:"";
   while(!text.empty()){auto i=text.find('|');params.push_back(text.substr(0,i));if(i==std::string::npos)break;text.erase(0,i+1);}
   if(params.size()!=d->parameter_count)return BE_Result_ContractMismatch;
-  out->method_info=AddMethod(nullptr,d->method_name,d->return_type,std::move(params));out->method_pointer=d->method_name==std::string("UpdateSolver")?reinterpret_cast<void*>(&OriginalBiped):nullptr;return BE_Result_Ok;
+  out->method_info=AddMethod(nullptr,d->method_name,d->return_type,std::move(params));
+  if(d->method_name==std::string("UpdateSolver"))out->method_pointer=reinterpret_cast<void*>(&OriginalBiped);
+  if(d->class_name==std::string("SkeletalMorphCore")&&d->method_name==std::string("Update"))
+    out->method_pointer=reinterpret_cast<void*>(&OriginalSmc);
+  return BE_Result_Ok;
 }
 BE_Result ResolveFieldFn(void*,const BE_FieldDescriptorV1* d,BE_ResolvedFieldV1* out){fields.emplace_back(d->field_name);out->field_info=&fields.back();out->offset=-1;return BE_Result_Ok;}
-void* FieldFn(void*,const void* field,void* instance){const auto& name=*static_cast<const std::string*>(field);if(name=="DefaultEx2")return Box(2);auto* o=Obj(instance);return o&&o->fields.count(name)?o->fields.at(name):nullptr;}
+void* FieldFn(void*,const void* field,void* instance){const auto& name=*static_cast<const std::string*>(field);auto* o=Obj(instance);return o&&o->fields.count(name)?o->fields.at(name):nullptr;}
 BE_Result ResolveClassFn(void*,const char*,const char*,const char* name,BE_ResolvedClassV1* out){
-  auto* c=FindClass(name,(std::string(name)=="MorphCtrlValue" || std::string(name)=="MovementComponent.FindFloorResult"));out->class_info=c;out->type_object=Text(name);return BE_Result_Ok;
+  auto* c=FindClass(name,(std::string(name)=="MovementComponent.FindFloorResult"));out->class_info=c;out->type_object=Text(name);return BE_Result_Ok;
 }
 void* ObjectNew(void*,const void* c){return New(const_cast<Class*>(static_cast<const Class*>(c)));}
 void* StringNew(void*,const char* text){return Text(text);}
@@ -103,24 +117,13 @@ void* InvokeFn(void*,const void* info,void* instance,void** args,void** exceptio
   if(n=="GetComponents"){auto* array=New(FindClass("Array"));array->items=o->components;return array;}
   if(n=="get_Length"||n=="get_Count")return Box(int(o->items.size()));
   if(n=="GetValue"||n=="get_Item")return o->items.at(*static_cast<int*>(args[0]));
-  if(n=="set_Item"){auto* original=Obj(args[1]);auto* copy=New(original->klass);copy->payload=original->payload;o->items.at(*static_cast<int*>(args[0]))=copy;return nullptr;}
-  if(n=="Equals")return Box(o==Obj(args[0]));
   if(n=="get_skMorphCom")return o->fields.at("skMorphCom");
   if(n=="get_IsInited")return Box(o->alive);
-  if(n=="CompleteJob")return nullptr;
-  if(n=="GetIsOverridedTracker"||n=="GetTrackerAnimationPause")return Box(false);
-  if(n=="SetIsOverridedTracker"||n=="SetTrackerAnimationPause")return nullptr;
-  if(n=="SetMorphEmotionPause"){o->fields["m_pauseEmotion"]=Box(*static_cast<bool*>(args[0]));return nullptr;}
-  if(n=="Update"){++faceUpdates;return nullptr;}
-  if(n=="SetPose"){++setPoseCalls;assert(args[0]&&*static_cast<float*>(args[2])==1);o->fields["test_pose"]=Obj(args[0]);return nullptr;}
-  if(n==".ctor"){
-    if(o->klass->name=="MorphCtrlValue"){struct Data{Object* text;float weight;};Data data{Obj(args[0]),*static_cast<float*>(args[1])};memcpy(o->payload.data(),&data,sizeof(data));}
-    if(o->klass->name=="SkeletalMorphPose")for(const char* p:{"browValueL","browValueR","eyeValueL","eyeValueR","mouthValue","otherValue"})o->fields[p]=New(FindClass("List"));
-    return nullptr;
+  if(n=="CompleteJob"){++completedFaces;return nullptr;}
+  if(n=="_FromAvatarBoneIDToRuntimeIdx"){
+    const int id=*static_cast<int*>(args[0]);return Box(id==307?1:id==118?0:id==901?2:-1);
   }
   if(n.rfind("get_",0)==0&&o->fields.count(n.substr(4)))return o->fields[n.substr(4)];
-  if(n=="Clear"){o->items.clear();return nullptr;}
-  if(n=="Add"){auto* original=Obj(args[0]);auto* copy=New(original->klass);copy->payload=original->payload;o->items.push_back(copy);return nullptr;}
   if(n=="get_SerializeData")return o->fields["serialize"];
   if(n=="SetClothSimulateWeight"||n=="SetAnimationPoseRatio"){
     const char* name=n=="SetClothSimulateWeight"?"clothSimulateWeight":"animationPoseRatio";
@@ -138,18 +141,45 @@ void* ReturnType(void* m){return &static_cast<Method*>(m)->result;}
 const char* TypeName(void* type){return _strdup(static_cast<std::string*>(type)->c_str());}
 bool ValueType(void* c){return static_cast<Class*>(c)->value;}
 void FreeMemory(void* p){free(p);}
-Object* MakeArray(const std::string& element){
-  std::string type="Unity.Collections.NativeArray<"+element+">";auto* c=FindClass(type,true);
-  if(c->methods.empty()){AddMethod(c,"get_Length","System.Int32");AddMethod(c,"get_Item",element.c_str(),{"System.Int32"});AddMethod(c,"set_Item","System.Void",{"System.Int32",element});AddMethod(c,"Equals","System.Boolean",{type});}
-  auto* o=New(c);auto* itemClass=FindClass(element,true);for(int i=0;i<4;++i){auto* item=New(itemClass);int v=100+i;memcpy(item->payload.data(),&v,4);o->items.push_back(item);}return o;
+Object* Array(std::initializer_list<Object*> values) {
+  auto* array=New(FindClass("Array"));array->items=values;return array;
 }
-Object* MakeSmc(Object* owner){
-  auto* component=New(FindClass("MorphComponent"));auto* core=New(FindClass("SMC"));component->fields["m_core"]=core;owner->fields["skMorphCom"]=component;core->fields["m_pauseEmotion"]=Box(false);
-  const char* fields[]={"m_tracks","m_tracksDoubleBuffer","m_transitionTracks","m_transitionTracksDoubleBuffer","m_transitionCurrentTrackAnim","m_transitionCurrent","m_transitionNext"};
-  const char* types[]={"FSkeletalMorphTracker","FSkeletalMorphTracker","FSkeletalMorphTracker","FSkeletalMorphTracker","FMorphAnimTransitionRuntime","FMorphCurrentEmotionTransitionRuntime","FMorphEmotionTransitionRuntime"};
-  for(int i=0;i<7;++i)core->fields[fields[i]]=MakeArray(std::string("Beyond.Gameplay.Core.")+types[i]);
-  auto* avatar=New(FindClass("Avatar"));auto* names=New(FindClass("Array"));for(const char* n:{"A","I","U","E","O","eye_thinkcloseeyes_a_R_ctrl","eye_thinkcloseeyes_a_L_ctrl"})names->items.push_back(Text(n));avatar->fields["morphMappingNames"]=names;core->fields["morphData"]=avatar;
-  auto* list=FindClass("List");if(list->methods.empty()){AddMethod(list,"Clear","System.Void");AddMethod(list,"Add","System.Void",{kCtrlType});}
+Object* MorphBone(int id,float x,float angle=0) {
+  auto* b=New(FindClass("SkeletalMorphBoneData"));
+  b->fields["boneID"]=Box(id);b->fields["position"]=Box(VmdVec3{x,0,0});
+  b->fields["rotation"]=Box(VmdVec3{0,0,angle});return b;
+}
+Object* Mapping(int id,Object* bone){
+  auto* m=New(FindClass("SkeletalMorphMappingData"));
+  m->fields["id"]=Box(id);m->fields["bones"]=Array({bone});return m;
+}
+Object* MakeSmc(Object* owner,float entry=.55f){
+  auto* component=New(FindClass("MorphComponent"));auto* core=New(FindClass("SMC"));
+  component->fields["m_core"]=core;owner->fields["skMorphCom"]=component;
+  auto* mouth=New(FindClass("Transform"));auto* lid=New(FindClass("Transform"));
+  auto* brow=New(FindClass("Transform"));mouth->position.x=entry;lid->position.x=-entry;
+  brow->position.x=.72f;lid->rotation=DirectVmdQuaternionFromAxisAngle({0,0,1},1.1f);
+  core->fields["test_mouth"]=mouth;core->fields["test_lid"]=lid;core->fields["test_brow"]=brow;
+  mouth->text="Lip";lid->text="Eyelid";brow->text="Brow";
+  core->fields["m_allBonesTransforms"]=Array({lid,mouth,brow});
+  auto* avatar=New(FindClass("SkeletalMorphAvatarData"));
+  avatar->fields["allBoneNames"]=Array({Text("Lip"),Text("Eyelid"),Text("Brow"),Text("Missing")});
+  // Sparse bone IDs, a different transform order, an absent bone, and a
+  // controller list whose order is unrelated to its name-table indices.
+  avatar->fields["basePoseConfig"]=Array({MorphBone(307,1.f,-130),MorphBone(118,-2.f,90),MorphBone(901,3.f),MorphBone(888,.04f)});
+  avatar->fields["morphMappingNames"]=Array({Text("eye_thinkcloseeyes_a_L_ctrl"),Text("mouth_a_normal_ctrl"),Text("I")});
+  avatar->fields["morphMappingCfgs"]=Array({Mapping(1,MorphBone(307,.05f,20)),Mapping(2,MorphBone(307,-.01f)),Mapping(0,MorphBone(118,-.02f))});
+  core->fields["morphData"]=avatar;
+  auto* bufferClass=FindClass("NativeFaceDeltas",true);
+  if(bufferClass->methods.empty()){
+    AddMethod(bufferClass,"get_Length","System.Int32");
+    AddMethod(bufferClass,"get_Item","Beyond.Gameplay.Core.FSkeletalMorphBoneData",{"System.Int32"});
+  }
+  auto* prepared=New(bufferClass);
+  prepared->items={Box(face_playback::RuntimeDelta{1,307,{.05f,0,0},{0,0,20},{}}),
+                   Box(face_playback::RuntimeDelta{2,307,{-.01f,0,0},{},{}}),
+                   Box(face_playback::RuntimeDelta{3,118,{-.02f,0,0},{0,0,120},{}})};
+  core->fields["m_morphNameHashToMorphDataBoneBigList"]=prepared;
   return core;
 }
 Object* MakeRig(Object* anim){
@@ -163,6 +193,14 @@ Object* MakeRig(Object* anim){
   auto* anchor=New(FindClass("Transform"));anchor->text="TailAnchor";anchor->position={0,1.25f,0};anchor->parent=root;root->children.push_back(anchor);root->fields["test_anchor"]=anchor;
   auto* rootsClass=FindClass("TransformList");if(rootsClass->methods.empty()){AddMethod(rootsClass,"get_Count","System.Int32");AddMethod(rootsClass,"get_Item","UnityEngine.Transform",{"System.Int32"});}
   auto* roots=New(rootsClass);roots->items.push_back(anchor);data->fields["rootBones"]=roots;
+  // Unity stores the local rest pose as a quaternion in SkeletonBone.
+  // The raw facial configuration below deliberately uses a different basis.
+  for (const char* name:{"Lip","Eyelid","Brow"}) {
+    auto* b=New(FindClass("Transform"));b->parent=root;b->text=name;
+    b->position.x=b->text=="Lip"?.01f:b->text=="Eyelid"?.02f:.03f;
+    if(b->text=="Lip")b->rotation=DirectVmdQuaternionFromAxisAngle({0,0,1},10.f*3.14159265f/180.f);
+    root->children.push_back(b);
+  }
   auto* avatar=New(FindClass("Avatar"));auto* description=New(FindClass("HumanDescription",true));auto* skeleton=New(FindClass("Array"));
   for(auto* node:root->children){auto* record=New(FindClass("SkeletonBone",true));record->fields["name"]=Text(node->text);record->fields["position"]=Box(node->position);record->fields["rotation"]=Box(node->rotation);record->fields["scale"]=Box(VmdVec3{1,1,1});skeleton->items.push_back(record);}
   description->fields["skeleton"]=skeleton;avatar->fields["description"]=description;anim->fields["avatar"]=avatar;anchor->position.y=2.5f;
@@ -227,8 +265,90 @@ int main(){
   ApplyCloth();assert(root->fields["test_anchor"]->position.y==1.25f);auto* c=root->components[0];assert(Value<float>(c->fields["serialize"]->fields["clothSimulateWeight"])==1);assert(ClothRestore());assert(root->fields["test_anchor"]->position.y==2.5f);assert(Value<float>(c->fields["serialize"]->fields["clothSimulateWeight"])==.3f);assert(Value<float>(c->fields["clothSimulateWeightProperty"])==.4f);
   options.cloth=BetterEndfieldNext::EiemBody::ClothMode::Freeze;auto nodes=Tree();CaptureCloth(nodes);ApplyCloth();assert(!c->enabled);assert(ClothRestore());assert(c->enabled);
   frame.morphCount=2;strcpy(frame.morphs[0].name,u8"あ");frame.morphs[0].weight=.8f;strcpy(frame.morphs[1].name,u8"まばたき");frame.morphs[1].weight=.5f;
-  ApplyFace(frame);assert(setPoseCalls==1&&faceUpdates==1);assert(Value<bool>(core->fields["m_pauseEmotion"]));auto* pose=core->fields["test_pose"];assert(pose->fields["mouthValue"]->items.size()==5);assert(pose->fields["eyeValueL"]->items.size()==1);assert(pose->fields["eyeValueR"]->items.size()==1);
-  auto* snapshotArray=Obj(face.snapshots[0].array.object);snapshotArray->items[2]=Box(999);assert(FaceRestore());assert(Value<int>(snapshotArray->items[2])==102);assert(!Value<bool>(core->fields["m_pauseEmotion"]));
+  auto* mouth=core->fields.at("test_mouth");auto* lid=core->fields.at("test_lid");
+  auto* brow=core->fields.at("test_brow");auto entryRot=lid->rotation;
+  auto near=[](float actual,float expected){return std::fabs(actual-expected)<1e-5f;};
+  const float authored=std::sin(26.f*3.14159265f/360.f);
+  assert(ApplyFace(frame)&&face.writing);
+  assert(near(mouth->position.x,.05f)&&near(mouth->rotation.z,authored));
+  assert(face.configVsBind>2.9f&&face.bones.size()==3);
+  assert(near(lid->rotation.w,1.0f));
+  assert(face.runtimeDeltas==3&&face.configDeltas==0);
+  auto* rawBase=core->fields.at("morphData")->fields.at("basePoseConfig")->items.at(0);
+  assert(near(Value<VmdVec3>(rawBase->fields.at("position")).x,1));
+  auto* originalTable=core->fields.at("m_morphNameHashToMorphDataBoneBigList");
+  assert(near(Value<face_playback::RuntimeDelta>(originalTable->items.at(0)).position.x,.05f));
+  assert(near(lid->position.x,.01f)&&near(brow->position.x,.03f));
+  const auto first=mouth->position.x;
+  // A new game expression and repeated frames cannot accumulate offsets.
+  lid->position.x=.9f;mouth->position.x=-.42f;
+  assert(ApplyFace(frame)&&near(mouth->position.x,first)&&near(lid->position.x,.01f));
+  assert(face.Restore()&&near(mouth->position.x,.55f)&&near(lid->position.x,-.55f)&&near(lid->rotation.z,entryRot.z));
+  assert(near(brow->position.x,.72f));face.Stop();
+  // Unmapped controller rows can precede a real mouth shape past the old
+  // fixed 8192-entry capture. The prepared (Unity-space) delta must win.
+  auto* configs=core->fields.at("morphData")->fields.at("morphMappingCfgs");
+  auto* prefix=Mapping(3,nullptr);prefix->fields.at("bones")->items.resize(8200);
+  configs->items.insert(configs->items.begin(),prefix);
+  core->fields.at("morphData")->fields.at("morphMappingNames")->items.push_back(Text("unmapped"));
+  originalTable->items.insert(originalTable->items.begin(),8200,nullptr);
+  auto* mouthMapping=configs->items[1]->fields.at("bones");
+  mouthMapping->items[0]->fields["position"]=Box(VmdVec3{5.f,0,0});
+  // A mismatched native row cannot verify an off-model config entry.
+  // Skip that one entry and still apply the valid lip in the same channel.
+  mouthMapping->items.push_back(MorphBone(901,10.f));
+  originalTable->items.insert(originalTable->items.begin()+8201,
+      Box(face_playback::RuntimeDelta{4,999,{10.f,-10.f,0},{90.f,0,0},{}}));
+  mouth->position.x=-.7f;lid->position.x=.9f;
+  assert(ApplyFace(frame)&&near(mouth->position.x,first)&&near(lid->position.x,.01f));
+  assert(face.runtimeDeltas==3&&face.configDeltas==0&&near(face.peakDelta,.05f));
+  assert(face.rejectedDeltas==1&&near(brow->position.x,.03f)&&near(brow->rotation.w,1.f));
+  assert(near(Value<face_playback::RuntimeDelta>(originalTable->items.at(8200)).position.x,.05f));
+  // Duplicated wink/blink targets use max, and co-articulated vowels normalize.
+  frame.morphCount=4;strcpy(frame.morphs[2].name,u8"ウィンク");frame.morphs[2].weight=.75f;
+  strcpy(frame.morphs[3].name,u8"い");frame.morphs[3].weight=.8f;
+  assert(ApplyFace(frame)&&near(mouth->position.x,.03f)&&near(lid->position.x,.005f));
+  // A clock seek must replace the last post-update output immediately.
+  face.AfterUpdate(core);
+  for(int j=0;j<4;++j)frame.morphs[j].weight=0;
+  assert(ApplyFace(frame)&&near(mouth->position.x,.01f)&&near(lid->position.x,.02f));
+  frame.morphCount=0;
+  assert(ApplyFace(frame)&&!face.writing&&near(mouth->position.x,-.7f)&&near(lid->position.x,.9f));
+  frame.morphCount=1;strcpy(frame.morphs[0].name,u8"ワ");frame.morphs[0].weight=.8f;
+  assert(ApplyFace(frame)&&near(mouth->position.x,first));
+  // The same entity changed SMC. Never replay an old entry over the new avatar.
+  auto* replacement=MakeSmc(owner,.33f);
+  mouth->position.x=.94f;face.AfterUpdate(core);assert(near(mouth->position.x,.94f));
+  assert(ApplyFace(frame)&&near(replacement->fields.at("test_mouth")->position.x,first));
+  face.Stop();assert(near(replacement->fields.at("test_mouth")->position.x,.33f));
+  auto* avatar=replacement->fields.at("morphData");
+  auto* base=avatar->fields.at("basePoseConfig");avatar->fields.erase("basePoseConfig");
+  assert(!ApplyFace(frame)&&!face.writing&&near(replacement->fields.at("test_mouth")->position.x,.33f));
+  avatar->fields["basePoseConfig"]=base;
+  assert(ApplyFace(frame)&&near(replacement->fields.at("test_mouth")->position.x,first));
+  assert(face.Restore()&&near(replacement->fields.at("test_mouth")->position.x,.33f));
+  face.Stop();
+  // Some players strip the private ID helper. Resolve by unique bone name,
+  // keep complete channels and leave a transform without a binding alone.
+  face_playback::Player named;
+  named.bindPose=face.bindPose;
+  failMethod="_FromAvatarBoneIDToRuntimeIdx";assert(named.api.Resolve(&h));failMethod.clear();
+  assert(!named.api.index);
+  auto* detachedBrow=replacement->fields.at("test_brow");detachedBrow->text="Detached";
+  auto* fallbackRows=avatar->fields.at("morphMappingCfgs")->items.at(0)->fields.at("bones");
+  fallbackRows->items.push_back(MorphBone(307,-18.0957f));
+  assert(named.Apply(owner,frame,nullptr,nullptr)&&named.bones.size()==2);
+  assert(named.rejectedDeltas==1&&named.configDeltas>0);
+  assert(near(replacement->fields.at("test_mouth")->position.x,first)&&near(detachedBrow->position.x,.72f));
+  named.Stop();assert(near(replacement->fields.at("test_mouth")->position.x,.33f));
+  fallbackRows->items.pop_back(); // Restore the fixture's config/runtime row correspondence.
+  // The same SMC rebuilt its arrays. Do not restore a stale snapshot to it.
+  assert(ApplyFace(frame));
+  auto* rebuilt=New(FindClass("Transform"));rebuilt->text="Lip";rebuilt->position.x=.85f;
+  replacement->fields["m_allBonesTransforms"]=Array({replacement->fields.at("test_lid"),rebuilt,detachedBrow});
+  face.Stop();assert(near(rebuilt->position.x,.85f));
+  assert(ApplyFace(frame)&&near(rebuilt->position.x,first));
+  face.Stop();assert(near(rebuilt->position.x,.85f));
   // Independent leg solver conserves limb lengths and reaches a finite target.
   size_t thigh=size_t(Id::LeftLeg);poses[thigh]={{0,1,0},{0,0,0,1}};poses[thigh+1]={{0,.5f,.02f},{0,0,0,1}};poses[thigh+2]={{0,0,0},{0,0,0,1}};poses[size_t(Id::LeftFootIk)]={{.2f,.2f,.1f},{0,0,0,1}};
   frame.bones[size_t(Id::LeftFootIk)].hasTrack=1;frame.bones[size_t(Id::LeftToeIk)].hasTrack=1;poses[size_t(Id::LeftToeIk)]={{.2f,.2f,.25f},{0,0,0,1}};float before=DirectVmdLength(DirectVmdSub(poses[thigh+1].position,poses[thigh].position));SolveLeg(0,frame);assert(std::fabs(DirectVmdLength(DirectVmdSub(poses[thigh+1].position,poses[thigh].position))-before)<1e-5f);assert(DirectVmdLength(DirectVmdSub(poses[thigh+2].position,poses[size_t(Id::LeftFootIk)].position))<1e-5f);
@@ -268,11 +388,12 @@ int main(){
   assert(TerrainAvailable()&&FloorSample({0,.7f,0},1.5f,hit));
   terrain.result.Reset();movement.Reset();options.terrain=false;
   // Managed exception fails the feature; it does not become an API success.
-  face.ready=true;failMethod="SetPose";ApplyFace(frame);assert(!face.ready);failMethod.clear();
+  failMethod="CompleteJob";assert(!ApplyFace(frame)&&!face.writing);failMethod.clear();
+  assert(ApplyFace(frame)&&face.writing);
   Stop("offline-stop");assert(naturalHeight==0);entity.Reset();animator.Reset();ownerRoot.Reset();nodes.clear();assert(handles.empty());
   auto cp=BetterEndfieldNext::EiemAndroid::DecodeCp932("\x83\x5a\x83\x93\x83\x5e\x81\x5b",8);assert(cp==u8"センター");assert(BetterEndfieldNext::EiemAndroid::DecodeCp932("\x81",1).empty());
   const uint8_t utf16[]={0x3d,0xd8,0x00,0xde};assert(BetterEndfieldNext::EiemAndroid::DecodeUtf16LE(utf16,4)=="\xf0\x9f\x98\x80");
-  std::cout<<"PASS: Avatar natural bind (animated entry rejected as bind), cloth root anchors, managed SMC pose+snapshot restoration, twist, independent leg/toe IK, boxed terrain query+walkability+height response+pause+exception capability status, stable/freeze cloth restoration, exception gating, GC pins, CP932/UTF16\n";
+  std::cout<<"PASS: Avatar natural bind (animated entry rejected as bind), cloth root anchors, neutral face, aliases, replay, rebuilt SMC and restoration, twist, independent leg/toe IK, boxed terrain query+walkability+height response+pause+exception capability status, stable/freeze cloth restoration, exception gating, GC pins, CP932/UTF16\n";
 }
 
 #endif

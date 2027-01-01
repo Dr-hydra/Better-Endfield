@@ -17,10 +17,7 @@
 
 #include <atomic>
 #include <cmath>
-#include <mutex>
-#include <shared_mutex>
 #include <string>
-#include <unordered_map>
 
 #include "eiem_slot.h"
 
@@ -38,12 +35,9 @@ const Api* g_slots[kMaxActors]{};
 bool g_tried[kMaxActors]{};
 std::atomic<bool> g_ready[kMaxActors]{};
 EiemSlot::Originals g_originals;
-bool g_face_hooked = false;
+bool g_face_prepared = false;
 
-// SkeletalMorphCore -> actor (-1: none). Filled on the main thread by
-// SkeletalMorphCore.Update; the morph jobs only read it.
-std::shared_mutex g_smc_mutex;
-std::unordered_map<void*, int> g_smc_owner;
+void* g_orig_smc_update = nullptr;
 
 void HostLog(const std::string& message, BE_LogLevel level=BE_Log_Warn) {
     if (g_host && g_host->log) g_host->log(g_host->context, kModuleId, level, ("EIEM body: " + message).c_str());
@@ -67,11 +61,6 @@ template <class F> void ForEachReady(F&& f) {
         if (g_ready[i].load(std::memory_order_acquire)) f(*g_slots[i]);
 }
 
-void ResetSmcOwners() {
-    std::unique_lock lock(g_smc_mutex);
-    g_smc_owner.clear();
-}
-
 // --- detours -----------------------------------------------------------------
 void* g_orig_late_update = nullptr;
 void* g_orig_update_solver = nullptr;
@@ -79,7 +68,6 @@ void* g_orig_cloth_weight = nullptr;
 
 using VoidFn = void(__fastcall*)(void*, void*);
 using SmcUpdateFn = void(__fastcall*)(void*, float, void*);
-using JobFn = void(__fastcall*)(void*, void*, void*, void*);
 using ClothWeightFn = void(__fastcall*)(void*, float, void*);
 
 void __fastcall SolverManagerLateUpdate(void* self, void* method) {
@@ -136,36 +124,11 @@ void __fastcall GrounderOnPostSolverUpdate(void* self, void* method) {
     reinterpret_cast<VoidFn>(g_originals.grounder_on_post_solver_update)(self, method);
 }
 
-int ClaimingActor(void* smc) {
-    for (int i = 0; i < kMaxActors; ++i)
-        if (g_ready[i].load(std::memory_order_acquire) && g_slots[i]->claims_smc(smc)) return i;
-    std::shared_lock lock(g_smc_mutex);
-    const auto it = g_smc_owner.find(smc);
-    return it == g_smc_owner.end() ? -1 : it->second;
-}
-
+// The original job graph and its expression tables always run unmodified.
+// A slot only reapplies an authored pose to its own currently bound core.
 void __fastcall SmcUpdate(void* self, float delta, void* method) {
-    int actor = -1;
-    bool known = false;
-    for (int i = 0; i < kMaxActors && actor < 0; ++i)
-        if (g_ready[i].load(std::memory_order_acquire) && g_slots[i]->claims_smc(self)) actor = i;
-    if (actor < 0) {
-        std::shared_lock lock(g_smc_mutex);
-        const auto it = g_smc_owner.find(self);
-        if (it != g_smc_owner.end()) {
-            known = true;
-            actor = it->second;
-        }
-    }
-    if (actor < 0 && !known) {
-        for (int i = 0; i < kMaxActors && actor < 0; ++i)
-            if (g_ready[i].load(std::memory_order_acquire) && g_slots[i]->owns_smc(self)) actor = i;
-        std::unique_lock lock(g_smc_mutex);
-        if (g_smc_owner.size() > 4096) g_smc_owner.clear();
-        g_smc_owner[self] = actor;
-    }
-    if (actor >= 0) g_slots[actor]->smc_update(self, delta, method);
-    else reinterpret_cast<SmcUpdateFn>(g_originals.smc_update)(self, delta, method);
+    reinterpret_cast<SmcUpdateFn>(g_orig_smc_update)(self, delta, method);
+    ForEachReady([&](const Api& slot) { slot.after_smc_update(self); });
 }
 
 // The slot running a component's playback service claims its weight writes;
@@ -188,18 +151,6 @@ __declspec(noinline) void __fastcall ClothSetWeight(void* self, float requested,
 }
 #endif
 
-void __fastcall MorphJob(void* self, void* smc, void* data, void* method) {
-    const int actor = ClaimingActor(smc);
-    if (actor >= 0) g_slots[actor]->morph_job(self, smc, data, method);
-    else reinterpret_cast<JobFn>(g_originals.morph_job)(self, smc, data, method);
-}
-
-void __fastcall SpecialJob(void* self, void* smc, void* data, void* method) {
-    const int actor = ClaimingActor(smc);
-    if (actor >= 0) g_slots[actor]->special_job(self, smc, data, method);
-    else reinterpret_cast<JobFn>(g_originals.special_job)(self, smc, data, method);
-}
-
 // --- setup ---------------------------------------------------------------------
 // What slots call as "the original". Grounder support needs both callbacks.
 EiemSlot::Originals SlotOriginals() {
@@ -209,35 +160,20 @@ EiemSlot::Originals SlotOriginals() {
     return originals;
 }
 
-void InstallFaceHooks() {
-    if (g_face_hooked || !g_available) return;
-#if defined(__ANDROID__)
-    // SMC.SetPose owns a paused/overridden tracker and completes managed jobs.
-    // There are no native morph job detours or nullable hook targets here.
-    g_face_hooked = g_slots[0]->prepare_face(nullptr);
-    if (!g_face_hooked) HostLog("VMD face unavailable: managed SMC contract missing");
-    if (g_face_hooked) for (int i = 1; i < kMaxActors; ++i)
-        if (g_ready[i].load(std::memory_order_acquire)) g_slots[i]->prepare_face(nullptr);
-    return;
-#else
+void PrepareFaces() {
+    if (g_face_prepared || !g_available) return;
     EiemSlot::FaceTargets targets;
-    if (!g_slots[0]->prepare_face(&targets)) return;
-    auto& update = g_originals.smc_update;
-    auto& job = g_originals.morph_job;
-    auto& special = g_originals.special_job;
-    const bool ok = CreateHook(targets.smc_update, "SkeletalMorphCore.Update", reinterpret_cast<void*>(&SmcUpdate), &update) &&
-        CreateHook(targets.morph_job, "DoEvaluateMorphToBoneJob", reinterpret_cast<void*>(&MorphJob), &job) &&
-        CreateHook(targets.special_job, "DoEvaluateSpecialMorphToBoneJob", reinterpret_cast<void*>(&SpecialJob), &special);
-    // Trampolines are published before any slot can claim an SMC.
-    ForEachReady([](const Api& slot) { slot.set_originals(SlotOriginals()); });
-    if (!ok) {
-        HostLog("VMD facial morphs unavailable (SkeletalMorphCore hooks incomplete)");
+    if (!g_slots[0]->prepare_face(&targets)) {
+        HostLog("VMD face unavailable: avatar configuration metadata missing");
         return;
     }
-    g_face_hooked = true;
+    // The director also drives the face if SMC.Update is absent or throttled.
+    if (!targets.smc_update || !CreateHook(targets.smc_update, "SkeletalMorphCore.Update",
+            reinterpret_cast<void*>(&SmcUpdate), &g_orig_smc_update))
+        HostLog("SMC update callback unavailable; applying VMD face on the director clock");
+    g_face_prepared = true;
     for (int i = 1; i < kMaxActors; ++i)
         if (g_ready[i].load(std::memory_order_acquire)) g_slots[i]->prepare_face(nullptr);
-#endif
 }
 
 bool ValidActor(int actor) {
@@ -338,7 +274,7 @@ bool EnsureActor(int actor) {
     }
     slot.set_originals(SlotOriginals());
     slot.set_options(g_options);
-    if (g_face_hooked) slot.prepare_face(nullptr);
+    if (g_face_prepared) slot.prepare_face(nullptr);
     g_ready[actor].store(true, std::memory_order_release);
     return true;
 }
@@ -346,7 +282,7 @@ bool EnsureActor(int actor) {
 void SetOptions(const Options& options) {
     g_options = options;
     ForEachReady([&](const Api& slot) { slot.set_options(options); });
-    if (options.face) InstallFaceHooks();
+    if (options.face) PrepareFaces();
 }
 
 void Load(int actor, const std::string& motion_utf8, const std::string& face_utf8) {
@@ -369,7 +305,6 @@ bool FaceFallback(int actor) {
 void SetTarget(int actor, void* entity, void* animator, void* movement) {
     if (!ValidActor(actor)) return;
     g_slots[actor]->set_target(entity, animator, movement);
-    ResetSmcOwners();
 }
 
 void SetSharedAnchor(bool valid, const float position[3], const float rotation[4]) {
@@ -383,7 +318,6 @@ void SetActorAnchor(int actor, bool valid, const float position[3], const float 
 
 bool Start(int actor, const char* reason) {
     if (!ValidActor(actor)) return false;
-    ResetSmcOwners();
     return g_slots[actor]->start(reason);
 }
 

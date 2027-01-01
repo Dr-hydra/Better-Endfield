@@ -21,8 +21,8 @@ resolution, worker loop) are re-implemented in `eiem_slot.inc`.
 - `eiem_body.cpp`: installs each hook once through the Host and offers every
   callback to the slots; EIEM's own ownership checks make only the slot that
   drives that character act. SkeletalMorphCore instances are mapped to slots by
-  their first face bone (under the slot's rig root) instead of EIEM's
-  "first SMC seen" rule.
+  the entity's current `get_skMorphCom().m_core` reference. Each slot owns
+  its avatar binding and its independent snapshot for restoration.
 - `eiem_body.h`: the only header `module.cpp` sees.
 
 ## Local patches (search for `BE-PATCH`)
@@ -33,14 +33,12 @@ resolution, worker loop) are re-implemented in `eiem_slot.inc`.
 | `il2cpp_api.h` | `Log` forward declaration is `static` | EIEM is one TU inside the Camera DLL |
 | `globals.h` | `Log` forwards to the shared camera trace queue | same; DirectVmd diagnostics are verbose |
 | `vmd_parser.h` | `LoadVmd` opens the path as UTF-8 via `_wfopen_s` | library paths may contain CJK characters |
-| `smc_face.h` | `morphMappingNames` has no fixed-offset fallback | a missing field disables the name table instead of reading 0x38 |
-| `smc_face.h` | no permanent eye look-at disable when an SMC is first confirmed | the ghost rig saves/disables/restores it for the playback owner |
+| `ghost_rig.h` | shares unique skeleton records with the facial solver and checks the named eye look-at field before use | Facial rest positions and rotations stay in the same local space as the rig. |
 | `ghost_rig.h` | camera references accept zero displacement | a stationary actor still contributes a live anchor, height and terrain offset |
 | `direct_vmd_runtime.h` | wider bounded UTF-8 work paths, checked by the caller, and file-level diagnostics | slot workers report actual mapped channels after resolving face overrides |
 | `ghost_rig.h` | `g_beFixedAnchor*`: optional shared stage origin, no first-frame placement | squad playback keeps the formation authored in multi-dancer VMDs; squad follow sets one per actor instead |
 | `cloth.h` | main-thread check uses `g_beMainThreadId` instead of the game window | no window handle in the slot |
 | `cloth.h` | includes `compat/cloth_be.h` instead of `cloth/core/cloth_collision.h`; service gated by the cloth mode; freeze mode and one-time collider report in the tick loop | custom models replace meshes, so the outfit-specific enhancement is not used |
-| `smc_face.h` | mouth aliases 「ワ」→あ, 「口横広げ」→い; grin morphs 「にやり」「にやり２」→ `mouth_happy_s/m_ctrl` | face VMDs made for models without あいうえお still move the mouth |
 | `direct_vmd_runtime.h` | `SetMotionMultiplier` accepts 0 (upstream floor was 0.05) | Users can disable authored displacement. |
 | `animation.h`, `ghost_rig.h` | `g_beAllowMovement` leaves the game Animator and root active and reads the live anchor each frame | Players can move and turn while dancing. Foot contact and height filtering follow the moving root on slopes and stairs. |
 | `direct_vmd_pose.h` | `DirectVmdMovingPlacement` cancels horizontal clip travel while keeping vertical alignment | The body, foot targets and camera use the same moving reference on both platforms. |
@@ -57,8 +55,19 @@ disabled state, so the playback gate stays idle, and adds the cloth mode
 - `MovementComponent.m_bipedIK` / `currentFloor` start unresolved (-1) and are only
   set from metadata. `ComputeFloorDist` is used only after the `FindFloorResult`
   field layout (bool@0, bool@1, float@8, Vector3@0x10, Vector3@0x1C) is verified.
-- SkeletalMorphCore hooks are installed only when every SMC field EIEM reads is
-  found by name.
+- Windows and Android share `compat/face_player.h` and `compat/morph_map.h`.
+  The original `upstream/smc_face.h` is retained for reference only.
+  The avatar's `basePoseConfig` supplies the bone IDs. The neutral local
+  positions and quaternions come from `Avatar.humanDescription.skeleton`,
+  matched by unique transform name. Channels resolve through `morphMappingNames`
+  and `morphMappingCfgs`. The player reads prepared SMC deltas when their bone
+  IDs match the corresponding configuration rows. The input buffers stay
+  intact. Each sample starts from neutral, including explicit zero weights.
+  Unsupported clips leave the game expression alone. On release the saved
+  entry pose is applied only to the same owner and rig.
+- The game runs its own morph jobs with the original data. The optional
+  `SkeletalMorphCore.Update` callback reapplies the current face after
+  `CompleteJob`. The director also drives the face when updates are skipped.
 - The worker follows the Camera module's MMD director clock; timeline jumps are
   published as EIEM seeks and loop wraps as loop cycles. EIEM's own audio and
   camera followers are no-ops (music: Music module; camera: free camera VMD).
@@ -90,7 +99,7 @@ disabled state, so the playback gate stays idle, and adds the cloth mode
 `eiem_slot.inc` selects `compat/android_slot.inc` only on Android. The PC
 runtime, including its real SEH guards, remains in the other branch. Android
 does not redefine SEH as C++ exceptions and does not execute the PC's object,
-array, NativeArray, or MethodInfo offset reads. Reference `init.h`/`trojan.h`
+array, NativeArray, or MethodInfo offset reads. Reference `init.h`, `trojan.h` and `smc_face.h`
 remain uncompiled and unchanged.
 
 This is a managed DirectVmd adapter, not a claim that the PC GhostRig/FinalIK
@@ -104,7 +113,7 @@ the PC source-preset/PMX configuration command interface is not wired here.
 `compat/android_managed_features.inc` resolves concrete classes, fields and
 method signatures through `BE_HostApiV2`. Retained objects and temporary boxes
 are pinned with host GC handles. Box payloads come from host `object_unbox`;
-there are no `+16`/array-data-offset substitutes. Generic List/NativeArray
+there are no `+16`/array-data-offset substitutes. Generic list
 methods are resolved by name and complete signatures on their actual managed
 instances using named IL2CPP metadata exports, then invoked through the host.
 Missing or ambiguous metadata closes the affected feature. `il2cpp_free`
@@ -117,15 +126,14 @@ originals; without it, Stable refuses components requiring that restoration.
 | Body FK, root, fingers, eyes | Worker calls shared DirectVmd sampling; main-thread `PublishClock` calls `Apply`, evaluates owned POD poses and writes Unity transforms via managed setters. `Avatar.humanDescription.skeleton` supplies neutral positions/rotations/scales; an animated entry pose is not used as a bind fallback. Missing required humanoid/Avatar metadata rejects Start. Optional missing bones are skipped. |
 | Twist bones | Hierarchy/name lookup finds the PC's eight `Bip001_*Twist*` transforms. Shared signed-twist extraction and axis-angle math distribute each source twist 50/50 over its verified pair. Natural Avatar local rotations provide the bind; entry rotations are restored on Stop. Missing pairs disable that channel. |
 | Leg / toe IK and knee mix | `SolveLeg` is an independent POD two-segment solve using shared reach projection and knee direction blending; toe tracks use shared `DirectVmdSolveToeAim`. It honors sampled foot IK switches. It does not call PC native FinalIK solver layouts. A host hook on named `RootMotion.dll / RootMotion.FinalIK.BipedIK.UpdateSolver` skips only the active actor's solve, identified through managed transform ancestry; other actors pass through. The hook is required so later native solves cannot overwrite the adapter's pose. |
-| Game SMC expressions | Entity `get_skMorphCom` and named component `m_core` identify the actor's SMC. Shared PC vowel/alias rules and 21 expression aliases become managed `MorphCtrlValue` lists and `SkeletalMorphPose`; controllers absent from the avatar's `morphMappingNames` are skipped. The adapter calls SMC `SetPose`, `Update(0)` and `CompleteJob`, reserves/pauses metadata-resolved `DefaultEx2`, and pauses emotion progression. It snapshots seven tracker/transition buffers plus original override/pause flags and restores them on Stop. Buffer identity and initialization are checked before restore; rebuilt/disposed buffers are not accessed. Native SMC job detours are not installed. Actual game SMC tick ordering remains unverified on device. |
+| Game SMC expressions | The shared player reads named avatar fields and writes local positions and rotations after job completion. There are no writes to morph tables, tracker buffers or emotion flags. An unavailable binding leaves native facial animation active. |
 | Cloth Game / Stable / Freeze | Game performs no takeover. Stable uses named simulate-weight/pose-ratio setters; Freeze disables the component. Both capture serialized values, public property values and enabled state, park verified non-humanoid root anchors at Avatar local poses, and restore originals. Restoration reads values back; failures retain originals and block a new session/mode change. Missing root-list/Avatar metadata closes the anchor subfeature explicitly. PC native caller-address weight guarding, process startup/LOD auditing, collider reporting and collider adjustment are not replicated. |
 | Terrain | `compat/android_terrain.inc` resolves `MovementComponent.ComputeFloorDist` (seven exact argument types), with named `FindFloor` as a fallback. A verified nested value class `FindFloorResult` is allocated/pinned by the host; its unboxed payload is the managed out/ref argument. `Clear`, `IsWalkableFloor`, `get_floorNormal`, and named `isHit`/`floorDist`/`floorHit` plus `RaycastHit.m_Point` read the result. Five probes per foot feed the shared plane clustering/contact/height-filter state; root height, IK/toe targets, normals and camera terrain offset receive its output. Pause holds state; seeks reset it. No raw struct size/offset assumptions or native Grounder callbacks are used. This is the shared POD terrain solver with game floor queries, not a port of PC's native Grounder hybrid cache/height heuristics. Metadata/boxing/query failures close terrain only and report a specific reason. |
 | Playback / four actors | Real file loading and shared sampling run on per-slot `std::thread` workers with condition variables and director clock publication. Unity/SMC/cloth calls stay on the game thread captured during Initialize. Stop/Start works without worker Shutdown, including background restart. Shutdown only joins workers under its process-shutdown contract. Camera/Actions pose leases remain owned by the parent integration. |
 
-The unused Android entries in the slot's desktop hook callback table are not
-substitutes for these features: pose, SMC and cloth work runs through the
-managed paths above. `eiem_body.cpp::InstallFaceHooks` has an explicit Android
-managed-prepare branch and never attempts to hook empty face targets.
+The Android and Windows adapters register the same optional SMC update
+callback. They pass the two eye transforms to the shared solver so eye aim
+can still follow the VMD skeletal channels.
 
 `EiemBody::TerrainAvailable(actor)` and `TerrainUnavailableReason(actor)` expose
 the actual per-actor terrain contract for the parent camera/UI status flow.
@@ -165,8 +173,9 @@ The script checks all four slots and `eiem_body.cpp` using NDK 27.2 clang++
 warnings treated as errors. It builds/runs two native host fixtures against
 owned synthetic managed objects, never loading or attaching to a game:
 
-- Avatar neutral bind independent of an animated entry pose; real managed SMC
-  call path, opaque tracker restore, pause restore, eight twist targets,
+- Avatar neutral bind independent of an animated entry pose, facial replay
+  from different expressions, zero weights, aliases, SMC replacement, entry
+  pose restoration, eight twist targets,
   independent leg/toe math, Stable/Freeze numeric/enabled/root-anchor restore,
   managed-exception gating, GC pin cleanup, CP932 and UTF-16. The terrain-focused
   extension verifies boxed/out-ref queries, rejected non-walkable hits, root and

@@ -145,6 +145,7 @@ std::string Name(const Pin& object) {
 }
 bool CaptureNaturalBind(const std::vector<Pin>& nodes) {
   avatarLocalPoses.clear();
+  face.bindPose.clear();
   if (!host->copy_managed_string || nodes.empty()) return false;
   const char* assembly="UnityEngine.AnimationModule.dll";
   const auto avatarGetter=ResolveMethod(assembly,"UnityEngine","Animator","get_avatar","","UnityEngine.Avatar",0);
@@ -172,6 +173,7 @@ bool CaptureNaturalBind(const std::vector<Pin>& nodes) {
         !FieldValue(scaleField,bone,record.scale) || !eiem_source::Finite(record.local.position) ||
         !Finite(record.local.rotation) || !eiem_source::Finite(record.scale)) return false;
     if (!local.emplace(text,record).second) return false;
+    face.bindPose.emplace(text, record.local);
   }
   const auto scaleGetter=ResolveMethod("UnityEngine.CoreModule.dll","UnityEngine","Transform","get_lossyScale","","UnityEngine.Vector3",0);
   VmdVec3 rootScale{};
@@ -260,208 +262,18 @@ void ApplyTwists(const DirectVmdSampleFrame& frame) {
 
 constexpr const char* kGame = "Gameplay.Beyond.dll";
 constexpr const char* kSmcNs = "Beyond.Gameplay.Core";
-constexpr const char* kPoseNs = "Beyond.Gameplay.View.SkeletalMorph";
-constexpr const char* kTracker = "Beyond.Gameplay.Core.ESkeletalMorphTrackerType";
-constexpr const char* kPoseType = "Beyond.Gameplay.View.SkeletalMorph.SkeletalMorphPose";
-constexpr const char* kCtrlType = "Beyond.Gameplay.View.SkeletalMorph.MorphCtrlValue";
-struct FaceBuffer {
-  Pin array, original;
-  const void* setter = nullptr;
-  const void* field = nullptr;
-  const void* equals = nullptr;
-};
-struct FaceState {
-  Pin owner, component, core, pose;
-  BE_ResolvedClassV1 ctrlClass{};
-  const void* ctorCtrl = nullptr;
-  const void* setPose = nullptr;
-  const void* update = nullptr;
-  const void* complete = nullptr;
-  const void* inited = nullptr;
-  const void* setOverride = nullptr;
-  const void* setPause = nullptr;
-  const void* setEmotionPause = nullptr;
-  bool originalOverride = false, originalPause = false, originalEmotionPause = false;
-  std::set<std::string> controllers;
-  int tracker = 0;
-  std::array<FaceBuffer, 7> snapshots;
-  bool changed = false;
-  bool ready = false;
-} face;
-bool FaceRestore() {
-  if (!face.changed) return true;
-  if (!Alive(face.owner.object)) { face = {}; return true; }
-  if (!ManagedCall(face.complete, face.core, nullptr)) return false;
-  bool inited = false;
-  if (!ManagedRead(face.inited, face.core, inited) || !inited) {
-    // Release/rebuild disposed the native buffers; never access saved pointers.
-    face = {}; return true;
-  }
-  bool ok = true;
-  for (auto& snapshot : face.snapshots) {
-    Pin current = Field(snapshot.field, face.core);
-    void* currentPayload = current ? host->object_unbox(host->context, current.object) : nullptr;
-    void* compareArgs[] = {currentPayload};
-    bool sameBuffer = false;
-    if (!currentPayload || !ManagedRead(snapshot.equals, snapshot.array, sameBuffer, compareArgs) || !sameBuffer) {
-      Log("SMC rebuilt native buffers; old tracker snapshot discarded"); face = {}; return true;
-    }
-  }
-  for (auto& snapshot : face.snapshots) {
-    void* payload = host->object_unbox(host->context, snapshot.original.object);
-    void* args[] = {&face.tracker, payload};
-    ok &= payload && ManagedCall(snapshot.setter, snapshot.array, args);
-  }
-  bool reset = false;
-  void* overrideArgs[] = {&face.tracker,&face.originalOverride};
-  void* pauseArgs[] = {&face.tracker,&face.originalPause,&reset};
-  void* emotionArgs[] = {&face.originalEmotionPause};
-  ok &= ManagedCall(face.setOverride,face.core,overrideArgs) && ManagedCall(face.setPause,face.core,pauseArgs) &&
-      ManagedCall(face.setEmotionPause,face.core,emotionArgs);
-  if (ok) face.changed = false;
-  else Log("SMC restoration pending; retaining owned snapshots");
-  return ok;
-}
 bool CaptureFace() {
-  if (!options.face || !metadata.Ready() || !host->resolve_class || !host->object_new || !host->string_new) return false;
-  face = {};
-  face.owner=Pin(entity.object);
-  if (!face.owner) return false;
-  const auto getComponent = ResolveMethod(kGame, kSmcNs, "Entity", "get_skMorphCom", "", "Beyond.Gameplay.View.SkeletalMorphComponent", 0);
-  void* value = nullptr;
-  if (!ManagedCall(getComponent, entity, nullptr, &value) || !(face.component = Pin(value))) return false;
-  const auto coreField = ResolveField(kGame, "Beyond.Gameplay.View", "SkeletalMorphComponent", "m_core", "Beyond.Gameplay.Core.SkeletalMorphCore");
-  face.core = Field(coreField, face.component);
-  if (!face.core) return false;
-  face.complete = ResolveMethod(kGame, kSmcNs, "SkeletalMorphCore", "CompleteJob", "", "System.Void", 0);
-  face.inited = ResolveMethod(kGame, kSmcNs, "SkeletalMorphCore", "get_IsInited", "", "System.Boolean", 0);
-  face.update = ResolveMethod(kGame, kSmcNs, "SkeletalMorphCore", "Update", "System.Single", "System.Void", 1);
-  const std::string setParams = std::string(kPoseType) + "|" + kTracker + "|System.Single";
-  face.setPose = ResolveMethod(kGame, kSmcNs, "SkeletalMorphCore", "SetPose", setParams.c_str(), "System.Void", 3);
-  const auto trackerField = ResolveField(kGame, kSmcNs, "ESkeletalMorphTrackerType", "DefaultEx2", kTracker);
-  Pin none;
-  bool inited = false;
-  if (!face.complete || !face.update || !face.setPose || !ManagedRead(face.inited, face.core, inited) || !inited ||
-      !FieldValue(trackerField, none, face.tracker) || face.tracker < 0 || face.tracker > 64) return false;
-  if (!ManagedCall(face.complete, face.core, nullptr)) return false;
-  const auto getOverride = ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","GetIsOverridedTracker",kTracker,"System.Boolean",1);
-  const auto getPause = ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","GetTrackerAnimationPause",kTracker,"System.Boolean",1);
-  const auto emotionPause = ResolveField(kGame,kSmcNs,"SkeletalMorphCore","m_pauseEmotion","System.Boolean");
-  const std::string overrideParams=std::string(kTracker)+"|System.Boolean";
-  const std::string pauseParams=overrideParams+"|System.Boolean";
-  face.setOverride=ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","SetIsOverridedTracker",overrideParams.c_str(),"System.Void",2);
-  face.setPause=ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","SetTrackerAnimationPause",pauseParams.c_str(),"System.Void",3);
-  face.setEmotionPause=ResolveMethod(kGame,kSmcNs,"SkeletalMorphCore","SetMorphEmotionPause","System.Boolean","System.Void",1);
-  void* trackerArgs[]={&face.tracker};
-  if (!face.setOverride || !face.setPause || !face.setEmotionPause ||
-      !ManagedRead(getOverride,face.core,face.originalOverride,trackerArgs) ||
-      !ManagedRead(getPause,face.core,face.originalPause,trackerArgs) ||
-      !FieldValue(emotionPause,face.core,face.originalEmotionPause)) return false;
-  static const char* fields[] = {"m_tracks", "m_tracksDoubleBuffer", "m_transitionTracks", "m_transitionTracksDoubleBuffer",
-      "m_transitionCurrentTrackAnim", "m_transitionCurrent", "m_transitionNext"};
-  static const char* types[] = {"Beyond.Gameplay.Core.FSkeletalMorphTracker", "Beyond.Gameplay.Core.FSkeletalMorphTracker",
-      "Beyond.Gameplay.Core.FSkeletalMorphTracker", "Beyond.Gameplay.Core.FSkeletalMorphTracker",
-      "Beyond.Gameplay.Core.FMorphAnimTransitionRuntime", "Beyond.Gameplay.Core.FMorphCurrentEmotionTransitionRuntime",
-      "Beyond.Gameplay.Core.FMorphEmotionTransitionRuntime"};
-  for (size_t i = 0; i < face.snapshots.size(); ++i) {
-    auto& snapshot = face.snapshots[i];
-    const std::string arrayType = std::string("Unity.Collections.NativeArray<") + types[i] + ">";
-    snapshot.field = ResolveField(kGame, kSmcNs, "SkeletalMorphCore", fields[i], arrayType.c_str());
-    snapshot.array = Field(snapshot.field, face.core);
-    snapshot.equals = RuntimeMethod(snapshot.array, "Equals", "System.Boolean", {arrayType.c_str()});
-    int length = 0;
-    const auto getLength = RuntimeMethod(snapshot.array, "get_Length", "System.Int32", {});
-    if (!ManagedRead(getLength, snapshot.array, length) || face.tracker >= length || length > 128) return false;
-    const auto getter = RuntimeMethod(snapshot.array, "get_Item", types[i], {"System.Int32"});
-    snapshot.setter = RuntimeMethod(snapshot.array, "set_Item", "System.Void", {"System.Int32", types[i]});
-    void* args[] = {&face.tracker};
-    if (!getter || !snapshot.setter || !snapshot.equals || !ManagedCall(getter, snapshot.array, args, &value) || !(snapshot.original = Pin(value))) return false;
-  }
-  Pin avatar = Field(ResolveField(kGame,kSmcNs,"SkeletalMorphCore","morphData","Beyond.Gameplay.Core.SkeletalMorphAvatarData"),face.core);
-  Pin names = Field(ResolveField(kGame,kSmcNs,"SkeletalMorphAvatarData","morphMappingNames","System.String[]"),avatar);
-  int nameCount = 0;
-  if (!names || !host->copy_managed_string || !Read(ArrayLength,names.object,nameCount) || nameCount < 1 || nameCount > 4096) return false;
-  for (int i = 0; i < nameCount; ++i) {
-    Pin name = ArrayItem(names,i); char text[256]{};
-    if (name && host->copy_managed_string(host->context,name.object,text,sizeof(text)) > 0) face.controllers.insert(text);
-  }
-  BE_ResolvedClassV1 poseClass{};
-  if (host->resolve_class(host->context, kGame, kPoseNs, "SkeletalMorphPose", &poseClass) != BE_Result_Ok ||
-      host->resolve_class(host->context, kGame, kPoseNs, "MorphCtrlValue", &face.ctrlClass) != BE_Result_Ok) return false;
-  face.pose = Pin(host->object_new(host->context, poseClass.class_info));
-  const auto poseCtor = ResolveMethod(kGame, kPoseNs, "SkeletalMorphPose", ".ctor", "", "System.Void", 0);
-  face.ctorCtrl = ResolveMethod(kGame, kPoseNs, "MorphCtrlValue", ".ctor", "System.String|System.Single", "System.Void", 2);
-  if (!face.pose || !face.ctorCtrl || !ManagedCall(poseCtor, face.pose, nullptr)) return false;
-  face.ready = true;
-  return true;
+  face.resolveArray = [](void* value, const void*& length, const void*& item) {
+    Pin array(value);
+    length = RuntimeMethod(array, "get_Length", "System.Int32", {});
+    item = RuntimeMethod(array, "get_Item", "Beyond.Gameplay.Core.FSkeletalMorphBoneData", {"System.Int32"});
+  };
+  return options.face && face.api.Resolve(host) && face.Bind(entity.object,
+      bones[size_t(Id::LeftEye)].transform.object, bones[size_t(Id::RightEye)].transform.object);
 }
-
-bool AddControl(const Pin& list, const char* controller, float weight) {
-  Pin text(host->string_new(host->context, controller));
-  Pin control(host->object_new(host->context, face.ctrlClass.class_info));
-  void* ctorArgs[] = {text.object, &weight};
-  if (!text || !control || !ManagedCall(face.ctorCtrl, control, ctorArgs)) return false;
-  const auto add = RuntimeMethod(list, "Add", "System.Void", {kCtrlType});
-  void* payload = host->object_unbox(host->context, control.object);
-  void* addArgs[] = {payload};
-  return payload && ManagedCall(add, list, addArgs);
-}
-void ApplyFace(const DirectVmdSampleFrame& frame) {
-  if (!face.ready || !options.face) return;
-  if (!ManagedCall(face.complete, face.core, nullptr)) return;
-  std::map<std::string, float> weights;
-  float mouth[5]{};
-  static const char* mouthNames[] = {u8"あ",u8"い",u8"う",u8"え",u8"お"};
-  for (size_t i = 0; i < 5; ++i) DirectVmdFindMorphWeight(frame, mouthNames[i], &mouth[i]);
-  for (const auto& alias : kDirectVmdMouthAliases) {
-    float value = 0;
-    if (DirectVmdFindMorphWeight(frame, alias.name, &value)) mouth[alias.shape] = std::max(mouth[alias.shape], value);
-  }
-  float total = 0;
-  for (float& value : mouth) { value = std::isfinite(value) ? std::clamp(value,0.0f,1.0f) : 0; total += value; }
-  const char* vowels[] = {"A", "I", "U", "E", "O"};
-  for (size_t i = 0; i < 5; ++i) weights[vowels[i]] = mouth[i] / std::max(total, 1.0f);
-  for (const auto& rule : kAndroidMorphMap) {
-    float value = 0;
-    if (!DirectVmdFindMorphWeight(frame, rule.source, &value)) continue;
-    value = std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0;
-    for (const char* target : rule.targets) if (target) weights[target] = std::max(weights[target], value);
-  }
-  std::array<Pin, 6> lists;
-  const char* properties[] = {"get_browValueL", "get_browValueR", "get_eyeValueL", "get_eyeValueR", "get_mouthValue", "get_otherValue"};
-  const char* listType = "System.Collections.Generic.List<Beyond.Gameplay.View.SkeletalMorph.MorphCtrlValue>";
-  for (size_t i = 0; i < lists.size(); ++i) {
-    const auto getter = ResolveMethod(kGame, kPoseNs, "SkeletalMorphPose", properties[i], "", listType, 0);
-    void* value = nullptr;
-    if (!ManagedCall(getter, face.pose, nullptr, &value) || !(lists[i] = Pin(value)) ||
-        !ManagedCall(RuntimeMethod(lists[i], "Clear", "System.Void", {}), lists[i], nullptr)) {
-      Log("SMC pose list contract unavailable"); FaceRestore(); face.ready = false; return;
-    }
-  }
-  for (const auto& [name, weight] : weights) {
-    if (!face.controllers.count(name)) continue; // Explicitly absent on this avatar.
-    size_t list = 4;
-    if (name.rfind("brow_",0) == 0) list = name.find("_L_") != std::string::npos ? 0 : 1;
-    else if (name.rfind("eye_",0) == 0) list = name.find("_L_") != std::string::npos ? 2 : 3;
-    if (!AddControl(lists[list], name.c_str(), weight)) { FaceRestore(); face.ready = false; return; }
-  }
-  float weight = 1, dt = 0;
-  void* args[] = {face.pose.object, &face.tracker, &weight};
-  face.changed = true;
-  // Pause the original emotion progression and reserve this exact tracker.
-  // Subsequent game Update ticks evaluate the authored pose instead of advancing
-  // its animation/transition. Stop restores both opaque data and control flags.
-  bool enabled=true, reset=false;
-  void* overrideArgs[]={&face.tracker,&enabled};
-  void* pauseArgs[]={&face.tracker,&enabled,&reset};
-  void* emotionArgs[]={&enabled};
-  if (!ManagedCall(face.setOverride,face.core,overrideArgs) || !ManagedCall(face.setPause,face.core,pauseArgs) ||
-      !ManagedCall(face.setEmotionPause,face.core,emotionArgs)) { FaceRestore(); face.ready=false; return; }
-  if (!ManagedCall(face.setPose, face.core, args)) { FaceRestore(); face.ready = false; return; }
-  void* updateArgs[] = {&dt};
-  if (!ManagedCall(face.update, face.core, updateArgs) || !ManagedCall(face.complete, face.core, nullptr)) {
-    Log("SMC evaluation failed"); FaceRestore(); face.ready = false;
-  }
+bool ApplyFace(const DirectVmdSampleFrame& frame) {
+  return options.face && face.Apply(entity.object, frame,
+      bones[size_t(Id::LeftEye)].transform.object, bones[size_t(Id::RightEye)].transform.object);
 }
 
 struct ClothState {

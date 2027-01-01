@@ -48,10 +48,20 @@ int main(){
   auto solve=reinterpret_cast<void(*)(void*,void*)>(bipedDetour);assert(solve);
   solve(bipeds[0],nullptr);assert(originalBipedCalls==0);
   auto* other=New(FindClass("BipedIK"));other->root=New(FindClass("Transform"));solve(other,nullptr);assert(originalBipedCalls==1);
-  assert(setPoseCalls>=4&&faceUpdates>=4);
+  auto update=reinterpret_cast<void(*)(void*,float,void*)>(smcDetour);assert(update&&hookCalls==2);
+  for(int i=0;i<4;++i){
+    auto* core=owners[i]->fields.at("skMorphCom")->fields.at("m_core");
+    auto* mouth=core->fields.at("test_mouth");
+    assert(std::abs(mouth->position.x-.035f)<1e-5f);
+    update(core,.016f,nullptr);assert(std::abs(mouth->position.x-.035f)<1e-5f);
+  }
+  auto* spectator=MakeSmc(New(FindClass("Entity")));
+  update(spectator,.016f,nullptr);
+  assert(faceUpdates==5&&completedFaces>=4&&std::abs(spectator->fields.at("test_mouth")->position.x-.83f)<1e-5f);
   for(int i=0;i<4;++i){Body::Stop(i,"offline-background");assert(animators[i]->enabled);assert(!Body::Active(i));assert(Body::Start(i,"offline-restart"));}
   for(int n=0;n<15;++n){Body::PublishClock(.1,false);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
   options.face=false;options.motion_scale=0;Body::SetOptions(options);
+  for(auto* owner:owners)assert(std::abs(owner->fields.at("skMorphCom")->fields.at("m_core")->fields.at("test_mouth")->position.x-.55f)<1e-5f);
   Body::Load(0,path,corrupt);WaitLoad(0);assert(Body::Start(0,"stationary"));
   assert(!Body::FaceFallback(0));assert(Body::DurationSeconds(0)==1);
   for(int n=0;n<20;++n){Body::PublishClock(0,false);std::this_thread::sleep_for(std::chrono::milliseconds(2));}

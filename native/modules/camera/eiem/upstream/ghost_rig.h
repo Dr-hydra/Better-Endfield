@@ -1959,7 +1959,7 @@ static bool GhostRig_IsComponentUnderOwner(void *component,
 
 static bool GhostRig_AcquireEyeLookAtOwnership(void *ownerRoot) {
   if (!GhostRig_RequireMainThread("GhostRig.AcquireEyeLookAt", false) ||
-      !ownerRoot)
+      !ownerRoot || OFF_smcEyeLookAt < 0)
     return false;
 
   void *smc = GhostRig_GetHandleTarget(s_ghostRig.eyeSmcHandle);
@@ -3097,6 +3097,14 @@ static bool GhostRig_CaptureNaturalBindPose(
         reinterpret_cast<void *>(ownerCharacter), status,
         GetCurrentThreadId());
     return false;
+  }
+
+  // BE-PATCH(face-bind): face transforms use the same local bind space as
+  // the body. Do not derive a rest rotation from SMC configuration angles.
+  g_facePlayer.bindPose.clear();
+  for (const auto& [name, bone] : records) {
+    if (nameCounts.at(name) == 1)
+      g_facePlayer.bindPose.emplace(name, DirectVmdLocalPosePod{bone.position, bone.rotation});
   }
 
   GhostTargetBindPose target[DIRECT_VMD_BONE_COUNT] = {};
