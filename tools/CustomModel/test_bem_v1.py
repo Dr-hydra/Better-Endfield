@@ -74,6 +74,29 @@ class BemTests(unittest.TestCase):
         report = backfill_baselines(self.path, map_path=mapping)
         self.assertEqual((report['unmatched'], report['written']), (1, 0))
         self.assertNotIn('game_baseline', bem.read_package(self.path)[0])
+        batch = self.path.parent / 'batch'
+        output = batch / 'updated'
+        for name in ('first', 'second'):
+            (batch / name).mkdir(parents=True)
+            self.b.m['package_id'] = 'test.' + name
+            self.b.write(batch / name / 'same.bem')
+        report = backfill_baselines(batch, baseline, output=output)
+        self.assertEqual((report['written'], report['failed']), (2, 0))
+        self.assertEqual(len({item['output'] for item in report['files']}), 2)
+        for name in ('first', 'second'):
+            self.assertNotIn('game_baseline', bem.read_package(batch / name / 'same.bem')[0])
+            updated = bem.read_package(output / name / 'same.bem')[0]
+            self.assertEqual(updated['package_id'], 'test.' + name)
+            self.assertEqual(updated['game_baseline'], baseline)
+        self.assertEqual(len(backfill_baselines(batch, baseline, output=output, dry_run=True)['files']), 2)
+        broken = batch / 'bad.bem'
+        broken.write_bytes(b'broken')
+        partial = backfill_baselines(batch, baseline, output=output)
+        self.assertEqual((partial['status'], partial['written'], partial['failed']), ('partial', 2, 1))
+        self.assertEqual(backfill_baselines(broken, baseline)['status'], 'failed')
+        self.assertEqual(backfill_baselines(output, baseline)['status'], 'unchanged')
+        with self.assertRaises(ValueError):
+            backfill_baselines(batch / 'missing', baseline)
 
     @uses_validator
     def test_game_baseline_absent_is_valid_for_older_packages(self):

@@ -42,8 +42,8 @@ def inspect_source(path, explicit=None, *, prepared=None):
     if zipped and bem_projects.has_package_manifest(path):
         package = bem_projects.read_zip_package(path)
         m = package['manifest']
-        return dict(format='BEM-ZIP-PACKAGE', format_version=str(m.get('format_version', '1.0')),
-                    package=m, entries=[], issues=[], conversion_ready=False,
+        return dict(format='BEM-ZIP-PACKAGE', format_version=FORMAT_VERSIONS[package['minor']],
+                    package=m, entries=[], issues=package['issues'], conversion_ready=False,
                     payload_count=len(package['payloads']), wrapper=package['prefix'])
     if path.suffix.lower() == '.zip' and bem_projects.has_bem_members(path):
         return bem_projects.inspect_bundle(path)
@@ -288,6 +288,36 @@ def load_baseline_map(path):
     return table
 
 
+def _baseline_files(source, output):
+    """Keep source-relative names and avoid re-processing a nested output tree."""
+    source = Path(source)
+    bem.require(source.exists(), 'SET-BASELINE: 输入路径不存在 ' + str(source))
+    root = source if source.is_dir() else source.parent
+    destination = Path(output) if output else None
+    bem.require(destination is None or not destination.is_file(), 'SET-BASELINE: 输出应是目录')
+    if source.is_dir():
+        nested = destination.resolve() if destination else None
+        if nested is not None and root.resolve() not in nested.parents:
+            nested = None
+        files = sorted(path for path in source.rglob('*.bem')
+                       if path.is_file() and (nested is None or not path.resolve().is_relative_to(nested)))
+    else:
+        files = [source]
+    if destination is None:
+        return [(path, path) for path in files]
+    destination_root = destination.resolve()
+    pairs = [(path, destination / path.relative_to(root)) for path in files]
+    inputs = {path.resolve() for path in files}
+    outputs = set()
+    for path, target in pairs:
+        resolved = target.resolve()
+        bem.require(resolved.is_relative_to(destination_root) and resolved not in outputs and
+                    (resolved not in inputs or resolved == path.resolve()),
+                    f'SET-BASELINE: 输出路径冲突或超出目标目录 {target}')
+        outputs.add(resolved)
+    return pairs
+
+
 def backfill_baselines(source, baseline=None, map_path=None, dry_run=False, output=None):
     """Add `game_baseline` to packages that predate the field, without repacking.
 
@@ -296,20 +326,17 @@ def backfill_baselines(source, baseline=None, map_path=None, dry_run=False, outp
     the table does not name is reported as unmatched and never guessed: the
     field is a lookup key, so a wrong value would silently select a wrong repair.
     """
-    source = Path(source)
-    files = [source] if source.is_file() else sorted(path for path in source.rglob('*.bem'))
+    files = _baseline_files(source, output)
     table = None
     if baseline is None:
         known = Path(map_path) if map_path else baseline_map_default()
         bem.require(known is not None and known.is_file(),
                     'SET-BASELINE: 没有批次映射表，请提供 --map 或 --game-baseline')
         table = load_baseline_map(known)
-    destination = Path(output) if output else None
-    bem.require(destination is None or not destination.is_file(), 'SET-BASELINE: 输出应是目录')
     records = []
     counts = dict(written=0, pending=0, skipped=0, unmatched=0, failed=0)
-    for path in files:
-        record = dict(file=str(path), action='', revision='', baseline=None, message='')
+    for path, target in files:
+        record = dict(file=str(path), output=str(target), action='', revision='', baseline=None, message='')
         try:
             manifest, _ = bem.read_package(path, decode=False)
             revision = str((manifest.get('target') or {}).get('revision', ''))
@@ -323,17 +350,23 @@ def backfill_baselines(source, baseline=None, map_path=None, dry_run=False, outp
                 elif dry_run:
                     record.update(action='pending', baseline=chosen)
                 else:
-                    target = None
-                    if destination is not None:
-                        destination.mkdir(parents=True, exist_ok=True)
-                        target = destination / path.name
                     written = bem.set_game_baseline(path, chosen, output=target)
                     record.update(action='written' if written else 'skipped', baseline=chosen)
         except Exception as error:
             record.update(action='failed', message=str(error))
         counts[record['action']] += 1
         records.append(record)
-    return dict(files=records, dry_run=dry_run, **counts)
+    if not records:
+        status = 'empty'
+    elif counts['failed']:
+        status = 'failed' if counts['failed'] == len(records) else 'partial'
+    elif counts['unmatched']:
+        status = 'unmatched'
+    elif counts['pending']:
+        status = 'pending'
+    else:
+        status = 'written' if counts['written'] else 'unchanged'
+    return dict(files=records, dry_run=dry_run, status=status, **counts)
 
 
 def main(argv=None):
@@ -381,57 +414,98 @@ def main(argv=None):
                         help='set-baseline reports what it would write without touching any file')
     args=parser.parse_args(raw_argv)
     result=dict(tool_version=TOOL_VERSION,format_version='1.0/1.1/1.2/1.3/1.4/1.5/1.6',command=args.command,source=str(args.source),success=False,conversion_ready=False,render_verified=False,issues=[])
-    report_path = args.report
-    protected_paths = [args.source, *args.additional] + ([args.output] if args.output else []) + ([args.recipe] if args.recipe else [])
-    if args.deformations: protected_paths.append(args.deformations)
-    if args.preview: protected_paths.append(args.preview)
-    if args.spec: protected_paths.append(args.spec)
-    if args.project: protected_paths.append(args.project)
+    # Only publish failure reports after every indirect input is known. If
+    # preflight itself fails, stdout is still available and no file is touched.
+    report_path = None
     try:
+        protected = {p.resolve() for p in (args.source, *args.additional, args.output, args.recipe,
+                     args.deformations, args.preview, args.spec, args.project, args.map,
+                     args.workspace_source, args.export_output) if p}
+        trees = set()
         bem.require(not (args.ui or args.preview) or args.command in ('pack','pack-zip'),
                     '--preview and --ui apply to pack and pack-zip')
         if args.ui:
-            for dest in (args.output,args.report):
-                bem.require(not dest or not dest.resolve().is_relative_to(args.ui.resolve()), 'Output inside UI directory')
+            trees.add(args.ui.resolve())
+            bem.require(not args.output or not args.output.resolve().is_relative_to(args.ui.resolve()),
+                        'Output inside UI directory')
         if args.preview and args.output:
             bem.require(args.preview.resolve()!=args.output.resolve(), 'Output cannot overwrite preview')
         shape_input = args.deformations
-        if shape_input is None and args.recipe and args.command == 'convert':
+        if args.recipe and args.command in ('convert', 'new-project', 'init-workspace', 'workspace-init'):
+            import bem_tasks
             recipe_data = bem.load_json(args.recipe)
-            if recipe_data.get('deformations'):
+            indirect, assets = bem_tasks.recipe_inputs(args.recipe.resolve(), recipe_data)
+            protected.update(indirect)
+            trees.update(assets)
+            if args.command == 'convert' and args.output:
+                bem.require(args.output.resolve() not in indirect and
+                            not any(args.output.resolve().is_relative_to(tree) for tree in trees),
+                            'Output cannot overwrite recipe inputs')
+            if shape_input is None and recipe_data.get('deformations'):
                 shape_input = args.recipe.resolve().parent / recipe_data['deformations']
-        if shape_input:
+        if shape_input and (args.report or args.command not in ('init-workspace', 'workspace-init')):
             from bem_v13 import author_input_paths
-            protected_paths.extend(author_input_paths(shape_input))
+            protected.update(author_input_paths(shape_input))
         bem.require(not args.additional or args.command=='bundle', 'Additional inputs are only valid for bundle')
         bem.require(not (args.spec or args.project) or args.command == 'target-profile',
                     'Spec/project arguments apply only to target-profile')
         bem.require(not (args.resource or args.platform) or args.command in ('inspect', 'validate'),
                     'Resource/platform filters apply only to inspect/validate')
-        if args.report:
-            paths=protected_paths
-            bem.require(all(args.report.resolve()!=p.resolve() for p in paths), 'Report cannot overwrite input/output/recipe')
+        candidate = args.report
+        if args.command == 'build':
+            import bem_tasks
+            bem.require(not args.output and not args.recipe and not args.deformations,
+                        'BUILD: 输出、配方和形态数据由工程文件保存，请编辑工程')
+            task = bem_tasks.load_task(args.source)
+            protected.update(task['input_paths'])
+            protected.add(task['output'])
+            trees.update(task['input_trees'])
+            if args.game_baseline:
+                task['game_baseline'] = bem.parse_game_baseline(args.game_baseline)
+            candidate = candidate or task['report']
+        if candidate:
+            report = candidate.resolve()
+            if args.command == 'pack' or (args.mode == 'pack' and args.command in
+                                          ('new-project', 'init-workspace', 'workspace-init')):
+                source = args.workspace_source if args.command in ('init-workspace', 'workspace-init') else args.source
+                bem.require(source, 'SOURCE: workspace 初始化需要 --source 输入路径')
+                _, inputs = bem_projects.project_inputs(source)
+                protected.update(inputs)
+                trees.update(p for p in inputs if p.is_dir())
+            if args.command in ('init-workspace', 'workspace-init'):
+                workspace = args.source.resolve()
+                protected.add(workspace / 'export.bemproj.json')
+                trees.update(workspace / name for name in ('source', 'project', 'recipe', 'textures'))
+                if args.export_output:
+                    protected.add((workspace / args.export_output).resolve())
+            if args.command == 'set-baseline':
+                if not args.map and not args.game_baseline:
+                    known = baseline_map_default()
+                    if known:
+                        protected.add(known.resolve())
+                for path, target in _baseline_files(args.source, args.output):
+                    protected.update((path.resolve(), target.resolve()))
+            if args.output and args.command in ('unpack', 'extract-assets', 'import-zip'):
+                trees.add(args.output.resolve())
+            bem.require(not report.is_dir() and report not in protected and
+                        not any(report.is_relative_to(tree) for tree in trees),
+                        'Report cannot overwrite project/input/output/recipe')
+            report_path = candidate
         if args.command in ('init-workspace', 'workspace-init'):
             import bem_tasks
             bem.require(args.workspace_source, 'SOURCE: workspace 初始化需要 --source 输入路径')
             package = {key: value for key, value in (('id', args.package_id), ('name', args.name),
                        ('author', args.author), ('version', args.package_version)) if value is not None}
             result.update(bem_tasks.init_workspace(args.source, args.workspace_source, args.mode,
-                                                   args.recipe, package, args.deformations, args.export_output))
+                                                   args.recipe, package, args.deformations, args.export_output, args.game_baseline))
         elif args.command == 'new-project':
             import bem_tasks
             bem.require(args.output, 'OUTPUT: 缺少工程文件路径')
             package = {key: value for key, value in (('id', args.package_id), ('name', args.name),
                        ('author', args.author), ('version', args.package_version)) if value is not None}
-            result.update(bem_tasks.new_project(args.source, args.output, args.mode, args.recipe, package, args.export_output, args.deformations))
+            result.update(bem_tasks.new_project(args.source, args.output, args.mode, args.recipe, package, args.export_output, args.deformations,
+                                                 args.game_baseline))
         elif args.command == 'build':
-            import bem_tasks
-            bem.require(not args.output and not args.recipe and not args.deformations, 'BUILD: 输出、配方和形态数据由工程文件保存，请编辑工程')
-            task = bem_tasks.load_task(args.source)
-            protected_paths.extend([*task['input_paths'], task['output']])
-            report_path = args.report or task['report']
-            bem.require(report_path is None or report_path.resolve() not in {p.resolve() for p in protected_paths},
-                        'Report cannot overwrite project/input/output/recipe')
             result.update(bem_tasks.build_task(task))
         elif args.command == 'target-profile':
             from build_bem14_target import create_profile
@@ -446,7 +520,8 @@ def main(argv=None):
             if bem_projects.is_zip(args.source):
                 package = bem_projects.read_zip_package(args.source)
                 m, payloads = package['manifest'], package['payloads']
-                minor = int(m.get('format_version', '1.1' if 'option_groups' in m else '1.0').split('.')[1])
+                minor = package['minor']
+                result['issues'].extend(package['issues'])
             else:
                 minor=bem.package_minor(args.source)
                 m,payloads=bem.read_package(args.source)
@@ -476,13 +551,23 @@ def main(argv=None):
             manifest = result.get('package')
             bem.require(manifest is not None and bem_v14.used(manifest), 'Resource filtering requires BEM 1.4')
             result['selection_plan'] = bem_v14.selection_plan(manifest, resource=args.resource, platform=args.platform)
-        result['success']=True
+        if args.command == 'set-baseline' and result['backfill']['failed']:
+            # Keep the desktop consumer's per-file counts on a partial run.
+            result['success'] = result['backfill']['status'] == 'partial'
+            result['issues'].append(dict(code='BASELINE_FAILED', message='部分模型包补全失败，详见文件列表。'))
+        else:
+            result['success']=True
     except Exception as exc:
         result['issues'].append(dict(code='CONVERSION_FAILED',message=str(exc),
             hint='核对入口、已验证角色 profile、骨骼/材质映射和源文件版本；特殊 Shader 需要审阅配方。'))
     encoded=json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)
-    if report_path and all(report_path.resolve()!=p.resolve() for p in protected_paths):
-        bem.atomic_write(report_path,encoded.encode('utf-8'))
+    if report_path:
+        try:
+            bem.atomic_write(report_path,encoded.encode('utf-8'))
+        except OSError as exc:
+            result['success'] = False
+            result['issues'].append(dict(code='REPORT_WRITE', message=str(exc)))
+            encoded=json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)
     print(encoded)
     return 0 if result['success'] else 2
 

@@ -32,7 +32,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from workspace_config import load_workspace, producer_key, write_if_changed
 from RefreshEndfieldResourceInputs import (
-    configured_path, publish_snapshot, read_metadata, snapshot_complete,
+    configured_path, publish_changes, publish_snapshot, read_metadata, snapshot_complete,
     tool_revision, vfs_block_snapshot,
 )
 
@@ -900,6 +900,7 @@ def export_web_icons(
     avatar_source: Path,
     output_dir: Path,
     refresh_existing: bool = False,
+    complete_snapshot: bool = False,
 ) -> Dict[str, Any]:
     """Copy only dictionary-referenced PNGs into the static web bundle.
 
@@ -911,16 +912,24 @@ def export_web_icons(
     except ImportError as error:
         raise RuntimeError("Pillow is required for web icon conversion: pip install Pillow") from error
 
-    def write_web_png(source: Path, destination: Path, max_edge: int) -> None:
+    previous_icons = read_metadata(output_dir / "icon-manifest.json")
+    # A legacy count-only manifest proves no individual file belongs to us.
+    managed = previous_icons.get("managed", {})
+    managed = dict(managed) if isinstance(managed, dict) else {}
+    manifest_path = output_dir / "icon-manifest.json"
+    recorded = manifest_path.stat().st_mtime_ns if manifest_path.is_file() else 0
+    pending = []
+
+    def write_web_png(source: Path, destination: Path) -> None:
         if destination.is_file() and not refresh_existing:
             return
-        destination.parent.mkdir(parents=True, exist_ok=True)
         with Image.open(source) as original:
             image = original.convert("RGBA")
-            image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+            image.thumbnail((128, 128), Image.Resampling.LANCZOS)
             encoded = io.BytesIO()
         image.save(encoded, format="PNG", optimize=True, compress_level=9)
-        write_if_changed(destination, encoded.getvalue())
+        pending.append((destination, encoded.getvalue()))
+        managed[destination.relative_to(output_dir).as_posix()] = len(encoded.getvalue())
 
     groups: Dict[str, Set[str]] = {
         "skills": {
@@ -945,50 +954,60 @@ def export_web_icons(
         for path in icon_source.rglob("*.png"):
             index.setdefault(path.stem.lower(), path)
 
-    copied: Dict[str, List[str]] = {name: [] for name in (*groups.keys(), "characters")}
-    missing: Dict[str, List[str]] = {name: [] for name in groups}
+    groups["characters"] = set(full_dict.get("characters", {}))
+    copied: Dict[str, List[str]] = {name: [] for name in groups}
+    missing: Dict[str, List[str]] = {name: [] for name in groups if name != "characters"}
+    expected = set()
     for group, icon_ids in groups.items():
         destination = output_dir / group
-        destination.mkdir(parents=True, exist_ok=True)
-        expected_names = {f"{icon_id}.png".lower() for icon_id in icon_ids}
-        for stale in destination.glob("*.png"):
-            if stale.name.lower() not in expected_names:
-                stale.unlink()
+        if (destination.resolve().parent != output_dir.resolve() or destination.is_symlink()
+                or getattr(destination, "is_junction", lambda: False)()):
+            raise ValueError(f"Unsafe icon directory: {destination}")
+        for existing in destination.glob("*.png"):
+            name = existing.relative_to(output_dir).as_posix()
+            if name in managed and (existing.is_symlink() or existing.stat().st_mtime_ns > recorded
+                                    or existing.stat().st_size != managed[name]):
+                del managed[name]
         for icon_id in sorted(icon_ids):
-            source = index.get(Path(icon_id).stem.lower())
-            if source:
-                write_web_png(source, destination / f"{icon_id}.png", 128)
+            if not icon_id or any(c in icon_id for c in "/\\:"):
+                raise ValueError(f"Invalid icon ID: {icon_id!r}")
+            target = destination / f"{icon_id}.png"
+            if target.is_symlink():
+                raise ValueError(f"Refusing to replace linked icon: {target}")
+            expected.add(target.relative_to(output_dir).as_posix().casefold())
+            source = avatar_source / target.name if group == "characters" else index.get(Path(icon_id).stem.lower())
+            if source and source.is_file():
+                write_web_png(source, target)
                 copied[group].append(icon_id)
-            elif (destination / f"{icon_id}.png").is_file():
+            elif target.is_file():
                 copied[group].append(icon_id)
-            else:
+            elif group != "characters":
                 missing[group].append(icon_id)
 
-    char_destination = output_dir / "characters"
-    char_destination.mkdir(parents=True, exist_ok=True)
-    expected_char_names = {
-        f"{char_id}.png".lower() for char_id in full_dict.get("characters", {})
-    }
-    for stale in char_destination.glob("*.png"):
-        if stale.name.lower() not in expected_char_names:
-            stale.unlink()
-    for char_id in sorted(full_dict.get("characters", {})):
-        source = avatar_source / f"{char_id}.png"
-        if source.exists():
-            write_web_png(source, char_destination / source.name, 128)
-            copied["characters"].append(char_id)
+    # Only a complete, verified export can retire prior generated images.
+    # Keep manual additions and entries changed since the last export.
+    if complete_snapshot and all(ids and len(copied[group]) == len(ids) for group, ids in groups.items()):
+        for group in groups:
+            for old in (output_dir / group).glob("*.png"):
+                name = old.relative_to(output_dir).as_posix()
+                if name.casefold() in expected or old.is_symlink() or not old.is_file():
+                    continue
+                if name in managed and managed[name] == old.stat().st_size:
+                    pending.append((old, None))
+                    del managed[name]
 
     manifest = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "source": str(icon_source.resolve()) if icon_source and icon_source.exists() else "",
         "copied": {key: len(value) for key, value in copied.items()},
         "missing": missing,
+        "managed": managed,
     }
-    previous_icons = read_metadata(output_dir / "icon-manifest.json")
     if {k: v for k, v in previous_icons.items() if k != "generatedAt"} == {k: v for k, v in manifest.items() if k != "generatedAt"}:
         manifest["generatedAt"] = previous_icons.get("generatedAt", manifest["generatedAt"])
     output_dir.mkdir(parents=True, exist_ok=True)
-    write_if_changed(output_dir / "icon-manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    pending.append((manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2)))
+    publish_changes(pending, output_dir)
     print("[+] Web icons: " + ", ".join(f"{key}={len(value)}" for key, value in copied.items()))
     missing_count = sum(len(value) for value in missing.values())
     if missing_count:
@@ -1615,9 +1634,16 @@ def main():
         except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
             print(f"[x] Error: icon extraction failed: {error}")
             sys.exit(1)
+    old_counts = old_metadata.get("counts", {})
+    complete_icons = (args.verify == "full" and all(
+        full_dict[name] and len(full_dict[name]) >= old_counts.get(name, 0)
+        for name in ("characters", "skills", "weapons", "equipment", "suits")
+    ) and all(reader.load_table(name) for name in (
+        "ItemTable.json", "CharGrowthTable.json", "SkillPatchTable.json", "EquipTable.json", "EquipSuitTable.json"
+    )))
     icon_manifest = export_web_icons(
         full_dict, icon_source, args.avatar_source, args.icon_output,
-        refresh_existing=args.export_icons,
+        refresh_existing=args.export_icons, complete_snapshot=complete_icons,
     )
     missing_icon_names = {name for names in icon_manifest["missing"].values() for name in names}
     if args.fill_missing_icons and missing_icon_names:
@@ -1631,7 +1657,8 @@ def main():
             base_root if use_overlay else None, args.image_extractor,
             args.icon_cache, args.icon_threads, ws,
         )
-        icon_manifest = export_web_icons(full_dict, icon_source, args.avatar_source, args.icon_output)
+        icon_manifest = export_web_icons(full_dict, icon_source, args.avatar_source, args.icon_output,
+                                         complete_snapshot=complete_icons)
     if args.verify_icons:
         missing_icons = sum(len(items) for items in icon_manifest["missing"].values())
         if missing_icons:

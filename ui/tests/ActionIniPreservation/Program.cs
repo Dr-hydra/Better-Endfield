@@ -41,6 +41,17 @@ Check(merged.Contains("hook_diagnostics=true") && !merged.Contains("model_path_h
 Check(!merged.Split("[betterendfieldnext.ui]")[1].Split("[betterendfieldnext.model]")[0].Contains("enabled=true"));
 Check(ProfileIni.Merge(merged, new ModConfiguration().ToIni()) == merged);
 Check(ProfileIni.PatchSection(extra, "Logging", new() { ["level"] = "warn" }).Contains("model_path_hash=stale"));
+var legacy = ProfileIni.Merge("[betterendfieldnext.ui]\nHIDE_UID_ENABLED=false\nui_enhancement_enabled=false\n" +
+    "[betterendfieldnext.model]\nmodel_replacement_enabled=false\nmodel_enabled=true\n",
+    new ModConfiguration { HideUidEnabled = true, LogoThemeEnabled = true }.ToIni());
+Check(legacy.Contains("hide_uid_enabled=true") && !legacy.Contains("HIDE_UID_ENABLED") &&
+    !legacy.Contains("ui_enhancement_enabled=") && !legacy.Contains("\nmodel_enabled="));
+var mixed = ProfileIni.Merge("outside=first\n[ betterendfieldnext.ui ] ; note\nbroken\nHIDE_UID_ENABLED=false\n" +
+    "[invalid\nhide_uid_enabled=false\n[foreign]\nkey=retain\n", new ModConfiguration { HideUidEnabled = true }.ToIni());
+Check(mixed.StartsWith("; outside=first") && mixed.Contains("[ betterendfieldnext.ui ] ; note") &&
+    mixed.Contains("; broken") && mixed.Contains("; [invalid") && mixed.Contains("; hide_uid_enabled=false") &&
+    mixed.Contains("hide_uid_enabled=true") && mixed.Contains("key=retain"));
+Check(ProfileIni.Merge(mixed, new ModConfiguration { HideUidEnabled = true }.ToIni()) == mixed);
 var migrated = LoggingConfiguration.FromIni(new(), music: true, voice: true, actions: true);
 Check(migrated.Level == "info" && migrated.Modules["actions"] == "trace" &&
     migrated.Modules["music"] == "debug" && migrated.Modules["voice"] == "debug");

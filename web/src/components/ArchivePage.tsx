@@ -37,12 +37,14 @@ export function ArchivePage({
   onLogin,
   onOpen,
   onOpenRecord,
+  onShareChanged,
 }: {
   record: CombatRecord | null;
   profileReady: boolean;
   onLogin: () => void;
   onOpen: (record: CombatRecord, label: string) => void;
   onOpenRecord: (shortId: string) => void;
+  onShareChanged: (shortId: string, ranked: boolean | null) => void;
 }) {
   const [space, setSpace] = useState<IdSpace | null>(null);
   const [metas, setMetas] = useState<ArchiveMeta[] | null>(null);
@@ -123,6 +125,7 @@ export function ArchivePage({
     try {
       const optIn = entry.optIn === false;
       await setRecordRanked(entry.shortId, await getOwnerToken(), optIn);
+      onShareChanged(entry.shortId, optIn);
       setNotice(optIn ? "已重新参与排行榜" : "已退出排行榜，分享链接仍然有效（7 天后过期）");
       await refreshShares();
     } catch (reason) {
@@ -137,6 +140,7 @@ export function ArchivePage({
     setError("");
     try {
       await deletePublicRecord(entry.shortId, await getOwnerToken());
+      onShareChanged(entry.shortId, null);
       setNotice(`已删除「${stageName(entry.dungeonId)}」的分享`);
       await refreshShares();
     } catch (reason) {

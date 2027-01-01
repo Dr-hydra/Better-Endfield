@@ -67,6 +67,8 @@ if (-not $SkipInstall) {
     Write-Output "Installing debug module for the $Mode check on $Serial"
     Invoke-TaskAdb install -r $taskApk | Out-Null
 }
+# A later failure always wins, even if an earlier resource passed.
+$taskFailurePattern = 'Fatal signal|FATAL EXCEPTION|commit/restore FAIL|scratch builder FAIL|Android paired world/UI (?:publication|validation) FAIL|Android LOD restore/reapply FAIL|CRITICAL:'
 $taskPassed = $false
 Write-Output "Starting $Mode test on $Serial. Enter the game to trigger character resource delivery."
 if ($Mode -eq 'Rollback') {
@@ -87,7 +89,7 @@ try {
         $taskLines = Invoke-TaskAdb logcat -d "--pid=$taskPid" -s BetterEndfieldNext:V AndroidRuntime:E libc:F
         $taskLines | Set-Content -LiteralPath (Join-Path $taskOutput 'runtime.log') -Encoding utf8
         $taskText = $taskLines -join "`n"
-        if ($taskText -match 'Fatal signal|FATAL EXCEPTION|commit/restore FAIL|scratch builder FAIL|CRITICAL:') {
+        if ($taskText -match $taskFailurePattern) {
             throw "Runtime failure; see $taskOutput"
         }
         if ($taskText.Contains($taskExpected) -and
@@ -98,7 +100,9 @@ try {
             $taskPassed = $true; break
         }
     } while ((Get-Date) -lt $taskDeadline)
-    if (-not $taskPassed) { throw "No '$taskExpected' evidence before timeout. See $taskOutput" }
+    if (-not $taskPassed) {
+        throw "No '$taskExpected' evidence before timeout. Check the module log level (Info or more detailed) and $taskOutput."
+    }
     # Confirm the same process survives after the passing marker.
     Start-Sleep -Seconds 10
     if (([string](Invoke-TaskAdb shell pidof com.hypergryph.endfield)) -ne $taskPid) {
@@ -106,7 +110,7 @@ try {
     }
     $taskFinal = Invoke-TaskAdb logcat -d "--pid=$taskPid" -s BetterEndfieldNext:V AndroidRuntime:E libc:F
     $taskFinal | Set-Content -LiteralPath (Join-Path $taskOutput 'runtime.log') -Encoding utf8
-    if (($taskFinal -join "`n") -match 'Fatal signal|FATAL EXCEPTION|commit/restore FAIL|CRITICAL:') {
+    if (($taskFinal -join "`n") -match $taskFailurePattern) {
         $taskPassed = $false; throw 'Runtime failure after the passing marker.'
     }
 } finally {

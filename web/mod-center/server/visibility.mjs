@@ -12,9 +12,10 @@ export function createVisibility({ db, canAdmin }) {
       throw Object.assign(new Error(visibility === 'admin-hidden' ? '作品已被管理员隐藏，暂时无法查看。' : '作品已被作者隐藏，暂时无法查看。'), { status: 403, visibility, reason: row.hide_reason });
     }
   };
-  function change(row, user, hidden, reason) {
+  function change(row, user, hidden, reason, keepAuthorHidden = false) {
     if (canAdmin(user)) {
       if (hidden) db.prepare('UPDATE resources SET admin_hidden=1,hide_reason=? WHERE id=?').run(reason, row.id);
+      else if (keepAuthorHidden) db.prepare("UPDATE resources SET admin_hidden=0,hide_reason='' WHERE id=?").run(row.id);
       else db.prepare("UPDATE resources SET admin_hidden=0,author_hidden=0,hide_reason='' WHERE id=?").run(row.id);
     } else {
       if (row.owner_id !== user.id) throw Object.assign(new Error('只有作者或管理员可以更改作品展示状态。'), { status: 403 });

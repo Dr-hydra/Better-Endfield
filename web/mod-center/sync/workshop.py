@@ -225,6 +225,7 @@ def main():
         if not run("backup", "backup"):
             raise SystemExit(1)
         print("Backup complete")
+        return
     if args.command == "daemon":
         names.append("backup")
         with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:

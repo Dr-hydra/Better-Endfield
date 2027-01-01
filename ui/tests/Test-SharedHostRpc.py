@@ -103,7 +103,7 @@ def check_configuration_safety(client, root):
     original = ("[betterendfieldnext.camera]\n"
                 "mmd_face_file=表情.vmd\nmmd_music_file=test.wav\nmmd_audio_offset=-0.123456789\n"
                 "vmd_outline=true\nvmd_outline_width=8\n"
-                "[betterendfieldnext.ui]\nmouse_to_touch_enabled=false\n"
+                "[ betterendfieldnext.ui ] ; annotated\nmouse_to_touch_enabled=false\nHIDE_UID_ENABLED=true\nbroken\n"
                 "; owned by a different component\n[extension]\ncustom=value\n"
                 "[Host]\nmodules_root=previous\n[Loader]\ninstall_root=previous\n")
     ini.write_bytes(original.encode("utf-8"))
@@ -127,7 +127,9 @@ def check_configuration_safety(client, root):
     for entry in original.splitlines()[1:4]:
         assert entry in generated.splitlines()
     assert "Language=en_US" in generated
-    assert "mouse_to_touch_enabled=false" in generated
+    assert "mouse_to_touch_enabled=false" in generated and "; broken" in generated
+    assert "hide_uid_enabled=true" in generated and "HIDE_UID_ENABLED" not in generated
+    assert generated.count("[ betterendfieldnext.ui ]") == 1 and "[betterendfieldnext.ui]" not in generated
     assert "; owned by a different component\n[extension]\ncustom=value" in generated
     # Force failure in the second file of a linked gacha setting. A language /
     # theme preference still writes successfully while native INI is unavailable.

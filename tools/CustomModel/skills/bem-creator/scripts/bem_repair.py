@@ -49,6 +49,7 @@ reason.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -57,6 +58,8 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -1399,8 +1402,6 @@ def fix_skin(
     manifest = data["manifest"] if is_project else data
     payloads = load_payloads(project_path, data, is_project)
     output_dir = Path(output_dir)
-    _require(Path(project_path).resolve() != output_dir.resolve(), "PROJECT_WOULD_OVERWRITE",
-             "output directory must differ from the input project directory")
     _require(zero_weight_policy in ("keep", "first"), "SKIN_BAD_POLICY",
              "zero_weight_policy must be 'keep' or 'first'")
 
@@ -1470,8 +1471,7 @@ def fix_skin(
             "note": "no vertex needed a change; the input project is still the right one",
         }
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    written = _write_project(output_dir, data, is_project, new_payloads)
+    written = _write_project(project_path, output_dir, data, manifest, new_payloads)
     return {
         "ok": True,
         "output": str(output_dir),
@@ -1495,79 +1495,122 @@ def _write_index(raw: bytearray, base: int, layout: Dict[str, Any], slot: int, v
         struct.pack_into("<I", raw, offset, value)
 
 
-def _write_project(output_dir: Path, data: Dict[str, Any], is_project: bool,
-                   payloads: List[bytes]) -> Path:
-    """Write payloads plus a manifest, atomically per file."""
-    payload_dir = output_dir / "payloads"
-    payload_dir.mkdir(parents=True, exist_ok=True)
-    names: List[str] = []
-    for index, raw in enumerate(payloads):
-        name = f"payloads/{index:04d}.bin"
-        target = output_dir / name
-        temporary = target.with_name(target.name + ".tmp")
-        temporary.write_bytes(raw)
-        os.replace(temporary, target)
-        names.append(name)
-    manifest = data["manifest"] if is_project else data
-    document = {"manifest": manifest, "payload_files": names} if is_project else manifest
-    project = output_dir / "project.json"
-    _write_json(document, project)
-    return project
+def _write_project(project_path: Path | str, output_dir: Path, data: Dict[str, Any],
+                   manifest: Dict[str, Any], payloads: List[bytes]) -> Path:
+    """Stage a self-contained project without touching the input or its assets."""
+    project = Path(project_path)
+    root, output = project.parent.resolve(), Path(output_dir).resolve()
+    _require(output not in (root, project.resolve().parent, project.resolve()),
+             "PROJECT_WOULD_OVERWRITE", "output directory must differ from the input project directory")
+    protected = {project.resolve(), *((root / name).resolve() for name in data["payload_files"])}
+    names = [f"payloads/{i:04d}.bin" for i in range(len(payloads))]
+    document = dict(data, manifest=manifest, payload_files=names)
+    assets: Dict[Path, Path] = {}
+    for key in ("preview", "ui"):
+        if key not in data:
+            continue
+        relative = Path(data[key].replace("\\", "/"))
+        resource = root / relative
+        _require(not relative.is_absolute() and ".." not in relative.parts and
+                 resource.resolve().is_relative_to(root) and not resource.is_symlink() and
+                 (resource.is_dir() if key == "ui" else resource.is_file()),
+                 "PROJECT_ASSET_INVALID", f"invalid project {key}: {relative}")
+        _require(not output.is_relative_to(resource.resolve()), "PROJECT_WOULD_OVERWRITE",
+                 f"output would modify the input {key}")
+        document[key] = relative.as_posix()
+        for source in (resource.rglob("*") if key == "ui" else (resource,)):
+            _require(not source.is_symlink() and source.resolve().is_relative_to(resource.resolve()),
+                     "PROJECT_ASSET_INVALID", f"asset path escapes the project: {source}")
+            if source.is_file():
+                assets[source.relative_to(root)] = source
+                protected.add(source.resolve())
+
+    # Check all destinations before writing even the first payload. In particular,
+    # a nested output or linked payloads directory can alias an input file.
+    destinations = [*(Path(name) for name in names), *assets, Path("project.json")]
+    _require(len(set(destinations)) == len(destinations), "PROJECT_OUTPUT_COLLISION",
+             "presentation assets collide with generated project files")
+    for relative in destinations:
+        target = output / relative
+        _require(target.resolve() == target and target not in protected and not target.is_dir(),
+                 "PROJECT_WOULD_OVERWRITE", f"unsafe project destination: {target}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".bem-repair-") as staging:
+        stage = Path(staging)
+        (stage / "payloads").mkdir()
+        for name, raw in zip(names, payloads):
+            (stage / name).write_bytes(raw)
+        for relative, source in assets.items():
+            (stage / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, stage / relative)
+        (stage / "project.json").write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+        if not output.exists():
+            # This script also ships on its own. Retry just the final rename
+            # when a Windows reader has not yet released the staged files.
+            for delay in (0, .025, .075, .15):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    os.rename(stage, output)
+                    break
+                except PermissionError as error:
+                    if (delay == .15 or getattr(error, "winerror", None) not in (5, 32, 33)
+                            or os.path.lexists(output)):
+                        raise
+        else:
+            # Keep unrelated files in an existing output directory.
+            for relative in destinations:
+                target = output / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(stage / relative, target)
+    return output_dir / "project.json"
 
 
-PAYLOAD_KEYS = ("payload", "indices")
-PACKAGE_ASSETS = ("preview", "ui")
+def _payload_refs(manifest: Dict[str, Any]) -> Iterable[Tuple[Dict[str, Any], str]]:
+    """Mutable payload references for the standalone repair commands."""
+    def visit(node: Any) -> Iterable[Tuple[Dict[str, Any], str]]:
+        if isinstance(node, list):
+            for item in node:
+                yield from visit(item)
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                if (key in ("payload", "indices") or (node is manifest and key in ("preview", "ui"))) and type(value) is int:
+                    yield node, key
+                else:
+                    yield from visit(value)
 
-
-def _payload_refs(node: Any, path: str, found: Dict[int, List[str]]) -> None:
-    """Collect every manifest integer that names a payload file."""
-    if isinstance(node, dict):
-        for key, value in node.items():
-            child = f"{path}.{key}"
-            if (key in PAYLOAD_KEYS or (path == "manifest" and key in PACKAGE_ASSETS)) and isinstance(value, int) and not isinstance(value, bool):
-                found.setdefault(value, []).append(child)
-            else:
-                _payload_refs(value, child, found)
-    elif isinstance(node, list):
-        for position, value in enumerate(node):
-            _payload_refs(value, f"{path}[{position}]", found)
+    yield from visit(manifest)
+    # BEM 1.6 also stores payload IDs under non-generic names. Use the exact
+    # paths so that unrelated counts or metadata named "poses" stay untouched.
+    target = manifest.get("target") or {}
+    for skeleton in (target.get("skeletons") or {}).values():
+        for key in ("source_payload", "target_payload"):
+            yield skeleton["rest_poses"], key
+    for component in target.get("components") or []:
+        for binding in (component.get("bind_space") or {}).values():
+            yield binding, "poses"
 
 
 def prune_payloads(manifest: Dict[str, Any],
                    payloads: List[bytes]) -> Tuple[Dict[str, Any], List[bytes], Dict[str, Any]]:
-    """Drop payload files nothing references and renumber the rest.
-
-    Compaction adds a new vertex buffer; without this step the old one stays in
-    the package and the file gets *bigger*. The reference scan walks the whole
-    manifest rather than a hand-written field list, so a payload referenced from
-    an unusual place (an animation frame, an audio clip, the preview image) is
-    never dropped by mistake.
-    """
-    found: Dict[int, List[str]] = {}
-    _payload_refs(manifest, "manifest", found)
-    stray = sorted(index for index in found if not 0 <= index < len(payloads))
+    """Collect and rewrite the same references, preserving aliases and the input manifest."""
+    updated = copy.deepcopy(manifest)
+    refs = list(_payload_refs(updated))
+    indices = [node.get(key) for node, key in refs]
+    stray = [index for index in indices if type(index) is not int or not 0 <= index < len(payloads)]
     _require(not stray, "PAYLOAD_REF_OUT_OF_RANGE",
              f"manifest references payload ids that do not exist: {stray[:10]}")
-    keep = sorted(found)
+    keep = sorted(set(indices))
     remap = {old: new for new, old in enumerate(keep)}
-
-    def rewrite(node: Any) -> Any:
-        if isinstance(node, dict):
-            return {key: (remap[value] if (key in PAYLOAD_KEYS or (node is manifest and key in PACKAGE_ASSETS)) and isinstance(value, int)
-                          and not isinstance(value, bool) else rewrite(value))
-                    for key, value in node.items()}
-        if isinstance(node, list):
-            return [rewrite(value) for value in node]
-        return node
-
+    for (node, key), previous in zip(refs, indices):
+        node[key] = remap[previous]
     report = {
         "payloads_before": len(payloads),
         "payloads_after": len(keep),
         "dropped": len(payloads) - len(keep),
-        "dropped_bytes": sum(len(payloads[index])
-                             for index in range(len(payloads)) if index not in found),
+        "dropped_bytes": sum(len(raw) for index, raw in enumerate(payloads) if index not in remap),
     }
-    return rewrite(manifest), [payloads[index] for index in keep], report
+    return updated, [payloads[index] for index in keep], report
 
 
 def _stream_group(meshes: List[Dict[str, Any]], mesh_index: int) -> List[int]:
@@ -1716,13 +1759,8 @@ def vertex_compact(
                        {draw["indices"] for member in group for draw in meshes[member]["draws"]})
     index_after = sum(len(payload) for payload in draw_cache)
 
-    document = ({"manifest": new_manifest, "payload_files": []} if is_project
-                else new_manifest)
     output_dir = Path(output_dir)
-    _require(Path(project_path).resolve() != output_dir.resolve(), "PROJECT_WOULD_OVERWRITE",
-             "output directory must differ from the input project directory")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    project = _write_project(output_dir, document, is_project, new_payloads)
+    project = _write_project(project_path, output_dir, data, new_manifest, new_payloads)
 
     return {
         "ok": True,
@@ -2539,13 +2577,8 @@ def skin_convert(
         new_manifest["meshes"][member] = replacement
 
     new_manifest, new_payloads, pruned = prune_payloads(new_manifest, new_payloads)
-    document = ({"manifest": new_manifest, "payload_files": []} if is_project
-                else new_manifest)
     output_dir = Path(output_dir)
-    _require(Path(project_path).resolve() != output_dir.resolve(), "PROJECT_WOULD_OVERWRITE",
-             "output directory must differ from the input project directory")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    project = _write_project(output_dir, document, is_project, new_payloads)
+    project = _write_project(project_path, output_dir, data, new_manifest, new_payloads)
 
     return {
         "ok": True,

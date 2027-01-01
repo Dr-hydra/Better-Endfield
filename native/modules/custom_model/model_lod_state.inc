@@ -109,7 +109,7 @@ struct LodState {
         if (npc_snapshot) for (auto& field:fields) if (!Write(field,field.desired)) { Restore(); return false; }
         applied=true;
         g_lod_bias_locked.store(true,std::memory_order_release);
-        BE_LOG(Debug, npc_snapshot?"Android pipeline LOD bias + NPC parameters applied/readback PASS; QualitySettings unchanged":
+        BE_LOG(Info, npc_snapshot?"Android pipeline LOD bias + NPC parameters applied/readback PASS; QualitySettings unchanged":
             "Android pipeline LOD bias applied; quality/NPC/camera culling unchanged");
         return true;
 #else

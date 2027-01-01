@@ -72,7 +72,7 @@ final class MmdInstaller {
                 if (Thread.currentThread().isInterrupted()) throw new IOException(Text.of("已取消"));
             };
             long connection = FrameworkSettings.awaitConnection(checkpoint);
-            boolean committed = false;
+            JSONArray retired = replacement;
             try {
                 for (int i = 0; i < files.length(); i++) {
                     JSONObject file = files.getJSONObject(i);
@@ -88,11 +88,13 @@ final class MmdInstaller {
                 }
                 entry.put("files", replacement).put("revision", revision);
                 FrameworkSettings.commitPublished(FrameworkSettings.open(app), Map.of(INDEX, next.toString()), connection);
-                committed = true;
+                retired = files;
+            } catch (FrameworkSettings.UnconfirmedPublication uncertain) {
+                retired = null;
+                throw uncertain;
             } finally {
-                // Withdraw only files belonging to this work, after the index switch.
-                JSONArray retired = committed ? files : replacement;
-                for (int i = 0; i < retired.length(); i++) {
+                // Withdraw only the revision that is known to be inactive.
+                for (int i = 0; retired != null && i < retired.length(); i++) {
                     String remote = retired.optJSONObject(i) == null ? "" : retired.optJSONObject(i).optString("remote");
                     if (remote.startsWith("mmd-" + generation + "-")) FrameworkSettings.removeMmd(remote);
                 }
@@ -113,6 +115,10 @@ final class MmdInstaller {
             // Withdraw the selection and the index in the same framework snapshot.
             if (!ModuleSettings.removeMmdWork(app, removed.getString("folder"), next.toString()))
                 throw new IOException(Text.of("作品索引保存失败"));
+            if (!FrameworkSettings.publishedIndexMatches(FrameworkSettings.open(app), INDEX, next.toString())) {
+                status = Text.of("作品已移除") + " · " + Text.of("清理未完成：") + Text.of("安装索引校验失败");
+                return;
+            }
             boolean complete = true;
             JSONArray files = removed.getJSONArray("files");
             for (int i = 0; i < files.length(); i++) {
@@ -173,7 +179,7 @@ final class MmdInstaller {
         File stage = new File(root, ".stage-" + generation);
         if (!stage.mkdir()) throw new IOException(Text.of("无法创建临时作品目录"));
         JSONArray files = new JSONArray();
-        boolean advertised = false;
+        boolean keepFiles = false;
         try {
             long total = setBytes.length;
             try (FileOutputStream output = new FileOutputStream(new File(stage, "set.ini"))) {
@@ -213,12 +219,15 @@ final class MmdInstaller {
             synchronized (session) {
                 session.check(Text.of("正在完成…"));
                 FrameworkSettings.commitPublished(FrameworkSettings.open(app), Map.of(INDEX, next.toString()), connection);
-                advertised = true;
+                keepFiles = true;
                 session.installed = true;
             }
             session.status = status = Text.of("已导入：") + name.trim();
+        } catch (FrameworkSettings.UnconfirmedPublication uncertain) {
+            keepFiles = true;
+            throw uncertain;
         } finally {
-            if (!advertised) {
+            if (!keepFiles) {
                 for (int i = 0; i < files.length(); i++) FrameworkSettings.removeMmd(files.getJSONObject(i).getString("remote"));
                 deleteOwned(stage);
             }

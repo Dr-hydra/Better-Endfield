@@ -948,7 +948,7 @@ internal sealed class BemPackageService
         try
         {
             if (OwnsPanel(PanelDirectory(source), id))
-                Directory.Move(PanelDirectory(source), PanelDirectory(target));
+                BemRuntimeSettings.MoveWhenAvailable(() => Directory.Move(PanelDirectory(source), PanelDirectory(target)));
         }
         catch
         {
@@ -1043,7 +1043,7 @@ internal sealed class BemPackageService
         {
             if (OwnsPanel(assets, id))
             {
-                Directory.Move(assets, backup);
+                BemRuntimeSettings.MoveWhenAvailable(() => Directory.Move(assets, backup));
                 moved = true;
             }
             if (staged != null)
@@ -1052,15 +1052,15 @@ internal sealed class BemPackageService
                 if (Directory.CreateDirectory(parent).Attributes.HasFlag(FileAttributes.ReparsePoint))
                     throw new IOException("Cannot install BEM resources through a directory link.");
                 File.WriteAllText(Path.Combine(staged, ".bem-owner"), id);
-                Directory.Move(staged, assets);
+                BemRuntimeSettings.MoveWhenAvailable(() => Directory.Move(staged, assets));
                 installed = true;
             }
             if (temp != null) File.Move(temp, target, true);
         }
         catch
         {
-            if (installed) Directory.Move(assets, staged!);
-            if (moved) Directory.Move(backup, assets);
+            if (installed) BemRuntimeSettings.MoveWhenAvailable(() => Directory.Move(assets, staged!));
+            if (moved) BemRuntimeSettings.MoveWhenAvailable(() => Directory.Move(backup, assets));
             throw;
         }
         if (moved) Directory.Delete(backup, true);

@@ -109,7 +109,7 @@ def main() -> None:
     seen: set[str] = set()
     for match in CARD_PATTERN.finditer(page):
         character_id = match.group("id")
-        if character_id in seen:
+        if character_id in seen or not re.fullmatch(r"chr_[A-Za-z0-9_-]+", character_id):
             continue
         seen.add(character_id)
         source = html_module.unescape(match.group("src"))
@@ -121,37 +121,45 @@ def main() -> None:
             "source": source,
         })
 
-    if len(records) < 25:
-        raise RuntimeError(f"Character index yielded only {len(records)} records")
+    if not records:
+        raise RuntimeError("Character index did not contain any usable entries")
 
     previous = read_metadata(asset_dir.parent / "characters.json")
     previous_records = previous.get("characters", [])
     previous_by_id = {str(record["id"]): record for record in previous_records}
-    if args.missing_only:
-        current = {str(record["id"]): record for record in records}
-        # Retain historical entries and ordering when the website temporarily
-        # omits a character. New entries receive unused stable resource IDs.
-        records = [current.pop(str(record["id"]), record) for record in previous_records]
-        records.extend(current.values())
+    # An abbreviated index or a changed display order must not retire existing
+    # portraits or reassign their resource IDs to unrelated characters.
+    current = {str(record["id"]): record for record in records}
+    records = [current.pop(str(record["id"]), record) for record in previous_records]
+    records.extend(current.values())
     next_resource_id = max((int(record.get("resourceId", 999)) for record in previous_records), default=999) + 1
     downloaded = 0
+    reused = 0
 
-    for index, record in enumerate(records):
-        source_url = urljoin(args.index_url, str(record["source"]))
-        output_path = asset_dir / f"{record['id']}.png"
-        old = previous_by_id.get(str(record["id"]), {})
-        if args.missing_only:
-            if "resourceId" in old:
-                record["resourceId"] = old["resourceId"]
+    def retain_image(record, old):
+        for key in ("source", "sourceUrl", "sourceSha256"):
+            if key in old:
+                record[key] = old[key]
             else:
-                record["resourceId"] = next_resource_id
-                next_resource_id += 1
-            if output_path.is_file():
-                # These source fields describe the image actually retained.
-                for key in ("source", "sourceUrl", "sourceSha256"):
-                    if key in old:
-                        record[key] = old[key]
-                continue
+                record.pop(key, None)
+
+    for record in records:
+        character_id = str(record["id"])
+        if not re.fullmatch(r"chr_[A-Za-z0-9_-]+", character_id):
+            raise ValueError(f"Invalid portrait ID: {character_id}")
+        record.setdefault("nameEn", ENGLISH_NAMES.get(character_id, record["name"]))
+        output_path = asset_dir / f"{character_id}.png"
+        old = previous_by_id.get(character_id, {})
+        if "resourceId" in old:
+            record["resourceId"] = old["resourceId"]
+        else:
+            record["resourceId"] = next_resource_id
+            next_resource_id += 1
+        if output_path.is_file() and (args.missing_only or character_id not in seen):
+            retain_image(record, old)
+            reused += 1
+            continue
+        source_url = urljoin(args.index_url, str(record["source"]))
         source_bytes = download(source_url)
         downloaded += 1
         try:
@@ -173,15 +181,16 @@ def main() -> None:
                 raise RuntimeError(
                     f"Cannot decode {source_url} and no existing PNG is available"
                 )
-        if not args.missing_only:
-            record["resourceId"] = 1000 + index
+            retain_image(record, old)
+            reused += 1
+            continue
         record["sourceUrl"] = source_url
         record["sourceSha256"] = hashlib.sha256(source_bytes).hexdigest()
 
     resources = {str(record["id"]): int(record["resourceId"]) for record in records}
     aliases = [
         {"id": alias_id, "name": name, "nameEn": name_en,
-         "resourceId": resources.get(target, 1000)}
+         "resourceId": resources.get(target, 0)}
         for alias_id, name, name_en, target in LEGACY_ALIASES if alias_id not in resources
     ]
 
@@ -222,7 +231,7 @@ def main() -> None:
     # Finish all downloads/decoding before replacing valid local assets.
     args.workspace.env()
     publish_changes(list(pending.items()), args.workspace.path("paths.temp"))
-    print(f"Updated {len(records)} combat portrait records; downloaded {downloaded} images in {asset_dir}")
+    print(f"Updated {len(records)} combat portrait records; downloaded {downloaded}, kept {reused} existing images in {asset_dir}")
 
 
 if __name__ == "__main__":

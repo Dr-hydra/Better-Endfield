@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tools/CombatDataExporter"))
 import RefreshEndfieldResourceInputs as refresh
+import UpdateCombatAvatars as avatars
 import ScanCharacterAssets as scanner
 import GenerateModCharacterPresets as presets
 import BuildVoiceCatalog as voice_catalog
@@ -123,6 +124,33 @@ class ResourceWorkspaceTests(unittest.TestCase):
                 refresh.publish_snapshot(staging, output, self.ws.path("paths.temp"))
         for name in ("a.json", "b.json", "input-snapshot.json"):
             self.assertEqual((output / name).read_text(), "old")
+
+        # A later destination is a directory, so installing its file fails.
+        # Restoring the earlier delete and write cannot depend on removing it.
+        blocked = output / "blocked"
+        blocked.mkdir()
+        temp = self.ws.path("paths.temp")
+        changes = [(output / "a.json", None), (output / "b.json", b"new"), (blocked, b"bad")]
+        with self.assertRaises(OSError):
+            refresh.publish_changes(changes, temp)
+        self.assertTrue(blocked.is_dir())
+        self.assertEqual((output / "a.json").read_bytes(), b"old")
+        self.assertEqual((output / "b.json").read_bytes(), b"old")
+        self.assertFalse(list(temp.glob("resource-rollback-*")))
+
+        def failed_restore(path, content):
+            if path == output / "b.json" and content == b"old":
+                raise OSError("simulated recovery failure")
+            return original(path, content)
+
+        with patch.object(refresh, "write_if_changed", side_effect=failed_restore):
+            with self.assertRaisesRegex(RuntimeError, "recovery failure"):
+                refresh.publish_changes(changes, temp)
+        self.assertEqual((output / "a.json").read_bytes(), b"old")
+        self.assertEqual((output / "b.json").read_bytes(), b"new")
+        self.assertTrue(blocked.is_dir())
+        recovery, = temp.glob("resource-rollback-*")
+        self.assertEqual((recovery / "1").read_bytes(), b"old")
 
     def test_native_table_cache_missing_file_tool_and_vfs_changes(self):
         game = self.root / "fake-game"
@@ -320,6 +348,102 @@ class ResourceWorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing=.*stage"):
             combat.verify_dictionary(reader, chars, weapons, {}, full=True)
 
+    def test_refresh_tries_the_alternate_interpreter_at_most_once(self):
+        unpacker = self.root / "tools" / "unpacker"
+        resconv = self.root / "tools" / "resconv.exe"
+        self.ws.values["tools"].update(endfield_unpacker_root=str(unpacker), resconv=str(resconv))
+        bundled = unpacker / ".venv/Scripts/python.exe"
+        for name in ("decrypt_vfs.py", "decode_sparkbuffer.py", "decode_json_other.py"):
+            write_if_changed(unpacker / name, "# mock tool")
+        write_if_changed(bundled, b"fixture")
+        write_if_changed(resconv, b"fixture")
+        argv = ["refresh", "--game-path", str(self.root)]
+        with patch.object(sys, "argv", argv), patch.dict(sys.modules, {"Crypto": None}), \
+                patch.object(refresh, "load_workspace", return_value=self.ws), \
+                patch.object(refresh.subprocess, "run", return_value=types.SimpleNamespace(returncode=5)) as launch:
+            with patch.dict(os.environ, {"BE_REFRESH_PYTHON_RETRIED": ""}):
+                self.assertEqual(refresh.main(), 5)
+            self.assertEqual(launch.call_args.args[0][0], str(bundled))
+            child = launch.call_args.kwargs["env"]
+            self.assertEqual(child["BE_REFRESH_PYTHON_RETRIED"], "1")
+            with patch.dict(os.environ, child), self.assertRaisesRegex(RuntimeError, "pycryptodome"):
+                refresh.main()
+            with patch.object(sys, "executable", str(bundled)), self.assertRaisesRegex(RuntimeError, "pycryptodome"):
+                refresh.main()
+            launch.assert_called_once()
+
+    def test_partial_avatar_index_preserves_old_images_and_provenance(self):
+        directory, overlay = self.root / "portraits", self.root / "overlay"
+        rows = [dict(id="chr_one", name="One", source="/images/characters/old.png",
+                     sourceUrl="https://example.invalid/old.png", sourceSha256="old", resourceId=1050),
+                dict(id="chr_two", name="Two", source="/images/characters/two.png", resourceId=1051)]
+        for row in rows:
+            write_if_changed(directory / (row["id"] + ".png"), b"existing")
+        manifest = self.root / "characters.json"
+        write_if_changed(manifest, json.dumps({"characters": rows}))
+        page = b'href="/zh-CN/wiki/characters/chr_one" data-testid="rarity-frame-image" src="/images/characters/new.png" <h3>One</h3>'
+        args = types.SimpleNamespace(output=directory, overlay_output=overlay, index_url="https://example.invalid/",
+                                     missing_only=False, workspace=self.ws)
+        with patch.object(avatars, "parse_args", return_value=args), self.quiet(), \
+                patch.object(avatars, "download", side_effect=[page,b"not decodable"]) as download:
+            avatars.main()
+        self.assertEqual(download.call_count, 2)
+        output = json.loads(manifest.read_text(encoding="utf-8"))["characters"]
+        self.assertEqual([row["resourceId"] for row in output], [1050, 1051])
+        for key in ("source", "sourceUrl", "sourceSha256"):
+            self.assertEqual(output[0][key], rows[0][key])
+        self.assertEqual((directory / "chr_one.png").read_bytes(), b"existing")
+        self.assertNotIn(", 1000}", (overlay / "character_assets.generated.h").read_text(encoding="utf-8"))
+
+    def test_web_icon_retirement_requires_complete_and_successful_export(self):
+        from PIL import Image
+        source, output = self.root / "icons", self.root / "web"
+        source.mkdir()
+        for name in ("old", "skill", "item", "suit", "char"):
+            Image.new("RGB", (1,1)).save(source / (name + ".png"))
+        data = {"skills":{"s":{"iconId":"old"}}, "weapons":{"w":{"iconId":"item"}},
+                "suits":{"u":{"logoName":"suit"}}, "characters":{"char":{}}}
+        old, manual = output / "skills/old.png", output / "skills/manual.png"
+        with self.quiet():
+            combat.export_web_icons(data, source, source, output)
+            write_if_changed(manual, b"manual")
+            changed = output / "items/item.png"
+            modified = b"m" * changed.stat().st_size
+            write_if_changed(changed, modified)
+            future = changed.stat().st_mtime_ns + 2_000_000_000
+            os.utime(changed, ns=(future, future))
+            combat.export_web_icons({}, source, source, output)
+            data["weapons"]["w"]["iconId"] = "skill"
+            self.assertTrue(old.exists())
+            data["skills"]["s"]["iconId"] = "skill"
+            combat.export_web_icons(data, source, source, output)
+            self.assertTrue(old.exists())
+            data["skills"]["s"]["iconId"] = "missing"
+            combat.export_web_icons(data, source, source, output, complete_snapshot=True)
+            self.assertTrue(old.exists())
+            data["skills"]["s"]["iconId"] = "skill"
+            write_if_changed(source / "char.png", b"broken")
+            with self.assertRaises(OSError):
+                combat.export_web_icons(data, source, source, output, refresh_existing=True, complete_snapshot=True)
+            self.assertTrue(old.exists())
+            Image.new("RGB", (1,1)).save(source / "char.png")
+            combat.export_web_icons(data, source, source, output, complete_snapshot=True)
+            self.assertFalse(old.exists())
+            self.assertEqual(manual.read_bytes(), b"manual")
+            self.assertEqual(changed.read_bytes(), modified)
+
+    def test_small_valid_prefab_input_is_usable(self):
+        for filename in ("Bundles/Windows/manifest.hgmmap","TableCfg/AudioDialog.bytes",
+                         "Json/NPC/PrefabInfo/npc_chr_0001_a.json","resconv"):
+            write_if_changed(self.root / filename, b"fixture")
+        write_if_changed(self.root/"Bundles/Windows/manifest.json",'{"Assets":[1],"Bundles":[1]}')
+        spark = types.SimpleNamespace(parse_sparkbuffer=lambda _: ("AudioDialog",{"one":{}}))
+        decoder = types.SimpleNamespace(decode_file=lambda _: ('{"correspondingCharId":"chr_0001_a"}',None))
+        with patch.object(refresh.subprocess,"run"),patch.object(refresh,"load_module",side_effect=[spark,decoder]):
+            counts,excluded = refresh.convert_inputs(self.root,self.root/"resconv",self.root,"Windows")
+        self.assertEqual(counts["prefabInfoCount"],1)
+        self.assertFalse(excluded)
+
     def test_input_refresh_cache_and_conversion_failure_keep_valid_snapshot(self):
         game = self.root / "fake-game"
         (game / "Endfield_Data/StreamingAssets/VFS").mkdir(parents=True)
@@ -340,6 +464,9 @@ class ResourceWorkspaceTests(unittest.TestCase):
             return records
 
         def convert(_root, _tool, staging, _platform, _env):
+            if len(selected) == 1:
+                write_if_changed(staging / "Json_decrypted/NPC/PrefabInfo/npc_chr_0001_a.json", "{}")
+            write_if_changed(staging / "Json_decrypted/NPC/PrefabInfo/npc_chr_0002_b.json", "{}")
             write_if_changed(staging / "Table/AudioDialog.json", "{}")
             write_if_changed(staging / "Bundles/Windows/manifest.json", "{}")
             return {"prefabInfoCount": 30, "audioDialogRows": 1, "manifestAssets": 1}, set()
@@ -365,11 +492,32 @@ class ResourceWorkspaceTests(unittest.TestCase):
             before = (output / "input-snapshot.json").read_bytes()
             selected.append(refresh.VfsRecord("TableCfg/other.bytes", "Persistent", "Table",
                                              "D" * 32, 0, 1, False, 0))
+            with self.assertRaisesRegex(ValueError, "separate --output"):
+                refresh.main()
+            self.assertEqual((output / "input-snapshot.json").read_bytes(), before)
+            self.assertTrue((output / "Json_decrypted/NPC/PrefabInfo/npc_chr_0001_a.json").is_file())
             conversion.side_effect = ValueError("simulated conversion failure")
             with self.assertRaises(ValueError):
                 refresh.main()
             self.assertEqual((output / "input-snapshot.json").read_bytes(), before)
             self.assertEqual((output / "Table/AudioDialog.json").read_text(), "{}")
+
+            # A new patch may legitimately drop an old character. Allow the
+            # refresh and keep the exact former snapshot outside the active tree.
+            configured["game"]["snapshot"] = "next-patch"
+            self.config.write_text(json.dumps(configured), encoding="utf-8")
+            write_if_changed(output / "manual.json", "local")
+            conversion.side_effect = convert
+            refresh.main()
+            archive, = output.parent.glob("inputs.previous-*")
+            self.assertEqual((archive / "input-snapshot.json").read_bytes(), before)
+            missing = "Json_decrypted/NPC/PrefabInfo/npc_chr_0001_a.json"
+            self.assertEqual((archive / missing).read_text(), "{}")
+            self.assertFalse((output / missing).exists())
+            self.assertEqual((archive / "TableCfg/AudioDialog.bytes").read_bytes(), b"x")
+            self.assertFalse((archive / "manual.json").exists())
+            self.assertEqual((output / "manual.json").read_text(), "local")
+            self.assertEqual(json.loads((output / "input-snapshot.json").read_text())["resourceSnapshot"], "next-patch")
 
     def test_icon_cache_reuses_selection_and_extracts_only_missing_file(self):
         streaming = self.root / "fake-game/Endfield_Data/StreamingAssets"

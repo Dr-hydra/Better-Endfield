@@ -33,4 +33,6 @@ python -B scripts/run_workspace_tests.py --module workspace --plan
 ./scripts/Clean-Workspace.ps1
 ```
 
-诊断脚本会检查多种工具、原始资源输入和内置文档。只构建某个平台时，按目标判断哪些缺项需要补齐。例如使用已发布基础包构建的开发者不需要重采集完整游戏输入。资源更新和清理命令在上述用法下只展示计划。
+诊断默认检查完整工作区。可用 `python -B scripts/workspace_doctor.py --platform windows` 只检查桌面端，其他可选目标为 `android`、`creator` 和 `resources`。查看结果里的 `missing` 可定位当前目标的缺项。清理路径异常会另列为 `cleanup_warning`，仍可执行单项诊断与只读文档检查。
+
+上述资源更新和清理命令只展示计划。执行 `./scripts/Clean-Workspace.ps1 -Apply` 前核对计划中的目录。脚本保护受版本控制的文件、源码、安装目录和路径链接。若自定义清理目录位于默认的 `build`、`temp`、`cache` 之外且非空，只有确认全部内容都可重新生成时，才在该目录内放置空文件 `.be-workspace-output` 标明用途。普通构建无需该文件。

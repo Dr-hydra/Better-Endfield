@@ -48,7 +48,6 @@ from efmi_source import sections, value
 
 import bem_merge
 import bem_repair
-import bem_peer
 
 
 def need(test: bool, message: str):
@@ -405,7 +404,7 @@ def assemble_source(
     source_path: Path | str,
     output_bem: Path | str,
     package_name: Optional[str] = None,
-    peer_root: Optional[Path | str] = None,
+    *,
     root_offset_y: Optional[float] = None,
     material_overrides: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
@@ -475,7 +474,8 @@ def assemble_source(
     out_builder.m['default_appearance_id'] = appearance_list[0]['id']
     out_builder.m['appearances'] = appearance_list
 
-    # 6. Inject BEM 1.5 Capabilities
+    # 6. Keep this assembly's optional capabilities off the shared builder defaults.
+    out_builder.m["required_capabilities"] = list(out_builder.m.get("required_capabilities", ()))
     if root_offset_y is not None:
         caps = out_builder.m.setdefault("required_capabilities", [])
         if "root-offset-v1" not in caps: caps.append("root-offset-v1")
@@ -501,17 +501,16 @@ def assemble_source(
     from bem_tool import check_geometry
     check_geometry(out_builder.m, out_builder.payloads)
 
-    output_bem.parent.mkdir(parents=True, exist_ok=True)
-    out_builder.write(output_bem)
-
-    # Roundtrip readback
-    read_m, read_p = bem.read_package(output_bem)
-    need(read_m == out_builder.m and read_p == out_builder.payloads, "ROUNDTRIP_MISMATCH: readback differs from memory")
-
-    # Final geometry validation
-    bem_projects.validated(output_bem)
-
     src.close()
+    output_bem.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_bem.parent, prefix=".bem-assemble-") as staging:
+        candidate = Path(staging) / "model.bem"
+        out_builder.write(candidate)
+        read_m, read_p = bem_projects.validated(candidate)
+        need(read_m == out_builder.m and read_p == out_builder.payloads,
+             "ROUNDTRIP_MISMATCH: readback differs from memory")
+        os.replace(candidate, output_bem)
+
     return {
         "success": True,
         "package_id": pkg_id,
@@ -530,11 +529,10 @@ def main():
     parser.add_argument("source", type=Path, help="Input source mod directory")
     parser.add_argument("-o", "--output", type=Path, required=True, help="Output .bem file path")
     parser.add_argument("--name", help="Package name override")
-    parser.add_argument("--peer-root", type=Path, help="Root folder of sibling packages for peer borrowing")
     parser.add_argument("--root-offset", type=float, help="Root offset Y translation in meters (e.g. 0.04)")
     args = parser.parse_args()
 
-    res = assemble_source(args.source, args.output, args.name, args.peer_root, args.root_offset)
+    res = assemble_source(args.source, args.output, args.name, root_offset_y=args.root_offset)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 

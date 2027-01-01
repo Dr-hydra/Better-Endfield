@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from workspace_config import load_workspace, producer_key, write_if_changed
 from game_discovery import discover_game, game_directory
+from workspace_doctor import diagnose
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -52,9 +53,70 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):load_workspace(self.root/'missing.json',self.root)
 
     def test_cleanup_cannot_point_at_input_or_git(self):
-        for target in ['inputs','.git','legacy','docs','..']:
+        for target in ['inputs','.git','legacy','docs','installer','.github','.githooks','audit','tests','vendor','..']:
             self.local({'paths':{'build':target}})
             with self.assertRaises(ValueError,msg=target):load_workspace(repo_root=self.root)
+
+    def test_cleanup_error_does_not_prevent_read_only_diagnostics(self):
+        self.local({'paths':{'build':'installer'}})
+        ws=load_workspace(repo_root=self.root,validate_cleanup=False)
+        for key in ('tools.android_sdk','tools.android_dobby'):
+            ws.path(key).mkdir(parents=True)
+        android=diagnose(ws,'android')
+        self.assertFalse(android['configuration_valid'])
+        self.assertIn('retained data',android['cleanup_warning'])
+        self.assertEqual(android['missing'],[])
+        self.assertIn('resource_update.input_root',diagnose(ws,'all')['missing'])
+        with self.assertRaises(ValueError):
+            ws.clean_targets()
+
+    def test_publication_replaces_only_known_outputs(self):
+        ws=load_workspace(repo_root=self.root)
+        target=self.root/'custom-publish'
+        self.assertEqual(ws.publish_target(target),target)
+        target.mkdir()
+        self.assertEqual(ws.publish_target(target),target)
+        write_if_changed(target/'my-notes.txt','keep')
+        with self.assertRaisesRegex(ValueError,'non-empty publish'):
+            ws.publish_target(target)
+        for file in ('BetterEndfieldNext.exe','runtime/BetterEndfieldNext.Host.dll',
+                     'loaders/BetterEndfieldNext.Injector.exe'):
+            write_if_changed(target/file,'fixture')
+        self.assertEqual(ws.publish_target(target),target)
+        self.assertEqual((target/'my-notes.txt').read_text(),'keep')
+        for directory in ('installer','.github','audit','tests','vendor','build','releases'):
+            with self.subTest(directory=directory),self.assertRaises(ValueError):
+                ws.publish_target(self.root/directory)
+
+    def test_ownership_required_only_before_recursive_cleanup(self):
+        self.local({'paths':{'build':'scratch'}})
+        write_if_changed(self.root/'scratch/personal.txt','retain')
+        ws=load_workspace(repo_root=self.root)
+        with self.assertRaisesRegex(ValueError,'ownership'):
+            ws.clean_targets()
+        write_if_changed(self.root/'scratch/.be-workspace-output','')
+        self.assertIn(self.root/'scratch',ws.clean_targets())
+        (self.root/'.git').mkdir()
+        with patch('workspace_config.subprocess.run') as tracked:
+            tracked.return_value.returncode=0
+            tracked.return_value.stdout=b'scratch/tracked.txt'
+            with self.assertRaisesRegex(ValueError,'untracked'):
+                ws.clean_targets()
+
+    def test_output_alias_must_not_be_resolved_away(self):
+        target=self.root/'cache'
+        target.mkdir()
+        alias=self.root/'link'
+        try:
+            alias.symlink_to(target,target_is_directory=True)
+        except OSError:
+            self.skipTest('Directory symlinks unavailable')
+        ws=load_workspace(repo_root=self.root)
+        with self.assertRaisesRegex(ValueError,'traverses a link'):
+            ws.publish_target(alias/'custom')
+        self.local({'paths':{'build':'link/subdir'}})
+        with self.assertRaisesRegex(ValueError,'traverses a link'):
+            load_workspace(repo_root=self.root)
 
     def test_cleanup_cannot_erase_install_or_rollback(self):
         self.local({'test':{'be_install_dir':str(self.root/'build')}})

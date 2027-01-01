@@ -44,7 +44,7 @@ class Workspace:
             value = value[part]
         return value
 
-    def path(self, key: str, *parts: str, required: bool = True) -> Path | None:
+    def _configured_path(self, key: str, required: bool) -> Path | None:
         value = self.get(key)
         if value is None or value == "":
             if required:
@@ -53,8 +53,11 @@ class Workspace:
         if not isinstance(value, str):
             raise ValueError(f"Workspace path must be a string: {key}")
         path = Path(os.path.expandvars(os.path.expanduser(value)))
-        path = path if path.is_absolute() else self.root / path
-        return path.joinpath(*parts).resolve()
+        return path if path.is_absolute() else self.root / path
+
+    def path(self, key: str, *parts: str, required: bool = True) -> Path | None:
+        path = self._configured_path(key, required)
+        return path.joinpath(*parts).resolve() if path else None
 
     def command(self, key: str, required: bool = True) -> str | None:
         value = self.get(key)
@@ -97,26 +100,70 @@ class Workspace:
             entry = entry.get("path")
         return (self.root / entry).resolve() if entry else self.root / "docs" / filename
 
-    def clean_targets(self) -> list[Path]:
-        protected = [self.root / name for name in (".git", "legacy", "native", "ui", "android", "web", "config", "docs", "scripts", "tools", "resources", "manifests")]
+    def _output_target(self, target: Path, *, publish: bool, verify_contents: bool) -> Path:
+        # Check the spelling before resolve() hides junctions and symlinks.
+        for parent in (target, *target.parents):
+            if parent.is_symlink() or getattr(parent, "is_junction", lambda: False)():
+                raise ValueError(f"Output path traverses a link: {parent}")
+        target = target.resolve()
+        if (target == target.parent or target == self.root or target in self.root.parents
+                or not publish and self.root not in target.parents):
+            raise ValueError(f"Unsafe workspace output: {target}")
+        if publish and any(target == path or target in path.parents for path in
+                           (self.path("paths.build"), self.path("paths.releases"))):
+            raise ValueError(f"Refusing to replace an output root: {target}")
+        protected = [self.root / name for name in (".git", ".github", ".githooks", ".worktrees",
+                     "legacy", "native", "ui", "android", "web", "config", "docs", "scripts", "tools",
+                     "resources", "manifests", "installer", "audit", "src", "tests", "vendor")]
         if self.config_file:
             protected.append(self.config_file)
-        for key in ("paths.inputs", "paths.research", "paths.releases", "paths.toolchains", "paths.generated", "legacy.root", "game.install_dir", "test.be_install_dir"):
+        for key in ("paths.inputs", "paths.research", "paths.toolchains", "paths.generated",
+                    "legacy.root", "game.install_dir", "test.be_install_dir", "test.catalog_dir"):
             value = self.path(key, required=False)
             if value:
                 protected.append(value)
+        if not publish:
+            protected.append(self.path("paths.releases"))
+        for area in protected:
+            area = area.resolve()
+            if target == area or target in area.parents or area in target.parents:
+                raise ValueError(f"Output overlaps retained data: {target}")
+        if not verify_contents or not target.exists():
+            return target
+        if not target.is_dir():
+            raise ValueError(f"Output must be a directory: {target}")
+        if self.root in target.parents and (self.root / ".git").exists():
+            result = subprocess.run(["git", "--no-optional-locks", "--literal-pathspecs", "-C", str(self.root),
+                                     "ls-files", "--cached", "--", target.relative_to(self.root).as_posix()],
+                                    capture_output=True)
+            if result.returncode or result.stdout:
+                raise ValueError(f"Cannot establish an untracked output directory: {target}")
+        if not any(target.iterdir()):
+            return target
+        if publish:
+            required = ("BetterEndfieldNext.exe", "runtime/BetterEndfieldNext.Host.dll",
+                        "loaders/BetterEndfieldNext.Injector.exe")
+            if not all((target / name).is_file() for name in required):
+                raise ValueError(f"Unrecognized non-empty publish directory, choose an empty subdirectory: {target}")
+        elif target.relative_to(self.root).parts[0] not in {"build", "temp", "cache"}:
+            # A custom output root is fine for builds. Only recursive cleanup
+            # needs proof that unrelated, untracked files may be discarded.
+            marker = target / ".be-workspace-output"
+            if marker.is_symlink() or not marker.is_file():
+                raise ValueError(f"Custom cleanup directory needs an ownership marker {marker}")
+        return target
+
+    def publish_target(self, path: Path) -> Path:
+        return self._output_target(path.absolute(), publish=True, verify_contents=True)
+
+    def clean_targets(self, *, verify_contents: bool = True) -> list[Path]:
         targets = []
         allowed = {"paths.temp", "paths.build", "paths.cache"}
         for key in self.get("cleanup.keys", []):
             if key not in allowed:
                 raise ValueError(f"Not a cleanable configuration key: {key}")
-            target = self.path(key)
-            if target == self.root or self.root not in target.parents:
-                raise ValueError(f"Cleanup target must be inside the active workspace: {target}")
-            for area in protected:
-                area = area.resolve()
-                if target == area or target in area.parents or area in target.parents:
-                    raise ValueError(f"Cleanup target overlaps retained data: {target}")
+            target = self._output_target(self._configured_path(key, True),
+                                         publish=False, verify_contents=verify_contents)
             targets.append(target)
         if len(set(targets)) != len(targets) or any(a in b.parents or b in a.parents for i, a in enumerate(targets) for b in targets[i+1:]):
             raise ValueError("Cleanup directories must be distinct and non-overlapping")
@@ -139,7 +186,8 @@ class Workspace:
         return result
 
 
-def load_workspace(config_path: str | Path | None = None, repo_root: str | Path | None = None) -> Workspace:
+def load_workspace(config_path: str | Path | None = None, repo_root: str | Path | None = None,
+                   *, validate_cleanup: bool = True) -> Workspace:
     root = Path(repo_root or REPO_ROOT).resolve()
     defaults = root / "config/workspace.defaults.json"
     values = json.loads(defaults.read_text(encoding="utf-8-sig"))
@@ -158,7 +206,8 @@ def load_workspace(config_path: str | Path | None = None, repo_root: str | Path 
             values.setdefault("game", {})["install_dir"] = str(directory)
             values["game"]["discovery_source"] = provenance
     workspace = Workspace(root, values, local.resolve() if local.exists() else None)
-    workspace.clean_targets()
+    if validate_cleanup:
+        workspace.clean_targets(verify_contents=False)
     return workspace
 
 
@@ -184,12 +233,16 @@ def producer_key(snapshot: Any, tool_revision: str, parameters: dict) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("resolve", "path", "clean-plan", "check", "test-target"))
+    parser.add_argument("command", choices=("resolve", "path", "clean-plan", "check", "test-target", "check-publish"))
     parser.add_argument("key", nargs="?")
     parser.add_argument("--config", type=Path)
     args = parser.parse_args()
-    workspace = load_workspace(args.config)
-    if args.command == "path":
+    workspace = load_workspace(args.config, validate_cleanup=args.command not in ("path", "test-target"))
+    if args.command == "check-publish":
+        if not args.key:
+            parser.error("check-publish requires a directory")
+        workspace.publish_target(Path(args.key))
+    elif args.command == "path":
         if not args.key:
             parser.error("path requires a configuration key")
         print(workspace.path(args.key))

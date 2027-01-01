@@ -768,7 +768,7 @@ void KeyboardControls(const std::filesystem::path& source) {
     Frame(); media_keys[VK_CONTROL] = media_keys[VK_OEM_MINUS] = true; Frame();
     Check(!bound, "disabled keyboard binding activated the screen");
     BetterEndfieldNext_MediaScreenCommandV1(0, 0); Frame(); AwaitImage();
-    Check(bound, "disabled keyboard binding blocked explicit button activation");
+    Check(bound && status_text=="playing:image", "disabled keyboard binding blocked explicit image activation");
     BetterEndfieldNext_MediaScreenCommandV1(1, 0); Frame(); media_keys.fill(false);
 }
 void SlideControls(const std::filesystem::path& source) {
@@ -781,6 +781,7 @@ void SlideControls(const std::filesystem::path& source) {
     start(valid+".invalid|"+valid+"|"+valid+".missing");
     AwaitImage();
     Check(bound && slides.size()==2 && !paused,"invalid first slide prevented display");
+    Check(status_text=="playing:slideshow","a playing slideshow was reported as a still image");
     slide_at = 0; Frame(); AwaitImage();
     Check(bound && paused && slides.size()==1 && status_text=="ended:slideshow","non-looping invalid tail restarted");
     Stop();

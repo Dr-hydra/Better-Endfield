@@ -494,6 +494,17 @@ def matches(suite, args):
     return True
 
 
+def result_code(mode, counts, unknown_suites):
+    if not sum(counts.values()) or unknown_suites:
+        return 2
+    if mode != "run":
+        return 0
+    if counts["failed"]:
+        return 1
+    # An all-skipped run is not evidence that any check passed.
+    return 2 if counts["blocked"] or not counts["passed"] else 0
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
@@ -543,8 +554,11 @@ def main(argv=None):
                   "summary": {state: counts[state] for state in RESULT_STATUSES}, "suites": items}
         report["selection_empty"] = not selected
         report["unknown_suites"] = sorted(set(args.suite or []) - {suite["id"] for suite in suites})
-        # List/plan are successful inspections even when dependencies are blocked.
-        code = 2 if not selected or report["unknown_suites"] else (1 if counts["failed"] else 2 if counts["blocked"] else 0) if mode == "run" else 0
+        report["selected_count"] = len(items)
+        report["executed_count"] = counts["passed"] + counts["failed"]
+        code = result_code(mode, counts, report["unknown_suites"])
+        if mode == "run" and not report["executed_count"]:
+            print("No suite produced a pass or fail result. See skipped, blocked and not_run reasons.", file=sys.stderr)
         report["exit_code"] = code
         payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         write_if_changed(output, payload)

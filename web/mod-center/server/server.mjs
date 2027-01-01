@@ -228,7 +228,7 @@ export function createApp(options = {}) {
         const avatar = link(body.avatar, '头像地址');
         if (avatar && !avatar.startsWith('https://')) fail(400, '头像地址必须使用 HTTPS。');
         db.prepare('UPDATE users SET login=?, avatar=? WHERE id=?').run(login, avatar, user.id);
-        return json(res, 200, sessionView(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)));
+        return json(res, 200, sessionView(session(req)));
       }
       if (route === 'api/uploads/sessions' && req.method === 'POST') {
         const user = authorize(req);
@@ -431,7 +431,7 @@ export function createApp(options = {}) {
         const body = await bodyOf(req);
         if (typeof body.hidden !== 'boolean') fail(400, '作品展示状态不正确。');
         const reason = canAdmin(user) ? text(body.reason, 500, '隐藏原因') : '';
-        visibility.change(row, user, body.hidden, reason);
+        visibility.change(row, user, body.hidden, reason, body.keepAuthorHidden === true);
         return json(res, 200, resourceView(db.prepare('SELECT * FROM resources WHERE id=?').get(row.id), true, user));
       }
       if (route === 'api/admin/users' && req.method === 'GET') {

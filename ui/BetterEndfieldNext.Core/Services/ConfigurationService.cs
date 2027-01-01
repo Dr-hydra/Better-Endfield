@@ -312,9 +312,8 @@ internal static class ConfigurationService
                 continue;
             }
 
-            if (line.StartsWith('[') && line.EndsWith(']'))
+            if (ProfileIni.SectionName(line) is { } section)
             {
-                string section = line[1..^1];
                 inActionsSection = section.Equals("betterendfieldnext.actions", StringComparison.OrdinalIgnoreCase);
                 inGachaSection = section.Equals("betterendfieldnext.gacha", StringComparison.OrdinalIgnoreCase);
                 inSection = section.Equals("betterendfieldnext.model",
@@ -438,7 +437,8 @@ internal static class ConfigurationService
         configuration.ModelReplacementEnabled = Boolean(
             values,
             configuration.UsesOriginalTitle() ? "original_title_enabled" : "model_replacement_enabled",
-            configuration.ModelReplacementEnabled);
+            configuration.UsesOriginalTitle() ? configuration.ModelReplacementEnabled :
+                Boolean(values, "model_enabled", configuration.ModelReplacementEnabled));
         configuration.LogoThemeEnabled = Boolean(
             values,
             "logo_theme_enabled",
@@ -502,8 +502,8 @@ internal static class ConfigurationService
         configuration.AutoDungeonSession = Boolean(
             values, "auto_dungeon_session", configuration.AutoDungeonSession);
         configuration.UiEnhancementEnabled = Boolean(
-            values, "ui_enhancement_enabled",
-            Boolean(ReadIniSection(contents, "betterendfieldnext.ui"), "enabled", configuration.UiEnhancementEnabled));
+            ReadIniSection(contents, "betterendfieldnext.ui"), "enabled",
+            Boolean(values, "ui_enhancement_enabled", configuration.UiEnhancementEnabled));
         configuration.MobileUiEnabled = Boolean(
             values, "mobile_ui_enabled", configuration.MobileUiEnabled);
         configuration.HideUidEnabled = Boolean(
@@ -544,9 +544,9 @@ internal static class ConfigurationService
         {
             string line = sourceLine.Trim();
             if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#')) continue;
-            if (line.StartsWith('[') && line.EndsWith(']'))
+            if (ProfileIni.SectionName(line) is { } section)
             {
-                inSection = line.Equals($"[{sectionName}]", StringComparison.OrdinalIgnoreCase);
+                inSection = section.Equals(sectionName, StringComparison.OrdinalIgnoreCase);
                 continue;
             }
             int equals = line.IndexOf('=');

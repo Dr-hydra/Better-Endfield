@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 import bem_projects as projects
 import bem_v1 as bem
@@ -89,6 +90,16 @@ class ProjectTests(unittest.TestCase):
             before = self.one.read_bytes()
             self.assertEqual(main(['inspect',str(self.one),'--report',str(self.one)]),2)
             self.assertEqual(before,self.one.read_bytes())
+            ui = self.root / 'ui'
+            ui.mkdir()
+            page = ui / 'index.html'
+            page.write_bytes(b'source')
+            self.assertEqual(main(['pack-zip', str(self.one), '-o', str(zip), '--ui', str(ui),
+                                   '--report', str(page)]), 2)
+            self.assertEqual(page.read_bytes(), b'source')
+            missing = self.root / 'missing.bem'
+            self.assertEqual(main(['validate', str(missing), '--report', str(report)]), 2)
+            self.assertFalse(json.loads(report.read_text(encoding='utf-8'))['success'])
 
 
 class ZipPackageTests(unittest.TestCase):
@@ -103,13 +114,67 @@ class ZipPackageTests(unittest.TestCase):
         self.assertEqual(report['format'], 'BEM-ZIP-PACKAGE')
         self.assertEqual(report['payload_count'], len(bem.read_package(self.source)[1]))
         self.assertTrue(projects.has_package_manifest(package))
+        previous = self.root / 'existing.zip'
+        previous.write_bytes(b'previous output')
+        with patch.object(projects, 'read_zip_package', side_effect=ValueError('readback failed')):
+            with self.assertRaisesRegex(ValueError, 'readback failed'):
+                projects.pack_zip(self.source, previous)
+        self.assertEqual(previous.read_bytes(), b'previous output')
+        self.assertFalse(list(self.root.glob('.bem-package-*')))
         read = projects.read_zip_package(package)
         self.assertEqual(read['prefix'], '')
         self.assertEqual(read['manifest']['format_version'], '1.0')
         # The package must survive a trip through an editable project unchanged.
-        project = self.root/'project'; projects.unpack(package, project)
+        project = self.root/'project'
+        rename = projects.os.rename
+        busy = PermissionError("temporary sharing violation")
+        busy.winerror = 32
+        attempts = []
+
+        def rename_once_available(source, target):
+            attempts.append(target)
+            if len(attempts) == 1:
+                raise busy
+            return rename(source, target)
+
+        with patch.object(projects.os, 'rename', side_effect=rename_once_available):
+            projects.unpack(package, project)
+        self.assertGreaterEqual(len(attempts), 2)
         rebuilt = self.root/'rebuilt.bem'; projects.pack_project(project/'project.json', rebuilt)
         self.assertEqual(self.source.read_bytes(), rebuilt.read_bytes())
+
+    def test_zip_budget_preflight_and_repairable_geometry(self):
+        package = self.root / 'model.zip'
+        projects.pack_zip(self.source, package)
+        with patch.object(projects, 'ZIP_MANIFEST_LIMIT', 1), patch.object(zipfile.ZipFile, 'read',
+                side_effect=AssertionError('read oversized manifest')):
+            with self.assertRaisesRegex(ValueError, 'Manifest exceeds'):
+                projects.read_zip_package(package)
+        original_read = zipfile.ZipFile.read
+        def only_manifest(archive, entry):
+            self.assertEqual(entry.filename, 'manifest.json')
+            return original_read(archive, entry)
+        with patch.object(projects, 'MAX_PACKAGE', 1), patch.object(zipfile.ZipFile, 'read', only_manifest):
+            with self.assertRaisesRegex(ValueError, 'ZIP payloads exceed'):
+                projects.read_zip_package(package)
+        invalid = self.root / 'invalid.zip'
+        with zipfile.ZipFile(package) as src, zipfile.ZipFile(invalid, 'w') as dst:
+            manifest = json.loads(src.read('manifest.json'))
+            index = manifest['meshes'][0]['indices']
+            for entry in src.infolist():
+                data = src.read(entry)
+                if entry.filename == f'payloads/{index:04d}.bin':
+                    data = b'\xff' * len(data)
+                dst.writestr(entry, data)
+            dst.writestr(f'{index}.bin', b'alias')
+        out = self.root / 'invalid.bem'
+        with self.assertRaisesRegex(ValueError, 'Index outside vertices'):
+            projects.import_zip(invalid, out)
+        self.assertFalse(out.exists())
+        report = projects.unpack(invalid, self.root / 'repair')
+        self.assertFalse(report['conversion_ready'])
+        self.assertEqual({issue['code'] for issue in report['issues']}, {'GEOMETRY', 'PAYLOAD_ALIAS'})
+        self.assertTrue((self.root / 'repair/project.json').exists())
 
     def test_package_assets_across_containers(self):
         import base64
@@ -195,6 +260,10 @@ class ZipPackageTests(unittest.TestCase):
             archive.writestr('manifest.json', json.dumps(dict(
                 package_id='p', target={}, meshes=[dict(streams=[dict(payload=0)])])))
         with self.assertRaises(ValueError): projects.read_zip_package(broken)
+        with zipfile.ZipFile(broken, 'w') as archive:
+            archive.writestr('manifest.json', '{"package_id":"a","package_id":"b","target":{}}')
+        with self.assertRaisesRegex(ValueError, 'Duplicate JSON key'):
+            projects.read_zip_package(broken)
         bundle = self.root/'bundle.zip'; projects.bundle([self.source], bundle)
         self.assertFalse(projects.has_package_manifest(bundle))
         self.assertTrue(projects.has_bem_members(bundle))

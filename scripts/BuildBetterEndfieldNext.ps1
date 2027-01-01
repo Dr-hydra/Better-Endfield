@@ -93,47 +93,17 @@ if (-not $SkipStaleInputChecks) {
     }
 }
 
-# Keep explicit publish directories, but never reset retained data or installs.
-$publishDir = [System.IO.Path]::GetFullPath($publishDir)
-$publishIdentity = $publishDir.TrimEnd('\', '/')
-$protectedRoots = @($repoRoot, $ws.paths.build, $ws.paths.releases,
-    [System.IO.Path]::GetPathRoot($publishDir))
-foreach ($area in $protectedRoots) {
-    $identity = [System.IO.Path]::GetFullPath($area).TrimEnd('\', '/')
-    if ($publishIdentity -eq $identity -or
-        $identity.StartsWith($publishIdentity + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to reset a workspace/output root: $publishDir"
-    }
-}
-$retainedAreas = @($ws.legacy.root, $ws.game.install_dir, $ws.test.be_install_dir,
-    $ws.paths.inputs, $ws.paths.research, $ws.paths.toolchains, $ws.paths.generated)
-foreach ($sourceDirectory in @('native', 'ui', 'android', 'web', 'tools', 'scripts',
-    'docs', 'config', 'resources', 'manifests', 'legacy', '.git')) {
-    $retainedAreas += Join-Path $repoRoot $sourceDirectory
-}
-foreach ($area in $retainedAreas) {
-    if (-not $area) { continue }
-    $identity = [System.IO.Path]::GetFullPath($area).TrimEnd('\', '/')
-    if ($publishIdentity -eq $identity -or
-        $identity.StartsWith($publishIdentity + '\', [StringComparison]::OrdinalIgnoreCase) -or
-        $publishIdentity.StartsWith($identity + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Publish directory overlaps retained data: $publishDir"
-    }
-}
-$ancestor = $publishDir
-while ($ancestor) {
-    if (Test-Path -LiteralPath $ancestor) {
-        $entry = Get-Item -LiteralPath $ancestor -Force
-        if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-            throw "Publish directory traverses a reparse point: $ancestor"
-        }
-    }
-    $ancestor = Split-Path -Parent $ancestor
-}
-if (Test-Path -LiteralPath $publishDir) {
-    Remove-Item -LiteralPath $publishDir -Recurse -Force
-}
-New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
+# Build beside the destination. A failed compile cannot destroy the last layout.
+$publishTarget = [IO.Path]::GetFullPath($publishDir)
+$publishParent = Split-Path -Parent $publishTarget.TrimEnd('\','/')
+$checkTarget = @((Join-Path $PSScriptRoot 'workspace_config.py'), 'check-publish', $publishTarget)
+if ($WorkspaceConfig) { $checkTarget += @('--config', $WorkspaceConfig) }
+& $python @checkTarget
+if ($LASTEXITCODE -ne 0) { throw "Unsafe publish directory: $publishTarget" }
+$transaction = [Guid]::NewGuid().ToString('N')
+$publishDir = Join-Path $publishParent ".be-stage-$transaction"
+$previousDir = Join-Path $publishParent ".be-previous-$transaction"
+New-Item -ItemType Directory -Path $publishDir -ErrorAction Stop | Out-Null
 
 $obfuscar = Join-Path $ws.paths.toolchains 'obfuscar\obfuscar.console.exe'
 $obfuscate = $Configuration -eq 'Release' -and !$SkipObfuscation
@@ -351,7 +321,42 @@ $temporaryArchive = Join-Path $ws.paths.temp ("BetterEndfieldNext-release-" + [G
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 try {
     [System.IO.Compression.ZipFile]::CreateFromDirectory($publishDir, $temporaryArchive)
-    Move-Item -LiteralPath $temporaryArchive -Destination $releaseArchive -Force
+    & $python @checkTarget
+    if ($LASTEXITCODE -ne 0) { throw "Publish destination changed during build: $publishTarget" }
+    $hadPrevious = Test-Path -LiteralPath $publishTarget -PathType Container
+    if ($hadPrevious) { [IO.Directory]::Move($publishTarget, $previousDir) }
+    try {
+        [IO.Directory]::Move($publishDir, $publishTarget)
+        Move-Item -LiteralPath $temporaryArchive -Destination $releaseArchive -Force
+    } catch {
+        if (-not (Test-Path -LiteralPath $publishDir) -and (Test-Path -LiteralPath $publishTarget)) {
+            [IO.Directory]::Move($publishTarget, $publishDir)
+        }
+        if ($hadPrevious) { [IO.Directory]::Move($previousDir, $publishTarget) }
+        throw
+    }
+    $publishDir = $publishTarget
+    if ($hadPrevious) {
+        # Preserve unmatched files, including additions to old layouts.
+        $previous = Get-Item -LiteralPath $previousDir -Force
+        $owned = ($previous.Parent.FullName -eq $publishParent -and $previous.Name -eq ".be-previous-$transaction" -and
+            -not ($previous.Attributes -band [IO.FileAttributes]::ReparsePoint))
+        if ($owned) {
+            foreach ($entry in (Get-ChildItem -LiteralPath $previousDir -Recurse -Force)) {
+                $relative = $entry.FullName.Substring($previousDir.Length + 1)
+                if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                    -not (Test-Path -LiteralPath (Join-Path $publishDir $relative))) {
+                    $owned = $false
+                    break
+                }
+            }
+        }
+        if ($owned) {
+            Remove-Item -LiteralPath $previous.FullName -Recurse -Force -ErrorAction Continue
+        } else {
+            Write-Warning "Kept the previous layout with additional files at $previousDir"
+        }
+    }
 } finally {
     if (Test-Path -LiteralPath $temporaryArchive) {
         Remove-Item -LiteralPath $temporaryArchive -Force

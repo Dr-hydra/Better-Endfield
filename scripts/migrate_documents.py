@@ -800,7 +800,7 @@ def main() -> None:
     parser.add_argument("--inventory", type=Path)
     parser.add_argument("--workspace-config", type=Path)
     args = parser.parse_args()
-    workspace = load_workspace(config_path=args.workspace_config)
+    workspace = load_workspace(config_path=args.workspace_config, validate_cleanup=args.mode == "apply")
     if args.mode == "check":
         print(json_text(check_current(workspace)))
         return

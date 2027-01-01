@@ -32,7 +32,9 @@ python -m pip install -r tools/CustomModel/requirements-build.txt
 ```
 
 - 桌面发布目录为 `build/next/windows/win-x64/Release/publish/`。管理器与 RPC Host 需要系统的 .NET 10 桌面运行时 x64。只编译桌面项目可用 `dotnet build BetterEndfieldNext.slnx -c Release`。
+- 使用 `-PublishDir` 时可指定新目录、空目录或已有的桌面发布目录。脚本先在同级临时目录中编译和检查，成功后才替换原目录。遇到未知非空目录会先停止。已识别的旧发布目录中如有新版未包含的文件，脚本会保留旧目录并打印备份路径。
 - 运行 `./scripts/BuildBemTools.ps1` 可单独构建创作者工具。Windows 工具包使用独立版本，完整解压后运行 `BetterEndfieldNext.BemTools.exe`。
+- 仅调试 DSH 插件代码时可用 `python -B scripts/BuildDshPlugin.py --no-cli`。生成的 `.code-only.tgz` 省略平台 CLI，正式分发仍使用完整插件包。
 - 本地签名构建需要配置对应签名身份并省略 `-SkipSigning`。应用与安装程序分别签名。项目使用自签名证书，操作系统的信任状态与文件是否带有签名是两个独立检查项。
 - Release 发布在本机存在 Obfuscar 时使用混淆规则。可用 `dotnet tool install Obfuscar.GlobalTool --version 2.2.50 --tool-path toolchains/obfuscar` 安装。排查问题时可用 `-SkipObfuscation`。分别保留 WPF 和 Host 同次构建的 `next-obfuscated/Mapping.txt`，映射不放入分发包。
 

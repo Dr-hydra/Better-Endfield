@@ -222,6 +222,14 @@ def pack(stage_directory):
     return archives[0]
 
 
+def verify_references(guide, references):
+    skill_root = f'package/{STAGED_SKILL.as_posix()}'
+    linked = set(re.findall(r'\]\((?:\./)?(references/[^)#?\s]+)', guide))
+    missing = sorted(ref for ref in linked if f'{skill_root}/{ref}' not in references)
+    if not references or missing:
+        raise SystemExit(f'Missing packaged skill reference documents: {missing or ["references/"]}')
+
+
 def verify(archive, version, with_cli=True):
     with tarfile.open(archive, 'r:gz') as tar:
         names = [member.name for member in tar.getmembers() if member.isfile()]
@@ -267,8 +275,9 @@ def verify(archive, version, with_cli=True):
             if wheels:
                 raise SystemExit(f'{archive.name} ships a wheel the device can fetch: {wheels[:3]}')
         references = [n for n in names if n.startswith(f'package/{STAGED_SKILL.as_posix()}/references/')]
-        if len(references) < 8:
-            raise SystemExit(f'{archive.name} carries only {len(references)} reference documents')
+        skill_root = f'package/{STAGED_SKILL.as_posix()}'
+        guide = tar.extractfile(f'{skill_root}/SKILL.md').read().decode('utf-8')
+        verify_references(guide, references)
         stray = [n for n in names if '__pycache__' in n or n.endswith('.pyc')]
         if stray:
             raise SystemExit(f'{archive.name} carries bytecode: {stray[:5]}')
@@ -318,12 +327,12 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix='dsh-bem-creator-') as temporary:
         stage_directory = Path(temporary)/'package'
-        stage(stage_directory)
+        stage(stage_directory, with_cli=not args.no_cli)
         test_summary = smoke(stage_directory)
         archive = pack(stage_directory)
-        file_count, reference_count = verify(archive, version)
+        file_count, reference_count = verify(archive, version, with_cli=not args.no_cli)
         output.mkdir(parents=True, exist_ok=True)
-        destination = output/archive.name
+        destination = output/(archive.stem + '.code-only.tgz' if args.no_cli else archive.name)
         shutil.copyfile(archive, destination)
         if args.keep_stage:
             kept = REPO/'build/dsh-plugin-stage'

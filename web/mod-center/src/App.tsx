@@ -61,7 +61,7 @@ export default function App() {
   const [lang, setLang] = useState<Language>(() => localStorage.getItem("be-lang") === "en" ? "en" : "zh");
   const [session, setSession] = useState<Session>({ user: null, csrf: "", githubEnabled: false, emailEnabled: false, email: "", canUploadFiles: false, isAdmin: false });
   const [sessionLoading, setSessionLoading] = useState(true);
-  const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
+  const [loadedCatalog, setCatalog] = useState<{ scope: string; data: Catalog } | null>(null);
   const [selectedType, selectType] = useState("");
   const [targets, setTargets] = useState<string[]>([]);
   const [weaponGroup, setWeaponGroup] = useState("");
@@ -87,6 +87,9 @@ export default function App() {
   const mine = route === "mine";
   const manage = route === 'manage';
   const listing = route === "explore" || mine || manage;
+  // A failed refresh can keep a list only in the same account and view.
+  const scope = JSON.stringify([route, session.user?.id, session.isAdmin, manageTab, visibilityFilter]);
+  const catalog = loadedCatalog?.scope === scope ? loadedCatalog.data : emptyCatalog;
   const editor = route === "publish" || route.startsWith("edit/") || route.startsWith("release/");
   const editing = route.startsWith("edit/");
   const releasing = route.startsWith("release/");
@@ -118,7 +121,7 @@ export default function App() {
     const params = new URLSearchParams({ type: selectedType, q: debounced, sort, page: String(page), mine: mine ? "1" : "0", manage: manage ? '1' : '0', visibility: manage ? visibilityFilter : '' });
     if (weaponGroup) params.set("weaponGroup", weaponGroup);
     for (const id of targets) params.append("target", id);
-    request<Catalog>(`resources?${params}`).then(result => { if (!stale) { if (page > result.pages) setPage(result.pages); setCatalog(result); } }).catch(reason => { if (!stale) setError(reason.message); }).finally(() => { if (!stale) setLoading(false); });
+    request<Catalog>(`resources?${params}`).then(result => { if (!stale) { if (page > result.pages) setPage(result.pages); setCatalog({ scope, data: result }); } }).catch(reason => { if (!stale) setError(reason.message); }).finally(() => { if (!stale) setLoading(false); });
     return () => { stale = true; };
   }, [listing, mine, manage, manageTab, session.isAdmin, session.user?.id, selectedType, targets, weaponGroup, debounced, sort, page, revision, visibilityFilter]);
   useEffect(() => {
@@ -318,6 +321,10 @@ function PublishForm({ resource, editing, releasing, session, lang, onLogin, onN
     try {
       const target = releasing ? `resources/${resource!.id}/releases` : editing ? `resources/${resource!.id}` : "resources";
       const result = await write<Resource>(target, editing ? "PUT" : "POST", draft, session.csrf);
+      if (!result || typeof result.id !== "string" || !result.id.trim() || result.author?.id !== session.user.id ||
+          ((editing || releasing) && result.id !== resource?.id)) {
+        throw new Error(t("未能确认发布结果，已保留草稿。请先检查我的发布。", "Could not confirm publication. Your draft was kept. Check My works before trying again."));
+      }
       localStorage.removeItem(storageKey); onPublished(result);
     } catch (reason) { setError((reason as Error).message); } finally { setBusy(false); }
   }

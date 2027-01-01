@@ -610,6 +610,12 @@ class RepairCase(unittest.TestCase):
         )
         before = project.read_bytes()
         out = self.tmp / "fixed"
+        skin = project.parent / "payloads/0002.bin"
+        original = skin.read_bytes()
+        with self.assertRaises(repair.Refused) as caught:
+            repair.fix_skin(project, project.parent)
+        self.assertEqual(caught.exception.code, "PROJECT_WOULD_OVERWRITE")
+        self.assertEqual(skin.read_bytes(), original)
         report = repair.fix_skin(project, out)
         self.assertTrue(report["written"])
         self.assertEqual(report["changed_meshes"][0]["zeroed_indices"], 2)
@@ -663,7 +669,28 @@ class RepairCase(unittest.TestCase):
             draws=[[0, 1, 2], [3, 4, 5]],
         )
         out = self.tmp / "compact"
+        wrapper = json.loads(project.read_text(encoding="utf-8"))
+        wrapper.update(preview="cover.png", ui="panel", author_note="keep this")
+        project.write_text(json.dumps(wrapper), encoding="utf-8")
+        (project.parent / "cover.png").write_bytes(b"cover")
+        (project.parent / "panel/scripts").mkdir(parents=True)
+        (project.parent / "panel/index.html").write_bytes(b"<main>panel</main>")
+        (project.parent / "panel/scripts/a.js").write_bytes(b"script")
+        before = {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()}
+        for unsafe in (project.parent, project.parent / "panel/rebuilt"):
+            with self.assertRaises(repair.Refused) as caught:
+                repair.vertex_compact(project, unsafe, 0)
+            self.assertEqual(caught.exception.code, "PROJECT_WOULD_OVERWRITE")
+        with mock.patch.object(repair.shutil, "copyfile", side_effect=OSError("copy failed")):
+            with self.assertRaises(OSError):
+                repair.vertex_compact(project, out, 0)
+        self.assertFalse(out.exists())
+        self.assertEqual(before, {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()})
         report = repair.vertex_compact(project, out, 0)
+        document = json.loads((out / "project.json").read_text(encoding="utf-8"))
+        self.assertEqual(document["author_note"], "keep this")
+        self.assertEqual((out / document["preview"]).read_bytes(), b"cover")
+        self.assertEqual((out / document["ui"] / "scripts/a.js").read_bytes(), b"script")
         self.assertEqual(report["source_vertices"], 8)
         self.assertEqual(report["used_vertices"], 6)
         self.assertEqual(report["dropped_vertices"], 2)
@@ -745,10 +772,24 @@ class RepairCase(unittest.TestCase):
             "audio": [{"payload": 4}],
             "preview": 5, "ui": 7,
         }
-        payloads = [bytes([index]) * 4 for index in range(8)]  # 6 is orphaned
+        manifest["target"] = {
+            "skeletons": {"world": {"rest_poses": {"source_payload": 9, "target_payload": 0}}},
+            "components": [{"bind_space": {"world": {"poses": 10}, "ui": {"poses": 9}}}],
+        }
+        manifest["metadata"] = {"poses": 8}
+        payloads = [bytes([index]) * 4 for index in range(11)]  # 6 and 8 are orphaned
+        original = json.dumps(manifest)
         pruned, kept, report = repair.prune_payloads(manifest, payloads)
-        self.assertEqual(report["dropped"], 1)
-        self.assertEqual(len(kept), 7)
+        self.assertEqual(json.dumps(manifest), original)
+        self.assertEqual(report["dropped"], 2)
+        self.assertEqual(len(kept), 9)
+        matrices = pruned["target"]["skeletons"]["world"]["rest_poses"]
+        self.assertEqual(kept[matrices["source_payload"]], payloads[9])
+        self.assertEqual(matrices["target_payload"], pruned["meshes"][0]["streams"][0]["payload"])
+        spaces = pruned["target"]["components"][0]["bind_space"]
+        self.assertEqual(kept[spaces["world"]["poses"]], payloads[10])
+        self.assertEqual(spaces["ui"]["poses"], matrices["source_payload"])
+        self.assertEqual(pruned["metadata"]["poses"], 8)
         self.assertEqual(pruned["ui"], 6)
         self.assertEqual(kept[6], payloads[7])
         self.assertEqual(pruned["preview"], 5)
@@ -824,6 +865,11 @@ class RepairCase(unittest.TestCase):
                 ((65535, 0, 0, 0), (0, 0, 0, 0))]
         project = self._merged_skin_project(rows, draws=[[0, 1, 2]])
         out = self.tmp / "native"
+        before = project.read_bytes()
+        with self.assertRaises(repair.Refused) as caught:
+            repair.skin_convert(project, project.parent, 0)
+        self.assertEqual(caught.exception.code, "PROJECT_WOULD_OVERWRITE")
+        self.assertEqual(project.read_bytes(), before)
         report = repair.skin_convert(project, out, 0)
         self.assertEqual(report["source_layout"], "merged16")
         self.assertEqual(report["target_stride"], 12)

@@ -4,6 +4,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import zipfile
 import zstd_compat  # noqa: F401  - stdlib stand-in when the zstandard extension is absent
 import zstandard
@@ -49,22 +50,39 @@ def load_project(source):
         raise ValueError(f'Project manifest is not readable JSON ({source}): {error}') from None
 
 
+def project_inputs(source):
+    """Resolve every file or asset tree a project must retain, including overrides."""
+    source = project_manifest(source)
+    project = load_project(source)
+    bem.require(len(project['payload_files']) <= 16384, 'Too many payload files')
+    names = [*project['payload_files'], *(project[k] for k in ('preview', 'ui') if k in project)]
+    inputs = {source.resolve()}
+    root = source.parent.resolve()
+    for name in names:
+        relative = PurePosixPath(name.replace('\\', '/'))
+        bem.require(not relative.is_absolute() and '..' not in relative.parts and ':' not in name,
+                    'Project input must stay inside project')
+        path = (root / relative).resolve()
+        bem.require(path.is_relative_to(root), 'Project input must stay inside project')
+        inputs.add(path)
+    return project, inputs
+
+
 def pack_project(source, output, package=None, deformations=None, game_baseline=None, preview=None, ui=None):
     source, output = project_manifest(source), Path(output)
-    project = load_project(source)
+    project, inputs = project_inputs(source)
+    destination = output.resolve()
+    bem.require(not any(destination.is_relative_to(item) for item in inputs),
+                'Output cannot overwrite project inputs')
     root = source.parent.resolve()
     payloads, total = [], 0
-    bem.require(len(project['payload_files']) <= 16384, 'Too many payload files')
     for name in project['payload_files']:
-        rel = PurePosixPath(name.replace('\\', '/'))
-        bem.require(not rel.is_absolute() and '..' not in rel.parts and ':' not in name, 'Payload path must stay inside project')
-        path = (root / str(rel)).resolve()
-        bem.require(path.is_relative_to(root) and path.is_file() and path != output.resolve(), 'Invalid payload/output path')
+        path = (root / name.replace('\\', '/')).resolve()
+        bem.require(path.is_relative_to(root) and path.is_file(), 'Invalid payload/output path')
         size = path.stat().st_size
         total += size
         bem.require(0 < size <= bem.LIMIT and total <= MAX_PACKAGE, 'Project decoded budget exceeded')
         payloads.append(path.read_bytes())
-    bem.require(output.resolve() != source.resolve(), 'Output cannot overwrite project manifest')
     def asset_path(key, override):
         if override is None and key not in project:
             return None
@@ -108,6 +126,20 @@ def _write_assets(assets, staging):
     return project
 
 
+def publish_directory(stage, destination):
+    """Rename a new project without treating a brief Windows lock as permanent."""
+    for delay in (0, .025, .075, .15):
+        if delay:
+            time.sleep(delay)
+        try:
+            os.rename(stage, destination)
+            return
+        except PermissionError as error:
+            if (delay == .15 or getattr(error, 'winerror', None) not in (5, 32, 33)
+                    or os.path.lexists(destination)):
+                raise
+
+
 def extract_assets(source, output):
     """Extract only presentation resources. No mesh or texture decoding."""
     dest = Path(output)
@@ -119,17 +151,19 @@ def extract_assets(source, output):
         stage = Path(tmp)/'assets'
         stage.mkdir()
         result = _write_assets(assets, stage)
-        os.rename(stage, dest)
+        publish_directory(stage, dest)
     return dict(assets=result)
 
 
 def import_zip(source, output):
+    from bem_tool import check_geometry
     bem.require(not Path(output).exists(), 'Destination already exists')
     package = read_zip_package(source)
     manifest = package['manifest']
     manifest.pop('format_version', None)
+    check_geometry(manifest, package['payloads'], package['minor'] or None)
     bem.write_package(output, manifest, package['payloads'])
-    return dict(package=manifest)
+    return dict(package=manifest, issues=package['issues'])
 
 
 def _stage_project(manifest, payloads, staging):
@@ -159,12 +193,20 @@ def unpack(source, output):
                 m, payloads = package['manifest'], package['payloads']
                 # format_version is a container-only hint for readers that do not see a
                 # binary header; the binary form records the same thing in its header.
-                declared = str(m.get('format_version', 'unknown'))
+                from bem_tool import check_geometry, FORMAT_VERSIONS
                 m = {key: value for key, value in m.items() if key != 'format_version'}
+                ready = True
+                try:
+                    check_geometry(m, payloads, package['minor'] or None)
+                except ValueError as error:
+                    # A project can still be opened for repair. Do not advertise
+                    # it as ready to build until its geometry passes validation.
+                    ready = False
+                    package['issues'].append(dict(code='GEOMETRY', message=str(error)))
                 names = _stage_project(m, payloads, staging)
                 result = dict(format='BEM-ZIP-PACKAGE', package=m, project='project.json',
-                              payload_count=len(names), issues=[], conversion_ready=True,
-                              format_version=declared)
+                              payload_count=len(names), issues=package['issues'], conversion_ready=ready,
+                              format_version=FORMAT_VERSIONS[package['minor']])
             else:
                 result = inspect_bundle(source, staging)
                 bem.require(result['packages'], 'ZIP contains no valid BEM packages: ' + json.dumps(result['issues'], ensure_ascii=False))
@@ -174,7 +216,7 @@ def unpack(source, output):
             from bem_tool import FORMAT_VERSIONS
             result = dict(format='BEM-project', package=m, project='project.json', payload_count=len(names), issues=[],
                           format_version=FORMAT_VERSIONS[bem.package_minor(source)])
-        os.replace(staging, output)
+        publish_directory(staging, output)
     return dict(result, output=str(output))
 
 
@@ -362,6 +404,12 @@ def payload_count(manifest):
     return highest + 1
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    bem.require(len(pairs) == len(fields), 'Duplicate JSON key')
+    return fields
+
+
 def read_zip_package(source):
     """Read the single model ZIP package of format specification section 14.
 
@@ -375,26 +423,30 @@ def read_zip_package(source):
         bem.require(prefix is not None, 'ZIP package is missing manifest.json')
         # A manifest at the root wins even when stray .bem members are present, which is
         # exactly how the runtime resolves the same archive.
+        bem.require(0 < manifest_entry.file_size <= ZIP_MANIFEST_LIMIT, 'Manifest exceeds 4 MiB')
         raw = archive.read(manifest_entry)
-        bem.require(0 < len(raw) <= ZIP_MANIFEST_LIMIT, 'Manifest exceeds 4 MiB')
+        bem.require(len(raw) == manifest_entry.file_size, 'Incomplete ZIP manifest')
         try:
-            manifest = json.loads(raw.decode('utf-8'))
+            manifest = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_fields)
         except (UnicodeDecodeError, ValueError) as exc:
             raise ValueError('Manifest is not valid JSON: ' + str(exc)) from exc
         bem.require(isinstance(manifest, dict) and 'package_id' in manifest and 'target' in manifest,
                     'ZIP manifest is not a BEM package manifest')
         bem.require(not any(k in manifest for k in bem_assets.FIELDS),
                     'ZIP assets must use preview.png and ui/ entries')
-        payloads, total = [], 0
+        payloads, total, issues = [], 0, []
         for index in range(payload_count(manifest)):
-            data = None
-            for name in (f'payloads/{index:04d}.bin', f'payloads/{index}.bin', f'{index}.bin'):
-                if prefix + name in members:
-                    data = archive.read(members[prefix + name])
-                    break
-            bem.require(data is not None, 'ZIP package is missing payload %d' % index)
+            names = dict.fromkeys((f'payloads/{index:04d}.bin', f'payloads/{index}.bin', f'{index}.bin'))
+            choices = [members[prefix + name] for name in names if prefix + name in members]
+            bem.require(choices, 'ZIP package is missing payload %d' % index)
+            entry = choices[0]
+            if len(choices) > 1:
+                issues.append(dict(code='PAYLOAD_ALIAS', message=f'Payload {index} uses {entry.filename}',
+                                   ignored=[choice.filename for choice in choices[1:]]))
+            bem.require(entry.file_size <= MAX_PACKAGE - total, 'ZIP payloads exceed 2 GiB')
+            data = archive.read(entry)
+            bem.require(len(data) == entry.file_size, 'Incomplete ZIP payload %d' % index)
             total += len(data)
-            bem.require(total <= MAX_PACKAGE, 'ZIP payloads exceed 2 GiB')
             payloads.append(data)
         assets = {}
         if prefix + 'preview.png' in members:
@@ -417,7 +469,15 @@ def read_zip_package(source):
         minor = 6
     bem.validate_manifest(manifest, len(payloads), minor,
                           payload_lengths=[len(payload) for payload in payloads])
-    return dict(manifest=manifest, payloads=payloads, prefix=prefix, entries=len(entries))
+    if minor is None:
+        if 'option_groups' in manifest:
+            import bem_v11
+            summary = bem_v11.analyze_selection_space(manifest, payloads)
+            minor = bem_v11.required_minor(manifest, summary, len(payloads))
+        else:
+            minor = 0
+    return dict(manifest=manifest, payloads=payloads, prefix=prefix, entries=len(entries),
+                minor=minor, issues=issues)
 
 
 def pack_zip(source, output, preview=None, ui=None):
@@ -431,15 +491,19 @@ def pack_zip(source, output, preview=None, ui=None):
     bem.require(source.suffix.lower() == '.bem', 'ZIP package input must be a .bem file')
     bem.require(output.suffix.lower() == '.zip', 'ZIP package filename must end in .zip')
     bem.require(output.resolve() != source.resolve(), 'Output cannot overwrite the input package')
+    for resource in (preview, ui):
+        if resource is not None:
+            bem.require(not output.resolve().is_relative_to(Path(resource).resolve()),
+                        'Output cannot overwrite an asset')
     m, payloads = validated(source)
     manifest = json.loads(json.dumps(m))
     payloads, assets = bem_assets.detach(manifest, payloads)
     assets.update(bem_assets.from_paths(preview, ui))
     files = bem_assets.decode_ui(assets['ui']) if 'ui' in assets else {}
-    bem.require(1 + len(payloads) + len(files) + int('preview' in assets) <= ZIP_MAX_ENTRIES,
-                'ZIP has too many entries')
+    available = ZIP_MAX_ENTRIES - 1 - len(files) - int('preview' in assets)
+    bem.require(len(payloads) <= available,
+                f'ZIP has too many entries: {len(payloads)} payloads, {max(0, available)} available after assets')
     minor = bem.package_minor(source)
-    bem.require(len(payloads) <= 16384, 'Too many payload files')
     decoded = sum(len(p) for p in payloads) + sum(map(len, assets.values()))
     bem.require(decoded <= MAX_PACKAGE, 'Package decoded budget exceeded')
     manifest.setdefault('format_version', f'1.{minor}')
@@ -456,14 +520,14 @@ def pack_zip(source, output, preview=None, ui=None):
             for index, raw in enumerate(payloads):
                 _zip_member(archive, f'payloads/{index:04d}.bin', raw)
         bem.require(Path(temp).stat().st_size <= MAX_PACKAGE, 'ZIP package exceeds 2 GiB')
+        # Only replace an existing package after the staged archive passes the reader.
+        readback = read_zip_package(Path(temp))
+        bem.require(readback['manifest']['package_id'] == m['package_id'], 'ZIP package ID changed on rewrite')
+        bem.require(len(readback['payloads']) == len(payloads) + len(assets), 'ZIP package payload count changed on rewrite')
         os.replace(temp, output)
     finally:
         if os.path.exists(temp): os.unlink(temp)
 
-    # Read the written file back: a package that cannot be re-read is not a deliverable.
-    readback = read_zip_package(output)
-    bem.require(readback['manifest']['package_id'] == m['package_id'], 'ZIP package ID changed on rewrite')
-    bem.require(len(readback['payloads']) == len(payloads) + len(assets), 'ZIP package payload count changed on rewrite')
     return dict(format='BEM-ZIP-PACKAGE', package=manifest, payload_count=len(payloads),
                 entry_count=readback['entries'], size=output.stat().st_size,
                 format_version=FORMAT_VERSIONS[minor], issues=[], conversion_ready=True)

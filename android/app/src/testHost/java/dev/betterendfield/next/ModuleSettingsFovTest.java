@@ -69,8 +69,51 @@ public final class ModuleSettingsFovTest {
         settings(context);
         rejectedEdits(context, prefs);
         media(prefs);
+        publication(prefs);
         System.out.println("PASS atomic module settings, FOV rollback, independent selection, disable and import cancellation");
     }
+    private static void publication(SharedPreferences prefs) throws Exception {
+        for (String key : new String[]{MmdInstaller.INDEX, MediaScreenFiles.INDEX}) {
+            Map<String, String> old = Map.of(key, "old"), next = Map.of(key, "next");
+            values.putAll(old);
+            FrameworkSettings.commitAndVerify(prefs, next, () -> next);
+            check("next".equals(values.get(key)), "confirmed publication was rejected");
+
+            values.putAll(old);
+            try {
+                FrameworkSettings.commitAndVerify(prefs, next, () -> old);
+                throw new AssertionError("stale remote index reported success");
+            } catch (FrameworkSettings.UnconfirmedPublication failure) {
+                throw new AssertionError("verified rollback should permit new-file cleanup", failure);
+            } catch (java.io.IOException expected) {
+                check("old".equals(values.get(key)), "rollback lost the previous index");
+            }
+
+            for (boolean readable : new boolean[]{true, false}) {
+                int[] reads = {0};
+                try {
+                    FrameworkSettings.commitAndVerify(prefs, next, () -> {
+                        if (++reads[0] == 1) throw new IllegalStateException("publication reply lost");
+                        return readable ? next : null;
+                    });
+                    throw new AssertionError("failed rollback accepted");
+                } catch (FrameworkSettings.UnconfirmedPublication expected) {
+                    check(reads[0] == 2 && "old".equals(values.get(key)),
+                            "rollback must be checked before releasing imported files");
+                }
+            }
+            try {
+                FrameworkSettings.commitAndVerify(prefs, next, () -> {
+                    failNextCommit = true;
+                    return null;
+                });
+                throw new AssertionError("failed local restoration accepted");
+            } catch (FrameworkSettings.UnconfirmedPublication expected) {
+                check("next".equals(values.get(key)), "staged files still referenced by the local index");
+            }
+        }
+    }
+
     private static void settings(Context app) throws Exception {
         int count = commits;
         ModuleSettings.setPcUiEnabled(app, true);

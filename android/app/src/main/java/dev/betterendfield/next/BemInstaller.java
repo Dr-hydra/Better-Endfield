@@ -296,19 +296,21 @@ final class BemInstaller {
             checkpoint();
             if(!stage.renameTo(installed)) throw new IOException(Text.of("安装结果发布失败"));
             moved=true;checkpoint();
-            FrameworkSettings.publishBem(new File(installed,"installed.bem"),report.getString("remote"));
+            long connection=FrameworkSettings.publishBem(new File(installed,"installed.bem"),report.getString("remote"));
             checkpoint();
             synchronized(BemInstaller.class) {
                 checkpoint();JSONArray previous=index(app),next=installedIndex(previous,report,previousGeneration);
-                commitIndex(app,previous.toString(),next,Text.of("安装索引保存失败"));committed=true;
+                synchronized(FrameworkSettings.class) {
+                    commitIndex(app,previous.toString(),next,Text.of("安装索引保存失败"),connection);
+                    committed=true;
+                }
             }
             if(!FrameworkSettings.open(app).getBoolean(KEEP_LOCAL_COPIES,true)) new File(installed,"installed.bem").delete();
         } finally {
             if(moved && !committed) {
-                // If a failed rollback left a durable reference, keep its payload for recovery.
-                boolean referenced=true;
-                try {referenced=referencedGenerations(app).contains(generation);} catch(Exception ignored) {}
-                if(!referenced) {FrameworkSettings.removeBem(report.getString("remote"));deleteOwned(installed);}
+                // An unconfirmed rollback can leave the new file in use by the game.
+                try {discardGeneration(app,generation);}
+                catch(Exception error) {AppLog.w("BetterEndfieldNext.Install","Unconfirmed model cleanup deferred",error);}
             }
         }
     }
@@ -411,19 +413,30 @@ final class BemInstaller {
         return next;
     }
     private static void commitIndex(Context app,String previous,JSONArray next,String message) throws IOException {
+        commitIndex(app,previous,next,message,null);
+    }
+    private static void commitIndex(Context app,String previous,JSONArray next,String message,Long connection) throws IOException {
         android.content.SharedPreferences prefs=FrameworkSettings.open(app);
         String value=next.toString();
+        if(connection!=null) FrameworkSettings.requireConnection(connection);
         // SharedPreferences listeners can run before commit() reports disk failure.
         // Keep a verified durable snapshot first, so the framework listener never
         // publishes an index that exists only in an optimistic in-memory map.
         durableIndex(app,value);
-        boolean committed=prefs.edit().putString(INDEX,value).commit();
-        if(!committed || !value.equals(prefs.getString(INDEX,"[]"))) {
-            // Android commit() may update the in-memory map even when disk I/O fails.
-            // Never let the next UI refresh mistake that map for a saved change.
+        try {
+            if(!prefs.edit().putString(INDEX,value).commit()) throw new IOException(message);
+            if(!value.equals(prefs.getString(INDEX,"[]"))) throw new IOException(Text.of("安装索引校验失败"));
+            if(connection!=null) FrameworkSettings.confirmBemIndex(prefs,value,connection);
+        } catch(IOException | RuntimeException failure) {
+            // A false commit can still have changed the in-memory preferences.
+            // Restore the durable copy before listeners can advertise the old selection again.
             try {durableIndex(app,previous);}
-            finally {prefs.edit().putString(INDEX,previous).commit();}
-            throw new IOException(committed?Text.of("安装索引校验失败"):message);
+            catch(IOException mirrorError) {failure.addSuppressed(mirrorError);}
+            try {
+                if(!prefs.edit().putString(INDEX,previous).commit()) throw new IOException(message);
+                if(connection!=null) FrameworkSettings.confirmBemIndex(prefs,previous,connection);
+            } catch(IOException | RuntimeException restoreError) {failure.addSuppressed(restoreError);}
+            throw failure;
         }
     }
     private static void durableIndex(Context app,String value) throws IOException {
@@ -454,26 +467,32 @@ final class BemInstaller {
         try {worker.execute(()->{
             boolean complete=true;
             try {
-                complete=discardGeneration(new File(app.getFilesDir(),"bem-installed"),generation);
+                complete=discardGeneration(app,generation);
                 status=Text.of("已移除：")+removed.getString("name")+Text.of("。其他包已保留，重启游戏后生效。")
                         +(complete?"":Text.of("部分残留文件未能清理，但该包已停用。"));
             } catch(Exception error) {status=Text.of("模型包已移除；部分文件清理失败：")+error.getMessage();}
             finally {removing=false;busy=false;}
         });} catch(RuntimeException rejected) {removing=false;busy=false;throw rejected;}
     }
-    private static boolean discardGeneration(File installed,String generation) throws IOException {
-        File root=installed.getCanonicalFile(),version=new File(root,generation);
+    private static boolean discardGeneration(Context app,String generation) throws Exception {
+        File root=new File(app.getFilesDir(),"bem-installed").getCanonicalFile(),version=new File(root,generation);
         if(!generation.matches("[a-f0-9-]{36}") || !version.getCanonicalFile().getParentFile().equals(root))
             throw new IOException(Text.of("无效的安装目录"));
-        boolean complete=FrameworkSettings.removeBem("bem-"+generation+".bem");
+        synchronized(FrameworkSettings.class) {
+            if(referencedGenerations(app).contains(generation)) return false;
+            if(!FrameworkSettings.removeBem("bem-"+generation+".bem")) return false;
+        }
         deleteOwned(version);
-        return complete && !version.exists();
+        return !version.exists();
     }
     private static java.util.Set<String> referencedGenerations(Context app) throws Exception {
         java.util.Set<String> keep=new java.util.HashSet<>();
-        JSONArray entries=index(app);
-        for(int i=0;i<entries.length();++i) keep.add(entries.getJSONObject(i).getString("generation"));
-        // The durable mirror is consulted too; a generation either copy references is never discarded.
+        // Read raw snapshots without triggering index migration from cleanup.
+        for(String text:new String[]{FrameworkSettings.open(app).getString(INDEX,"[]"),FrameworkSettings.publishedBemIndex()}) {
+            JSONArray entries=new JSONArray(text);
+            for(int i=0;i<entries.length();++i) keep.add(entries.getJSONObject(i).getString("generation"));
+        }
+        // A generation referenced by any of the three copies must survive.
         File durable=new File(app.getFilesDir(),"bem-index.json");
         if(durable.isFile()) {
             JSONArray saved=new JSONArray(new String(new android.util.AtomicFile(durable).readFully(),StandardCharsets.UTF_8));
@@ -494,21 +513,28 @@ final class BemInstaller {
         status=Text.of("正在清理未使用数据…");
         try {worker.execute(()->{
             try {
-                FrameworkSettings.awaitConnection(BemInstaller::checkpoint);
+                long connection=FrameworkSettings.awaitConnection(BemInstaller::checkpoint);
                 java.util.Set<String> keep=referencedGenerations(app);
+                FrameworkSettings.requireConnection(connection);
                 long freed=0;
                 File root=new File(app.getFilesDir(),"bem-installed");
                 File[] children=root.listFiles();
                 if(children!=null) for(File child:children) {
                     String name=child.getName();
                     if(name.startsWith("stage-") || name.matches("[a-f0-9-]{36}") && !keep.contains(name)) {
-                        freed+=sizeOf(child);deleteOwned(child);
+                        long bytes=sizeOf(child);
+                        FrameworkSettings.requireConnection(connection);
+                        deleteOwned(child);
+                        if(!child.exists()) freed+=bytes;
                     }
                 }
                 for(String remote:FrameworkSettings.listBem()) {
                     if(keep.contains(remote.substring(4,remote.length()-4))) continue;
                     long size=FrameworkSettings.bemSize(remote);
-                    if(FrameworkSettings.removeBem(remote)) freed+=Math.max(0,size);
+                    synchronized(FrameworkSettings.class) {
+                        FrameworkSettings.requireConnection(connection);
+                        if(FrameworkSettings.removeBem(remote)) freed+=Math.max(0,size);
+                    }
                 }
                 status=Text.of("已清理 ")+megabytes(freed)+Text.of("。游戏目录中未启用的模型会在下次启动游戏时清理。");
             } catch(Exception error) {status=Text.of("清理未完成：")+error.getMessage();}
@@ -597,7 +623,7 @@ final class BemInstaller {
         // A cleanup failure after commit cannot turn a successful switch into
         // a rejected edit. The normal orphan sweep can reclaim this generation.
         try {
-            if(!discardGeneration(new File(app.getFilesDir(),"bem-installed"),previous))
+            if(!discardGeneration(app,previous))
                 AppLog.w("BetterEndfieldNext.Install","Previous model generation cleanup deferred");
         } catch(Exception error) {
             AppLog.w("BetterEndfieldNext.Install","Previous model generation cleanup deferred",error);

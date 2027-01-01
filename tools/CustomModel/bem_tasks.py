@@ -26,6 +26,8 @@ def _copy_path(source, destination):
     source, destination = Path(source), Path(destination)
     bem.require(source.exists(), 'Workspace input does not exist: ' + str(source))
     bem.require(not destination.exists(), 'Workspace destination already exists: ' + str(destination))
+    bem.require(not destination.resolve().is_relative_to(source.resolve()),
+                'Workspace cannot copy a source into itself: ' + str(source))
     destination.parent.mkdir(parents=True, exist_ok=True)
     if source.is_dir():
         shutil.copytree(source, destination)
@@ -55,8 +57,8 @@ def _copy_pack_project(source, destination):
     return target
 
 
-def _copy_reference(value, original_root, destination_root):
-    """Copy one recipe/deformation reference while retaining its relative spelling."""
+def _copy_reference(value, original_root, destination_root, copied, issues):
+    """Keep relative spelling where possible, disambiguating same-name inputs."""
     if not isinstance(value, str) or not value.strip():
         return value
     raw = Path(value)
@@ -68,47 +70,60 @@ def _copy_reference(value, original_root, destination_root):
         source = (Path(original_root) / raw).resolve()
         relative_name = Path(str(value).replace('\\', '/'))
     if not source.exists():
+        issues.append(dict(code='MISSING_REFERENCE', message=f'Workspace input not copied: {value}'))
         return value
-    target = Path(destination_root) / relative_name
-    if target.exists():
-        bem.require(target.is_dir() == source.is_dir(), 'Workspace reference collision: ' + str(target))
-    else:
-        _copy_path(source, target)
+    if source in copied:
+        return copied[source].as_posix()
+    original = relative_name
+    suffix = 2
+    while (destination_root / relative_name).exists():
+        relative_name = original.with_name(f'{original.stem}-{suffix}{original.suffix}')
+        suffix += 1
+    _copy_path(source, destination_root / relative_name)
+    copied[source] = relative_name
     return relative_name.as_posix()
 
 
-def _copy_deformations(source, destination_root):
+def _copy_deformations(source, destination_root, issues):
     """Copy a deformation author file and its relative target/EFMI inputs."""
     source = Path(source).resolve()
     target = Path(destination_root) / source.name
     _copy_path(source, target)
     try:
         data = bem.load_json(source)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError) as error:
+        issues.append(dict(code='UNRESOLVED_DEFORMATIONS', message=str(error)))
         return target
+    copied = {}
     changed = False
     for channel in data.get('mesh_deformations', []):
         for frame in channel.get('frames', []):
             for key in ('deltas', 'target_positions'):
                 if key in frame:
-                    frame[key] = _copy_reference(frame[key], source.parent, Path(destination_root))
+                    frame[key] = _copy_reference(frame[key], source.parent, Path(destination_root), copied, issues)
                     changed = True
             binding = frame.get('efmi')
-            if isinstance(binding, dict) and isinstance(binding.get('source'), str):
-                binding['source'] = _copy_reference(binding['source'], source.parent, Path(destination_root))
-                changed = True
+            if isinstance(binding, dict):
+                for key in ('source', 'vertex_map'):
+                    if isinstance(binding.get(key), str):
+                        binding[key] = _copy_reference(binding[key], source.parent, Path(destination_root), copied, issues)
+                        changed = True
     if changed:
         target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     return target
 
 
-def _copy_recipe(source, destination_root, source_origin, source_target, deformation_origin=None,
-                 deformation_target=None):
+def _copy_recipe(source, destination_root, source_origin, source_target, deformation_origin,
+                 deformation_target, issues):
     """Copy a recipe and the referenced profile/input files into recipe/."""
     source = Path(source).resolve()
     target = Path(destination_root) / source.name
     data = bem.load_json(source)
     source_origin, source_target = Path(source_origin).resolve(), Path(source_target)
+    copied = {}
+    # Reserve the recipe itself before a referenced profile can take its name.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.touch(exist_ok=False)
 
     def copy_value(value):
         if not isinstance(value, str) or not value.strip():
@@ -117,7 +132,7 @@ def _copy_recipe(source, destination_root, source_origin, source_target, deforma
         # Recipes commonly refer to the separately selected source by its old basename.
         if candidate == source_origin or (not candidate.exists() and Path(value).name == source_origin.name):
             return Path(os.path.relpath(source_target, target.parent)).as_posix()
-        return _copy_reference(value, source.parent, target.parent)
+        return _copy_reference(value, source.parent, target.parent, copied, issues)
 
     for key in ('preview', 'ui'):
         if key in data:
@@ -140,11 +155,36 @@ def _copy_recipe(source, destination_root, source_origin, source_target, deforma
         if deformation_ref:
             old = (source.parent / Path(deformation_ref)).resolve()
             if old.exists():
-                copied = _copy_deformations(old, target.parent)
-                data['deformations'] = Path(os.path.relpath(copied, target.parent)).as_posix()
-    target.parent.mkdir(parents=True, exist_ok=True)
+                staged = _copy_deformations(old, target.parent, issues)
+                data['deformations'] = Path(os.path.relpath(staged, target.parent)).as_posix()
+            else:
+                issues.append(dict(code='MISSING_REFERENCE', message=f'Workspace input not copied: {deformation_ref}'))
     target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     return target
+
+
+def recipe_inputs(recipe, data):
+    """Paths read indirectly by convert, including assets and reviewed draw evidence."""
+    root = recipe.parent
+    inputs = {recipe}
+    trees = set()
+    if data.get('ui'):
+        trees.add(resolve(root, data['ui']))
+    for key in ('preview', 'ui', 'deformations'):
+        if data.get(key):
+            inputs.add(resolve(root, data[key]))
+    for appearance in data.get('appearances', ()):
+        for key in ('source', 'profile'):
+            if appearance.get(key):
+                inputs.add(resolve(root, appearance[key]))
+        reviewed = appearance.get('reviewed')
+        if isinstance(reviewed, dict):
+            if reviewed.get('texture_dir'):
+                trees.add(resolve(root, reviewed['texture_dir']))
+            for key in ('recipe', 'database', 'observations', 'native_textures', 'texture_dir'):
+                if reviewed.get(key):
+                    inputs.add(resolve(root, reviewed[key]))
+    return inputs, trees
 
 
 def load_task(path):
@@ -163,26 +203,32 @@ def load_task(path):
     for key in ('recipe', 'report', 'deformations'):
         task[key] = resolve(root, data[key]) if data.get(key) else None
     bem.require(task['source'].exists(), 'Project source does not exist: ' + str(task['source']))
+    inputs = {path, task['source']}
+    trees = set()
     if task['recipe']:
         bem.require(task['mode'] == 'convert' and task['recipe'].is_file(), 'Invalid project conversion recipe')
-        if task['deformations'] is None:
-            recipe_data = bem.load_json(task['recipe'])
-            if recipe_data.get('deformations'):
-                task['deformations'] = resolve(task['recipe'].parent, recipe_data['deformations'])
+        recipe_data = bem.load_json(task['recipe'])
+        indirect, trees = recipe_inputs(task['recipe'], recipe_data)
+        inputs.update(indirect)
+        if task['deformations'] is None and recipe_data.get('deformations'):
+            task['deformations'] = resolve(task['recipe'].parent, recipe_data['deformations'])
     bem.require(task['output'].suffix.lower() == '.bem', 'Project output must end in .bem')
-    inputs = {path, task['source']}
-    if task['recipe']: inputs.add(task['recipe'])
     if task['deformations']:
         from bem_v13 import author_input_paths
         bem.require(task['deformations'].is_file(), 'Missing position morph inputs')
         inputs.update(author_input_paths(task['deformations']))
     if task['mode'] == 'pack':
-        source = bem.load_json(task['source'])
-        inputs.update(resolve(task['source'].parent, n) for n in source['payload_files'])
-    bem.require(task['output'] not in inputs, 'Project output cannot overwrite an input')
-    bem.require(task['report'] is None or task['report'] not in inputs | {task['output']},
+        from bem_projects import project_inputs
+        _, pack_inputs = project_inputs(task['source'])
+        inputs.update(pack_inputs)
+        trees.update(item for item in pack_inputs if item.is_dir())
+    bem.require(task['output'] not in inputs and not any(task['output'].is_relative_to(tree) for tree in trees),
+                'Project output cannot overwrite an input')
+    bem.require(task['report'] is None or (task['report'] not in inputs | {task['output']} and
+                not any(task['report'].is_relative_to(tree) for tree in trees)),
                 'Project report cannot overwrite an input/output')
     task['input_paths'] = inputs
+    task['input_trees'] = trees
     return task
 
 
@@ -197,11 +243,17 @@ def new_project(source, project_path, mode='convert', recipe=None, package=None,
         recipe = Path(recipe).resolve()
         bem.require(recipe != project_path, 'Project cannot overwrite recipe')
         recipe_data = bem.load_json(recipe)
+        inputs, trees = recipe_inputs(recipe, recipe_data)
+        bem.require(project_path not in inputs and not any(project_path.is_relative_to(tree) for tree in trees),
+                    'Project cannot overwrite a recipe input')
         metadata = dict(recipe_data['package'])
         if deformations is None and recipe_data.get('deformations'):
             deformations = resolve(recipe.parent, recipe_data['deformations'])
     elif mode == 'pack':
-        manifest = bem.load_json(source)['manifest']
+        from bem_projects import project_inputs
+        editable, inputs = project_inputs(source)
+        bem.require(not any(project_path.is_relative_to(item) for item in inputs), 'Project cannot overwrite an input')
+        manifest = editable['manifest']
         metadata = dict(id=manifest['package_id'], name=manifest['name'], author=manifest['author'], version=manifest['version'])
     metadata.update(package or {})
     metadata.setdefault('id', 'creator.' + uuid.uuid4().hex)
@@ -226,7 +278,7 @@ def new_project(source, project_path, mode='convert', recipe=None, package=None,
     return dict(project=data, output=str(project_path), conversion_ready=False)
 
 def init_workspace(workspace, source, mode='convert', recipe=None, package=None,
-                   deformations=None, export_output=None):
+                   deformations=None, export_output=None, game_baseline=None):
     """Create a self-contained standard creator workspace.
 
     The generated file is the existing ``bem-export-task`` format.  Inputs are
@@ -236,6 +288,9 @@ def init_workspace(workspace, source, mode='convert', recipe=None, package=None,
     workspace = Path(workspace).resolve()
     source = Path(source).resolve()
     bem.require(mode in ('convert', 'pack') and source.exists(), 'Invalid workspace source/mode')
+    if mode == 'pack':
+        from bem_projects import project_manifest
+        source = project_manifest(source)
     bem.require(workspace != source and not workspace.is_relative_to(source),
                 'Workspace cannot contain or overwrite its source')
     if workspace.exists():
@@ -249,8 +304,6 @@ def init_workspace(workspace, source, mode='convert', recipe=None, package=None,
         bem.require(recipe_origin.is_file(), 'Workspace recipe does not exist: ' + str(recipe_origin))
     if deformation_origin:
         bem.require(deformation_origin.is_file(), 'Workspace deformations do not exist: ' + str(deformation_origin))
-    if mode == 'pack':
-        bem.require(source.is_file(), 'Pack workspace source must be project.json')
 
     staging = Path(tempfile.mkdtemp(prefix='.bem-workspace-', dir=str(workspace.parent)))
     try:
@@ -269,20 +322,21 @@ def init_workspace(workspace, source, mode='convert', recipe=None, package=None,
             source_for_task = staged_source
             metadata = {}
 
+        issues = []
         recipe_for_task = None
         staged_deformations = None
         if deformation_origin:
-            staged_deformations = _copy_deformations(deformation_origin, staging / 'recipe')
+            staged_deformations = _copy_deformations(deformation_origin, staging / 'recipe', issues)
         if recipe_origin:
             recipe_data = bem.load_json(recipe_origin)
             metadata.update(recipe_data.get('package') or {})
             if staged_deformations is None and recipe_data.get('deformations'):
                 referenced = (recipe_origin.parent / Path(recipe_data['deformations'])).resolve()
                 if referenced.is_file():
-                    staged_deformations = _copy_deformations(referenced, staging / 'recipe')
+                    staged_deformations = _copy_deformations(referenced, staging / 'recipe', issues)
                     deformation_origin = referenced
             recipe_for_task = _copy_recipe(recipe_origin, staging / 'recipe', source,
-                                           staged_source, deformation_origin, staged_deformations)
+                                           staged_source, deformation_origin, staged_deformations, issues)
 
         metadata.update(package or {})
         metadata.setdefault('id', 'creator.' + uuid.uuid4().hex)
@@ -291,14 +345,19 @@ def init_workspace(workspace, source, mode='convert', recipe=None, package=None,
         metadata.setdefault('version', '1.0.0')
         output = Path(export_output) if export_output else Path('dist') / (source.stem + '.bem')
         if output.is_absolute():
-            output = Path(os.path.relpath(output, staging))
+            bem.require(output.resolve().is_relative_to(workspace), 'Workspace output must stay inside workspace')
+            output = output.resolve().relative_to(workspace)
         _safe_relative_path(output.as_posix())
         output_path = (staging / output).resolve()
         bem.require(output_path.is_relative_to(staging), 'Workspace output must stay inside workspace')
         bem.require(output_path.suffix.lower() == '.bem', 'Workspace output must end in .bem')
+        bem.require(not output_path.exists(), 'Workspace output cannot overwrite a copied input')
         data = dict(schema=1, kind=KIND, mode=mode,
                     source=relative(staging, source_for_task),
                     output=output.as_posix(), report='reports/build.json', package=metadata)
+        baseline = game_baseline if game_baseline is not None else (recipe_data.get('game') if recipe_origin else None)
+        if baseline is not None:
+            data['game_baseline'] = bem.parse_game_baseline(baseline)
         if recipe_for_task:
             data['recipe'] = relative(staging, recipe_for_task)
         if staged_deformations:
@@ -311,9 +370,10 @@ def init_workspace(workspace, source, mode='convert', recipe=None, package=None,
                 os.replace(child, workspace / child.name)
             staging.rmdir()
         else:
-            os.replace(staging, workspace)
+            from bem_projects import publish_directory
+            publish_directory(staging, workspace)
         return dict(project=data, output=str(workspace / 'export.bemproj.json'),
-                    workspace=str(workspace), conversion_ready=False)
+                    workspace=str(workspace), conversion_ready=False, issues=issues)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise

@@ -522,7 +522,7 @@ void LoadImageResult(FileReader::Result& result) {
     catch (...) { host->gchandle_free(host->context, handle); throw; }
     host->gchandle_free(host->context, handle);
     if (!loaded) throw std::runtime_error("Cannot decode image (PNG/JPEG required)");
-    FitImage(); ++canvas_revision; Paint(); slide_at = Now(); Status("playing:image");
+    FitImage(); ++canvas_revision; Paint(); slide_at = Now(); Status("playing:" + running.source);
 }
 void ContinueMuted(const std::string& reason) {
     const auto token = audio_token.exchange(0);
@@ -645,7 +645,7 @@ void Start(const Configuration& config) {
         slides = ImagePaths(running);
         if (slides.empty()) throw std::runtime_error("No images selected");
         canvas_texture = RenderTexture(running.width, running.height); image_texture = Texture(2, 2);
-        image_generation = reader.Read(slides[0]); Status("loading:image");
+        image_generation = reader.Read(slides[0]); Status("loading:" + running.source);
     } else if (running.source == "video") {
 #ifdef __ANDROID__
         if (running.path.empty()) throw std::runtime_error("No video file selected");

@@ -353,9 +353,11 @@ public final class MediaScreenActivity extends ModuleActivity {
                     Toast.makeText(this, Text.of("媒体导入完成并已自动保存"), Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception error) {
-                for (File file : imported) {
-                    FrameworkSettings.removeMedia(file.getName());
-                    file.delete();
+                if (!(error instanceof FrameworkSettings.UnconfirmedPublication)) {
+                    for (File file : imported) {
+                        FrameworkSettings.removeMedia(file.getName());
+                        file.delete();
+                    }
                 }
                 runOnUiThread(() -> {
                     if (cancelled) return;

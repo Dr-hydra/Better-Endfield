@@ -84,14 +84,28 @@ java.nio.file.Files.move(java.nio.file.Path.of(from),java.nio.file.Path.of(to),j
 final class FrameworkSettings {
 static android.content.SharedPreferences open(android.content.Context app){return app.getSharedPreferences("module_settings",0);}
 static final java.util.Map<String,byte[]> publishedBem=new java.util.HashMap<>();
-static boolean failBemPublish;static String failBemRemote;
-static void publishBem(java.io.File file,String name)throws java.io.IOException{
+static boolean failBemPublish,failIndex,loseIndexReply,unknownIndex,rebind,offline,rebindOnRead;
+static String failBemRemote,remoteIndex="[]";
+static long connection=1;
+static long publishBem(java.io.File file,String name)throws java.io.IOException{
     if(failBemPublish || name.equals(failBemRemote)){failBemPublish=false;failBemRemote=null;throw new java.io.IOException("fixture publication failed");}
-    publishedBem.put(name,java.nio.file.Files.readAllBytes(file.toPath()));}
-static boolean isConnected(){return true;}
-static long awaitConnection(FrameworkServiceWait.Checkpoint checkpoint) throws java.io.IOException {checkpoint.check();return 1L;}
+    publishedBem.put(name,java.nio.file.Files.readAllBytes(file.toPath()));
+    long generation=connection;if(rebind){connection++;rebind=false;}return generation;}
+static boolean isConnected(){return !offline;}
+static long awaitConnection(FrameworkServiceWait.Checkpoint checkpoint) throws java.io.IOException {checkpoint.check();return connection;}
+static void requireConnection(long expected)throws java.io.IOException{
+    if(offline || expected!=connection) throw new java.io.IOException("fixture connection changed");}
+static String publishedBemIndex()throws java.io.IOException{
+    if(unknownIndex || offline) throw new java.io.IOException("fixture remote index unavailable");
+    if(rebindOnRead){connection++;rebindOnRead=false;}return remoteIndex;}
+static void confirmBemIndex(android.content.SharedPreferences prefs,String value,long expected)throws java.io.IOException{
+    requireConnection(expected);
+    if(!value.equals(prefs.getString(BemInstaller.INDEX,"[]")))throw new AssertionError("Wrong local index at publication");
+    if(failIndex || unknownIndex){failIndex=false;throw new java.io.IOException("fixture index publication failed");}
+    remoteIndex=value;
+    if(loseIndexReply){loseIndexReply=false;unknownIndex=true;throw new java.io.IOException("fixture reply lost");}}
 static java.io.InputStream openBem(String name)throws java.io.IOException{throw new java.io.IOException("Remote payload is outside host test scope");}
-static String[] listBem(){return new String[0];}
+static String[] listBem(){return publishedBem.keySet().toArray(new String[0]);}
 static long bemSize(String name){return -1;}
 static boolean removeBem(String name){publishedBem.remove(name);return true;}}''',
         'dev/betterendfield/next/Text.java': '''package dev.betterendfield.next;
@@ -131,7 +145,7 @@ final class BemImportRequest {static android.net.Uri requireContentUri(android.n
         subprocess.run(['javac', '--release', '17', '-encoding', 'UTF-8', '-cp', deps, '-d', str(classes), *map(str, sources)], check=True)
         for test in tests:
             fixture_args = [str(args.bem_fixture.resolve())] if test == 'BemPackageStateTest' and args.bem_fixture else []
-            subprocess.run(['java', '-ea', '-cp', runtime, 'dev.betterendfield.next.' + test, *fixture_args], check=True)
+            subprocess.run(['java', '-ea', f'-Djava.io.tmpdir={build}', '-cp', runtime, 'dev.betterendfield.next.' + test, *fixture_args], check=True)
 
 
 if __name__ == '__main__':

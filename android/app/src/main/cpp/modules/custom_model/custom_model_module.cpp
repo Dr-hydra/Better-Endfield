@@ -582,7 +582,7 @@ void CustomModelModule::ObserveDelivery(void* asset) {
         if (void* template_mesh = FindFirstMesh(asset)) {
             mesh_data_probe_done_.store(true);
             const bool passed = ProbeMeshDataBuilder(template_mesh);
-            BE_ANDROID_LOG(Debug, Id(), (std::string("Android MeshData scratch builder ") +
+            BE_ANDROID_LOG(Info, Id(), (std::string("Android MeshData scratch builder ") +
                 (passed ? "PASS" : "FAIL") + " on Unity resource thread").c_str());
         }
     }

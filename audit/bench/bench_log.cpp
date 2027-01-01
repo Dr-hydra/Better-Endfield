@@ -56,10 +56,16 @@ int main(int argc, char** argv) try {
                 }
             });
         }
-        measure("logger", [&](const fs::path& path) {
+        measure("logger-unique", [&](const fs::path& path) {
             Logger logger;
             logger.Initialize(path.parent_path());
-            for (int i = 0; i < lines; ++i) logger.Write("bench", message);
+            for (int i = 0; i < lines; ++i) {
+                // Measure delivered messages, not duplicate coalescing or
+                // overflow of the bounded producer queue.
+                logger.Write("bench", BE_Log_Info, message + " index=" + std::to_string(i));
+                if ((i + 1) % 512 == 0) logger.Flush();
+            }
+            logger.Flush();
         });
     }
     return 0;

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import zipfile
 import importlib.util
 import struct
 import tempfile
@@ -65,6 +67,18 @@ class Bem16Tests(unittest.TestCase):
         archive = bem_projects.read_zip_package(zipped)
         self.assertEqual(archive['manifest']['format_version'], '1.6')
         self.assertEqual(len(archive['payloads']), len(self.builder.payloads))
+        unmarked = self.path.with_name('unmarked.zip')
+        with zipfile.ZipFile(zipped) as src, zipfile.ZipFile(unmarked, 'w') as dst:
+            for entry in src.infolist():
+                raw = src.read(entry)
+                if entry.filename == 'manifest.json':
+                    m = json.loads(raw)
+                    del m['format_version']
+                    raw = json.dumps(m).encode()
+                dst.writestr(entry, raw)
+        from bem_tool import inspect_source
+        self.assertEqual(inspect_source(unmarked)['format_version'], '1.6')
+        self.assertEqual(bem_projects.unpack(unmarked, self.path.with_name('editable'))['format_version'], '1.6')
 
     def test_web_payload_does_not_change_skeleton_version_or_bindings(self):
         import bem_assets

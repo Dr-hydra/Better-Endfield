@@ -16,6 +16,13 @@ from workshop import ledger, mirror
 
 
 class WorkshopTests(unittest.TestCase):
+    def test_manual_backup_does_not_run_drive_sync(self):
+        import workshop
+        with patch("sys.argv", ["workshop.py", "backup"]), patch.object(workshop, "STATE", self.root), \
+                patch.object(workshop, "run", return_value=True) as run, patch("builtins.print"):
+            workshop.main()
+        run.assert_called_once_with("backup", "backup")
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

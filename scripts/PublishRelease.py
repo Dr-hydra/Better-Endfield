@@ -5,11 +5,17 @@ import http.client
 import json
 import mimetypes
 import os
+import re
 from pathlib import Path
 import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+def stable_tag(tag):
+    """Only a numeric version is eligible for automatic updates."""
+    return isinstance(tag, str) and re.fullmatch(r"v?[0-9]+(?:\.[0-9]+){2,3}", tag) is not None
 
 
 def credentials():
@@ -53,11 +59,14 @@ def main():
     parser.add_argument("--notes-file", type=Path, required=True)
     parser.add_argument("--asset", nargs=2, action="append", metavar=("NAME", "PATH"), required=True)
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--prerelease", action="store_true",
+                        help="Publish without changing latest or the distribution index. Automatic for version suffixes.")
     parser.add_argument("--verify-digest", action="store_true",
                         help="Compute local SHA-256 and compare GitHub asset digests; permits reusing an identical uploaded draft asset")
     parser.add_argument("--prune-resources", action="store_true",
                         help="After publishing, delete resource archives superseded by a newer version of the same class; irreversible")
     args = parser.parse_args()
+    prerelease = args.prerelease or not stable_tag(args.tag)
     token = credentials()
     base = "https://api.github.com/repos/" + args.repo
     headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
@@ -87,14 +96,12 @@ def main():
     assets = [(name, Path(path).resolve()) for name, path in args.asset]
     if len({name for name, _ in assets}) != len(assets) or any(not path.is_file() for _, path in assets):
         raise ValueError("Release asset names must be unique and all files must exist")
-    if args.repo.lower() == "dr-hydra/better-endfield":
-        names = {name for name, _ in assets}
+    project = args.repo.lower() == "dr-hydra/better-endfield"
+    names = {name for name, _ in assets}
+    if project:
         version = args.tag.removeprefix("v")
         if f"BetterEndfieldNext-{version}-win-x64.zip" in names:
             raise ValueError("Windows app releases distribute the installer only")
-        for prefix in ("BEM-Tools-",):
-            if not any(name.startswith(prefix) and name.endswith(".zip") for name in names):
-                raise ValueError("Missing creator release asset: " + prefix)
     body = args.notes_file.read_text(encoding="utf-8-sig")
     if args.release_id is not None:
         if args.release_id <= 0:
@@ -108,11 +115,33 @@ def main():
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
-            release = release_request(base + "/releases", "POST", {"tag_name": args.tag, "target_commitish": args.target,
-                          "name": args.name, "body": body, "draft": True, "prerelease": False})
-    if not release["draft"]:
+            release = None
+    if release is not None and not release["draft"]:
         raise RuntimeError("Refusing to replace assets of an already published release")
-    release = release_request(release["url"], "PATCH", {"tag_name": args.tag, "name": args.name, "body": body, "target_commitish": args.target})
+    # Resuming a preview draft must not silently promote it to stable.
+    prerelease = prerelease or bool(release and release.get("prerelease"))
+    if project and not any(name.startswith("BEM-Tools-") and name.endswith(".zip") for name in names):
+        if not prerelease:
+            raise ValueError("Missing creator release asset: BEM-Tools-")
+        print("Preview omits the standalone BEM Tools archive.", flush=True)
+    update_index = args.publish and not prerelease and project
+    print(f"Release {args.tag}, prerelease={prerelease}, latest={args.publish and not prerelease}, "
+          f"refresh distribution index={update_index}", flush=True)
+    fields = {"tag_name": args.tag, "name": args.name, "body": body,
+              "target_commitish": args.target, "prerelease": prerelease}
+    if release is None:
+        release = release_request(base + "/releases", "POST", {**fields, "draft": True})
+    else:
+        release = release_request(release["url"], "PATCH", fields)
+
+    draft_id = release["id"]
+
+    def check_draft(current):
+        if (current.get("id") != draft_id or not current.get("draft") or
+                current.get("tag_name") != args.tag or current.get("prerelease") != prerelease):
+            raise RuntimeError("Release draft, tag or channel changed during upload. Review the release before retrying.")
+
+    check_draft(release)
     upload = urllib.parse.urlsplit(release["upload_url"].split("{", 1)[0])
     if upload.scheme != "https" or upload.hostname != "uploads.github.com":
         raise RuntimeError("Unexpected GitHub upload endpoint")
@@ -160,6 +189,9 @@ def main():
             connection.close()
         print("Uploaded:", name, size, flush=True)
     release = api(release["url"])
+    # A long upload can overlap another maintainer's edit or publication.
+    # Never overwrite their channel choice with the original make_latest flag.
+    check_draft(release)
     for name, signature in expected.items():
         asset = next((a for a in release["assets"] if a["name"] == name), None)
         if (not asset or asset["state"] != "uploaded" or asset["size"] != signature[0] or
@@ -167,9 +199,11 @@ def main():
             raise RuntimeError("Uploaded asset verification failed: " + name)
     if args.publish:
         release = release_request(release["url"], "PATCH", {"tag_name": args.tag, "target_commitish": args.target,
-                      "draft": False, "prerelease": False, "make_latest": "true"})
-        if release["tag_name"] != args.tag or release["draft"]:
-            raise RuntimeError("GitHub did not publish the requested release tag")
+                      "draft": False, "prerelease": prerelease, "make_latest": "false" if prerelease else "true"})
+        if release["tag_name"] != args.tag or release["draft"] or release.get("prerelease") != prerelease:
+            raise RuntimeError("GitHub did not publish the requested release tag and channel")
+        print("Published " + release["html_url"], flush=True)
+    if update_index:
         # Keep the unified entry in step with normal software releases. Older
         # installations continue using /releases/latest and the release list.
         try:
@@ -187,8 +221,14 @@ def main():
                     '--refresh-software', '--software-index', str(software_path), '--output', str(Path(temporary)/'distribution-index.json'), '--publish']
                 if args.prune_resources:
                     command.append('--prune-assets')
-                subprocess.run(command, check=True)
+                try:
+                    subprocess.run(command, check=True)
+                except subprocess.CalledProcessError as error:
+                    raise RuntimeError("Software is already public. Retry just the distribution index with "
+                                       "PublishResourceRelease.py --refresh-software --publish "
+                                       "--output distribution-index.json") from error
     print(json.dumps({"url": release["html_url"], "tag": release["tag_name"], "draft": release["draft"],
+                      "prerelease": release.get("prerelease", prerelease),
                       "assets": [{"name": a["name"], "bytes": a["size"],
                                   **({"digest": a.get("digest")} if args.verify_digest else {})}
                                  for a in release["assets"]]}, ensure_ascii=False, indent=2))

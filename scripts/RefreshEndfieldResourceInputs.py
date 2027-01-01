@@ -95,25 +95,56 @@ def publish_changes(changes: list[tuple[Path, bytes | str | None]], temp: Path) 
                 pending.append((destination, None))
         elif not destination.is_file() or destination.read_bytes() != data:
             pending.append((destination, data))
-    with tempfile.TemporaryDirectory(prefix="resource-rollback-", dir=temp) as saved:
-        undo: list[tuple[Path, Path | None]] = []
-        try:
-            for index, (destination, data) in enumerate(pending):
-                backup = Path(saved) / str(index) if destination.is_file() else None
-                if backup is not None:
-                    shutil.copyfile(destination, backup)
-                undo.append((destination, backup))
-                if data is None:
-                    destination.unlink()
-                else:
-                    write_if_changed(destination, data)
-        except Exception:
-            for destination, backup in reversed(undo):
+    saved = Path(tempfile.mkdtemp(prefix="resource-rollback-", dir=temp))
+    undo = []
+    recovery_errors = []
+    try:
+        for index, (destination, data) in enumerate(pending):
+            backup = saved / str(index) if destination.is_file() else None
+            if backup is not None:
+                shutil.copyfile(destination, backup)
+            if data is None:
+                destination.unlink()
+            elif not write_if_changed(destination, data):
+                continue
+            # A failed replacement never owned its destination. In particular,
+            # a pre-existing directory must not be unlinked during recovery.
+            undo.append((destination, backup, data))
+    except BaseException as failure:
+        for destination, backup, published in reversed(undo):
+            try:
+                if destination.is_symlink() or (
+                    destination.exists() and (published is None or destination.read_bytes() != published)
+                ):
+                    raise OSError("destination was modified concurrently")
                 if backup is None:
                     destination.unlink(missing_ok=True)
                 else:
                     write_if_changed(destination, backup.read_bytes())
-            raise
+            except Exception as error:
+                recovery_errors.append(f"{destination} (backup {backup}): {error}")
+        if recovery_errors:
+            raise RuntimeError(f"Resource publication failed ({failure}). Recovery incomplete: "
+                               + "; ".join(recovery_errors)) from failure
+        raise
+    finally:
+        if not recovery_errors:
+            shutil.rmtree(saved)
+
+
+def preserve_previous_inputs(output: Path, previous: dict[str, Any]) -> Path:
+    """Keep just the prior snapshot's files, outside the active input tree."""
+    archive = Path(tempfile.mkdtemp(prefix=output.name + ".previous-", dir=output.parent))
+    for relative in ["input-snapshot.json", *(entry["path"] for entry in previous["files"])]:
+        source = (output / relative).resolve()
+        if output not in source.parents:
+            raise ValueError(f"Snapshot path escapes output: {source}")
+        if not source.is_file():
+            continue
+        target = archive / source.relative_to(output)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    return archive
 
 
 def vfs_block_snapshot(game_path: Path, block: str) -> list[dict[str, Any]]:
@@ -178,7 +209,7 @@ def parse_args() -> argparse.Namespace:
         type=Path,
     )
     args = parser.parse_args()
-    args.workspace = ws = load_workspace(args.workspace_config)
+    args.workspace = ws = load_workspace(args.workspace_config, validate_cleanup=not args.check)
     args.game_path = args.game_path or ws.path("game.install_dir", required=False)
     args.output = args.output or ws.path("resource_update.input_root")
     args.resconv = args.resconv or ws.path("tools.resconv")
@@ -423,8 +454,8 @@ def convert_inputs(
             continue
         write_if_changed(decoded_root / source.name, result + "\n")
         prefab_count += 1
-    if prefab_count < 30:
-        raise ValueError(f"only {prefab_count} playable PrefabInfo files decoded")
+    if not prefab_count:
+        raise ValueError("No playable PrefabInfo files decoded")
     return (
         {
             "manifestAssets": len(manifest_data["Assets"]),
@@ -463,16 +494,17 @@ def main() -> int:
     env = ws.env()
     try:
         import Crypto  # noqa: F401
-    except ModuleNotFoundError:
+    except ModuleNotFoundError as error:
+        if error.name != "Crypto":
+            raise
         bundled_python = unpacker_root / ".venv/Scripts/python.exe"
-        if not bundled_python.exists():
-            raise RuntimeError(
-                "pycryptodome is unavailable and EndfieldUnpacker's bundled "
-                f"Python was not found: {bundled_python}"
-            )
+        if (env.get("BE_REFRESH_PYTHON_RETRIED") or not bundled_python.is_file()
+                or Path(sys.executable).absolute() == bundled_python.absolute()):
+            raise RuntimeError(f"pycryptodome unavailable in {sys.executable}. "
+                               f"Checked bundled Python: {bundled_python}") from error
         return subprocess.run(
             [str(bundled_python), str(Path(__file__).resolve()), *sys.argv[1:]],
-            check=False, env=env,
+            check=False, env={**env, "BE_REFRESH_PYTHON_RETRIED": "1"},
         ).returncode
     sys.path.insert(0, str(unpacker_root))
     config_stub = types.ModuleType("config")
@@ -526,6 +558,19 @@ def main() -> int:
         generated_files = sorted(
             path for path in staging.rglob("*") if path.is_file()
         )
+        # Compare actual character identities, including across game patches.
+        # A changed snapshot may legitimately retire a character. Keep the old
+        # generation recoverable without mixing its stale rows into the new one.
+        missing = [item["path"] for item in previous.get("files", [])
+                   if item["path"].casefold().startswith("json_decrypted/npc/prefabinfo/npc_chr_")
+                   and not (staging / item["path"]).is_file()]
+        if missing:
+            if (previous.get("platform") == args.platform and previous.get("gameVersion") == ws.get("game.version")
+                    and previous.get("resourceSnapshot") == ws.get("game.snapshot")):
+                raise ValueError(f"Missing {len(missing)} previously decoded PrefabInfo files ({missing[:3]}). "
+                                 "Use a separate --output for partial extraction. Current snapshot retained.")
+            archive = preserve_previous_inputs(output, previous)
+            print(f"Snapshot changed with {len(missing)} older PrefabInfo files absent. Previous inputs saved in {archive}")
         snapshot = {
             **previous,
             "schemaVersion": 1,

@@ -68,13 +68,49 @@ class ExportTaskTests(unittest.TestCase):
         source.write_text(json.dumps(dict(bem.load_json(source), ui='panel')), encoding='utf8')
         workspace = self.root / 'workspace'
         with contextlib.redirect_stdout(io.StringIO()) as report:
-            self.assertEqual(main(['workspace', 'init', str(workspace), '--source', str(source), '--mode', 'pack']), 0, report.getvalue())
+            baseline = 'windows-x64=1.6.2,android-arm64=1.6.3,hotfix=4'
+            for target in (workspace / 'export.bemproj.json', workspace / 'project/panel/index.html'):
+                self.assertEqual(main(['workspace', 'init', str(workspace), '--source', str(source.parent),
+                                       '--mode', 'pack', '--report', str(target)]), 2)
+                self.assertFalse(workspace.exists())
+            with self.assertRaisesRegex(ValueError, 'inside workspace'):
+                bem_tasks.init_workspace(workspace, source, mode='pack', export_output=self.root / 'outside.bem')
+            self.assertEqual(main(['workspace', 'init', str(workspace), '--source', str(source.parent), '--mode', 'pack',
+                                   '--export-output', str(workspace / 'dist/project.bem'),
+                                   '--game-baseline', baseline]), 0, report.getvalue())
             self.assertEqual(main(['build', str(workspace / 'export.bemproj.json')]), 0, report.getvalue())
         for directory in ('source', 'recipe', 'project', 'textures', 'dist', 'reports'):
             self.assertTrue((workspace / directory).is_dir())
         self.assertTrue((workspace / 'project' / 'project.json').is_file())
         self.assertTrue((workspace / 'dist' / 'project.bem').is_file())
-        self.assertIn('ui', bem.read_package(workspace/'dist/project.bem')[0])
+        manifest, _ = bem.read_package(workspace/'dist/project.bem')
+        self.assertIn('ui', manifest)
+        self.assertEqual(manifest['game_baseline'], bem.parse_game_baseline(baseline))
+
+    def test_workspace_separates_same_name_inputs_and_reuses_identical_references(self):
+        source = self.project()
+        inputs = []
+        for name in ('a', 'b'):
+            directory = self.root / name
+            directory.mkdir()
+            path = directory / 'poses.bin'
+            path.write_bytes(name.encode())
+            inputs.append(path)
+        shapes = self.root / 'shape.json'
+        frames = [dict(deltas=str(path)) for path in [*inputs, inputs[0]]]
+        frames.append(dict(target_positions='pending.json'))
+        shapes.write_text(json.dumps(dict(mesh_deformations=[dict(frames=frames)])), encoding='utf8')
+        root = self.root / 'isolated'
+        result = bem_tasks.init_workspace(root, source, mode='pack', deformations=shapes)
+        staged = root / result['project']['deformations']
+        copied = bem.load_json(staged)['mesh_deformations'][0]['frames']
+        self.assertEqual([issue['code'] for issue in result['issues']], ['MISSING_REFERENCE'])
+        self.assertEqual(copied[-1]['target_positions'], 'pending.json')
+        paths = [staged.parent / frame['deltas'] for frame in copied[:-1]]
+        self.assertNotEqual(paths[0], paths[1])
+        self.assertEqual(paths[0], paths[2])
+        self.assertEqual([path.read_bytes() for path in paths], [b'a', b'b', b'a'])
+        self.assertTrue(all(p.is_relative_to(root) for p in paths))
 
     def test_workspace_init_refuses_non_empty_target(self):
         source = self.project()
@@ -87,12 +123,22 @@ class ExportTaskTests(unittest.TestCase):
         source = self.project()
         original = source.read_bytes()
         task = self.root / 'task.json'
-        bem_tasks.new_project(source, task, mode='pack', package=dict(id='creator.stable', name='修改名称', version='2'))
+        baseline = 'windows-x64=1.6.0,android-arm64=1.6.1,hotfix=5'
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['new-project', str(source), '-o', str(task), '--mode', 'pack',
+                                   '--package-id', 'creator.stable', '--name', '修改名称', '--package-version', '2',
+                                   '--game-baseline', baseline]), 0)
+        self.assertEqual(bem.load_json(task)['game_baseline'], bem.parse_game_baseline(baseline))
         result = bem_tasks.build_task(bem_tasks.load_task(task))
         self.assertEqual(result['package']['package_id'], 'creator.stable')
         self.assertEqual(result['package']['name'], '修改名称')
         self.assertEqual(result['package']['version'], '2')
         self.assertEqual(source.read_bytes(), original)
+        override = baseline.replace('hotfix=5', 'hotfix=7')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['build', str(task), '--game-baseline', override]), 0)
+        self.assertEqual(bem.read_package(result['output'])[0]['game_baseline'], bem.parse_game_baseline(override))
+        self.assertEqual(bem.load_json(task)['game_baseline'], bem.parse_game_baseline(baseline))
 
     def test_project_and_report_cannot_overwrite_inputs(self):
         source = self.project()
@@ -103,6 +149,23 @@ class ExportTaskTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(['build', str(task), '--report', str(payload)]), 2)
         self.assertEqual(payload.read_bytes(), before)
+        panel = source.parent / 'panel'
+        panel.mkdir()
+        page = panel / 'index.html'
+        page.write_bytes(b'keep')
+        source.write_text(json.dumps(dict(bem.load_json(source), ui='panel')), encoding='utf8')
+        with contextlib.redirect_stdout(io.StringIO()):
+            for command, path in [('pack', source.parent), ('build', task)]:
+                opts = ['-o', str(self.root / 'output.bem')] if command == 'pack' else []
+                for protected in (payload, page):
+                    self.assertEqual(main([command, str(path), *opts, '--report', str(protected)]), 2)
+                    self.assertFalse((self.root / 'output.bem').exists())
+            original = source.read_bytes()
+            source.write_bytes(b'{"broken":')
+            self.assertEqual(main(['build', str(task), '--report', str(payload)]), 2)
+        self.assertEqual(payload.read_bytes(), before)
+        self.assertEqual(page.read_bytes(), b'keep')
+        source.write_bytes(original)
         data = bem.load_json(task)
         data['report'] = 'task.json'
         task.write_text(json.dumps(data), encoding='utf-8')

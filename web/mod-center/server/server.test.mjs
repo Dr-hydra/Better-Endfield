@@ -198,6 +198,13 @@ test('administrator hiding overrides authors and survives edits/releases; only a
     const manage = (await app.call('api/resources?manage=1&visibility=admin-hidden', { who: app.other })).data;
     assert.equal(manage.total, 1); assert.equal(manage.counts.character, 1);
     assert.equal((await app.call('api/resources?manage=1&visibility=public', { who: app.other })).data.total, 0);
+    const released = await app.call(endpoint, { method: 'PUT', who: app.other, body: { hidden: false, keepAuthorHidden: true } });
+    assert.equal(released.data.visibility, 'author-hidden');
+    assert.equal(released.data.author_hidden, true);
+    assert.equal(released.data.admin_hidden, false);
+    assert.equal((await app.call('api/resources', { anonymous: true })).data.total, 0);
+    assert.equal((await app.call('api/resources/' + created.id, { anonymous: true })).status, 403);
+    await app.call(endpoint, { method: 'PUT', who: app.other, body: { hidden: true } });
     const restored = await app.call(endpoint, { method: 'PUT', who: app.other, body: { hidden: false } });
     assert.equal(restored.data.author_hidden, false); assert.equal(restored.data.admin_hidden, false);
     assert.equal(restored.data.hide_reason, '');
@@ -226,6 +233,19 @@ test('hidden works also protect comments, likes and hosted media while retaining
     const restored = (await app.call(`api/resources/${created.id}`)).data;
     assert.equal(restored.comments, 1); assert.equal(restored.likes, 1); assert.equal(restored.images.length, 1);
     assert.equal((await app.call(`media/${file.id}`, { anonymous: true })).data, 'mod-content');
+  } finally { await app.close(); }
+});
+
+test('profile edits retain the active session for the next write', async () => {
+  const app = await fixture();
+  try {
+    const profile = await app.call('api/profile', { method: 'PUT', body: { login: 'renamed', avatar: '' } });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.data.user.login, 'renamed');
+    assert.equal(profile.data.csrf, app.author.csrf);
+    const who = { ...app.author, csrf: profile.data.csrf };
+    assert.equal((await app.call('api/resources', { method: 'POST', body: minimum, who })).status, 201);
+    assert.equal((await app.call('api/logout', { method: 'POST', who })).status, 200);
   } finally { await app.close(); }
 });
 

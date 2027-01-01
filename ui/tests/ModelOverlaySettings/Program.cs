@@ -82,7 +82,7 @@ static class Program
         File.WriteAllBytes(model, [77, 78]);
         Expect(Read("game-0.bin") == -1, "Size was not rechecked on a subsequent open.");
         string other = Path.Combine(root, "other");
-        Directory.Move(models, other);
+        BemRuntimeSettings.MoveWhenAvailable(() => Directory.Move(models, other));
         File.WriteAllBytes(Path.Combine(other, Path.GetFileName(model)), [79]);
         try { Directory.CreateSymbolicLink(models, other); }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
@@ -205,7 +205,7 @@ static class Program
                 BemPackageService.SetCover(first, "RIFF0000WEBP"u8.ToArray());
                 string raw = Path.Combine(imports.PackageDirectory, first.Id + ".bem");
                 File.Move(first.File, raw);
-                Directory.Move(dir, BemPackageService.PanelDirectory(raw));
+                BemRuntimeSettings.MoveWhenAvailable(() => Directory.Move(dir, BemPackageService.PanelDirectory(raw)));
                 imports.Load();
                 Expect(await imports.NormalizePackageFileNamesAsync() == 1 &&
                     File.Exists(Path.Combine(dir,"ui","index.html")), "Readable-name migration lost the panel");

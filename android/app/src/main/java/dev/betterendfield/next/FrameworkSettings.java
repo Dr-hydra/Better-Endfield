@@ -126,7 +126,7 @@ final class FrameworkSettings {
         try {return new ParcelFileDescriptor.AutoCloseInputStream(remoteService.openRemoteFile(name));}
         catch(RuntimeException error) {throw new java.io.IOException(Text.of("模型包读取失败：")+error.getMessage(),error);}
     }
-    static synchronized void publishBem(java.io.File file,String name) throws java.io.IOException {
+    static synchronized long publishBem(java.io.File file,String name) throws java.io.IOException {
         if(remoteService==null) throw new java.io.IOException(Text.of("框架服务已断开，请重试"));
         if(!name.matches("bem-[a-f0-9-]+\\.bem") || !file.isFile())
             throw new java.io.IOException(Text.of("无效的模型包发布文件"));
@@ -134,10 +134,25 @@ final class FrameworkSettings {
             java.io.FileInputStream in=new java.io.FileInputStream(file);
             FileOutputStream out=new FileOutputStream(descriptor.getFileDescriptor())) {
             out.getChannel().truncate(0);
-            BemInstaller.copy(in,out,2L*1024*1024*1024);out.getFD().sync();
+            BemInstaller.copy(in,out,2L*1024*1024*1024);
+            if(out.getChannel().size()!=file.length()) throw new java.io.IOException(Text.of("文件不完整"));
+            out.getFD().sync();
         } catch(java.io.IOException | RuntimeException error) {
             AppLog.e("BetterEndfieldNext.Install","Publishing failed",error);
             throw new java.io.IOException(Text.of("模型包发布失败：")+error.getMessage(),error);
+        }
+        return connection;
+    }
+
+    static synchronized String publishedBemIndex() throws java.io.IOException {
+        // A failed write may have reached the service despite a missing reply.
+        // Neither generation can be retired until publication is known again.
+        if (remoteService == null || published == null)
+            throw new java.io.IOException(Text.of("框架服务已断开，请重试"));
+        try {
+            return remoteService.getRemotePreferences("module_settings").getString(BemInstaller.INDEX,"[]");
+        } catch (RuntimeException error) {
+            throw new java.io.IOException(Text.of("安装索引校验失败"),error);
         }
     }
 
@@ -235,18 +250,72 @@ final class FrameworkSettings {
         return true;
     }
 
+    private static boolean isPublished(SharedPreferences prefs, long expected) {
+        return prefs == local && connection == expected && published != null && published.equals(prefs.getAll());
+    }
+
+    // BEM has its own disk mirror. Its owner must restore that mirror before
+    // rolling preferences back, including when a service reply is lost.
+    static synchronized void confirmBemIndex(SharedPreferences prefs,String value,long expected)
+            throws java.io.IOException {
+        requireConnection(expected);
+        publish();
+        if (!isPublished(prefs, expected) || !value.equals(publishedBemIndex())) {
+            published = null;
+            throw new java.io.IOException(Text.of("安装索引校验失败"));
+        }
+    }
+
+    // Importers may delete a staged generation after a normal rejection, but
+    // not if either copy of its index might still point at the new files.
+    static final class UnconfirmedPublication extends java.io.IOException {
+        UnconfirmedPublication() { super(Text.of("安装索引校验失败")); }
+    }
+
+    private static Map<String, ?> readPublished(SharedPreferences prefs, long expected) {
+        if (!isPublished(prefs,expected) || remoteService == null) return null;
+        return remoteService.getRemotePreferences("module_settings").getAll();
+    }
+
+    private static boolean matches(Map<String, ?> expected, java.util.function.Supplier<Map<String, ?>> read) {
+        try {
+            Map<String, ?> actual = read.get();
+            return actual != null && expected.entrySet().stream().allMatch(entry ->
+                    java.util.Objects.equals(entry.getValue(),actual.get(entry.getKey())));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static synchronized boolean publishedIndexMatches(SharedPreferences prefs, String key, String value) {
+        return matches(Map.of(key,value), () -> readPublished(prefs,connection));
+    }
+
     static synchronized void commitPublished(SharedPreferences prefs, Map<String, ?> changes,
             long expected) throws java.io.IOException {
         requireConnection(expected);
+        commitAndVerify(prefs,changes,() -> readPublished(prefs,expected));
+    }
+
+    static synchronized void commitAndVerify(SharedPreferences prefs, Map<String, ?> changes,
+            java.util.function.Supplier<Map<String, ?>> readRemote) throws java.io.IOException {
         Map<String, ?> before = prefs.getAll();
-        if (!commit(prefs, changes)) throw new java.io.IOException(Text.of("设置保存失败"));
-        if (prefs != local || published == null || !published.equals(prefs.getAll()) || connection != expected) {
-            Map<String, Object> restore = new java.util.HashMap<>();
-            for (String key : changes.keySet()) restore.put(key, before.get(key));
-            published = null;
-            if (!commit(prefs, restore)) AppLog.e("BetterEndfieldNext.Settings", "failed to restore unpublished settings");
-            throw new java.io.IOException(Text.of("框架服务已断开，请重试"));
+        Map<String, Object> restore = new java.util.HashMap<>();
+        for (String key : changes.keySet()) restore.put(key, before.get(key));
+        if (!commit(prefs,changes)) {
+            if (!matches(restore,prefs::getAll)) throw new UnconfirmedPublication();
+            throw new java.io.IOException(Text.of("设置保存失败"));
         }
+        if (matches(changes,readRemote)) return;
+
+        // A remote commit can succeed despite a lost reply. Prove that the
+        // prior snapshot is visible to the game before allowing cleanup.
+        published = null;
+        if (!commit(prefs,restore) || !matches(restore,readRemote)) {
+            published = null;
+            throw new UnconfirmedPublication();
+        }
+        throw new java.io.IOException(Text.of("框架服务已断开，请重试"));
     }
 
     private static synchronized void publish() {

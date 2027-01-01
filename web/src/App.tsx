@@ -5,7 +5,7 @@ import { ArchiveSaveDialog } from "./components/ArchiveSaveDialog";
 import { CombatDetail } from "./components/CombatDetail";
 import { GachaPage } from "./components/GachaPage";
 import { LeaderboardPage, StageBoardPage } from "./components/LeaderboardPage";
-import { apiConfigured, boardConfigured, getPublicRecord, publishRecord } from "./lib/api";
+import { apiConfigured, boardConfigured, getPublicRecord, publishRecord, setRecordRanked } from "./lib/api";
 import { getOwnerToken } from "./lib/archive";
 import { dictionary, stageName } from "./lib/dict";
 import { SUPPORTED_SCHEMA } from "./lib/combat";
@@ -81,6 +81,7 @@ export default function App() {
   const [savingArchive, setSavingArchive] = useState(false);
   /** Short id of the current record's upload, so 分享 and 参与排行榜 share one. */
   const [shareId, setShareId] = useState("");
+  const [shareRanked, setShareRanked] = useState(false);
   const [desktopPending, setDesktopPending] = useState(() => new URLSearchParams(location.search).get("desktop") === "1");
 
   useEffect(() => connectDesktopBridge((kind, text) => {
@@ -187,6 +188,7 @@ export default function App() {
   useEffect(() => {
     // A different fight is a different upload.
     setShareId("");
+    setShareRanked(false);
   }, [record?.sessionId]);
 
   useEffect(() => {
@@ -294,6 +296,7 @@ export default function App() {
       toyOpenId: profile.toyOpenId,
     });
     setShareId(shortId);
+    setShareRanked(true);
     return shortId;
   }
 
@@ -301,7 +304,12 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      await ensurePublished();
+      if (shareId && !shareRanked) {
+        await setRecordRanked(shareId, await getOwnerToken(), true);
+        setShareRanked(true);
+      } else {
+        await ensurePublished();
+      }
       setNotice(`已参与「${stageName(record?.dungeonId ?? "")}」排行榜`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "上传失败");
@@ -367,10 +375,10 @@ export default function App() {
         {route.page === "home" && <HomePage onNavigate={navigate} />}
         {route.page === "analyze" && (record ? <CombatDetail record={record} dictionary={dictionary} sourceLabel={sourceLabel} actions={<>
           {record.provenance === "snapshot" && <span class="data-note">云端快照 · 不含逐次命中的乘区明细</span>}
-          <button class="button secondary desktop-only" onClick={pickAnotherRecord} disabled={busy}>打开另一个记录</button>
+          <button class="button secondary" onClick={pickAnotherRecord} disabled={busy}>打开另一个记录</button>
           <button class="button secondary" onClick={() => setSavingArchive(true)} disabled={busy || !profile}>上传云存档</button>
-          {apiConfigured && <button class="button secondary" onClick={() => void joinBoard()} disabled={busy}>{shareId ? "已参与排行榜" : "参与排行榜"}</button>}
-          {apiConfigured && <button class="button primary" onClick={() => void shareCurrent()} disabled={busy}>分享</button>}
+          {apiConfigured && <button class="button secondary" onClick={() => void joinBoard()} disabled={busy || shareRanked}>{shareRanked ? "已参与排行榜" : shareId ? "重新参榜" : "参与排行榜"}</button>}
+          {apiConfigured && <button class="button primary" onClick={() => void shareCurrent()} disabled={busy}>{shareId ? "分享" : "公开分享并参榜"}</button>}
         </>} /> : <ImportPage onImport={importFile} busy={busy} onOpenArchive={() => navigate("archive")} />)}
         {route.page === "record" && (record ? <CombatDetail record={record} dictionary={dictionary} sourceLabel={sourceLabel} actions={<>
           <button class="button secondary" onClick={pickAnotherRecord} disabled={busy}>打开另一个记录</button>
@@ -395,6 +403,11 @@ export default function App() {
             profileReady={Boolean(profile)}
             onLogin={login}
             onOpen={(value, label) => { setRecord(value); setSourceLabel(label); navigate("analyze"); }}
+            onShareChanged={(id, ranked) => {
+              if (id !== shareId) return;
+              if (ranked === null) setShareId("");
+              setShareRanked(ranked === true);
+            }}
             onOpenRecord={(id) => navigate(`record/${id}`)}
           />
         )}
@@ -437,7 +450,7 @@ function HomePage({ onNavigate }: { onNavigate: (path: string) => void }) {
 }
 
 function ImportPage({ onImport, busy, onOpenArchive }: { onImport: (file?: File) => void; busy: boolean; onOpenArchive: () => void }) {
-  return <main class="import-page"><section class="import-hero panel"><h1>上传战斗记录</h1><label class="drop-zone desktop-only"><input type="file" accept="application/json,.json" disabled={busy} onChange={(event) => onImport(event.currentTarget.files?.[0])} /><b>选择 JSON 文件</b><span>或拖放到此处</span><small>schema {SUPPORTED_SCHEMA} · 最大 64 MiB</small></label><div class="mobile-only mobile-disabled"><b>手机版不解析本地 JSON</b><p>请在 PC 浏览器导入并保存为云存档，手机即可打开。</p></div><div class="import-alt"><button class="button secondary" onClick={onOpenArchive}>打开云存档</button></div></section></main>;
+  return <main class="import-page"><section class="import-hero panel"><h1>上传战斗记录</h1><label class="drop-zone"><input type="file" accept="application/json,.json" disabled={busy} onChange={(event) => onImport(event.currentTarget.files?.[0])} /><b>选择 JSON 文件</b><span>或拖放到此处</span><small>schema {SUPPORTED_SCHEMA} · 最大 64 MiB</small></label><div class="import-alt"><button class="button secondary" onClick={onOpenArchive}>打开云存档</button></div></section></main>;
 }
 
 function DownloadPage() {

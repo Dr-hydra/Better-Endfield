@@ -67,6 +67,21 @@ internal static class BemRuntimeSettings
         return result;
     }
 
+    // A just-written entry can be briefly in use by another reader. Retry
+    // only a single atomic operation, never an entire publication or rollback.
+    internal static void MoveWhenAvailable(Action move)
+    {
+        for (int attempt = 0; ; ++attempt)
+        {
+            try { move(); return; }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && attempt < 3 &&
+                ex is IOException or UnauthorizedAccessException && (ex.HResult & 0xffff) is 5 or 32 or 33)
+            {
+                Thread.Sleep(25 << attempt);
+            }
+        }
+    }
+
     internal static (Dictionary<string, Dictionary<string, string>> Settings, (long Ticks, long Size) Stamp) Commit(string path,
         Dictionary<string, Dictionary<string, string>> baseline,
         Dictionary<string, Dictionary<string, string>> desired,
@@ -97,7 +112,11 @@ internal static class BemRuntimeSettings
             if (bytes.Length > MaximumBytes) throw new IOException("Model settings exceed 1 MiB.");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             string temporary = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid() + ".tmp");
-            try { File.WriteAllBytes(temporary, bytes); File.Move(temporary, path, true); }
+            try
+            {
+                File.WriteAllBytes(temporary, bytes);
+                MoveWhenAvailable(() => File.Move(temporary, path, true));
+            }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
             var file = new FileInfo(path);
             return (merged, (file.LastWriteTimeUtc.Ticks, file.Length));

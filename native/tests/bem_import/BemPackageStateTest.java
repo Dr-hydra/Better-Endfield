@@ -182,7 +182,9 @@ public final class BemPackageStateTest {
         check(migrated.getJSONObject(1).getString("selected_appearance").equals("default"),"Migration did not persist repaired appearance");
         int commits=app.prefs.commits;BemInstaller.index(app);
         check(commits==app.prefs.commits,"Migration is not idempotent");
-        BemInstaller.saveAll(app,new JSONArray().put(change(old,"enabled",true)));
+        FrameworkSettings.offline=true;
+        try { BemInstaller.saveAll(app,new JSONArray().put(change(old,"enabled",true))); }
+        finally { FrameworkSettings.offline=false; }
         JSONArray enabled=BemInstaller.index(app);
         check(enabled.getJSONObject(0).getBoolean("enabled") && !enabled.getJSONObject(1).getBoolean("enabled"),"Enabling package did not immediately disable sibling");
         check(enabled.getJSONObject(2).toString().equals(other.toString()),"Switch changed unrelated package");
@@ -435,23 +437,53 @@ public final class BemPackageStateTest {
         String oldGeneration=first.getString("generation");
         File old=new File(app.root,"bem-installed/"+oldGeneration+"/installed.bem");
         JSONObject original=find(installed,oldGeneration);
-        for(int failure=0;failure<3;failure++) {
+        for(int failure=0;failure<5;failure++) {
             File rewrite=importStage(app);
             if(failure!=0) Files.write(new File(rewrite,"installed.bem").toPath(),actual);
             if(failure==1) FrameworkSettings.failBemPublish=true;
             if(failure==2) app.prefs.failNext=true;
+            if(failure==3) FrameworkSettings.failIndex=true;
+            if(failure==4) FrameworkSettings.rebind=true;
             rejects(()->BemInstaller.publishReplacement(app,rewrite,original,oldGeneration),"Failed replacement became active");
-            check(stable.equals(app.prefs.value) && java.util.Arrays.equals(actual,Files.readAllBytes(old.toPath()))
+            check(stable.equals(app.prefs.value) && stable.equals(FrameworkSettings.remoteIndex)
+                    && stable.equals(Files.readString(new File(app.root,"bem-index.json").toPath()))
+                    && java.util.Arrays.equals(actual,Files.readAllBytes(old.toPath()))
                     && java.util.Arrays.equals(actual,FrameworkSettings.publishedBem.get(first.getString("remote")))
                     && FrameworkSettings.publishedBem.size()==2,"Replacement failure lost the old package or leaked a new one");
             BemInstaller.deleteOwned(rewrite);
         }
+        // Remote write succeeded but both its acknowledgement and rollback were lost.
+        File uncertain=importStage(app);
+        Files.write(new File(uncertain,"installed.bem").toPath(),actual);
+        FrameworkSettings.loseIndexReply=true;
+        rejects(()->BemInstaller.publishReplacement(app,uncertain,original,oldGeneration),"Lost reply reported success");
+        JSONObject remote=new JSONArray(FrameworkSettings.remoteIndex).getJSONObject(2);
+        File candidate=new File(app.root,"bem-installed/"+remote.getString("generation")+"/installed.bem");
+        check(stable.equals(app.prefs.value) && !oldGeneration.equals(remote.getString("generation"))
+                && old.isFile() && candidate.isFile() && FrameworkSettings.publishedBem.size()==3,
+                "Ambiguous publication must keep both generations");
+        check(BemInstaller.cleanUnused(app),"Cleanup did not start");awaitInstaller();
+        check(old.isFile() && candidate.isFile() && FrameworkSettings.publishedBem.size()==3,
+                "Cleanup guessed the remote selection while it was unreadable");
+        FrameworkSettings.unknownIndex=false;
+        check(BemInstaller.cleanUnused(app),"Cleanup did not start");awaitInstaller();
+        check(old.isFile() && candidate.isFile() && FrameworkSettings.publishedBem.size()==3,
+                "Cleanup discarded an active remote-only generation");
+        FrameworkSettings.confirmBemIndex(app.prefs,stable,FrameworkSettings.connection);
+        FrameworkSettings.rebindOnRead=true;
+        check(BemInstaller.cleanUnused(app),"Cleanup did not start");awaitInstaller();
+        check(old.isFile() && candidate.isFile() && FrameworkSettings.publishedBem.size()==3,
+                "Cleanup used a selection from a stale framework connection");
+        check(BemInstaller.cleanUnused(app),"Cleanup did not start");awaitInstaller();
+        check(old.isFile() && !candidate.exists() && FrameworkSettings.publishedBem.size()==2,
+                "Confirmed rollback did not release the abandoned generation");
         File rewrite=importStage(app);
         Files.write(new File(rewrite,"installed.bem").toPath(),actual);
         BemInstaller.publishReplacement(app,rewrite,original,oldGeneration);
         JSONArray after=BemInstaller.index(app);
         JSONObject replacement=after.getJSONObject(2);
-        check(find(after,oldGeneration)==null && !old.exists() && oldGeneration.equals(replacement.getString("library_id"))
+        check(app.prefs.value.equals(FrameworkSettings.remoteIndex) && find(after,oldGeneration)==null
+                && !old.exists() && oldGeneration.equals(replacement.getString("library_id"))
                 && replacement.getBoolean("enabled") && !FrameworkSettings.publishedBem.containsKey(first.getString("remote"))
                 && java.util.Arrays.equals(actual,FrameworkSettings.publishedBem.get(replacement.getString("remote"))),
                 "Replacement did not switch generation, keep library order and retire the previous copy");

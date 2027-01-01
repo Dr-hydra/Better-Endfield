@@ -342,6 +342,15 @@ class RegistryBoundaryTests(unittest.TestCase):
         self.assertEqual(generic["status"], "not_run")
 
     def test_empty_skipped_failed_and_partial_unittest_results_are_distinct(self):
+        from collections import Counter
+        for states, expected in [((), 2), (("not_run",), 2), (("skipped", "not_run"), 2),
+                                 (("passed", "skipped"), 0), (("passed", "blocked"), 2),
+                                 (("failed", "blocked"), 1)]:
+            self.assertEqual(runner.result_code("run", Counter(states), []), expected)
+        self.assertEqual(runner.result_code("run", Counter(passed=1), ["missing"]), 2)
+        for mode in ("list", "plan"):
+            self.assertEqual(runner.result_code(mode, Counter(not_run=2, blocked=1), []), 0)
+
         class Empty(unittest.TestCase):
             def runTest(self):
                 pass

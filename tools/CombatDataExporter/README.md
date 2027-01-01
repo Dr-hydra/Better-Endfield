@@ -41,7 +41,9 @@ python tools/CombatDataExporter/export_combat_data.py `
 - `web/public/icons/suits`
 - `web/public/icons/icon-manifest.json`
 
-导出器只将字典精确引用的 PNG 写入网站目录，并删除不再引用的旧图标。已有图片保持不变；新增网页图标最长边压缩到 128 像素。`--fill-missing-icons` 从当前 manifest 选取缺图所在 bundle 后定点提取；`--verify-icons` 遇到任何缺失资源时返回非零退出码。
+导出器只写入字典引用的 PNG，新增图标最长边压缩到 128 像素。`--fill-missing-icons` 从当前 manifest 选取缺图所在 bundle 后定点提取。`--verify-icons` 在缺少技能、物品或套装图标时返回非零退出码。
+
+普通更新保留未引用的旧图标。只有 `--verify full` 确认数据表齐全、各类记录数未减少且图标齐备时，才会清理上次生成清单中已退役的文件。手工添加的文件、旧版清单中没有逐项登记的文件会保留。
 
 `buff-sources.bemap` 只接受 Table 中的技能/被动/武器/套装入口，以及与真实
 `SkillData`、`BuffData` 文件名完全匹配的直接引用。运行时还会结合施加角色、
