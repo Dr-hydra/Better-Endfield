@@ -77,6 +77,7 @@ struct Api {
     bool (*terrain_available)();
     const char* (*terrain_unavailable_reason)();
     bool (*face_fallback)(); // external face requested but unavailable for this clip
+    bool (*read_crowd_pose)(EiemBody::CrowdPose&);
 };
 
 const Api* Slot0();

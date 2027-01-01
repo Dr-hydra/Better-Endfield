@@ -37,7 +37,7 @@ Better Endfield Next 是《明日方舟：终末地》的非官方开源工具�
 | --- | --- | --- |
 | [第三方角色模型](docs/custom_model/INDEX.md) | 导入、预览、外观与部件管理 | 同左，另有手机纹理转换 |
 | 开屏角色与配音 | 角色、动作、主题色、按角色选择语言 | 支持 |
-| [相机与 MMD](docs/modules/CAMERA.md) | 自由相机、冻结、运镜、多人同台 | 通过游戏内面板控制 |
+| [相机与 MMD](docs/modules/CAMERA.md) | 自由相机、冻结、运镜、队友与 NPC 跟跳、边走边跳 | 支持跟跳和移动，通过游戏内面板控制播放 |
 | 界面与持续冲刺 | UID、HUD、触屏布局、鼠标转触控、角色冲刺 | UID、HUD、PC 布局、角色冲刺 |
 | [会客室媒体屏](docs/modules/MEDIA_SCREEN.md) | 图片、视频、本地窗口投影和操控 | 图片和视频 |
 | 显示增强 | [OptiScaler](docs/ui/DISPLAY_PIPELINE.md) 超分、帧生成与锐化 | 内置渲染分辨率调整 |

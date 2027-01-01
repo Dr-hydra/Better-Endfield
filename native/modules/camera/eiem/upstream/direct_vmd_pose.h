@@ -1144,6 +1144,15 @@ static inline VmdVec3 DirectVmdBuildWorldTranslationPlacementOffset(
                       entryEvaluatedRoot.position);
 }
 
+// BE-PATCH(movement): remove the authored horizontal travel from the visual
+// stage only. The same displacement is used by hips, foot IK and the VMD camera.
+// Keep the original vertical alignment so jumps and crouches remain visible.
+static inline VmdVec3 DirectVmdMovingPlacement(const VmdVec3 &origin,
+                                               const VmdVec3 &evaluated,
+                                               float verticalPlacement) {
+  return {origin.x - evaluated.x, verticalPlacement, origin.z - evaluated.z};
+}
+
 static inline DirectVmdWorldPosePod
 DirectVmdApplyWorldTranslationPlacement(
     const DirectVmdWorldPosePod &evaluated,

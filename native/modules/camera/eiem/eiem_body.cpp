@@ -397,6 +397,11 @@ bool GetCameraReference(int actor, CameraReference& reference) {
     return ValidActor(actor) && g_slots[actor]->camera_reference(&reference);
 }
 
+bool ReadCrowdPose(CrowdPose& pose) {
+    pose = {};
+    return ValidActor(0) && g_slots[0]->read_crowd_pose(pose);
+}
+
 void PublishClock(double seconds, bool playing) {
     ForEachReady([&](const Api& slot) { slot.publish_clock(seconds, playing); });
 }

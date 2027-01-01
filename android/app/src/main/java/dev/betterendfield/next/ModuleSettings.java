@@ -50,7 +50,10 @@ final class ModuleSettings {
     static final String[] MOTION_PRESETS = {"orbit", "dolly_zoom", "crane", "truck"};
     static final String[] CLOTH_MODES = {"game", "stable", "freeze"};
 
-    record CameraExtras(boolean body, boolean face, boolean terrain, double motionScale,
+    enum MmdPlacement { FORMATION, INDIVIDUAL, MOVING }
+
+    record CameraExtras(boolean body, boolean face, boolean terrain,
+            boolean squadFollow, boolean sceneCast, MmdPlacement placement, double motionScale,
             int clothMode, String preset, double smoothing, double motionSpeed,
             double orbitSpeed, double duration, double targetHeight,
             double segmentSeconds, boolean keyframeLoop) {
@@ -284,6 +287,10 @@ final class ModuleSettings {
                 settings.getBoolean("vmd_body_enabled", true),
                 settings.getBoolean("vmd_face_enabled", true),
                 settings.getBoolean("vmd_terrain_enabled", false),
+                settings.getBoolean("vmd_squad_follow", false),
+                settings.getBoolean("vmd_scene_cast", false),
+                settings.getBoolean("vmd_allow_movement", false) ? MmdPlacement.MOVING :
+                        settings.getBoolean("vmd_per_actor_anchor", false) ? MmdPlacement.INDIVIDUAL : MmdPlacement.FORMATION,
                 parse(settings.getString("vmd_motion_scale", "1"), 1),
                 choice(CLOTH_MODES, settings.getString("vmd_cloth_mode", "stable"), 1),
                 settings.getString("motion_preset", "orbit"),
@@ -309,6 +316,10 @@ final class ModuleSettings {
         changes.put("vmd_body_enabled", extras.body());
         changes.put("vmd_face_enabled", extras.face());
         changes.put("vmd_terrain_enabled", extras.terrain());
+        changes.put("vmd_squad_follow", extras.squadFollow());
+        changes.put("vmd_scene_cast", extras.sceneCast());
+        changes.put("vmd_per_actor_anchor", extras.placement() == MmdPlacement.INDIVIDUAL);
+        changes.put("vmd_allow_movement", extras.placement() == MmdPlacement.MOVING);
         changes.put("vmd_motion_scale", number(extras.motionScale()));
         changes.put("vmd_cloth_mode", CLOTH_MODES[extras.clothMode()]);
         changes.put("motion_preset", extras.preset());
@@ -325,6 +336,10 @@ final class ModuleSettings {
         return "vmd_body_enabled=" + (mmd && extras.body()) + "\n"
                 + "vmd_face_enabled=" + (mmd && extras.face()) + "\n"
                 + "vmd_terrain_enabled=" + (mmd && extras.terrain()) + "\n"
+                + "vmd_squad_follow=" + extras.squadFollow() + "\n"
+                + "vmd_scene_cast=" + extras.sceneCast() + "\n"
+                + "vmd_per_actor_anchor=" + (extras.placement() == MmdPlacement.INDIVIDUAL) + "\n"
+                + "vmd_allow_movement=" + (extras.placement() == MmdPlacement.MOVING) + "\n"
                 + "vmd_motion_scale=" + number(extras.motionScale()) + "\n"
                 + "vmd_motion_weight=1\n"
                 // Native parses names; its internal enum values are 0/1/2.

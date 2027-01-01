@@ -215,6 +215,12 @@
     <string name="mmd_face">Play face motion</string>
     <string name="mmd_face_hint">Uses the work\'s facial expressions, on by default. Playback support depends on the overlay status.</string>
     <string name="mmd_motion_scale">Motion displacement scale (0–5)</string>
+    <string name="mmd_squad_follow">Have teammates join in</string>
+    <string name="mmd_scene_cast">Have nearby NPCs join in</string>
+    <string name="mmd_placement">Positioning</string>
+    <string name="mmd_formation">Choreographed formation</string>
+    <string name="mmd_individual">Each dancer’s starting position</string>
+    <string name="mmd_moving">Allow movement</string>
     <string name="mmd_terrain">Terrain follow</string>
     <string name="mmd_terrain_hint">Lets body motion follow ground height, off by default; requires a usable terrain interface, and the actual capability depends on the game state.</string>
     <string name="mmd_cloth_mode">Cloth mode</string>

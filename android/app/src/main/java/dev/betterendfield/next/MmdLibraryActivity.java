@@ -44,6 +44,8 @@ public final class MmdLibraryActivity extends ModuleActivity {
     private final List<String> folders = new ArrayList<>(), workNames = new ArrayList<>(),
             workGenerations = new ArrayList<>();
     private boolean enabled, loop, music, body, face, terrain, keyframeLoop;
+    private boolean squadFollow, sceneCast;
+    private ModuleSettings.MmdPlacement placement;
     private int selectedClothMode;
     private String selectedPreset;
     private boolean pending;
@@ -90,6 +92,9 @@ public final class MmdLibraryActivity extends ModuleActivity {
         body = extras.body();
         face = extras.face();
         terrain = extras.terrain();
+        squadFollow = extras.squadFollow();
+        sceneCast = extras.sceneCast();
+        placement = extras.placement();
         keyframeLoop = extras.keyframeLoop();
         selectedClothMode = extras.clothMode();
         selectedPreset = extras.preset();
@@ -157,6 +162,27 @@ public final class MmdLibraryActivity extends ModuleActivity {
         list.add(new BemToggle("face", getString(R.string.mmd_face), face, usable, checked -> {
             face = checked;
             saveSettings();
+        }));
+        list.add(new BemToggle("squad_follow", getString(R.string.mmd_squad_follow), squadFollow, usable, checked -> {
+            squadFollow = checked;
+            saveSettings();
+        }));
+        list.add(new BemToggle("scene_cast", getString(R.string.mmd_scene_cast), sceneCast, usable, checked -> {
+            sceneCast = checked;
+            saveSettings();
+        }));
+        String[] placements = {getString(R.string.mmd_formation), getString(R.string.mmd_individual),
+                getString(R.string.mmd_moving)};
+        list.add(new BemChoice("placement", getString(R.string.mmd_placement), placements[placement.ordinal()], () -> {
+            if (!usable) return;
+            new AlertDialog.Builder(this).setTitle(getString(R.string.mmd_placement))
+                    .setSingleChoiceItems(placements, placement.ordinal(), (dialog, which) -> {
+                        dialog.dismiss();
+                        if (placement.ordinal() == which) return;
+                        placement = ModuleSettings.MmdPlacement.values()[which];
+                        saveSettings();
+                    })
+                    .setNegativeButton(Text.of("取消"), null).show();
         }));
         list.add(number("motion_scale", getString(R.string.mmd_motion_scale), motionScaleField, usable));
         list.add(new BemToggle("terrain", getString(R.string.mmd_terrain), terrain, usable && body, checked -> {
@@ -269,7 +295,7 @@ public final class MmdLibraryActivity extends ModuleActivity {
         pending = false;
         ModuleSettings.CameraExtras previous = ModuleSettings.getCameraExtras(this);
         ModuleSettings.CameraExtras extras = new ModuleSettings.CameraExtras(
-                body, face, terrain,
+                body, face, terrain, squadFollow, sceneCast, placement,
                 valid("motion_scale", motionScaleField, 0, 5, ModuleSettings.number(previous.motionScale()), 1),
                 selectedClothMode, selectedPreset,
                 valid("smoothing", smoothingField, 0, 0.95, ModuleSettings.number(previous.smoothing()), 0.3),

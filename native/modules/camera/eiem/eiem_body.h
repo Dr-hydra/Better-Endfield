@@ -29,6 +29,7 @@ enum class ClothMode : int {
 struct Options {
     bool face = true;          // SkeletalMorphCore expressions from VMD morphs
     bool terrain = false;      // EIEM grounder terrain follow
+    bool allow_movement = false; // Game owns the Animator and root. Only pose the skeleton.
     bool knee_mix = true;      // EIEM knee bend direction blend
     float knee_weight = -1.0f; // < 0 keeps EIEM's default
     float motion_scale = 1.0f; // EIEM displacement multiplier (0..5; zero means in place)
@@ -90,6 +91,23 @@ struct CameraReference {
     float offset[3]{};
 };
 bool GetCameraReference(int actor, CameraReference& reference);
+
+// One snapshot of the leading dancer after FK and IK. Each rotation is a
+// change from the neutral stance, expressed in stage space, independent of
+// the dancer's game heading. No Unity references leave the slot.
+struct CrowdPose {
+    enum Joint {
+        Hips, Spine, Chest, Neck, Head,
+        LeftShoulder, LeftArm, LeftElbow, LeftWrist,
+        RightShoulder, RightArm, RightElbow, RightWrist,
+        LeftLeg, LeftKnee, LeftAnkle, LeftToe,
+        RightLeg, RightKnee, RightAnkle, RightToe, Count
+    };
+    struct Rotation { float x{}, y{}, z{}, w{1}; bool valid{}; };
+    Rotation joints[Count]{};
+    float lift{}; // vertical motion as a fraction of standing height
+};
+bool ReadCrowdPose(CrowdPose& pose);
 
 // The director's clock: seconds on the shared timeline and whether it runs.
 void PublishClock(double seconds, bool playing);

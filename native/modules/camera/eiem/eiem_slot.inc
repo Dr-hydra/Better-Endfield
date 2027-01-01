@@ -67,6 +67,7 @@ static const BE_HostApiV2 *g_beHost = nullptr;
 static constexpr char kBeModuleId[] = "betterendfieldnext.camera";
 // Read by upstream/cloth.h (BE-PATCH) and compat/cloth_be.h.
 static std::atomic<DWORD> g_beMainThreadId{0};
+static bool g_beAllowMovement = false; // Unity-thread option, fixed for this actor's session
 static std::atomic<int> g_beClothMode{1}; // EiemBody::ClothMode
 #include "vmd_parser.h"
 #include "direct_vmd_pose.h"
@@ -935,6 +936,7 @@ void ApiSetOriginals(const EiemSlot::Originals &originals) {
 
 void ApiSetOptions(const EiemBody::Options &options) {
   g_beOptions = options;
+  g_beAllowMovement = options.allow_movement;
   if (g_beAvailable) ApplyOptions();
 }
 
@@ -1127,6 +1129,8 @@ bool ApiTerrainAvailable() {
 }
 const char* ApiTerrainReason() { return ApiTerrainAvailable()?"":"PC floor/grounder metadata contract unavailable"; }
 
+#include "compat/crowd_pose.inc"
+
 const EiemSlot::Api kApi{
     ApiInitialize, ApiPrepareFace, ApiSetOriginals, ApiSetOptions, ApiSetSharedAnchor,
     ApiLoad, ApiLoadStatus, ApiDurationSeconds, ApiSetTarget, ApiStart, ApiStop,
@@ -1134,7 +1138,7 @@ const EiemSlot::Api kApi{
     ApiSolverManagerLateUpdate, ApiBeforeFinalIk, ApiSuppressFinalIk, ApiAfterFinalIk,
     ApiBeforeLeg, ApiAfterLeg, ApiGrounderActive, ApiGrounderOnSolverUpdate,
     ApiGrounderOnPostSolverUpdate, ApiOwnsSmc, ApiClaimsSmc, ApiSmcUpdate, ApiMorphJob,
-    ApiSpecialJob, ApiCameraReference, ApiClothWeightPrepare, ApiClothWeightReadback,ApiTerrainAvailable,ApiTerrainReason,ApiFaceFallback};
+    ApiSpecialJob, ApiCameraReference, ApiClothWeightPrepare, ApiClothWeightReadback,ApiTerrainAvailable,ApiTerrainReason,ApiFaceFallback,ApiCrowdPose};
 } // namespace
 } // namespace BE_EIEM_NS
 

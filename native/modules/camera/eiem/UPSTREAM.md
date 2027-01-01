@@ -41,7 +41,9 @@ resolution, worker loop) are re-implemented in `eiem_slot.inc`.
 | `cloth.h` | main-thread check uses `g_beMainThreadId` instead of the game window | no window handle in the slot |
 | `cloth.h` | includes `compat/cloth_be.h` instead of `cloth/core/cloth_collision.h`; service gated by the cloth mode; freeze mode and one-time collider report in the tick loop | custom models replace meshes, so the outfit-specific enhancement is not used |
 | `smc_face.h` | mouth aliases 「ワ」→あ, 「口横広げ」→い; grin morphs 「にやり」「にやり２」→ `mouth_happy_s/m_ctrl` | face VMDs made for models without あいうえお still move the mouth |
-| `direct_vmd_runtime.h` | `SetMotionMultiplier` accepts 0 (upstream floor was 0.05) | squad follow zeroes the VMD displacement so every dancer stays on its own spot |
+| `direct_vmd_runtime.h` | `SetMotionMultiplier` accepts 0 (upstream floor was 0.05) | Users can disable authored displacement. |
+| `animation.h`, `ghost_rig.h` | `g_beAllowMovement` leaves the game Animator and root active and reads the live anchor each frame | Players can move and turn while dancing. Foot contact and height filtering follow the moving root on slopes and stairs. |
+| `direct_vmd_pose.h` | `DirectVmdMovingPlacement` cancels horizontal clip travel while keeping vertical alignment | The body, foot targets and camera use the same moving reference on both platforms. |
 
 `compat/cloth_be.h` (not an upstream file) stubs the cloth enhancement in its
 disabled state, so the playback gate stays idle, and adds the cloth mode
@@ -65,8 +67,13 @@ disabled state, so the playback gate stays idle, and adds the cloth mode
 - Squad playback (Better Endfield addition, squad access modelled on
   Endfield-Poser `game/squad.h`: `GameInstance.get_player` → `GamePlayer.squadManager`
   → `SquadManager.GetMemberBySlot`): up to four slots, one shared clock.
-  The stage origin is either shared (multi-dancer VMD formation) or per actor
-  (`SetActorAnchor`: every dancer keeps the spot it already stands on).
+  Formations share the leader's stage origin. Individual placement captures
+  a separate origin for each actor. Movement mode follows each live root.
+- `compat/crowd_pose.inc` reads the lead dancer's solved pose once and shares it
+  with nearby NPCs without allocating extra EIEM slots. The Camera module
+  calibrates each body from its hips, thighs and torso and restores its local
+  pose after rendering. Skeleton preparation and retargeting draw on the
+  approach used by EndfieldGangnam 0.2.11.
 
 ## Updating
 

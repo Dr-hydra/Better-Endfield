@@ -207,8 +207,10 @@ internal static class BePageSchemaBuilder
                                 new HudFieldSchema { Key = "mod.FreeCameraExtras.MmdOverlayVisible", Label = "进入游戏时显示悬浮窗", Type = "toggle", Value = J(ex.MmdOverlayVisible) },
                                 new HudFieldSchema { Key = "mod.FreeCameraExtras.VmdMotionLoop", Label = "循环播放", Type = "toggle", Value = J(ex.VmdMotionLoop) },
                                 new HudFieldSchema { Key = "mod.FreeCameraExtras.MmdLoop", Label = "作品循环", Type = "toggle", Value = J(ex.MmdLoop) },
-                                new HudFieldSchema { Key = "mod.FreeCameraExtras.VmdPerActorAnchor", Label = "各自原地", Type = "toggle", Value = J(ex.VmdPerActorAnchor) },
-                                new HudFieldSchema { Key = "mod.FreeCameraExtras.VmdSquadFollow", Label = "队友跟跳", Type = "toggle", Value = J(ex.VmdSquadFollow) }
+                                new HudFieldSchema { Key = "mod.FreeCameraExtras.VmdSquadFollow", Label = "队友跟跳", Type = "toggle", Value = J(ex.VmdSquadFollow) },
+                                new HudFieldSchema { Key = "mod.FreeCameraExtras.VmdSceneCast", Label = "人群跟跳", Type = "toggle", Value = J(ex.VmdSceneCast) },
+                                new HudFieldSchema { Key = "mod.FreeCameraExtras.VmdPlacement", Label = "站位方式", Type = "dropdown", Value = J(ex.VmdPlacement),
+                                    Options = [new HudOptionSchema { Value = "formation", Label = "作品站位" }, new HudOptionSchema { Value = "individual", Label = "各自原地" }, new HudOptionSchema { Value = "moving", Label = "允许移动" }] }
                             ]
                         },
                         new HudSectionSchema

@@ -47,6 +47,8 @@ namespace BetterEndfieldNext::CameraModule {
 namespace {
 
 constexpr char kModuleId[] = "betterendfieldnext.camera";
+constexpr int kDefaultSceneCastLimit = 32;
+constexpr float kDefaultSceneCastRadius = 60.0f;
 
 enum class ModuleState : uint8_t {
     Created,
@@ -99,6 +101,10 @@ struct CameraConfiguration {
     bool vmd_terrain_enabled=false; // EIEM grounder terrain follow
     bool vmd_per_actor_anchor=false; // each dancer keeps its own spot instead of the leader's
     bool vmd_squad_follow=false;     // a single-dancer work also drives the squad
+    bool vmd_allow_movement=false;   // game controls each actor's position and heading
+    bool vmd_scene_cast=false;       // nearby NPCs follow the lead dance
+    int vmd_scene_cast_limit=kDefaultSceneCastLimit;
+    float vmd_scene_cast_radius=kDefaultSceneCastRadius;
     bool character_outline_enabled=false;
     int character_outline_key=0xDC; // 、 / backslash on a standard Chinese keyboard
     CharacterOutlineStyle character_outline_slots[4];
@@ -1207,6 +1213,7 @@ template<class T> using PublishedSettings = std::shared_ptr<const T>;
 
 #include "free_camera_runtime.inc"
 #include "character_motion_runtime.inc"
+#include "scene_cast_runtime.inc"
 #include "character_outline_runtime.inc"
 #include "mmd_director_runtime.inc"
 
@@ -1268,6 +1275,7 @@ void __fastcall DetourTailLateTick(void* instance, float deltaTime, void* method
     if (!OnCameraUnityThread(true)) return;
     PumpMmdDirector();
     PumpCharacterMotion();
+    SceneCast::Frame();
     CharacterOutline::Pump();
     PumpFreeCameraControl();
     if (g_free_camera_active) {
@@ -1291,6 +1299,7 @@ void __fastcall DetourCameraTick(void* instance, void* method) {
     if (!g_original_tail_late_tick) {
         PumpMmdDirector();
         PumpCharacterMotion();
+        SceneCast::Frame();
         CharacterOutline::Pump();
         PumpFreeCamera();
     }
@@ -1319,6 +1328,7 @@ void AndroidCameraFrame(bool suspend) {
         // Unity's thread even when gameplay ticks stop at timeScale == 0.
         PumpMmdDirector();
         PumpCharacterMotion();
+        SceneCast::Frame();
         CharacterOutline::Pump();
         PumpFreeCameraControl();
         if (g_free_camera_active) ApplyFreeCameraHeartbeat();
@@ -1448,6 +1458,16 @@ CameraConfiguration ParseConfiguration(const char* raw_configuration) {
         else if (key == "vmd_terrain_enabled") config.vmd_terrain_enabled = ParseBoolean(value);
         else if (key == "vmd_per_actor_anchor") config.vmd_per_actor_anchor = ParseBoolean(value);
         else if (key == "vmd_squad_follow") config.vmd_squad_follow = ParseBoolean(value);
+        else if (key == "vmd_allow_movement") config.vmd_allow_movement = ParseBoolean(value);
+        else if (key == "vmd_scene_cast") config.vmd_scene_cast = ParseBoolean(value);
+        else if (key == "vmd_scene_cast_limit") {
+            const float limit = ParseFloat(value,kDefaultSceneCastLimit);
+            if (std::isfinite(limit) && limit >= 0 && limit < float(INT_MAX)) config.vmd_scene_cast_limit = static_cast<int>(limit);
+        }
+        else if (key == "vmd_scene_cast_radius") {
+            const float radius = ParseFloat(value,kDefaultSceneCastRadius);
+            if (std::isfinite(radius) && radius >= 0) config.vmd_scene_cast_radius = radius;
+        }
         else if (key == "character_outline_enabled") config.character_outline_enabled = ParseBoolean(value);
         else if (key == "character_outline_hotkey") config.character_outline_key = ParseVirtualKey(value,0xDC);
         else if (key.starts_with("character_outline_slot") && key.size()>24 && key[22]>='1' && key[22]<='4' && key[23]=='_') {
@@ -1862,6 +1882,7 @@ void BE_CALL Shutdown() {
     g_original_tail_late_tick = nullptr;
     g_original_camera_tick = nullptr;
     g_original_time_unscaled_delta = nullptr;
+    SceneCast::Reset();
 #if defined(_WIN32)
     g_original_raw_input_data = nullptr;
     g_original_raw_input_buffer = nullptr;

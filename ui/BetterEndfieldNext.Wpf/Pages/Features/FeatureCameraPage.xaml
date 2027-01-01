@@ -187,9 +187,18 @@
                     <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdMusicToggle" Content="音乐" Margin="0,0,10,8" />
                     <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdOverlayToggle" Content="悬浮窗" Margin="0,0,10,8" />
                     <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdLoopToggle" Content="循环播放" Margin="0,0,10,8" />
-                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdPerActorAnchorToggle" Content="各自原地" Margin="0,0,10,8" />
                     <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdSquadFollowToggle" Content="队友跟跳" Margin="0,0,10,8" />
+                    <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdSceneCastToggle" Content="人群跟跳" Margin="0,0,10,8" />
                 </UniformGrid>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="BeRowLabel" />
+                        <ColumnDefinition Width="1*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="站位方式" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <local:MyComboBox x:Name="MmdPlacementCombo" Grid.Column="1" Height="32"
+                                      HorizontalAlignment="Stretch" />
+                </Grid>
                 <CheckBox Style="{DynamicResource UiSettingToggle}" x:Name="MmdOverlayVisibleToggle" Content="进入游戏时显示悬浮窗" Margin="0,0,0,12" />
 
                 <local:MyCard Title="MMD 快捷键" CanSwap="True" IsSwapped="True" Margin="0,0,0,12">

@@ -314,13 +314,13 @@ void Stop(const char*) {
     if (target.transform && Alive(target.transform.object)) Set(SetLocalRotation, target.transform.object, &target.entry);
     target.transform.Reset();
   }
-  if (wasActive && Alive(entity.object)) {
+  if (wasActive && !options.allow_movement && Alive(entity.object)) {
     for (auto& bone : bones) if (bone.transform && Alive(bone.transform.object))
       Set(SetRotation, bone.transform.object, &bone.entry.rotation);
     auto& pelvis = bones[size_t(Id::LowerBody)];
     if (pelvis.transform && Alive(pelvis.transform.object)) Set(SetPosition, pelvis.transform.object, &pelvis.entry.position);
   }
-  if (wasActive && Alive(animator.object)) {
+  if (wasActive && !options.allow_movement && Alive(animator.object)) {
     bool value = animatorWasEnabled;
     if (!Set(SetEnabled, animator.object, &value)) Log("Animator restore failed");
   }
@@ -481,11 +481,16 @@ void Apply() {
     poses[i] = parent < 0 ? DirectVmdWorldPosePod{local.position, local.rotation} :
         DirectVmdComposeWorldPose(poses[size_t(parent)], local);
   }
+  if (options.allow_movement && !World(ownerRoot.object, anchor)) return;
   auto pelvis = DirectVmdComposeWorldPose(anchor, {poses[size_t(Id::LowerBody)].position, poses[size_t(Id::LowerBody)].rotation});
   if (!placementReady) {
     placement = sharedAnchorValid ? VmdVec3{} :
         DirectVmdBuildWorldTranslationPlacementOffset(bones[size_t(Id::LowerBody)].entry, pelvis);
+    if (options.allow_movement) placement.y += anchor.position.y - entryRoot.position.y;
     placementReady = true;
+  }
+  if (options.allow_movement) {
+    placement = DirectVmdMovingPlacement(anchor.position, pelvis.position, placement.y);
   }
   pelvis = DirectVmdApplyWorldTranslationPlacement(pelvis, placement);
   ApplyTerrain(frame,pelvis);
@@ -621,7 +626,7 @@ bool Start(const char*) {
   }
   if (!Capture()) { ReleaseBones(); Log("DirectVmd start rejected: avatar/managed lifetime contract"); return false; }
   bool enabled = false;
-  if (!Set(SetEnabled, animator.object, &enabled)) { ReleaseBones(); return false; }
+  if (!options.allow_movement && !Set(SetEnabled, animator.object, &enabled)) { ReleaseBones(); return false; }
   duration.store(double(face.ready && options.face ? totalFrames : bodyFrames) / kVmdFramesPerSecond);
   active = true; placementReady = false; wake.notify_one();
   ResetTerrain();
@@ -696,11 +701,13 @@ const char* TerrainReason() {
   if (OnMainThread()) PrepareTerrain();
   return terrain.reason.c_str();
 }
+#include "crowd_pose.inc"
+
 const Api kApi{Initialize, PrepareFace, SetOriginals, SetOptions, SetSharedAnchor,
   Load, LoadStatus, Duration, SetTarget, Start, Stop, Active, Busy, PublishClock, Shutdown,
   SolverManagerLateUpdate, BeforeFinalIk, SuppressFinalIk, AfterFinalIk, BeforeLeg, AfterLeg,
   GrounderActive, GrounderUpdate, GrounderUpdate, OwnsSmc, OwnsSmc, SmcUpdate, Job, Job,
-  CameraReference, ClothPrepare, ClothReadback,TerrainAvailable,TerrainReason,FaceFallback};
+  CameraReference, ClothPrepare, ClothReadback,TerrainAvailable,TerrainReason,FaceFallback,ApiCrowdPose};
 } // namespace
 } // namespace BE_EIEM_NS
 const BetterEndfieldNext::EiemSlot::Api* BetterEndfieldNext::EiemSlot::BE_EIEM_API() {

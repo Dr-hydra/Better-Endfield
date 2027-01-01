@@ -134,6 +134,19 @@ public final class ModuleSettingsFovTest {
         String camera = (String) values.get(ModuleSettings.CAMERA_CONFIGURATION);
         check(commits == ++count && camera.contains("mmd_work=" + id) && camera.contains("vmd_motion_loop=true")
                 && camera.contains("mmd_music_enabled=false"), "MMD fields disagreed with configuration");
+        check(camera.contains("vmd_scene_cast=false") && camera.contains("vmd_allow_movement=false")
+                && camera.contains("vmd_squad_follow=false"), "MMD opt-ins changed existing sessions");
+        var oldDance = ModuleSettings.getCameraExtras(app);
+        var moving = new ModuleSettings.CameraExtras(true, oldDance.face(), oldDance.terrain(), true, true,
+                ModuleSettings.MmdPlacement.MOVING, oldDance.motionScale(), oldDance.clothMode(), oldDance.preset(),
+                oldDance.smoothing(), oldDance.motionSpeed(), oldDance.orbitSpeed(), oldDance.duration(),
+                oldDance.targetHeight(), oldDance.segmentSeconds(), oldDance.keyframeLoop());
+        check(ModuleSettings.setMmdSettings(app, null, true, false, 5, 1, 0, moving) &&
+                ModuleSettings.getCameraExtras(app).equals(moving), "MMD participation and movement round trip");
+        camera = (String) values.get(ModuleSettings.CAMERA_CONFIGURATION);
+        check(commits == ++count && camera.contains("vmd_squad_follow=true") && camera.contains("vmd_scene_cast=true")
+                && camera.contains("vmd_per_actor_anchor=false") && camera.contains("vmd_allow_movement=true")
+                && camera.contains("mmd_work=" + id), "MMD positioning changed track or diverged from preferences");
         values.put(MmdInstaller.INDEX, "[{}]");
         rejectNextCommit();
         check(!ModuleSettings.removeMmdWork(app, id, "[]") && id.equals(values.get(ModuleSettings.MMD_WORK))

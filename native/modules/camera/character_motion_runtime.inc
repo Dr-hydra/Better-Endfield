@@ -17,6 +17,7 @@
 double MmdDirectorSeconds();
 bool MmdDirectorPlaying();
 namespace Mmd {std::filesystem::path ModuleDirectory();}
+namespace SceneCast {void Stop(bool mainThread);}
 namespace CharacterMotion {
 constexpr char kOwner[] = "betterendfieldnext.camera.character";
 constexpr int kMaxActors = EiemBody::kMaxActors;
@@ -29,6 +30,10 @@ struct Config {
     bool per_actor_anchor=false;
     // "Follow me": hand a single-dancer work to the remaining squad slots too.
     bool squad_follow=false;
+    bool allow_movement=false;
+    bool scene_cast=false;
+    int scene_cast_limit=kDefaultSceneCastLimit;
+    float scene_cast_radius=kDefaultSceneCastRadius;
     float motion_scale=1;
     EiemBody::ClothMode cloth=EiemBody::ClothMode::Stable;
     std::string file;
@@ -38,6 +43,7 @@ struct Config {
         // applies only to a single part, and formation only to a multi-part work.
         return enabled==other.enabled && face==other.face && terrain==other.terrain &&
             motion_scale==other.motion_scale && cloth==other.cloth &&
+            allow_movement==other.allow_movement &&
             (multi_part ? per_actor_anchor==other.per_actor_anchor : squad_follow==other.squad_follow) &&
             (directed || (file==other.file && loop==other.loop));
     }
@@ -126,7 +132,7 @@ struct Runtime final {
     Actor actors[kMaxActors];
     bool resolved=false,eiem_tried=false;
     bool director=false,director_stopping=false,multi_part=false;
-    double load_started=0;
+    double load_started=0,current_seconds=0;
     bool Pin(Actor& actor,void* object) {
         if(!object || !g_host || !g_host->gchandle_new)return false;
         auto pin=g_host->gchandle_new(g_host->context,object,1);
@@ -158,6 +164,8 @@ struct Runtime final {
         actor=Actor{};
     }
     void Stop(bool main_thread,const char* reason) {
+        SceneCast::Stop(main_thread && thread_id==GetCurrentThreadId());
+        current_seconds=0;
         const bool was=Loading()||Playing();
         for(int i=0;i<kMaxActors;++i)Release(i,main_thread,reason);
         if(main_thread && thread_id==GetCurrentThreadId())EiemBody::SetSharedAnchor(false,nullptr,nullptr);
@@ -351,8 +359,9 @@ struct Runtime final {
         EiemBody::Options options;
         options.face=applied->face;options.terrain=applied->terrain;options.motion_scale=applied->motion_scale;
         options.cloth=applied->cloth;
+        options.allow_movement=applied->allow_movement;
         EiemBody::SetOptions(options);
-        if(bound>1) {
+        if(bound>1 && !applied->allow_movement) {
             // Squad follow always keeps each dancer on its own spot: sharing the
             // leader's origin only makes sense for a multi-dancer VMD.
             const bool anchored=(applied->per_actor_anchor||follow)?ActorAnchors(bound):SharedAnchor();
@@ -361,7 +370,8 @@ struct Runtime final {
                 return false;
             }
         }
-        if(bound==1)EiemBody::SetSharedAnchor(false,nullptr,nullptr);
+        // Movement follows the live root of each actor, including in a multi-part work.
+        if(bound==1||applied->allow_movement)EiemBody::SetSharedAnchor(false,nullptr,nullptr);
         for(int i=0;i<bound;++i) {
             if(!actors[i].Bound())continue;
             const Part& part=parts[size_t(cast[size_t(i)])];
@@ -374,9 +384,14 @@ struct Runtime final {
         return true;
     }
     void PublishClock() {
-        if(director){EiemBody::PublishClock(MmdDirectorSeconds(),MmdDirectorPlaying());return;}
+        if(director){
+            current_seconds=MmdDirectorSeconds();
+            EiemBody::PublishClock(current_seconds,MmdDirectorPlaying());
+            return;
+        }
         double seconds=0;
         if(!clock.Advance(NowSeconds(),seconds)){Stop(true,"end of clip");return;}
+        current_seconds=seconds;
         EiemBody::PublishClock(seconds,!clock.Paused());
     }
     // All loads settled: start every ready actor on the same clock.
@@ -498,16 +513,22 @@ void PublishCharacterConfiguration(const CameraConfiguration& value) {
     next->enabled=value.enabled&&value.vmd_body_enabled;
     next->face=value.vmd_face_enabled;next->terrain=value.vmd_terrain_enabled;next->motion_scale=value.vmd_motion_scale;
     next->cloth=static_cast<EiemBody::ClothMode>(std::clamp(value.vmd_cloth_mode,0,2));
-    next->per_actor_anchor=value.vmd_per_actor_anchor;
+    next->allow_movement=value.vmd_allow_movement;
+    next->per_actor_anchor=value.vmd_per_actor_anchor&&!next->allow_movement;
+    next->scene_cast=value.vmd_scene_cast;
+    next->scene_cast_limit=value.vmd_scene_cast_limit;
+    next->scene_cast_radius=value.vmd_scene_cast_radius;
     next->squad_follow=value.vmd_squad_follow;
     // Configuration only shows up in the log when it changes, so a silent
     // "nothing happened" is distinguishable from "the toggle never arrived".
     // The game thread owns runtime.applied. A publisher may inspect only the
     // immutable snapshot visible to all threads.
     const auto previous=std::atomic_load_explicit(&CharacterMotion::config,std::memory_order_acquire);
-    if(!previous||next->squad_follow!=previous->squad_follow||next->per_actor_anchor!=previous->per_actor_anchor)
+    if(!previous||next->squad_follow!=previous->squad_follow||next->scene_cast!=previous->scene_cast||
+        next->allow_movement!=previous->allow_movement||next->per_actor_anchor!=previous->per_actor_anchor)
         BE_LOG(Info, std::string("Character VMD: squad follow ")+(next->squad_follow?"on":"off")+
-            ", per-actor anchor "+(next->per_actor_anchor?"on":"off")+".");
+            ", crowd "+(next->scene_cast?"on":"off")+", placement "+
+            (next->allow_movement?"moving":next->per_actor_anchor?"individual":"formation")+".");
     if(next->enabled && !CameraControlPumpAvailable()) {
         next->enabled=false;BE_LOG(Warn, "Character VMD unavailable: no game-thread camera update callback.");
     }

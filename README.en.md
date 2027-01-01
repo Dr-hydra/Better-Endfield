@@ -37,7 +37,7 @@ Search the home page for a feature such as “Hide UID”, “Media screen” or
 | --- | --- | --- |
 | [Character models](docs/custom_model/INDEX.md) | Import, preview and manage appearances and parts | Same, plus mobile texture conversion |
 | Title screen and voice | Characters, animations, theme colors and per-character languages | Supported |
-| [Camera and MMD](docs/modules/CAMERA.md) | Free camera, time freeze, camera paths and multi-character playback | In-game panel controls |
+| [Camera and MMD](docs/modules/CAMERA.md) | Free camera, time freeze, camera paths and dancing with teammates and NPCs while moving | Group dancing and movement with in-game playback controls |
 | Interface and sustained dash | UID, HUD, touch layout, mouse-to-touch and character dash | UID, HUD, PC layout and character dash |
 | [Reception room screens](docs/modules/MEDIA_SCREEN.md) | Images, videos, local window projection and control | Images and videos |
 | Display | [OptiScaler](docs/ui/DISPLAY_PIPELINE.md) upscaling, frame generation and sharpening | Internal rendering resolution |

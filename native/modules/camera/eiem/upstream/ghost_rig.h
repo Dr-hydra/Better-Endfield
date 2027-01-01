@@ -272,7 +272,7 @@ struct GhostRigGrounderRuntime {
   bool hybridTargetValid[DIRECT_VMD_LEG_SIDE_COUNT] = {};
   bool hybridUsesGrounder[DIRECT_VMD_LEG_SIDE_COUNT] = {};
   bool upwardClearanceApplied[DIRECT_VMD_LEG_SIDE_COUNT] = {};
-  float hybridTargetY[DIRECT_VMD_LEG_SIDE_COUNT] = {};
+  float filteredFootY[DIRECT_VMD_LEG_SIDE_COUNT] = {}; // Relative to the live root in moving mode.
   float upwardClearanceTargetY[DIRECT_VMD_LEG_SIDE_COUNT] = {};
   float nativeCorrectionY[DIRECT_VMD_LEG_SIDE_COUNT] = {};
   float authoredLift[DIRECT_VMD_LEG_SIDE_COUNT] = {};
@@ -1599,7 +1599,7 @@ static void GhostRig_ResetPhase7TerrainState() {
     s_ghostRig.grounder.hybridTargetValid[index] = false;
     s_ghostRig.grounder.hybridUsesGrounder[index] = false;
     s_ghostRig.grounder.upwardClearanceApplied[index] = false;
-    s_ghostRig.grounder.hybridTargetY[index] = 0.0f;
+    s_ghostRig.grounder.filteredFootY[index] = 0.0f;
     s_ghostRig.grounder.upwardClearanceTargetY[index] = 0.0f;
     s_ghostRig.grounder.nativeCorrectionY[index] = 0.0f;
     s_ghostRig.grounder.authoredLift[index] = 0.0f;
@@ -2349,16 +2349,20 @@ static bool GhostRig_AlignRoot(void *ownerRoot) {
   void *ghostRoot = GhostRig_GetTransform(0);
   if (!ghostRoot || !ownerRoot)
     return false;
-  if (!s_ghostRig.anchorValid) {
+  const bool firstAnchor = !s_ghostRig.anchorValid;
+  if (firstAnchor || g_beAllowMovement) {
     Vec3 position = {};
     Quat rotation = {0, 0, 0, 1};
-    if (!GhostRig_ReadAnchorPose(ownerRoot, position, rotation))
+    if (!GhostRig_ReadAnchorPose(ownerRoot, position, rotation) ||
+        !DirectVmdFinite(position.x) || !DirectVmdFinite(position.y) || !DirectVmdFinite(position.z) ||
+        !DirectVmdFinite(rotation.x) || !DirectVmdFinite(rotation.y) ||
+        !DirectVmdFinite(rotation.z) || !DirectVmdFinite(rotation.w))
       return false;
     s_ghostRig.anchorPosition = {position.x, position.y, position.z};
     s_ghostRig.anchorRotation = DirectVmdNormalizeQuaternion(
         {rotation.x, rotation.y, rotation.z, rotation.w});
     s_ghostRig.anchorValid = true;
-    Log("[P4-ROOT-PROVISIONAL] captured=1 playbackCaptured=0 "
+    if (firstAnchor) Log("[P4-ROOT-PROVISIONAL] captured=1 playbackCaptured=0 "
         "generation=%llu owner=%p "
         "position=(%.6f,%.6f,%.6f) rotation=(%.7f,%.7f,%.7f,%.7f) "
         "ghostRootParent=null realRootWrites=0 tid=%lu",
@@ -3777,7 +3781,7 @@ static bool GhostRig_CapturePlaybackAnchor(void *ownerRoot) {
   s_ghostRig.anchorRotation = DirectVmdNormalizeQuaternion(
       {rotation.x, rotation.y, rotation.z, rotation.w});
   s_ghostRig.anchorValid = true;
-  if (!s_ghostRig.restoreAnchorValid) {
+  if (!g_beAllowMovement && !s_ghostRig.restoreAnchorValid) {
     s_ghostRig.restoreAnchorPosition = s_ghostRig.anchorPosition;
     s_ghostRig.restoreAnchorRotation = s_ghostRig.anchorRotation;
     s_ghostRig.restoreAnchorValid = true;
@@ -4370,6 +4374,10 @@ static bool GhostRig_ApplyPhase4TargetRoot(int frame, void *ownerRoot) {
   }
   if (!s_ghostRig.rootPlacementValid)
     return false;
+  if (g_beAllowMovement) {
+    s_ghostRig.rootPlacementOffset = DirectVmdMovingPlacement(
+        anchor.position, unplacedDesired.position, s_ghostRig.rootPlacementOffset.y);
+  }
   const DirectVmdWorldPosePod flatDesired =
       DirectVmdApplyWorldTranslationPlacement(
           unplacedDesired, s_ghostRig.rootPlacementOffset);
@@ -4396,6 +4404,14 @@ static bool GhostRig_ApplyPhase4TargetRoot(int frame, void *ownerRoot) {
       !s_ghostRig.sourceReference.controlled[DirectVmdBoneIndex(DirectVmdBoneId::Groove)]) {
     s_ghostRig.lastDesiredRootPosition = s_ghostRig.anchorPosition;
     s_ghostRig.lastDesiredRootRotation = s_ghostRig.anchorRotation;
+    s_ghostRig.lastDesiredRootValid = true;
+    return true;
+  }
+  if (g_beAllowMovement) {
+    // The ghost root is the reference for FK and IK, never a movement command.
+    // The game keeps the real root, so stop/rebind cannot teleport it back.
+    s_ghostRig.lastDesiredRootPosition = desired.position;
+    s_ghostRig.lastDesiredRootRotation = desired.rotation;
     s_ghostRig.lastDesiredRootValid = true;
     return true;
   }
@@ -6750,6 +6766,10 @@ static void GhostRig_UpdateGrounderHybridTerrain(
   grounder.contactSourceFrame = s_ghostRig.lastSourceFrame;
   grounder.contactPlaybackCycle = s_ghostRig.lastPlaybackCycle;
 
+  // BE-PATCH(movement): navigation has already moved the entire rig in Y.
+  // Contact history and smoothing must track only the dance. Ground probes
+  // and FinalIK remain world-space, including when the dance clock is paused.
+  const float actorY = g_beAllowMovement ? s_ghostRig.anchorPosition.y : 0.0f;
   float lowestFlatY = std::numeric_limits<float>::infinity();
   for (uint32_t index = 0; index < DIRECT_VMD_LEG_SIDE_COUNT;
        ++index) {
@@ -6793,7 +6813,7 @@ static void GhostRig_UpdateGrounderHybridTerrain(
         DirectVmdUpdateAuthoredFootContact(
             &contactState, s_ghostRig.terrainConfig,
             playbackOwnsPose && leg.effectiveIkEnabled,
-            flatTarget.y, lowestFlatY, deltaSeconds,
+            flatTarget.y - actorY, lowestFlatY - actorY, deltaSeconds,
             deltaSeconds > 0.0f);
     transitioned = transitioned || contact.transitioned != 0;
     grounder.authoredLift[index] = contact.lift;
@@ -6823,11 +6843,15 @@ static void GhostRig_UpdateGrounderHybridTerrain(
         sideLegLength * 0.65f, 0.30f, 0.55f);
     const DirectVmdTerrainPlane &physicsPlane =
         grounder.cachedFootPhysicsPlane[index];
+    // Fixed formations use the entry surface. Moving actors bring their
+    // own floor datum, so only the difference under each foot is terrain.
+    if (g_beAllowMovement)
+      grounder.footPhysicsReferenceGroundY[index] = actorY;
     if (physicsFresh && playbackOwnsPose &&
         !grounder.footPhysicsReferenceValid[index]) {
       grounder.footPhysicsReferenceValid[index] = true;
-      grounder.footPhysicsReferenceGroundY[index] =
-          physicsPlane.height;
+      if (!g_beAllowMovement)
+        grounder.footPhysicsReferenceGroundY[index] = physicsPlane.height;
       Log("[P7-GROUNDING-REFERENCE] side=%s unityFrame=%d "
           "vmdFrame=%.6f rootReferenceGroundY=%.6f "
           "flatTargetY=%.6f authoredBaselineY=%.6f "
@@ -6838,7 +6862,7 @@ static void GhostRig_UpdateGrounderHybridTerrain(
           "vmdFirstKeySubtraction=0 animationFrameCalibration=0 "
           "generation=%llu owner=%p tid=%lu",
           index == 0 ? "L" : "R", frame,
-          s_ghostRig.lastSourceFrame, physicsPlane.height,
+          s_ghostRig.lastSourceFrame, grounder.footPhysicsReferenceGroundY[index],
           flatTarget.y, flatTarget.y - contact.lift,
           sourceClearance, physicsPlane.height + sourceClearance,
           physicsPlane.height + sourceClearance -
@@ -7003,26 +7027,27 @@ static void GhostRig_UpdateGrounderHybridTerrain(
     const float targetY = applyUpwardClearance
         ? (std::max)(baseTargetY, upwardClearance.targetY)
         : baseTargetY;
+    float &filteredY = grounder.filteredFootY[index];
     if (!grounder.hybridTargetValid[index])
-      grounder.hybridTargetY[index] = baseTargetY;
+      filteredY = baseTargetY - actorY;
     if (deltaSeconds > 0.0f) {
       if (applyTerrainTarget) {
-        grounder.hybridTargetY[index] = DirectVmdTerrainFilteredStep(
-            grounder.hybridTargetY[index], targetY,
+        filteredY = DirectVmdTerrainFilteredStep(
+            filteredY, targetY - actorY,
             s_ghostRig.terrainConfig.grounderFootHeightTimeConstant,
             s_ghostRig.terrainConfig.grounderMaximumFootHeightSpeed,
             deltaSeconds);
       } else {
-        grounder.hybridTargetY[index] = platformY;
+        filteredY = platformY - actorY;
       }
     }
-    grounder.hybridTargetValid[index] =
-        leg.reach.valid && DirectVmdFinite(grounder.hybridTargetY[index]);
 
     DirectVmdTerrainFootOutput &foot = output.feet[index];
     foot.flatTarget = flatTarget;
     foot.desiredTarget = flatTarget;
-    foot.desiredTarget.y = grounder.hybridTargetY[index];
+    foot.desiredTarget.y = actorY + filteredY;
+    grounder.hybridTargetValid[index] =
+        leg.reach.valid && DirectVmdFinite(foot.desiredTarget.y);
     foot.rawHeight = physicsFresh
         ? physicsPlane.height
         : stableGroundY;
@@ -7262,7 +7287,7 @@ static void GhostRig_UpdateGrounderHybridTerrain(
         "vmdXZOwner=1 airborneVmdYOwner=1 upwardCollisionConstraint=1 "
         "nativeFullTargetCopy=0 "
         "terrainDatum=Grounding.Raycast-delegate-authored-foot-xz "
-        "rootDatum=entry-surface-delta footDatum=absolute-bind-clearance "
+        "rootDatum=%s footDatum=absolute-bind-clearance "
         "rootReachCompensation=contact-only "
         "grounderPredictionFieldsDiagnosticOnly=1 "
         "solverTargetFallback=0 supportGate=authored-contact-only "
@@ -7296,7 +7321,7 @@ static void GhostRig_UpdateGrounderHybridTerrain(
         heightSelection[0].referenceError,
         heightSelection[0].acceptedGroundCandidateCount,
         maximumTreadDistanceForLog[0],
-        grounder.hybridTargetY[0],
+        output.feet[0].desiredTarget.y,
         supportPlatformForLog[0],
         supportPlatformValidForLog[0] ? 1 : 0,
         grounder.upwardClearanceApplied[0] ? 1 : 0,
@@ -7359,7 +7384,7 @@ static void GhostRig_UpdateGrounderHybridTerrain(
         heightSelection[1].referenceError,
         heightSelection[1].acceptedGroundCandidateCount,
         maximumTreadDistanceForLog[1],
-        grounder.hybridTargetY[1],
+        output.feet[1].desiredTarget.y,
         supportPlatformForLog[1],
         supportPlatformValidForLog[1] ? 1 : 0,
         grounder.upwardClearanceApplied[1] ? 1 : 0,
@@ -7406,6 +7431,7 @@ static void GhostRig_UpdateGrounderHybridTerrain(
         stableRootOutput.pendingHeight,
         stableRootOutput.pendingSeconds,
         stableRootOutput.switchCount,
+        g_beAllowMovement ? "actor-relative" : "entry-surface-delta",
         (unsigned long long)grounder.footPhysicsQueryCount,
         (unsigned long long)grounder.footPhysicsHitCount,
         (unsigned long long)grounder.footRaycastMissCount,
@@ -7613,7 +7639,7 @@ static bool GhostRig_BeforeLegSolverUpdate(void *solver,
         const bool hybridReady = grounder.contactFrame == frame &&
             grounder.hybridTargetValid[index];
         hybridDesired.y = hybridReady
-            ? grounder.hybridTargetY[index]
+            ? s_ghostRig.terrainFrame.feet[index].desiredTarget.y
             : flatDesired.y + s_ghostRig.terrainState.rootOffset;
         const float verticalCorrection =
             hybridDesired.y - flatDesired.y;
@@ -8334,7 +8360,7 @@ static void GhostRig_BeforeFinalIK(void *bipedIK) {
   DirectVmdRuntime_SetTarget(generation, owner);
   int sceneHandle = GhostRig_GetActiveSceneHandle();
   int frame = GhostRig_GetFrameCount();
-  GhostRig_LogOrder("UnityAnimator.disabled.DirectVmdOwner", frame, owner,
+  GhostRig_LogOrder(g_beAllowMovement ? "UnityAnimator.game.DirectVmdOwner" : "UnityAnimator.disabled.DirectVmdOwner", frame, owner,
                     generation);
   bool wrotePose = false;
   if (s_ghostRig.state == GhostRigState::Empty) {

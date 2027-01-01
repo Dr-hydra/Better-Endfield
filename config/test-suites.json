@@ -629,7 +629,7 @@
         ],
         "build_dir": "tests/native/camera_playback",
         "configuration": "Release",
-        "test_regex": "^camera_(vmd|path|runtime|character|character_runtime|character_outline|lease|actions_lease|fov_follow|input)$",
+        "test_regex": "^camera_(vmd|path|runtime|character|character_runtime|character_outline|lease|actions_lease|fov_follow|input|grounder)$",
         "artifacts": [
           "tests/native/camera_playback/Release/camera_vmd_tests.exe",
           "tests/native/camera_playback/Release/camera_path_tests.exe",
@@ -640,7 +640,8 @@
           "tests/native/camera_playback/Release/camera_actions_lease_tests.exe",
           "tests/native/camera_playback/Release/camera_fov_follow_tests.exe",
           "tests/native/camera_playback/Release/camera_character_outline_tests.exe",
-          "tests/native/camera_playback/Release/camera_input_tests.exe"
+          "tests/native/camera_playback/Release/camera_input_tests.exe",
+          "tests/native/camera_playback/Release/camera_grounder_tests.exe"
         ],
         "receipt": "tests/receipts/camera.playback.json",
         "cmake_source": "native/tests/camera_playback"

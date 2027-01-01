@@ -227,6 +227,12 @@
     <string name="mmd_face">播放表情</string>
     <string name="mmd_face_hint">使用作品中的面部表情，默认开启。播放能力以游戏悬浮窗状态为准。</string>
     <string name="mmd_motion_scale">动作位移缩放（0–5）</string>
+    <string name="mmd_squad_follow">队友跟跳</string>
+    <string name="mmd_scene_cast">人群跟跳</string>
+    <string name="mmd_placement">站位方式</string>
+    <string name="mmd_formation">作品站位</string>
+    <string name="mmd_individual">各自原地</string>
+    <string name="mmd_moving">允许移动</string>
     <string name="mmd_terrain">地形跟随</string>
     <string name="mmd_terrain_hint">让身体动作跟随地面高度，默认关闭；需要可用的地形接口，实际能力以游戏状态为准。</string>
     <string name="mmd_cloth_mode">布料模式</string>

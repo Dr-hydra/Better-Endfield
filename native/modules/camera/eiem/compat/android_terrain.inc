@@ -116,7 +116,14 @@ void ApplyTerrain(const DirectVmdSampleFrame& frame,DirectVmdWorldPosePod& pelvi
   terrain.config=DirectVmdBuildTerrainConfig(baseScale*eiem_source::Reference().legLength);
   const float raise=std::clamp(baseScale*eiem_source::Reference().legLength,.5f,2.0f);
   const float sweep=raise*2;
-  if (!terrain.baselineValid) {
+  // Navigation already changed the stage height. Keep the entire terrain
+  // history relative to it, from the contact baseline through the filtered
+  // target. Only physics probes and the final foot pose use world heights.
+  const float actorY=options.allow_movement?anchor.position.y:0.0f;
+  if (options.allow_movement) {
+    terrain.baselineHeight=0;
+    terrain.baselineValid=true;
+  } else if (!terrain.baselineValid) {
     DirectVmdTerrainProbeHit baseline{};
     auto position=entryRoot.position;position.y+=raise;
     if (FloorSample(position,sweep,baseline)) {
@@ -132,18 +139,23 @@ void ApplyTerrain(const DirectVmdSampleFrame& frame,DirectVmdWorldPosePod& pelvi
   const VmdVec3 offsets[]={{0,0,0},{radius,0,0},{-radius,0,0},{0,0,radius},{0,0,-radius}};
   for(int side=0;side<2;++side) {
     const auto foot=size_t(side?Id::RightFootIk:Id::LeftFootIk);
-    input.flatFootTarget[side]=StagePoint(poses[foot].position);
+    const auto world=StagePoint(poses[foot].position);
+    input.flatFootTarget[side]=world;
+    input.flatFootTarget[side].y-=actorY;
     if (!input.ikEnabled[side]) continue;
     DirectVmdTerrainProbeHit samples[DIRECT_VMD_TERRAIN_PROBE_COUNT]{};
     for(size_t index=0;index<DIRECT_VMD_TERRAIN_PROBE_COUNT;++index) {
-      auto query=DirectVmdAdd(input.flatFootTarget[side],offsets[index]);query.y+=raise;
-      FloorSample(query,sweep,samples[index]);
+      auto query=DirectVmdAdd(world,offsets[index]);query.y+=raise;
+      auto& sample=samples[index];
+      FloorSample(query,sweep,sample);
+      sample.query.y-=actorY;
+      if (sample.hit) sample.point.y-=actorY;
       if (!terrain.available) return;
     }
     const auto& prior=terrain.state.feet[side];
     input.rawPlane[side]=DirectVmdAggregateTerrainPlane(samples,DIRECT_VMD_TERRAIN_PROBE_COUNT,terrain.config.planeClusterHeight,
         prior.stablePlaneValid,prior.stableHeight,terrain.config.minimumNormalY);
-    if (!terrain.initialized && terrain.baselineValid) {
+    if (terrain.baselineValid && !terrain.state.feet[side].floorReferenceValid) {
       terrain.state.feet[side].floorReferenceValid=true;
       terrain.state.feet[side].floorReferenceHeight=terrain.baselineHeight;
     }
@@ -158,7 +170,9 @@ void ApplyTerrain(const DirectVmdSampleFrame& frame,DirectVmdWorldPosePod& pelvi
   for(int side=0;side<2;++side) {
     if (!input.ikEnabled[side]) continue;
     const auto foot=size_t(side?Id::RightFootIk:Id::LeftFootIk);
-    poses[foot].position=SourcePoint(output.feet[side].desiredTarget);
+    auto target=output.feet[side].desiredTarget;
+    target.y+=actorY;
+    poses[foot].position=SourcePoint(target);
     auto toe=StagePoint(DirectVmdSub(poses[foot+1].position,rootDelta));
     toe.y+=output.feet[side].appliedOffset;
     if (input.rawPlane[side].valid) toe.y+=DirectVmdTerrainPlaneHeightAt(input.rawPlane[side].height,

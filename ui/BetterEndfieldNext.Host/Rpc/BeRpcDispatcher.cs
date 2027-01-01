@@ -727,7 +727,10 @@ public sealed partial class BeRpcDispatcher
             case "mod.FreeCameraExtras.MmdMusicEnabled": mod.FreeCameraExtras.MmdMusicEnabled = value.GetBoolean(); return true;
             case "mod.FreeCameraExtras.MmdOverlayEnabled": mod.FreeCameraExtras.MmdOverlayEnabled = value.GetBoolean(); return true;
             case "mod.FreeCameraExtras.VmdMotionLoop": mod.FreeCameraExtras.VmdMotionLoop = value.GetBoolean(); return true;
-            case "mod.FreeCameraExtras.VmdPerActorAnchor": mod.FreeCameraExtras.VmdPerActorAnchor = value.GetBoolean(); return true;
+            case "mod.FreeCameraExtras.VmdPerActorAnchor":
+                return mod.FreeCameraExtras.SetVmdPlacement(value.GetBoolean() ? "individual" : "formation");
+            case "mod.FreeCameraExtras.VmdPlacement": return mod.FreeCameraExtras.SetVmdPlacement(value.GetString());
+            case "mod.FreeCameraExtras.VmdSceneCast": mod.FreeCameraExtras.VmdSceneCast = value.GetBoolean(); return true;
             case "mod.FreeCameraExtras.VmdSquadFollow": mod.FreeCameraExtras.VmdSquadFollow = value.GetBoolean(); return true;
             case "mod.FreeCameraExtras.VmdMotionScale": mod.FreeCameraExtras.VmdMotionScale = value.GetDouble(); return true;
             case "mod.FreeCameraExtras.VmdMotionHotkey": mod.FreeCameraExtras.VmdMotionHotkey = ParseHotkey(value); return true;

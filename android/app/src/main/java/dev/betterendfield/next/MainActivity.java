@@ -1246,7 +1246,7 @@ public final class MainActivity extends ModuleActivity {
                         this::openVoicePage), () -> !voiceSummary().isEmpty()),
                 new Enhancement(GROUP_INDEX_CONTENT, new FeatureSearch(getString(R.string.mmd_title),
                         labels(R.string.mmd_import_label, R.string.mmd_body, R.string.camera_keyframe_loop),
-                        "MMD 作品库 导入 舞蹈 动作 循环播放 音乐 音频 音量 表情 地形跟随 运镜 布料 关键帧 vmd dance motion music audio loop camera cloth terrain keyframe",
+                        "MMD 作品库 导入 舞蹈 动作 循环播放 音乐 音频 音量 表情 地形跟随 运镜 布料 关键帧 队友跟跳 人群跟跳 NPC 站位方式 作品站位 各自原地 允许移动 vmd dance motion music audio loop camera cloth terrain keyframe teammates crowd positioning movement",
                         this::openMmdLibrary), () -> ModuleSettings.isMmdEnabled(this)),
                 new Enhancement(GROUP_INDEX_CONTENT, new FeatureSearch(Text.of("会客室媒体屏"),
                         Text.of("导入媒体文件") + " · " + Text.of("投屏与适配"),

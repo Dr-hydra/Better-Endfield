@@ -75,6 +75,7 @@ Partial Public Class FeatureCameraPage
         Me.Backend = backend
         InitializeComponent()
         MotionPresetCombo.SelectedValuePath = "Tag"
+        MmdPlacementCombo.SelectedValuePath = "Tag"
         MmdClothCombo.SelectedValuePath = "Tag"
         MmdSliderRows.Children.Add(New BeRow("位移幅度", MotionScaleSlider))
         MmdSliderRows.Children.Add(New BeRow("音乐音量", MusicGainSlider))
@@ -92,6 +93,7 @@ Partial Public Class FeatureCameraPage
         BindNumbers()
         BindHotkeys()
         BindChoice(MotionPresetCombo, "mod.FreeCameraExtras.MotionPreset")
+        BindChoice(MmdPlacementCombo, "mod.FreeCameraExtras.VmdPlacement")
         BindChoice(MmdClothCombo, "mod.FreeCameraExtras.VmdClothMode")
         AddHandler VmdCameraFileBox.LostKeyboardFocus, Async Sub(sender, e) Await CommitCameraFileAsync()
         AddHandler VmdBrowseButton.Click, Async Sub(sender, e) Await BrowseVmdCameraAsync()
@@ -185,6 +187,9 @@ Partial Public Class FeatureCameraPage
         For Each preset In MotionPresets
             MotionPresetCombo.Items.Add(ChoiceItem(preset.Name, preset.Value))
         Next
+        MmdPlacementCombo.Items.Add(ChoiceItem("作品站位", "formation"))
+        MmdPlacementCombo.Items.Add(ChoiceItem("各自原地", "individual"))
+        MmdPlacementCombo.Items.Add(ChoiceItem("允许移动", "moving"))
         For Each mode In ClothModes
             MmdClothCombo.Items.Add(ChoiceItem(mode.Name, mode.Value))
         Next
@@ -209,7 +214,7 @@ Partial Public Class FeatureCameraPage
         BindToggle(MmdOverlayToggle, "mod.FreeCameraExtras.MmdOverlayEnabled")
         BindToggle(MmdOverlayVisibleToggle, "mod.FreeCameraExtras.MmdOverlayVisible")
         BindToggle(MmdLoopToggle, "mod.FreeCameraExtras.MmdLoop")
-        BindToggle(MmdPerActorAnchorToggle, "mod.FreeCameraExtras.VmdPerActorAnchor")
+        BindToggle(MmdSceneCastToggle, "mod.FreeCameraExtras.VmdSceneCast")
         BindToggle(MmdSquadFollowToggle, "mod.FreeCameraExtras.VmdSquadFollow")
         For Each slot In SlotControls
             BindToggle(slot.Enabled, "mod.FreeCameraExtras.CharacterOutlineSlots[active].Enabled", slot.Index)
@@ -334,7 +339,8 @@ Partial Public Class FeatureCameraPage
             MmdOverlayToggle.IsChecked = IsTrue(extras, "mmdOverlayEnabled")
             MmdOverlayVisibleToggle.IsChecked = IsTrue(extras, "mmdOverlayVisible")
             MmdLoopToggle.IsChecked = IsTrue(extras, "mmdLoop")
-            MmdPerActorAnchorToggle.IsChecked = IsTrue(extras, "vmdPerActorAnchor")
+            MmdSceneCastToggle.IsChecked = IsTrue(extras, "vmdSceneCast")
+            SelectByTag(MmdPlacementCombo, DesktopRpc.ValueText(extras, "vmdPlacement"))
             MmdSquadFollowToggle.IsChecked = IsTrue(extras, "vmdSquadFollow")
             MotionScaleSlider.ApplyValue(DesktopRpc.Field(extras, "vmdMotionScale").GetDouble())
             MusicGainSlider.ApplyValue(DesktopRpc.Field(extras, "mmdMusicGain").GetDouble())

@@ -64,7 +64,41 @@ int main(){
     options.motion_scale=multiplier;Body::SetOptions(options);
     assert(Body::GetCameraReference(0,camera)&&camera.motion_scale>0);
   }
-  for(int i=0;i<4;++i){Body::Stop(i,"offline-stop");Body::SetTarget(i,nullptr,nullptr,nullptr);}
+  // Walking owns the real root. A seek or pause must not freeze a dancer
+  // in world space, or snap the pelvis back to the original stage on stop.
+  for(int i=0;i<4;++i) Body::Stop(i,"switch-placement");
+  options.allow_movement=true;options.terrain=false;options.motion_scale=1;
+  Body::SetOptions(options);
+  Body::SetSharedAnchor(false,nullptr,nullptr);
+  for(int i=0;i<4;++i) {
+    assert(Body::Start(i,"moving"));
+    assert(animators[i]->enabled);
+  }
+  for(int n=0;n<20;++n){Body::PublishClock(.4,false);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+  Body::CrowdPose crowd{};
+  assert(Body::ReadCrowdPose(crowd)&&crowd.joints[Body::CrowdPose::LeftArm].valid);
+  const auto stance=crowd.joints[Body::CrowdPose::LeftArm];
+  const float hop=crowd.lift;
+  for(int i=0;i<4;++i) {
+    roots[i]->position={float(30+i),float(i)*.25f,float(-7-i)};
+    roots[i]->rotation={0,.70710678f,0,.70710678f};
+  }
+  Body::PublishClock(.4,false);
+  assert(Body::ReadCrowdPose(crowd));
+  const auto turned=crowd.joints[Body::CrowdPose::LeftArm];
+  assert(turned.valid && std::abs(turned.x*stance.x+turned.y*stance.y+turned.z*stance.z+turned.w*stance.w)>.9999f);
+  assert(std::abs(hop-crowd.lift)<1e-4f);
+  for(int n=0;n<20;++n){Body::PublishClock(.9,false);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+  for(int i=0;i<4;++i) {
+    auto* hips=animators[i]->human[0];
+    assert(animators[i]->enabled && roots[i]->position.x==float(30+i) && roots[i]->position.z==float(-7-i));
+    assert(std::abs(hips->position.x-roots[i]->position.x)<1e-4f && std::abs(hips->position.z-roots[i]->position.z)<1e-4f);
+    assert(Body::GetCameraReference(i,camera)&&std::abs(camera.rotation[1]-.70710678f)<1e-5f);
+    Body::Stop(i,"offline-stop");
+    assert(animators[i]->enabled && std::abs(hips->position.x-roots[i]->position.x)<1e-4f);
+    Body::SetTarget(i,nullptr,nullptr,nullptr);
+  }
+  assert(!Body::ReadCrowdPose(crowd));
   Body::Shutdown();assert(handles.empty());
-  std::cout<<"PASS: four independent slots + async real VMD loading/sampling + director seek/pause + owned FinalIK suppression/pass-through + SMC evaluation + actual managed body terrain height application + background Stop/Start + shutdown GC cleanup\n";
+  std::cout<<"PASS: four independent slots + async real VMD loading/sampling + director seek/pause + owned FinalIK suppression/pass-through + SMC evaluation + actual managed body terrain height application + background Stop/Start + moving roots and shared crowd pose + shutdown GC cleanup\n";
 }

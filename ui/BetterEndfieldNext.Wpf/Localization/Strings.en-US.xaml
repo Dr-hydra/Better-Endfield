@@ -88,7 +88,11 @@
     <sys:String x:Key="Loc.Source.悬浮窗">Overlay</sys:String>
     <sys:String x:Key="Loc.Source.进入游戏时显示悬浮窗">Show overlay on game start</sys:String>
     <sys:String x:Key="Loc.Source.循环播放">Loop playback</sys:String>
-    <sys:String x:Key="Loc.Source.各自原地">Use each dancer’s position</sys:String>
+    <sys:String x:Key="Loc.Source.站位方式">Positioning</sys:String>
+    <sys:String x:Key="Loc.Source.作品站位">Choreographed formation</sys:String>
+    <sys:String x:Key="Loc.Source.各自原地">Each dancer’s starting position</sys:String>
+    <sys:String x:Key="Loc.Source.允许移动">Allow movement</sys:String>
+    <sys:String x:Key="Loc.Source.人群跟跳">Have nearby NPCs join in</sys:String>
     <sys:String x:Key="Loc.Source.队友跟跳">Have teammates join in</sys:String>
     <sys:String x:Key="Loc.Source.MMD 快捷键">MMD Hotkeys</sys:String>
     <sys:String x:Key="Loc.Source.衣物物理">Cloth physics</sys:String>

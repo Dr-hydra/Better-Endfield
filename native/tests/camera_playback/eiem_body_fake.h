@@ -22,6 +22,7 @@ inline bool available = true;
 inline bool start_result = true;
 inline int initialize_calls = 0, shutdowns = 0;
 inline BetterEndfieldNext::EiemBody::Options options;
+inline BetterEndfieldNext::EiemBody::CrowdPose crowd_pose;
 inline Actor actors[kMaxActors];
 inline bool anchor_valid = false;
 inline float anchor_position[3]{};
@@ -57,6 +58,7 @@ void SetTarget(int actor,void* entity,void* animator,void* movement) {
 }
 void SetSharedAnchor(bool valid,const float position[3],const float[4]) {
     EiemFake::anchor_valid=valid;
+    for (auto& perActor:EiemFake::actor_anchor_valid) perActor=valid;
     if(valid)for(int i=0;i<3;++i)EiemFake::anchor_position[i]=position[i];
 }
 void SetActorAnchor(int actor,bool valid,const float position[3],const float[4]) {
@@ -69,6 +71,9 @@ bool Start(int actor,const char*) {
 }
 void Stop(int actor,const char*) {auto& a=EiemFake::actors[actor];++a.stops;a.active=false;}
 bool Active(int actor) {return EiemFake::actors[actor].active;}
+bool ReadCrowdPose(CrowdPose& pose) {
+    pose=EiemFake::crowd_pose;return Active(0)&&pose.joints[CrowdPose::Hips].valid;
+}
 bool GetCameraReference(int actor,CameraReference& reference) {
     if(!EiemFake::camera_ok||!EiemFake::actors[actor].active)return false;
     reference=EiemFake::camera;return true;

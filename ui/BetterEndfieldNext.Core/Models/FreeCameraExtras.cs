@@ -52,6 +52,17 @@ public sealed class FreeCameraExtras
     public bool VmdTerrainEnabled { get; set; }
     public bool VmdPerActorAnchor { get; set; }
     public bool VmdSquadFollow { get; set; }
+    public bool VmdSceneCast { get; set; }
+    public bool VmdAllowMovement { get; set; }
+    // One selection in both UIs. Keep the original per-actor flag on disk.
+    public string VmdPlacement => VmdAllowMovement ? "moving" : VmdPerActorAnchor ? "individual" : "formation";
+    public bool SetVmdPlacement(string? placement)
+    {
+        if (placement is not ("formation" or "individual" or "moving")) return false;
+        VmdAllowMovement = placement == "moving";
+        VmdPerActorAnchor = placement == "individual";
+        return true;
+    }
     public bool VmdOutline { get; set; }
     public bool CharacterOutlineEnabled { get; set; }
     public string CharacterOutlineHotkey { get; set; } = "BACKSLASH";
@@ -137,6 +148,8 @@ public sealed class FreeCameraExtras
         Line("vmd_terrain_enabled", Boolean(VmdTerrainEnabled));
         Line("vmd_per_actor_anchor", Boolean(VmdPerActorAnchor));
         Line("vmd_squad_follow", Boolean(VmdSquadFollow));
+        Line("vmd_scene_cast", Boolean(VmdSceneCast));
+        Line("vmd_allow_movement", Boolean(VmdAllowMovement));
         Line("character_outline_enabled", Boolean(CharacterOutlineEnabled));
         Line("character_outline_hotkey", CharacterOutlineHotkey);
         for (int i = 0; i < 4; i++)
@@ -243,6 +256,9 @@ public sealed class FreeCameraExtras
         extras.VmdTerrainEnabled = Boolean("vmd_terrain_enabled", false);
         extras.VmdPerActorAnchor = Boolean("vmd_per_actor_anchor", false);
         extras.VmdSquadFollow = Boolean("vmd_squad_follow", false);
+        extras.VmdSceneCast = Boolean("vmd_scene_cast", false);
+        extras.VmdAllowMovement = Boolean("vmd_allow_movement", false);
+        if (extras.VmdAllowMovement) extras.VmdPerActorAnchor = false;
         extras.CharacterOutlineEnabled = Boolean("character_outline_enabled", false);
         extras.CharacterOutlineHotkey = Text("character_outline_hotkey", "BACKSLASH");
         for (int i = 0; i < 4; i++)

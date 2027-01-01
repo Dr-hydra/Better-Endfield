@@ -250,7 +250,8 @@ static void SafeSetLocalPosition(void *transform, Vec3 p) {
 
 
 static void SafeSetAnimatorEnabled(bool enabled) {
-  if (!g_cachedAnimator || !g_animator_set_enabled)
+  // BE-PATCH(movement): the game still needs its own locomotion and root motion.
+  if (g_beAllowMovement || !g_cachedAnimator || !g_animator_set_enabled)
     return;
   __try {
     void *params[] = {&enabled};

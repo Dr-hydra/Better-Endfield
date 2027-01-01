@@ -184,6 +184,9 @@ add_library(BetterEndfieldNext.Camera SHARED
     modules/camera/module.cpp
     modules/camera/free_camera_runtime.inc
     modules/camera/character_motion_runtime.inc
+    modules/camera/scene_cast_runtime.inc
+    modules/camera/scene_cast_skeleton.inc
+    modules/camera/scene_cast_targets.inc
     modules/camera/mmd_director_runtime.inc
     modules/camera/mmd_library.h
     modules/camera/mmd_overlay_protocol.h
@@ -198,6 +201,7 @@ add_library(BetterEndfieldNext.CameraEiem OBJECT
     modules/camera/eiem/eiem_body.cpp
     modules/camera/eiem/eiem_body.h
     modules/camera/eiem/eiem_slot.h
+    modules/camera/eiem/compat/crowd_pose.inc
     modules/camera/eiem/eiem_slot.inc
     modules/camera/eiem/eiem_slot0.cpp
     modules/camera/eiem/eiem_slot1.cpp

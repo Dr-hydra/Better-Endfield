@@ -36,6 +36,19 @@ static class Program
             !outlineIni.Contains("vmd_outline=") && !outlineIni.Contains("vmd_outline_width=") &&
             !outlineIni.Contains("vmd_eyes_enabled=") && !outlineIni.Contains("vmd_motion_weight=") &&
             outline.VmdOutline && outline.VmdOutlineWidth == 7.5 && outline.CharacterOutlineSlots[0].Width == 0.06, "Independent outline serialization or retired setting removal failed.");
+        var dance = FreeCameraExtras.FromValues(new Dictionary<string, string> {
+            ["vmd_squad_follow"]="true", ["vmd_per_actor_anchor"]="true"
+        });
+        Require(dance.VmdPlacement == "individual" && dance.VmdSquadFollow && !dance.VmdSceneCast, "Original squad positioning changed.");
+        dance.VmdSceneCast = true;
+        Require(dance.SetVmdPlacement("moving") && !dance.SetVmdPlacement("unknown") && dance.VmdPlacement == "moving",
+            "A positioning selection must update atomically.");
+        var roundTrip = FreeCameraExtras.FromValues(dance.ToIniLines().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim().Split('=', 2)).ToDictionary(parts => parts[0], parts => parts[1]));
+        Require(roundTrip.VmdAllowMovement && !roundTrip.VmdPerActorAnchor && roundTrip.VmdSceneCast && roundTrip.VmdSquadFollow,
+            "Movement and dancer selections did not round trip.");
+        Require(roundTrip.SetVmdPlacement("formation") && !roundTrip.VmdAllowMovement && !roundTrip.VmdPerActorAnchor,
+            "Returning to choreography left a position override enabled.");
         var configuration = new ModConfiguration();
         Require(Camera(configuration).Contains("\nenabled=false\n", StringComparison.Ordinal), "All disabled camera controls must leave the module disabled.");
         configuration.PauseGameInFreeCamera = true;

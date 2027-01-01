@@ -244,6 +244,24 @@ int main(){
   for(int tick=0;tick<90;++tick){poses=flatPoses;pelvis={{0,1,0},{0,0,0,1}};frame.sourceFrame+=.5;frame.sequence++;ApplyTerrain(frame,pelvis);}
   assert(terrain.rootOffset>.15f&&pelvis.position.y>1.15f&&poses[size_t(Id::LeftFootIk)].position.y>.2f);
   const float held=terrain.rootOffset;frame.playback=DirectVmdPlaybackState::Paused;floorBase=.6f;poses=flatPoses;pelvis={{0,1,0},{0,0,0,1}};ApplyTerrain(frame,pelvis);assert(std::fabs(terrain.rootOffset-held)<1e-6f);
+  // Changing floors while walking must not become a second pelvis offset or
+  // an authored leg lift. The fixed formation above still follows the floor.
+  ResetTerrain();options.allow_movement=true;frame.playback=DirectVmdPlaybackState::Playing;
+  entryRoot.position.y=2.364780f;
+  for (int tick=0;tick<120;++tick) {
+    floorBase=anchor.position.y=tick<30 || tick>=90?2.364780f:1.035651f;
+    poses=flatPoses;pelvis={{0,anchor.position.y+1,0},{0,0,0,1}};
+    frame.sourceFrame+=.5;frame.sequence++;
+    ApplyTerrain(frame,pelvis);
+    assert(std::fabs(pelvis.position.y-anchor.position.y-1)<1e-4f);
+    for (int side=0;side<2;++side) {
+      const auto foot=size_t(side?Id::RightFootIk:Id::LeftFootIk);
+      assert(std::fabs(poses[foot].position.y-.1f)<1e-4f);
+      assert(std::fabs(terrain.state.feet[side].verticalVelocity)<1e-4f);
+    }
+  }
+  options.allow_movement=false;floorBase=anchor.position.y=entryRoot.position.y=0;
+  ResetTerrain();
   failMethod="ComputeFloorDist";assert(!FloorSample({0,1,0},1.5f,hit));assert(!TerrainAvailable());assert(std::string(TerrainReason()).find("exception")!=std::string::npos);failMethod.clear();
   assert(!TerrainAvailable()); // no retry storm within the affected session
   auto retry=options;retry.terrain=false;eiem_slot_0::SetOptions(retry);retry.terrain=true;eiem_slot_0::SetOptions(retry);
