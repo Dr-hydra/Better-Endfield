@@ -64,16 +64,21 @@ Namespace Controls.Behaviors
             dg.CommandBindings.Add(New CommandBinding(ApplicationCommands.Copy, AddressOf OnCopyDataGrid))
         End Sub
 
+        Private Shared Function TryCopy(text As String) As Boolean
+            Try
+                Forms.Clipboard.SetDataObject(text, True)
+                Return True
+            Catch ex As Exception
+                Logger.Warn(ex, "无法写入剪贴板")
+                Return False
+            End Try
+        End Function
+
         Private Shared Sub OnCopyTextBox(sender As Object, e As ExecutedRoutedEventArgs)
             Dim tb = TryCast(sender, TextBox)
             If tb Is Nothing OrElse tb.SelectionLength <= 0 Then Return
 
-            Try
-                Forms.Clipboard.Clear()
-                Forms.Clipboard.SetDataObject(tb.SelectedText, True)
-            Catch
-            End Try
-
+            TryCopy(tb.SelectedText)
             e.Handled = True
         End Sub
 
@@ -81,14 +86,8 @@ Namespace Controls.Behaviors
             Dim tb = TryCast(sender, TextBox)
             If tb Is Nothing OrElse tb.SelectionLength <= 0 Then Return
 
-            Try
-                Forms.Clipboard.Clear()
-                Forms.Clipboard.SetDataObject(tb.SelectedText, True)
-            Catch
-            End Try
-
-            tb.SelectedText = String.Empty
             e.Handled = True
+            If Not tb.IsReadOnly AndAlso TryCopy(tb.SelectedText) Then tb.SelectedText = String.Empty
         End Sub
 
         Private Shared Sub OnPasteTextBox(sender As Object, e As ExecutedRoutedEventArgs)
@@ -118,12 +117,7 @@ Namespace Controls.Behaviors
             Dim textRange = New TextRange(rtb.Selection.Start, rtb.Selection.End)
             If String.IsNullOrEmpty(textRange.Text) Then Return
 
-            Try
-                Forms.Clipboard.Clear()
-                Forms.Clipboard.SetDataObject(textRange.Text, True)
-            Catch
-            End Try
-
+            TryCopy(textRange.Text)
             e.Handled = True
         End Sub
 
@@ -134,14 +128,8 @@ Namespace Controls.Behaviors
             Dim selection = New TextRange(rtb.Selection.Start, rtb.Selection.End)
             If String.IsNullOrEmpty(selection.Text) Then Return
 
-            Try
-                Forms.Clipboard.Clear()
-                Forms.Clipboard.SetDataObject(selection.Text, True)
-            Catch
-            End Try
-
-            selection.Text = String.Empty
             e.Handled = True
+            If Not rtb.IsReadOnly AndAlso TryCopy(selection.Text) Then selection.Text = String.Empty
         End Sub
 
         Private Shared Sub OnPasteRichTextBox(sender As Object, e As ExecutedRoutedEventArgs)
@@ -180,12 +168,7 @@ Namespace Controls.Behaviors
 
             Dim sbStr = sb.ToString().TrimEnd(ControlChars.Cr, ControlChars.Lf)
 
-            Try
-                Forms.Clipboard.Clear()
-                Forms.Clipboard.SetDataObject(sbStr, True)
-            Catch
-            End Try
-
+            TryCopy(sbStr)
             e.Handled = True
         End Sub
     End Class

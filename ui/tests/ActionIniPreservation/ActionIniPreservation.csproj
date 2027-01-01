@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="../../BetterEndfieldNext.Core/Services/ActionIniPreservation.cs" Link="ActionIniPreservation.cs" />
+    <Compile Include="../../BetterEndfieldNext.Core/Services/ProfileIni.cs" Link="ProfileIni.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Services/HotkeyService.cs" Link="HotkeyService.cs" />
     <Compile Include="../ModelOverlaySettings/VirtualKeyFixture.cs" Link="VirtualKeyFixture.cs" />
     <Compile Include="../../BetterEndfieldNext.Core/Models/LoggingConfiguration.cs" Link="LoggingConfiguration.cs" />

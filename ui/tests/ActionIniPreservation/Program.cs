@@ -8,28 +8,39 @@ foreach (string newline in new[] { "\n", "\r\n" }) foreach (string key in keys)
     string section = new ModConfiguration().ToActionsIniSection().ReplaceLineEndings(newline);
     foreach (string replacement in new[] { section, new ModConfiguration().ToIni().ReplaceLineEndings(newline) })
     {
-        string result = ActionIniPreservation.PreserveNativeSettings(existing, replacement);
-        Check(result.Contains(key + "=saved" + newline)); Check(!result.Contains("wrong"));
+        string result = ProfileIni.Merge(existing, replacement);
+        Check(result.Split('\n').Count(line => line.TrimEnd() == key + "=saved") == 1);
+        Check(result.StartsWith("[other]" + Environment.NewLine + key + "=wrong" + Environment.NewLine));
         Check(result.Contains("enabled=false"));
-        Check(ActionIniPreservation.PreserveNativeSettings(existing, result) == result);
-        Check(ActionIniPreservation.PreserveNativeSettings("[other]\n" + key + "=wrong", replacement) == replacement);
+        Check(ProfileIni.Merge(result, replacement) == result);
+        Check(!ProfileIni.Merge("[other]\n" + key + "=wrong", replacement).Split("[betterendfieldnext.actions]")[1].Contains("wrong"));
     }
-    Check(ActionIniPreservation.PreserveNativeSettings(existing, section + key + "=explicit" + newline).Contains(key + "=explicit"));
+    Check(ProfileIni.Merge(existing, section + key + "=explicit" + newline).Contains(key + "=explicit"));
 }
 string all = "[betterendfieldnext.actions]\n" + string.Join('\n', keys.Select((key, i) => key + "=" + i)) + "\n";
-string saved = ActionIniPreservation.PreserveNativeSettings(all, "[betterendfieldnext.actions]\nenabled=true\n");
-foreach (var pair in keys.Select((key, i) => key + "=" + i)) Check(saved.Contains(pair + "\n"));
+string saved = ProfileIni.Merge(all, "[betterendfieldnext.actions]\nenabled=true\n");
+foreach (var pair in keys.Select((key, i) => key + "=" + i)) Check(saved.ReplaceLineEndings("\n").Contains(pair + "\n"));
 // Nothing to preserve: the launcher's own section is written unchanged.
 string plain = "[betterendfieldnext.actions]\nenabled=true\n";
-Check(ActionIniPreservation.PreserveNativeSettings("[betterendfieldnext.actions]\nenabled=false\n", plain) == plain);
+Check(ProfileIni.Merge("[betterendfieldnext.actions]\nenabled=false\n", plain) == plain.ReplaceLineEndings());
 foreach (bool enabled in new[] { true, false })
 {
     var config = new ModConfiguration { JsspsiQualityEnabled = enabled };
     string old = new ModConfiguration { JsspsiQualityEnabled = !enabled }.ToIni();
-    string actual = ActionIniPreservation.PreserveNativeSettings(old, config.ToIni());
+    string actual = ProfileIni.Merge(old, config.ToIni());
     Check(actual.Split('\n').Where(line => line.StartsWith("jsspsi_quality="))
         .Select(line => line.TrimEnd()).SequenceEqual(new[] { "jsspsi_quality=" + (enabled ? "true" : "false") }));
 }
+const string extra = "; comment\n[extension]\nx=v=1\n[betterendfieldnext.ui]\nmouse_to_touch_enabled=false\n" +
+    "enabled=true\n[BETTERENDFIELDNEXT.UI]\nenabled=true\n# keep this\n[betterendfieldnext.model]\nmodel_path_hash=stale\n" +
+    "[betterendfieldnext.camera]\nvmd_outline=true\n[Host]\nhook_diagnostics=true\n";
+var merged = ProfileIni.Merge(extra, new ModConfiguration().ToIni());
+Check(merged.StartsWith("; comment" + Environment.NewLine + "[extension]"));
+Check(merged.Contains("x=v=1") && merged.Contains("# keep this") && merged.Contains("mouse_to_touch_enabled=false"));
+Check(merged.Contains("hook_diagnostics=true") && !merged.Contains("model_path_hash=") && !merged.Contains("vmd_outline="));
+Check(!merged.Split("[betterendfieldnext.ui]")[1].Split("[betterendfieldnext.model]")[0].Contains("enabled=true"));
+Check(ProfileIni.Merge(merged, new ModConfiguration().ToIni()) == merged);
+Check(ProfileIni.PatchSection(extra, "Logging", new() { ["level"] = "warn" }).Contains("model_path_hash=stale"));
 var migrated = LoggingConfiguration.FromIni(new(), music: true, voice: true, actions: true);
 Check(migrated.Level == "info" && migrated.Modules["actions"] == "trace" &&
     migrated.Modules["music"] == "debug" && migrated.Modules["voice"] == "debug");

@@ -47,14 +47,14 @@ final class BemInstalledResources {
                 String parameterSelection=BemParameters.encode(BemParameters.parse(entry,entry.optString("selected_parameters",entry.optString("default_parameters",""))));
                 String generation=entry.getString("generation"),remote=entry.getString("remote");
                 if(!generation.matches("[a-f0-9-]{36}")||!remote.equals("bem-"+generation+".bem")) throw new IOException("Invalid installed generation");
-                long expected=entry.optLong("bytes",0);if(expected>2L*1024*1024*1024) throw new IOException("Invalid installed size");
+                long expected=entry.optLong("bytes",0);if(expected<0||expected>2L*1024*1024*1024) throw new IOException("Invalid installed size");
                 File output=new File(root,generation+".bem"),temp=new File(root,generation+".tmp");used.add(output.getName());
-                if(!output.isFile()||(expected>0&&output.length()!=expected)) {
+                if(!output.isFile()||output.length()==0||(expected>0&&output.length()!=expected)) {
                     try {
                         try(InputStream in=source.open(remote);FileOutputStream out=new FileOutputStream(temp)) {
                             byte[] buffer=new byte[65536];long length=0;int n;
-                            while((n=in.read(buffer))!=-1) {length+=n;if(length>2L*1024*1024*1024) throw new IOException("Installed payload exceeds declared size");out.write(buffer,0,n);}
-                            if(length==0) throw new IOException("Truncated installed payload");out.getFD().sync();
+                            while((n=in.read(buffer))!=-1) {length+=n;if(length>(expected>0?expected:2L*1024*1024*1024)) throw new IOException("Installed payload exceeds declared size");out.write(buffer,0,n);}
+                            if(length==0||(expected>0&&length!=expected)) throw new IOException("Truncated installed payload");out.getFD().sync();
                         }
                         android.system.Os.rename(temp.getAbsolutePath(),output.getAbsolutePath());
                     } finally {temp.delete();}

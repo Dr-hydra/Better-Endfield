@@ -16,6 +16,11 @@ public sealed partial class BeRpcDispatcher
         public HashSet<string> Favorites { get; init; } = [];
         public Dictionary<string, HashSet<string>> Groups { get; init; } = [];
 
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public Dictionary<string, JsonElement>? Extra { get; init; }
+
+        private bool damaged;
+
         private static string Location(BemPackageService service) => Path.Combine(service.Root, "collection.json");
 
         public static ModelCollection Load(BemPackageService service)
@@ -29,7 +34,9 @@ public sealed partial class BeRpcDispatcher
                     return data;
             }
             catch (JsonException) { }
-            return new();
+            // Keep browsing available. The first explicit edit below archives
+            // the unreadable bytes atomically instead of overwriting them.
+            return new() { damaged = true };
         }
 
         public void EditGroup(BemPackageService service, JsonElement? parameters)
@@ -57,7 +64,13 @@ public sealed partial class BeRpcDispatcher
             try
             {
                 File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(this, DesktopJson));
-                File.Move(temp, Location(service), true);
+                var path = Location(service);
+                if (damaged)
+                {
+                    File.Replace(temp, path, path + "." + Guid.NewGuid().ToString("N") + ".bak");
+                    damaged = false;
+                }
+                else File.Move(temp, path, true);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }

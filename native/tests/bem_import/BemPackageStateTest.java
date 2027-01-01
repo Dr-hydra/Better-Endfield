@@ -321,6 +321,11 @@ public final class BemPackageStateTest {
             && !filtered.contains(corrupt.getString("generation")) && filtered.contains(legacy.getString("generation"))
             && !filtered.contains("size:821"),"Invalid ticks must be rejected without dropping the next valid package");
         check(opened.size()==2,"Invalid parameter opened payload before validation");
+        JSONObject incomplete=entry("incomplete",true);
+        String partial=BemInstalledResources.prepare(game,new JSONArray().put(incomplete).put(legacy).toString(),
+                name->new ByteArrayInputStream(new byte[3]),diagnostics::add,false,true,false);
+        check(!partial.contains(incomplete.getString("generation")) && partial.contains(legacy.getString("generation")),
+                "A truncated stream was accepted or invalidated its healthy sibling");
         byte[] original=Files.readAllBytes(new File(game.root,"betterendfieldnext/installed-models/"+first.getString("generation")+".bem").toPath());
         check(java.util.Arrays.equals(original,new byte[4]),"Runtime materialization rewrote package payload");
         System.out.println("PASS BEM 1.3 defaults, atomic saves, hidden weights, upgrades, runtime payload preservation and selection updates");
@@ -405,6 +410,30 @@ public final class BemPackageStateTest {
         JSONObject rejected=failedCommit.packages.get(0).report;
         check(stable.equals(app.prefs.value) && !FrameworkSettings.publishedBem.containsKey(rejected.getString("remote")),"Failed index commit changed selection or retained unreferenced remote payload");
 
+        String oldGeneration=first.getString("generation");
+        File old=new File(app.root,"bem-installed/"+oldGeneration+"/installed.bem");
+        JSONObject original=find(installed,oldGeneration);
+        for(int failure=0;failure<3;failure++) {
+            File rewrite=importStage(app);
+            if(failure!=0) Files.write(new File(rewrite,"installed.bem").toPath(),actual);
+            if(failure==1) FrameworkSettings.failBemPublish=true;
+            if(failure==2) app.prefs.failNext=true;
+            rejects(()->BemInstaller.publishReplacement(app,rewrite,original,oldGeneration),"Failed replacement became active");
+            check(stable.equals(app.prefs.value) && java.util.Arrays.equals(actual,Files.readAllBytes(old.toPath()))
+                    && java.util.Arrays.equals(actual,FrameworkSettings.publishedBem.get(first.getString("remote")))
+                    && FrameworkSettings.publishedBem.size()==2,"Replacement failure lost the old package or leaked a new one");
+            BemInstaller.deleteOwned(rewrite);
+        }
+        File rewrite=importStage(app);
+        Files.write(new File(rewrite,"installed.bem").toPath(),actual);
+        BemInstaller.publishReplacement(app,rewrite,original,oldGeneration);
+        JSONArray after=BemInstaller.index(app);
+        JSONObject replacement=after.getJSONObject(2);
+        check(find(after,oldGeneration)==null && !old.exists() && oldGeneration.equals(replacement.getString("library_id"))
+                && replacement.getBoolean("enabled") && !FrameworkSettings.publishedBem.containsKey(first.getString("remote"))
+                && java.util.Arrays.equals(actual,FrameworkSettings.publishedBem.get(replacement.getString("remote"))),
+                "Replacement did not switch generation, keep library order and retire the previous copy");
+        stable=app.prefs.value;
         File cancelledStage=importStage(app);BemImportArchive.Bundle review=new BemImportArchive.Bundle(true);review.packages.add(importItem(cancelledStage,"cancel.bem"));
         BemInstaller.PendingBundle cancelled=BemInstaller.prepareImport(app,cancelledStage,review,false,
                 (file,skip)->entry("cancel",true).put("bytes",file.length()));

@@ -43,7 +43,7 @@ Partial Public Class SettingsPage
     End Sub
 
     Private Sub CommitBackground(Optional advance As Boolean = False)
-        FrmMain.LoadBackgroundImage(advance)
+        FrmMain.LoadBackgroundImage(advance, edited:=True)
         UpdateBackgroundLabel()
     End Sub
 

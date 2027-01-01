@@ -77,7 +77,7 @@ internal static class ConfigurationService
         {
             string path = GetNativeConfigurationPath("");
             string? original = await SettingsFile.ReadAsync(path);
-            string updated = PatchSection(original ?? "", "betterendfieldnext.gacha",
+            string updated = ProfileIni.PatchSection(original ?? "", "betterendfieldnext.gacha",
                 new() { ["enabled"] = settings.GachaEnabled ? "true" : "false" });
             await SettingsFile.CommitAsync(edit, new(path, original, updated, Encoding.Unicode));
         }
@@ -103,7 +103,7 @@ internal static class ConfigurationService
         string? root = TryResolveInstallRootFromInjector(injectorPath) ?? TryGetInstallRoot();
         string output = configuration.ToIni(app.Language);
         if (SettingsFile.Unreadable(app) && ReadIniSection(existing, "Launcher").TryGetValue("Language", out string? language))
-            output = PatchSection(output, "Launcher", new() { ["Language"] = language });
+            output = ProfileIni.PatchSection(output, "Launcher", new() { ["Language"] = language });
         if (root is not null)
         {
             output += Environment.NewLine +
@@ -113,21 +113,7 @@ internal static class ConfigurationService
                 "install_root=" + root + Environment.NewLine +
                 "load_host=true" + Environment.NewLine;
         }
-        else
-        {
-            // An incomplete installation must not invalidate ordinary settings
-            // or discard the previously configured runtime location.
-            foreach (string name in new[] { "Host", "Loader" })
-            {
-                var section = ReadIniSection(existing, name);
-                if (section.Count != 0) output = PatchSection(output, name, section);
-            }
-        }
-        // Explicit sampling settings remain independent of output verbosity.
-        foreach (var (section, key) in new[] { ("Host", "hook_diagnostics"), ("betterendfieldnext.combat_stats", "diagnostics") })
-            if (ReadIniSection(existing, section).TryGetValue(key, out var value))
-                output = PatchSection(output, section, new() { [key] = value });
-        output = ActionIniPreservation.PreserveNativeSettings(existing, output);
+        output = ProfileIni.Merge(existing, output);
         await SettingsFile.CommitAsync(new SettingsFile.Edit(path, original, output, Encoding.Unicode));
         SettingsFile.Remember(configuration, output);
     }
@@ -148,11 +134,11 @@ internal static class ConfigurationService
         logging.Set(key, value);
         var changes = logging.ToValues();
         if (value == "inherit") changes["module." + key[8..]] = value;
-        return PatchSection(text, "Logging", changes);
+        return ProfileIni.PatchSection(text, "Logging", changes);
     });
 
     public static Task SaveLauncherLanguageAsync(string preference) =>
-        UpdateProfileAsync(text => PatchSection(text, "Launcher",
+        UpdateProfileAsync(text => ProfileIni.PatchSection(text, "Launcher",
             new() { ["Language"] = LocalizationService.ResolveLanguage(preference).Replace('-', '_') }));
 
     public static async Task<bool> SetDefaultMmdWorkAsync(string expected, string replacement)
@@ -162,7 +148,7 @@ internal static class ConfigurationService
         {
             string current = Text(ReadIniSection(text, section), "mmd_work", "");
             return string.Equals(current, expected, StringComparison.OrdinalIgnoreCase)
-                ? PatchSection(text, section, new() { ["mmd_work"] = replacement }) : null;
+                ? ProfileIni.PatchSection(text, section, new() { ["mmd_work"] = replacement }) : null;
         });
     }
 
@@ -186,7 +172,7 @@ internal static class ConfigurationService
                 changes["local_playback_enabled"] = mmd || media.RequiresAudio ? "true" : "false";
             }
             changes["client_id"] = clientId;
-            return PatchSection(text, section, changes);
+            return ProfileIni.PatchSection(text, section, changes);
         });
         return clientId;
     }
@@ -568,46 +554,6 @@ internal static class ConfigurationService
                 values[line[..equals].Trim()] = line[(equals + 1)..].Trim();
         }
         return values;
-    }
-
-    // Change only owned keys. Keep comments, unknown keys, and unrelated sections.
-    private static string PatchSection(string text, string section, Dictionary<string, string> changes)
-    {
-        var pending = new Dictionary<string, string>(changes, StringComparer.OrdinalIgnoreCase);
-        string header = $"[{section}]";
-        var output = new StringBuilder();
-        bool active = false, found = false;
-        void Flush()
-        {
-            foreach (var (key, value) in pending) output.AppendLine($"{key}={value}");
-            pending.Clear();
-        }
-
-        using var reader = new StringReader(text);
-        while (reader.ReadLine() is { } source)
-        {
-            string line = source.Trim();
-            if (line.StartsWith('[') && line.EndsWith(']'))
-            {
-                if (active) Flush();
-                active = line.Equals(header, StringComparison.OrdinalIgnoreCase);
-                found |= active;
-            }
-            if (active && line.IndexOf('=') is int separator && separator > 0)
-            {
-                string key = line[..separator].Trim();
-                if (pending.Remove(key, out var replacement))
-                {
-                    output.AppendLine($"{key}={replacement}");
-                    continue;
-                }
-                if (changes.Keys.Contains(key, StringComparer.OrdinalIgnoreCase)) continue;
-            }
-            output.AppendLine(source);
-        }
-        if (!found) output.AppendLine(header);
-        Flush();
-        return output.ToString();
     }
 
     public static string GetNativeConfigurationPath(string _) =>

@@ -103,6 +103,8 @@ def check_configuration_safety(client, root):
     original = ("[betterendfieldnext.camera]\n"
                 "mmd_face_file=表情.vmd\nmmd_music_file=test.wav\nmmd_audio_offset=-0.123456789\n"
                 "vmd_outline=true\nvmd_outline_width=8\n"
+                "[betterendfieldnext.ui]\nmouse_to_touch_enabled=false\n"
+                "; owned by a different component\n[extension]\ncustom=value\n"
                 "[Host]\nmodules_root=previous\n[Loader]\ninstall_root=previous\n")
     ini.write_bytes(original.encode("utf-8"))
     client.call("config.get")
@@ -125,6 +127,8 @@ def check_configuration_safety(client, root):
     for entry in original.splitlines()[1:4]:
         assert entry in generated.splitlines()
     assert "Language=en_US" in generated
+    assert "mouse_to_touch_enabled=false" in generated
+    assert "; owned by a different component\n[extension]\ncustom=value" in generated
     # Force failure in the second file of a linked gacha setting. A language /
     # theme preference still writes successfully while native INI is unavailable.
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -677,6 +681,19 @@ def main():
                              "critical": True, "rdpsShares": [{"sourceId": "chr_0004_pelica",
                                                               "fraction": 0.25, "contributionType": 2}]}]
             }), encoding="utf-8")
+            recovery = profile / "combat-recovery"
+            recovery.mkdir()
+            saved = combat / "combat-test.json"
+            original = saved.read_bytes()
+            saved.rename(recovery / saved.name)
+            (recovery / "combat-incomplete.json.tmp").write_bytes(b"incomplete")
+            assert [r["id"] for r in desktop.call("combat.list")] == [saved.name]
+            assert saved.read_bytes() == original and (recovery / "combat-incomplete.json.tmp").exists()
+            (recovery / saved.name).write_bytes(original + b" ")
+            assert len(desktop.call("combat.list")) == 2
+            collision = combat / "combat-test.recovered.json"
+            assert saved.read_bytes() == original and collision.read_bytes() == original + b" "
+            desktop.call("combat.remove", id=collision.name)
             assert desktop.call("combat.get", id="combat-test.json")["schemaVersion"] == 15
             for rdps in (False, True):
                 row, = desktop.call("combat.list", useRdps=rdps)
@@ -812,6 +829,16 @@ def main():
                            "model.listPackages", "omnimix.getStatus", "steam.getStatus",
                            "actions.listPresets"):
                 desktop.call(method)
+            collection = profile / "catalog/custom-model/collection.json"
+            collection.parent.mkdir(parents=True, exist_ok=True)
+            broken = b'{"favorites":["keep"],"groups":'
+            collection.write_bytes(broken)
+            assert not desktop.call("model.listPackages")["groups"] and collection.read_bytes() == broken
+            desktop.call("model.editGroup", original="", name="After recovery", ids=[])
+            assert [p.read_bytes() for p in collection.parent.glob("collection.json.*.bak")] == [broken]
+            desktop.call("model.editGroup", original="After recovery", name="", ids=[])
+            assert not desktop.call("model.listPackages")["groups"]
+            assert len(list(collection.parent.glob("collection.json.*.bak"))) == 1
             if len(sys.argv) > 2:
                 packages = desktop.call("model.listPackages")["packages"]
                 assert len(packages) == 1

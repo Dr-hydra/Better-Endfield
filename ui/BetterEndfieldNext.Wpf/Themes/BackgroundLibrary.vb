@@ -42,6 +42,8 @@ Friend NotInheritable Class BackgroundLibrary
     Public Property ByTheme As New Dictionary(Of String, Selection)
     Public Property LastShown As String
 
+    Private unreadableJson As String
+
     Friend Shared Function Load() As BackgroundLibrary
         Dim json = Settings.Get(Of String)("UiBackgroundLibrary")
         If Not String.IsNullOrWhiteSpace(json) Then
@@ -49,8 +51,8 @@ Friend NotInheritable Class BackgroundLibrary
                 Dim saved = JsonSerializer.Deserialize(Of BackgroundLibrary)(json)
                 If saved?.Pictures IsNot Nothing AndAlso saved.ByTheme IsNot Nothing Then
                     Dim paths As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-                    saved.Pictures.RemoveAll(Function(pic) String.IsNullOrWhiteSpace(pic?.FilePath) OrElse
-                        pic.Themes Is Nothing OrElse Not paths.Add(pic.FilePath))
+                    If saved.Pictures.RemoveAll(Function(pic) String.IsNullOrWhiteSpace(pic?.FilePath) OrElse
+                        pic.Themes Is Nothing OrElse Not paths.Add(pic.FilePath)) > 0 Then saved.unreadableJson = json
                     Return saved
                 End If
             Catch ex As JsonException
@@ -59,6 +61,7 @@ Friend NotInheritable Class BackgroundLibrary
         End If
 
         Dim library As New BackgroundLibrary()
+        If Not String.IsNullOrWhiteSpace(json) Then library.unreadableJson = json
         Dim legacy = ReadIni("Setup", "UiBackgroundImagePath")
         If Not String.IsNullOrWhiteSpace(legacy) Then
             library.Pictures.Add(New Picture With {
@@ -68,7 +71,18 @@ Friend NotInheritable Class BackgroundLibrary
         Return library
     End Function
 
-    Friend Sub Save()
+    Friend Sub Save(edited As Boolean)
+        If unreadableJson IsNot Nothing Then
+            ' 启动和切换主题只使用临时回退。主动编辑时先保存原文。
+            If Not edited Then Return
+            Try
+                WriteIni("Setup", "UiBackgroundLibraryRecovery_" & Guid.NewGuid().ToString("N"), unreadableJson)
+                unreadableJson = Nothing
+            Catch ex As Exception
+                Logger.Error(ex, "无法备份背景图片列表，已保留原设置", LogBehavior.Toast)
+                Return
+            End Try
+        End If
         Settings.Set("UiBackgroundLibrary", JsonSerializer.Serialize(Me))
     End Sub
 

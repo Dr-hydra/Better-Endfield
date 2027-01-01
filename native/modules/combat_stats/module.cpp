@@ -360,6 +360,8 @@ struct BuffInterval {
 };
 
 struct Session : CombatTotals {
+    unsigned save_failures = 0;
+    std::chrono::steady_clock::time_point retry_save_at{};
     struct SemanticCoverage {
         uint64_t observed = 0;
         uint64_t verified = 0;
@@ -6275,6 +6277,16 @@ CombatTotals OverlayTotals(const Session& session) {
     return totals;
 }
 
+// A locked session directory need not make the result disappear. Use a
+// private sibling folder only after the short retries or during shutdown.
+// Both destinations publish without replacing an existing record.
+bool PublishCompleted(const Session& session, const std::filesystem::path& directory, bool allow_recovery) {
+    if (SaveSession(session, directory)) return true;
+    if (!allow_recovery || !SaveSession(session, directory.parent_path() / L"combat-recovery")) return false;
+    BE_LOG(Warn, "[combat-save] staged for recovery session=" + std::to_string(session.id));
+    return true;
+}
+
 void WorkerLoop() {
     for (;;) {
         std::unique_lock lock(g_session_mutex);
@@ -6282,13 +6294,19 @@ void WorkerLoop() {
             return g_worker_stop.load(std::memory_order_acquire) ||
                 !g_session.pending.empty() || !g_completed.empty();
         });
-        if (g_completed.empty()) {
-            if (g_session.pending.empty()) break;
-            ProcessNextEvent(g_session);
+        const auto next = std::min_element(g_completed.begin(), g_completed.end(),
+            [](const Session& a, const Session& b) { return a.retry_save_at < b.retry_save_at; });
+        const bool stopping = g_worker_stop.load(std::memory_order_acquire);
+        if (next == g_completed.end() || (!stopping && next->retry_save_at > std::chrono::steady_clock::now())) {
+            if (!g_session.pending.empty()) ProcessNextEvent(g_session);
+            else if (next != g_completed.end()) {
+                const auto deadline = next->retry_save_at;
+                g_queue_cv.wait_until(lock, deadline);
+            } else break;
             continue;
         }
-        auto finished = std::move(g_completed.front());
-        g_completed.pop_front();
+        auto finished = std::move(*next);
+        g_completed.erase(next);
         lock.unlock();
         while (!finished.pending.empty()) ProcessNextEvent(finished);
         {
@@ -6296,15 +6314,23 @@ void WorkerLoop() {
             if (!g_session.active && g_session.id == finished.id)
                 static_cast<CombatTotals&>(g_session) = OverlayTotals(finished);
         }
-        for (int attempt = 1; attempt <= 3; ++attempt) {
-            try {
-                if (SaveSession(finished, SessionsDirectory())) break;
-            } catch (const std::exception& ex) {
-                BE_LOG(Error, std::string("[combat-save] write failed: ") + ex.what());
-            }
-            if (attempt < 3) std::this_thread::sleep_for(std::chrono::milliseconds(100 * attempt));
-            else BE_LOG(Info, "[combat-save] exhausted retries session=" + std::to_string(finished.id));
+        try {
+            if (PublishCompleted(finished, SessionsDirectory(), stopping || finished.save_failures >= 2)) continue;
+        } catch (const std::exception& ex) {
+            BE_LOG(Error, std::string("[combat-save] write failed: ") + ex.what());
         }
+        if (stopping) {
+            BE_LOG(Error, "[combat-save] unable to save before shutdown session=" + std::to_string(finished.id));
+            continue;
+        }
+        // Keep retries in the existing bounded backlog. Never sleep on the
+        // capture worker while another session has damage events to process.
+        ++finished.save_failures;
+        const auto delay = finished.save_failures <= 2 ? std::chrono::milliseconds(100 * finished.save_failures)
+            : std::chrono::milliseconds(finished.save_failures == 3 ? 1000 : 10000);
+        finished.retry_save_at = std::chrono::steady_clock::now() + delay;
+        lock.lock();
+        g_completed.emplace_back(std::move(finished));
     }
 }
 bool EnsureOverlayMappingLocked() {

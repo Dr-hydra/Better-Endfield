@@ -35,11 +35,43 @@ internal static class CombatHistoryService
 
     internal sealed record History(IReadOnlyList<CombatSessionRecord> Records, int Unreadable, int Invalid, int Unsupported);
 
+    // Only the runtime's completed, atomically published files may be restored.
+    // If the primary directory is still unavailable the next refresh retries.
+    private static int RestorePending(string directory, CancellationToken cancellationToken)
+    {
+        var target = new DirectoryInfo(directory);
+        if (target.Name != "combat-sessions" || target.Parent is null) return 0;
+        var recovery = new DirectoryInfo(Path.Combine(target.Parent.FullName, "combat-recovery"));
+        if (!recovery.Exists || recovery.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 0;
+        int pending = 0;
+        try
+        {
+            target.Create();
+            if (target.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 1;
+            foreach (var file in recovery.EnumerateFiles("combat-*.json"))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    if (file.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                    string path = Path.Combine(directory, file.Name);
+                    if (File.Exists(path)) path = Path.ChangeExtension(path, ".recovered.json");
+                    File.Move(file.FullName, path);
+                }
+                catch (FileNotFoundException) { } // Another reader already restored it.
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { pending++; }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { pending++; }
+        return pending;
+    }
+
     public static History Load(string directory, bool useRdps = false, CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(directory)) return new([], 0, 0, 0);
+        int unreadable = RestorePending(directory, cancellationToken);
+        if (!Directory.Exists(directory)) return new([], unreadable, 0, 0);
         var records = new List<CombatSessionRecord>();
-        int unreadable = 0, invalid = 0, unsupported = 0;
+        int invalid = 0, unsupported = 0;
         foreach (string path in Directory.EnumerateFiles(directory, "combat-*.json"))
         {
             cancellationToken.ThrowIfCancellationRequested();

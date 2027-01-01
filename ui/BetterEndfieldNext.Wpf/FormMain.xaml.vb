@@ -96,7 +96,7 @@ Public Class FormMain
         End Try
     End Function
 
-    Public Sub LoadBackgroundImage(Optional advance As Boolean = False)
+    Public Sub LoadBackgroundImage(Optional advance As Boolean = False, Optional edited As Boolean = False)
         ' 窗口只绘制一层背景。拖动透明度或清晰度滑块时复用已解码的画刷。
         If Settings.Get(Of Boolean)("UiPlainBackground") Then
             LoadedImagePath = Nothing
@@ -112,7 +112,7 @@ Public Class FormMain
         End If
 
         LoadedImagePath = Backgrounds.Resolve(PageTheme.Current, advance, AddressOf TryLoadBackground)
-        If Backgrounds.Pictures.Count > 0 OrElse Settings.Get(Of String)("UiBackgroundLibrary") <> "" Then Backgrounds.Save()
+        If Backgrounds.Pictures.Count > 0 OrElse Settings.Get(Of String)("UiBackgroundLibrary") <> "" Then Backgrounds.Save(edited)
         If LoadedImagePath Is Nothing Then ImgBack.Background = DefaultBackground()
         UpdateBackgroundEffects()
     End Sub

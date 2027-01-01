@@ -1291,7 +1291,7 @@
         "sources": [
           "ui/tests/ActionIniPreservation/ActionIniPreservation.csproj",
           "ui/tests/ActionIniPreservation/Program.cs",
-          "ui/BetterEndfieldNext.Core/Services/ActionIniPreservation.cs"
+          "ui/BetterEndfieldNext.Core/Services/ProfileIni.cs"
         ],
         "executable": "next/dotnet/ActionIniPreservation/AnyCPU/bin/Release/net9.0/ActionIniPreservation.exe",
         "artifacts": [

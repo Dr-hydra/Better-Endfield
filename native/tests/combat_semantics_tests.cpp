@@ -166,6 +166,13 @@ int main(int argc, char** argv) {
         }
     }
     if (results != 1) return Fail("unexpected number of results");
+    const auto recovery = root / L"combat-recovery";
+    if (PublishCompleted(first, dictionary, false) || std::filesystem::exists(recovery) ||
+        !PublishCompleted(first, dictionary, true) || std::filesystem::is_empty(recovery) ||
+        PublishCompleted(first, dictionary, true))
+        return Fail("recovery must wait for retry, publish and refuse overwrite");
+    if (!PublishCompleted(first, root / L"combat-sessions", true))
+        return Fail("a recovered directory could not accept the same session");
     // With a full save backlog, waiting for a slot must not mark a new dungeon
     // as recorded or overwrite the queued sessions.
     ObserveDungeon("C", "third");
