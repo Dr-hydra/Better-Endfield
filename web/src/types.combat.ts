@@ -1,4 +1,4 @@
-// Schema 13 combat record types (raw file shape) and the analysed model the
+// Schema 15 combat record types (raw file shape) and the analysed model the
 // UI renders. Mirrors the writer in native/modules/combat_stats/module.cpp.
 
 export interface Aggregate {
@@ -197,6 +197,7 @@ export interface CombatEffect {
   parentEffectId?: number;
   time: number;
   type: EffectType;
+  category?: "basic_attack" | "skill" | "ultimate" | "combo" | "passive" | "other";
   sourceId: string;
   sourceEntityId?: string;
   creditedActorId?: string;
@@ -251,8 +252,18 @@ export interface AttributionDiagnostics {
   attackUnlinked: number;
 }
 
+export interface CombatCompleteness {
+  queued: number;
+  dropped: number;
+  omittedDamage: number;
+  omittedActions: number;
+  omittedStatuses: number;
+  truncatedAttribution: number;
+}
+
 export interface CombatRecordRaw {
-  schemaVersion: 14;
+  schemaVersion: 15;
+  completeness?: CombatCompleteness;
   battle: {
     sessionId: number;
     startedUnixSeconds: number;
@@ -260,7 +271,7 @@ export interface CombatRecordRaw {
     dungeonId: string;
     modeId?: string;
   };
-  dictionary: {
+  dictionary?: {
     schemaVersion: number;
     gameVersion: string;
     hotfixVersion: string;
@@ -409,16 +420,23 @@ export interface SparkSeries {
   values: number[];
 }
 
-export interface CombatRecord extends CombatRecordRaw {
-  /**
-   * `events` means the analysed fields were derived here from a raw record;
-   * `snapshot` means they were decoded already-computed, so per-hit ledger
-   * drill-downs are unavailable and the UI must not offer them.
-   */
-  provenance?: "events" | "snapshot";
-  /** Snapshots only: the BEC layer bitmask and id-space version they came with. */
-  layers?: number;
-  idSpaceVersion?: number;
+// A BEC stream carries analysed layers. It has its own version and cannot be
+// used as a source of raw action/effect ledgers.
+export type CombatRecord = CombatAnalysis & (
+  | (CombatRecordRaw & { provenance: "events" })
+  | (Pick<CombatRecordRaw, "battle" | "dictionary" | "squad" | "summary" | "completeness"> & {
+      provenance: "snapshot";
+      snapshotVersion: number;
+      layers: number;
+      idSpaceVersion: number;
+      diagnostics?: never;
+      schemaVersion?: never;
+      unmappedIds: number;
+      filteredLanes: number;
+    })
+);
+
+interface CombatAnalysis {
   spark?: SparkSeries[];
   sessionId: number;
   startedUnixSeconds: number;

@@ -12,7 +12,7 @@ import uuid
 
 from baidu import Baidu, DriveError
 from baidu_cookie import BaiduCookie
-from catalog import PRIVATE, backup_files, public_files, release_files, snapshot
+from catalog import PRIVATE, backup_files, deleted_release_files, is_deleted_release, public_files, release_files, snapshot
 from quark import Quark
 
 DATA = Path(os.getenv("WORKSHOP_DATA", "/data"))
@@ -24,10 +24,13 @@ OUTPUT = threading.Lock()
 
 
 def plans():
-    items = [*release_files(OUTBOX), *public_files(DATA), *backup_files(DATA, BACKUP)]
-    result = {item.remote: item for item in items}
-    if len(result) != len(items):
-        raise DriveError("Ambiguous drive destination")
+    result = {}
+    for source in (release_files(OUTBOX), public_files(DATA), backup_files(DATA, BACKUP)):
+        for item in source:
+            # Identical references are harmless. Keep ambiguous destinations
+            # in the plan so an omitted item never looks like a withdrawal.
+            if result.setdefault(item.remote, item) != item:
+                result[item.remote] = None
     return result
 
 
@@ -38,6 +41,7 @@ def ledger(root):
         CREATE TABLE IF NOT EXISTS connection (id INTEGER PRIMARY KEY, error TEXT, updated INTEGER);
         CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, scope TEXT, identity TEXT, size INTEGER, ref TEXT, synced INTEGER);
         CREATE TABLE IF NOT EXISTS pending (path TEXT PRIMARY KEY, scope TEXT, identity TEXT, size INTEGER);
+        CREATE TABLE IF NOT EXISTS pending_receipts (path TEXT PRIMARY KEY, ref TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS failures (path TEXT PRIMARY KEY, error TEXT, attempts INTEGER, retry INTEGER);
     """)
     return db
@@ -47,45 +51,80 @@ def diagnostic(error):
     return str(error) if isinstance(error, DriveError) else type(error).__name__
 
 
-def mirror(db, drive, items, force=False, verify=False, limit=None):
+def remove_public_copy(drive, remote, old):
+    current = drive.lookup(remote)
+    if current is None:
+        return
+    if current != (old["ref"], old["size"]):
+        raise DriveError("Remote file changed before deletion")
+    drive.remove(remote)
+    if drive.lookup(remote) is not None:
+        raise DriveError("Remote deletion not confirmed")
+
+
+def clear_pending(db, remote):
+    db.execute("DELETE FROM pending WHERE path=?", (remote,))
+    db.execute("DELETE FROM pending_receipts WHERE path=?", (remote,))
+
+
+def mirror(db, drive, items, force=False, verify=False, limit=None, deleted=()):
     synced = {row["path"]: row for row in db.execute("SELECT * FROM files")}
-    pending = {row["path"]: row for row in db.execute("SELECT * FROM pending")}
+    pending = {row["path"]: row for row in db.execute(
+        "SELECT pending.*,pending_receipts.ref FROM pending LEFT JOIN pending_receipts USING(path)")}
     errors = {row["path"]: row for row in db.execute("SELECT * FROM failures")}
     count, failed = 0, 0
     # Process unpublishing first, including old paths after reclassification.
-    stale = {path for path, row in synced.items() if row["scope"] == "public" and path not in items}
-    stale.update(path for path, row in pending.items() if row["scope"] == "public" and path not in items)
-    for path in errors.keys() - items.keys() - stale:
-        db.execute("DELETE FROM failures WHERE path=?", (path,))
+    conflicts = {remote for remote, item in items.items() if item is None}
+    stale = set()
+    if not conflicts:
+        for entries in (synced, pending):
+            stale.update(path for path, row in entries.items()
+                         if row["scope"] == "public" and path not in items)
+    # Skip reading the deletion history entirely on ordinary polling cycles.
+    if stale:
+        deleted = set(deleted)
+    if not conflicts:
+        for path in errors.keys() - items.keys() - stale:
+            db.execute("DELETE FROM failures WHERE path=?", (path,))
     db.commit()
-    for remote in [*sorted(stale), *items]:
+    for remote in [*sorted(stale), *(p for p in items if p not in conflicts), *sorted(conflicts)]:
         item = items.get(remote)
         old = synced.get(remote)
         error = errors.get(remote)
         if error and error["retry"] > time.time() and not force:
             continue
-        if item and old and old["identity"] == item.identity and not verify and not error:
+        if item and old and old["identity"] == item.identity and remote not in pending and not verify and not error:
             continue
         if limit is not None and count + failed >= limit:
             break
         try:
-            # Recover an upload that was acknowledged remotely but interrupted
-            # before the local ledger committed. Never adopt a pre-existing file.
+            if remote in conflicts:
+                raise DriveError("Ambiguous drive destination")
             if remote in pending:
                 job = pending[remote]
                 found = drive.lookup(remote)
+                # An upload attempt and matching length alone do not prove
+                # ownership. Require the provider receipt or an older, already
+                # verified ledger entry. Old pending rows have no receipt.
                 if found:
-                    if found[1] != job["size"]:
-                        raise DriveError("Interrupted upload size mismatch")
-                    old = dict(job, ref=found[0])
-                    db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?)",
-                               (remote, old["scope"], old["identity"], old["size"], old["ref"], int(time.time())))
-                db.execute("DELETE FROM pending WHERE path=?", (remote,))
+                    if job["ref"] and found == (job["ref"], job["size"]):
+                        old = job
+                        db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?)",
+                                   (remote, old["scope"], old["identity"], old["size"], old["ref"], int(time.time())))
+                    elif not old or found != (old["ref"], old["size"]):
+                        raise DriveError("Unconfirmed upload conflicts with a remote file")
+                clear_pending(db, remote)
                 db.commit()
             if old and (not item or old["identity"] != item.identity):
-                # Only move a file this account previously uploaded, never a
-                # user-created sibling. No remote delete or recursive mirror.
-                drive.move(remote, old["ref"], f"{PRIVATE}/retired/{uuid.uuid4().hex}")
+                if (not item and old["scope"] == "public"
+                        and is_deleted_release(remote, old["identity"], deleted)):
+                    remove_public_copy(drive, remote, old)
+                else:
+                    current = drive.lookup(remote)
+                    if current is not None:
+                        if current != (old["ref"], old["size"]):
+                            raise DriveError("Remote file changed before withdrawal")
+                        drive.move(remote, old["ref"], f"{PRIVATE}/retired/{uuid.uuid4().hex}")
                 db.execute("DELETE FROM files WHERE path=?", (remote,))
                 db.commit()
                 old = None
@@ -102,13 +141,20 @@ def mirror(db, drive, items, force=False, verify=False, limit=None):
                                (remote, item.scope, item.identity, item.size))
                     db.commit()
                     ref = drive.upload(item)
-                    db.execute("DELETE FROM pending WHERE path=?", (remote,))
+                    if not ref:
+                        raise DriveError("Upload has no confirmed remote reference")
+                    # Persist acknowledgement before replacing the ledger. A
+                    # failed commit can then recover without adopting by size.
+                    db.execute("INSERT OR REPLACE INTO pending_receipts VALUES (?,?)", (remote, ref))
+                    db.commit()
+                    clear_pending(db, remote)
                 db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?)",
                            (remote, item.scope, item.identity, item.size, ref, int(time.time())))
             db.execute("DELETE FROM failures WHERE path=?", (remote,))
             db.commit()
             count += 1
         except Exception as exc:
+            db.rollback()
             attempts = (error["attempts"] if error else 0) + 1
             wait = min(3600, 60 * 2 ** min(attempts - 1, 6))
             db.execute("INSERT OR REPLACE INTO failures VALUES (?,?,?,?)",
@@ -145,8 +191,10 @@ def dispatch(name, command):
             return {"status": "enabled", "auth": cfg.get("auth", "cookie" if name == "quark" else "oauth"),
                     "connection_error": dict(last_error) if last_error else None,
                     "expected": len(plan),
-                    "pending": sum(saved.get(p) != i.identity for p, i in plan.items()),
-                    "withdrawals": sum(r["path"] not in plan for r in db.execute("SELECT path FROM files WHERE scope='public'")),
+                    "conflicts": sum(i is None for i in plan.values()),
+                    "pending": sum(i is None or saved.get(p) != i.identity for p, i in plan.items()),
+                    "withdrawals": None if None in plan.values() else sum(
+                        r["path"] not in plan for r in db.execute("SELECT path FROM files WHERE scope='public'")),
                     "failed": db.execute("SELECT COUNT(*) FROM failures").fetchone()[0],
                     "recent": [dict(r) for r in db.execute("SELECT * FROM failures ORDER BY retry DESC LIMIT 10")]}
         with lock(name):
@@ -176,8 +224,10 @@ def dispatch(name, command):
                 return {"status": "connected"}
             if command == "capacity":
                 return drive.capacity()
-            return mirror(db, drive, plans(), force=command in ("retry", "full"),
-                          verify=command == "full", limit=8 if command == "daemon" else None)
+            plan = plans()
+            return mirror(db, drive, plan, force=command in ("retry", "full"),
+                          verify=command == "full", limit=8 if command == "daemon" else None,
+                          deleted=deleted_release_files(DATA))
     finally:
         db.close()
 
@@ -216,8 +266,10 @@ def main():
     STATE.mkdir(parents=True, exist_ok=True)
     if args.command == "preview":
         plan = plans()
+        if None in plan.values():
+            print("conflicts", sum(i is None for i in plan.values()), "withdrawals deferred")
         for scope in ("public", "release", "backup"):
-            files = [i for i in plan.values() if i.scope == scope]
+            files = [i for i in plan.values() if i is not None and i.scope == scope]
             print(scope, len(files), sum(i.size for i in files), "bytes")
         return
     names = [args.drive] if args.drive else list(DRIVES)

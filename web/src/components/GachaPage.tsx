@@ -60,7 +60,7 @@ function ResultBar({ star }: { star: GachaSnapshotStar }) {
   return <div class="gacha-result-row">
     <div class="gacha-item-icon">{iconPath(star.itemId) && <img src={iconPath(star.itemId)} alt="" onError={imageFallback} />}</div>
     <div class="gacha-result-copy">
-      <div class="gacha-result-title"><strong>{star.name || "未记录"}</strong><span class={`gacha-badge ${star.isUp ? "up" : "off"}`}>{star.isUp ? "UP" : "歪"}</span></div>
+      <div class="gacha-result-title"><strong>{star.name || "未记录"}</strong><span class={`gacha-badge ${star.isUpKnown === false ? "" : star.isUp ? "up" : "off"}`}>{star.isUpKnown === false ? "未知" : star.isUp ? "UP" : "歪"}</span></div>
       <div class="gacha-bar-line"><div class="gacha-bar" style={{ width: `${width}%` }}><i class="carry" style={{ width: `${carry}%` }} /><i class={`paid ${tone(total)}`} /></div><b>{star.pity} 抽</b></div>
       <small>{detail}</small>
     </div>
@@ -131,6 +131,7 @@ export function GachaPage({ snapshot, error, onLoadCloud, onSaveCloud, profileRe
 
   return <main class="gacha-page">
     {!profileReady && <CloudNotice onLogin={onLogin} busy={busy} />}
+    {error && <p role="alert" class="panel">{error}</p>}
     <section class="gacha-summary-grid">
       {categories.map((category) => <article class={`gacha-summary-card ${category.id === selectedCategory ? "active" : ""}`} key={category.id}>
         <span>{categoryLabel(category)}</span><strong>{category.totalPulls}</strong><small>抽</small>

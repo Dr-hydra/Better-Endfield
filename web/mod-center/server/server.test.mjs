@@ -1,11 +1,12 @@
 import sharp from 'sharp';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createApp, makeSession, validateDraft } from './server.mjs';
+import { createUploads, storageQuotas } from './uploads.mjs';
 
 const minimum = { name: '测试模型', type: 'character', url: 'https://example.com/model.zip' };
 const png = await sharp({ create: { width: 1280, height: 800, channels: 3, background: '#efcd45' } }).png().toBuffer();
@@ -25,7 +26,7 @@ async function fixture(extra = {}) {
     }, ...(raw !== undefined ? { body: raw, duplex: 'half' } : body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: response.status, headers: response.headers, data: method !== 'HEAD' && response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text() };
   };
-  return { ...app, call, author, other, close: async () => { await app.close(); await rm(uploadDirectory, { recursive: true, force: true }); } };
+  return { ...app, call, author, other, uploadDirectory, close: async () => { await app.close(); await rm(uploadDirectory, { recursive: true, force: true }); } };
 }
 
 test('only name, type and link are required; dangerous URLs and unknown types are rejected', () => {
@@ -33,6 +34,15 @@ test('only name, type and link are required; dangerous URLs and unknown types ar
   for (const key of ['name', 'type', 'url']) assert.throws(() => validateDraft({ ...minimum, [key]: '' }), { status: 400 });
   for (const url of ['javascript:alert(1)', 'data:text/html,hello', 'file:///etc/passwd', 'https://user:pass@example.com/']) assert.throws(() => validateDraft({ ...minimum, url }), { status: 400 });
   assert.throws(() => validateDraft({ ...minimum, type: 'invalid' }), { status: 400 });
+});
+test('only this site and its configured aliases require ownership for media links', async () => {
+  const app = await fixture({ allowedOrigins: 'https://origin.example' });
+  try {
+    for (const [origin, status] of [['https://mirror.example', 201], ['https://mods.example', 400], ['https://origin.example', 400]]) {
+      const url = origin + '/endfield/media/123';
+      assert.equal((await app.call('api/resources', { method: 'POST', body: { ...minimum, url } })).status, status);
+    }
+  } finally { await app.close(); }
 });
 test('anonymous writes are denied even when OAuth is not configured', async () => {
   const app = await fixture();
@@ -106,12 +116,46 @@ test('editing preserves old links and releases; duplicate version rolls back met
     const id = first.data.id;
     const edit = await app.call(`api/resources/${id}`, { method: 'PUT', body: { ...minimum, version: '1.0', description: '<script>alert(1)</script>\n安装说明' } });
     assert.equal(edit.status, 200); assert.equal(edit.data.releases.length, 1);
-    const update = await app.call(`api/resources/${id}/releases`, { method: 'POST', body: { url: 'https://example.com/new.zip', notes: '更新模型' } });
+    const noteOnly = await app.call(`api/resources/${id}`, { method: 'PUT', body: { ...minimum, version: '1.0', notes: '没有新版本' } });
+    assert.equal(noteOnly.status, 400); assert.match(noteOnly.data.error, /更新说明/);
+    const update = await app.call(`api/resources/${id}/releases`, { method: 'POST', body: {
+      url: 'https://example.com/new.zip', notes: '更新模型', image_ids: ['ignored'], cover: 'not a URL', description: 42,
+    } });
+    assert.equal(update.data.latest.notes, '更新模型');
     assert.equal(update.status, 201); assert.equal(update.data.releases.length, 2); assert.equal(update.data.releases[1].url, minimum.url);
     const duplicate = await app.call(`api/resources/${id}`, { method: 'PUT', body: { ...minimum, name: '不应该被保存', url: 'https://example.com/third.zip', version: '1.0' } });
     assert.equal(duplicate.status, 409);
     const current = await app.call(`api/resources/${id}`);
     assert.equal(current.data.name, minimum.name); assert.equal(current.data.releases.length, 2);
+  } finally { await app.close(); }
+});
+test('only the author can delete a past release, without changing the latest release or its sequence', async () => {
+  const app = await fixture({ adminGithubIds: '456' });
+  try {
+    const work = (await app.call('api/resources', { method: 'POST', body: minimum })).data;
+    const other = (await app.call('api/resources', { method: 'POST', body: minimum })).data;
+    const releases = `api/resources/${work.id}/releases`;
+    const first = `${releases}/${work.latest.id}`;
+    const del = { method: 'DELETE' };
+    assert.equal((await app.call(first, del)).status, 409);
+    const publish = version => app.call(releases, { method: 'POST', body: { version, url: minimum.url } });
+    const second = (await publish('2.0')).data.latest;
+    const third = (await publish('3.0')).data;
+    const target = `${releases}/${second.id}`;
+    assert.equal((await app.call(target, { ...del, anonymous: true })).status, 401);
+    assert.equal((await app.call(target, { ...del, who: app.other })).status, 403);
+    assert.equal((await app.call(target, { ...del, origin: 'https://other.example' })).status, 403);
+    assert.equal((await app.call(target, { ...del, headers: { 'X-CSRF-Token': 'invalid' } })).status, 403);
+    assert.equal((await app.call(`api/resources/${other.id}/releases/${second.id}`, del)).status, 404);
+    assert.equal((await app.call(`${releases}/${third.latest.id}`, del)).status, 409);
+    const removed = await app.call(target, del);
+    assert.equal(removed.status, 200);
+    assert.deepEqual(removed.data.latest, third.latest);
+    assert.equal(removed.data.updated_at, third.updated_at);
+    assert.deepEqual(removed.data.releases.map(item => item.number), [3, 1]);
+    assert.equal((await app.call(target, del)).status, 404);
+    assert.equal((await publish('2.0')).data.latest.number, 4);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM deleted_release_files').get().n, 0);
   } finally { await app.close(); }
 });
 test('deleting your resource removes its history; logout revokes the session', async () => {
@@ -175,6 +219,23 @@ test('authors hide their own works; hidden works leave public listings, counts a
   } finally { await app.close(); }
 });
 
+test('legacy uploader administration applies only while ADMIN_GITHUB_IDS is unset', async () => {
+  const previous = process.env.ADMIN_GITHUB_IDS;
+  try {
+    delete process.env.ADMIN_GITHUB_IDS;
+    for (const [adminGithubIds, admin] of [[undefined, true], ['', false]]) {
+      const app = await fixture({ adminGithubIds, fileUploadGithubIds: '123' });
+      try {
+        const { data } = await app.call('api/session');
+        assert.equal(data.canUploadFiles, true);
+        assert.equal(data.isAdmin, admin);
+      } finally { await app.close(); }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.ADMIN_GITHUB_IDS;
+    else process.env.ADMIN_GITHUB_IDS = previous;
+  }
+});
 test('administrator hiding overrides authors and survives edits/releases; only administrators can restore', async () => {
   const app = await fixture({ adminGithubIds: '456', fileUploadGithubIds: '123' });
   try {
@@ -207,6 +268,7 @@ test('administrator hiding overrides authors and survives edits/releases; only a
     await app.call(endpoint, { method: 'PUT', who: app.other, body: { hidden: true } });
     const restored = await app.call(endpoint, { method: 'PUT', who: app.other, body: { hidden: false } });
     assert.equal(restored.data.author_hidden, false); assert.equal(restored.data.admin_hidden, false);
+    assert.equal(restored.data.visibility, 'public');
     assert.equal(restored.data.hide_reason, '');
     assert.equal((await app.call('api/resources', { anonymous: true })).data.total, 1);
   } finally { await app.close(); }
@@ -332,11 +394,40 @@ test('file upload rights use stable GitHub IDs; hosted files preserve old releas
   } finally { await app.close(); }
 });
 
+test('history deletion records each drive withdrawal and purges the hosted file only on its last reference', async () => {
+  const app = await fixture({ fileUploadGithubIds: '123' });
+  try {
+    const file = (await app.call('api/uploads?kind=file', { method: 'POST', raw: Buffer.from('old'), headers: uploadHeaders('old.zip') })).data;
+    const create = async () => (await app.call('api/resources', { method: 'POST', body: { ...minimum, file_id: file.id } })).data;
+    const one = await create(), two = await create();
+    const remove = work => app.call(`api/resources/${work.id}/releases/${work.latest.id}`, { method: 'DELETE' });
+    const publish = (work, body) => app.call(`api/resources/${work.id}/releases`, { method: 'POST', body });
+    const sameFile = (await publish(one, { file_id: file.id })).data;
+    assert.equal((await remove(one)).status, 200);
+    assert.equal((await app.call(`media/${file.id}`, { anonymous: true })).data, 'old');
+    await publish(one, minimum);
+    assert.equal((await remove(sameFile)).status, 200);
+    assert.equal((await app.call(`media/${file.id}`, { anonymous: true })).data, 'old');
+    await publish(two, minimum);
+    const diskFile = path.join(app.uploadDirectory, file.id);
+    await access(diskFile);
+    assert.equal((await remove(two)).status, 200);
+    assert.equal((await app.call(`media/${file.id}`)).status, 404);
+    await assert.rejects(access(diskFile), { code: 'ENOENT' });
+    assert.equal(app.db.prepare('SELECT id FROM uploads WHERE id=?').get(file.id), undefined);
+    assert.equal((await app.call(`api/resources/${one.id}`, { method: 'DELETE' })).status, 200);
+    const rows = app.db.prepare('SELECT * FROM deleted_release_files ORDER BY rowid').all();
+    assert.deepEqual(rows.map(row => [row.resource_id, row.number, row.file_id]), [
+      [one.id, 1, file.id], [one.id, 2, file.id], [two.id, 1, file.id],
+    ]);
+  } finally { await app.close(); }
+});
+
 test('resumable file uploads acknowledge offsets, reject mismatched offsets, and finalize once complete', async () => {
   const app = await fixture({ fileUploadGithubIds: '123' });
   try {
     const bytes = Buffer.from('resumable-mod-package');
-    const started = await app.call('api/uploads/sessions', { method: 'POST', body: { filename: '续传.zip', size: bytes.length } });
+    const started = await app.call('api/uploads/sessions', { method: 'POST', body: { filename: '100%续传%20.zip', size: bytes.length } });
     assert.equal(started.status, 201); assert.equal(started.data.offset, 0);
     const id = started.data.id;
     assert.equal((await app.call(`api/uploads/sessions/${id}`, { who: app.other })).status, 404);
@@ -348,7 +439,10 @@ test('resumable file uploads acknowledge offsets, reject mismatched offsets, and
     const resumed = await app.call(`api/uploads/sessions/${id}`, { method: 'PATCH', raw: bytes.subarray(7), headers: { 'Upload-Offset': '7', 'Content-Type': 'application/offset+octet-stream' } });
     assert.equal(resumed.status, 200); assert.equal(resumed.data.offset, bytes.length);
     const complete = await app.call(`api/uploads/sessions/${id}/complete`, { method: 'POST' });
-    assert.equal(complete.status, 201); assert.equal(complete.data.filename, '续传.zip');
+    assert.equal(complete.status, 201); assert.equal(complete.data.filename, '100%续传%20.zip');
+    const recovered = await app.call(`api/uploads/sessions/${id}`);
+    assert.deepEqual(recovered.data.completed, complete.data);
+    assert.equal((await app.call(`api/uploads/sessions/${id}`, { who: app.other })).status, 404);
     assert.equal((await app.call(`media/${id}`)).data, bytes.toString());
     assert.equal((await app.call(`api/uploads/sessions/${id}/complete`, { method: 'POST' })).status, 404);
   } finally { await app.close(); }
@@ -398,6 +492,64 @@ test('image uploads enforce contents, ownership and six-image gallery limit', as
     assert.equal(edited.data.images.length, 1); assert.match(edited.data.cover, new RegExp(ids[1]));
     assert.equal((await app.call(`api/uploads/${ids[6]}`, { method: 'DELETE' })).status, 200);
     assert.equal((await app.call(`api/uploads/${ids[1]}`, { method: 'DELETE', who: app.other })).status, 403);
+  } finally { await app.close(); }
+});
+
+test('known lengths, resumable holds and interleaved transfers share the same budgets', async () => {
+  const app = await fixture({ fileUploadGithubIds: '123' });
+  try {
+    const seed = app.db.prepare("INSERT INTO uploads VALUES (?,?,?,?,'application/octet-stream',?,0)");
+    seed.run('account', 'author', 'image', 'a.png', storageQuotas.accountImageBytes - png.length);
+    seed.run('site', 'other', 'file', 'b.zip', storageQuotas.siteBytes - storageQuotas.accountImageBytes - 8);
+    const image = await app.call('api/uploads?kind=image', { method: 'POST', raw: png, headers: uploadHeaders('100%.png') });
+    assert.equal(image.status, 201); assert.equal(image.data.filename, '100%.png');
+    const store = createUploads({ db: app.db, directory: app.uploadDirectory, prefix: '/', canUploadFiles: () => true });
+    const owner = { id: 'author' };
+    const direct = (bytes, declared, done) => {
+      async function* incoming() {
+        await done;
+        yield Buffer.from(bytes);
+      }
+      const req = Readable.from(incoming());
+      req.headers = { 'x-upload-name': 'direct.zip', 'content-length': String(declared) };
+      return store.receive(req, owner, 'file');
+    };
+    const first = Promise.withResolvers(), second = Promise.withResolvers();
+    const pending = direct('12', 2, first.promise);
+    await assert.rejects(store.beginFile(owner, 'too-large.zip', 7), { status: 507 });
+    const session = await store.beginFile(owner, 'file.zip', 4);
+    await assert.rejects(direct('123', 3), { status: 507 });
+    const request = Readable.from((async function* () { await second.promise; yield Buffer.from('1234'); })());
+    request.headers = { 'content-length': '4' };
+    const patch = store.appendFileChunk(request, session.id, owner, 0);
+    await assert.rejects(direct('1', 1), { status: 429 });
+    second.resolve();
+    await patch;
+    // The second transfer finished first. The first still owns its slot.
+    const third = Promise.withResolvers(), another = direct('3', 1, third.promise);
+    await assert.rejects(direct('4', 1), { status: 429 });
+    first.resolve(); third.resolve();
+    await Promise.all([pending, another]);
+    await assert.rejects(direct('too-long', 1), { status: 400 });
+    assert.equal((await direct('4', 1)).size, 1);
+    assert.equal((await store.finishFile(session.id, owner)).size, 4);
+    await assert.rejects(direct('5', 1), { status: 507 });
+  } finally { await app.close(); }
+});
+
+test('invalid filenames and failed SQLite registration leave no partial files or reserved quota', async () => {
+  const app = await fixture({ fileUploadGithubIds: '123' });
+  try {
+    const start = filename => app.call('api/uploads/sessions', { method: 'POST', body: { filename, size: 1 } });
+    assert.equal((await start('   ')).status, 400);
+    assert.equal((await start(null)).status, 400);
+    const store = createUploads({ db: app.db, directory: app.uploadDirectory, prefix: '/', canUploadFiles: () => true });
+    app.db.exec("CREATE TRIGGER deny BEFORE INSERT ON upload_sessions BEGIN SELECT RAISE(FAIL,'fixture failure'); END");
+    await assert.rejects(store.beginFile({ id: 'author' }, '100%.zip', 1), /fixture failure/);
+    assert.deepEqual(await readdir(app.uploadDirectory), []);
+    app.db.exec('DROP TRIGGER deny');
+    assert.equal((await start('100%.zip')).status, 201);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM upload_sessions').get().n, 1);
   } finally { await app.close(); }
 });
 

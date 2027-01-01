@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import {
   ARCHIVE_TIERS,
   archiveQuota,
@@ -39,9 +39,16 @@ export function ArchiveSaveDialog({
     });
   }, []);
 
-  const estimate = space ? estimateArchive(record, space, { tier }) : null;
-  // Each save also costs one index shard when it spills onto a new page.
-  const tooLarge = Boolean(quota && estimate && estimate.parts + 1 > quota.free);
+  const costs = useMemo(() => ARCHIVE_TIERS.map(item => {
+    if (!space || !quota) return null;
+    try {
+      return { ...estimateArchive(record, space, { tier: item.id, title: stageName(record.dungeonId) }, quota), error: "" };
+    } catch (reason) {
+      return { bytes: 0, parts: 0, required: 0, unmappedIds: 0, error: reason instanceof Error ? reason.message : "无法计算存档容量" };
+    }
+  }), [space, quota, record]);
+  const estimate = costs[ARCHIVE_TIERS.findIndex(item => item.id === tier)];
+  const tooLarge = Boolean(quota && estimate && estimate.required > quota.free);
 
   async function save() {
     if (!space) return;
@@ -68,34 +75,36 @@ export function ArchiveSaveDialog({
 
         {quota && (
           <p class="data-note">
-            剩余 {quota.free} 片 · 战斗存档已用 {quota.used} 片 · 寻访记录 {quota.foreign} 片
+            剩余 {quota.free} 片 · 战斗存档已用 {quota.used} 片 · 寻访记录 {quota.gacha} 片
+            {quota.foreign > quota.gacha && ` · 其他数据 ${quota.foreign - quota.gacha} 片`}
           </p>
         )}
 
         <div class="tier-picker">
-          {ARCHIVE_TIERS.map((item) => {
-            const cost = space ? estimateArchive(record, space, { tier: item.id }) : null;
+          {ARCHIVE_TIERS.map((item, index) => {
+            const cost = costs[index];
             return (
               <label key={item.id} class={`tier-option ${tier === item.id ? "active" : ""}`}>
                 <input type="radio" name="tier" checked={tier === item.id} onChange={() => setTier(item.id)} />
                 <b>{item.name}</b>
                 <small>{item.hint}</small>
-                <i>{cost ? `${cost.parts} 片 · ${(cost.bytes / 1024).toFixed(1)} KB` : "计算中…"}</i>
+                <i>{cost?.error ? "不可用" : cost ? `${cost.required} 片 · ${(cost.bytes / 1024).toFixed(1)} KB` : "计算中…"}</i>
               </label>
             );
           })}
         </div>
 
-        {error && <p class="empty-inline error">{error}</p>}
+        {Boolean(estimate?.unmappedIds) && <p class="data-note">有 {estimate?.unmappedIds} 个标识不在当前映射表中，快照将无法还原这些名称。</p>}
+        {(error || estimate?.error) && <p class="empty-inline error">{error || estimate?.error}</p>}
         {tooLarge && quota && estimate && (
           <p class="empty-inline error">
-            剩余 {quota.free} 片不足以存放 {estimate.parts} 片，请先删除旧存档或换较小档位。
+            剩余 {quota.free} 片不足以存放 {estimate.required} 片，请先删除旧存档或换较小档位。
           </p>
         )}
 
         <div class="archive-actions">
           <button class="button secondary" onClick={onClose}>取消</button>
-          <button class="button primary" onClick={() => void save()} disabled={busy || !space || tooLarge}>
+          <button class="button primary" onClick={() => void save()} disabled={busy || !estimate || Boolean(estimate.error) || tooLarge}>
             {busy ? "保存中…" : "保存到云端"}
           </button>
         </div>

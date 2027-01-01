@@ -55,13 +55,19 @@ export function LeaderboardPage({
 }) {
   const category = findCategory(categoryId || DEFAULT_CATEGORY) ?? stageCategories[0];
   const [board, setBoard] = useState<CategoryBoard | null>(null);
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [indexError, setIndexError] = useState(false);
+  const [counts, setCounts] = useState<Record<string, number> | null>(null);
   const [metric, setMetric] = useState<BoardMetric>("dps");
   const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
 
   useEffect(() => {
-    getIndex().then(setCounts).catch(() => undefined);
-  }, []);
+    let stale = false;
+    setIndexError(false);
+    getIndex().then((value) => { if (!stale) setCounts(value); })
+      .catch(() => { if (!stale) { setCounts(null); setIndexError(true); } });
+    return () => { stale = true; };
+  }, [attempt]);
 
   useEffect(() => {
     let stale = false;
@@ -74,7 +80,7 @@ export function LeaderboardPage({
         setError(reason instanceof Error ? reason.message : "榜单读取失败");
       });
     return () => { stale = true; };
-  }, [category.id]);
+  }, [category.id, attempt]);
 
   const [ranked, empty] = useMemo(() => {
     const withEntries = new Set(category.s.filter((stageId) => (board?.stages[stageId]?.entries ?? 0) > 0));
@@ -100,14 +106,15 @@ export function LeaderboardPage({
             class={`chip ${item.id === category.id ? "active" : ""}`}
             onClick={() => onSelectCategory(item.id)}
           >
-            {item.n}<i>{counts[item.id] ?? 0}</i>
+            {item.n}<i>{counts ? counts[item.id] ?? 0 : "—"}</i>
           </button>
         ))}
       </nav>
 
       <section class="stage-cards">
-        {error && <p class="empty-inline error">{error}</p>}
-        {board === null && <p class="empty-inline">正在读取榜单…</p>}
+        {indexError && !error && <p class="empty-inline error">分类数量读取失败。 <button class="button secondary" onClick={() => retry(attempt + 1)}>重试</button></p>}
+        {error && <p class="empty-inline error">{error} <button class="button secondary" onClick={() => retry(attempt + 1)}>重试</button></p>}
+        {board === null && !error && <p class="empty-inline">正在读取榜单…</p>}
         {board !== null && !ranked.length && !error && (
           <p class="empty-inline">「{category.n}」下还没有任何上传记录，来做第一个吧。</p>
         )}
@@ -183,6 +190,7 @@ export function StageBoardPage({
   const [board, setBoard] = useState<BoardPayload | null | undefined>(undefined);
   const [metric, setMetric] = useState<BoardMetric>("dps");
   const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
   const category = stageCategory(dungeonId);
 
   useEffect(() => {
@@ -193,7 +201,7 @@ export function StageBoardPage({
       .then((result) => { if (!stale) setBoard(result); })
       .catch((reason) => { if (!stale) setError(reason instanceof Error ? reason.message : "榜单读取失败"); });
     return () => { stale = true; };
-  }, [dungeonId]);
+  }, [dungeonId, attempt]);
 
   const rows = board?.[metric] ?? [];
 
@@ -211,7 +219,7 @@ export function StageBoardPage({
       </section>
 
       <section class="board-list panel">
-        {error && <p class="empty-inline error">{error}</p>}
+        {error && <p class="empty-inline error">{error} <button class="button secondary" onClick={() => retry(attempt + 1)}>重试</button></p>}
         {board === undefined && !error && <p class="empty-inline">正在读取榜单…</p>}
         {board !== undefined && !rows.length && !error && <p class="empty-inline">该关卡还没有上榜记录。</p>}
         {rows.map((entry) => (

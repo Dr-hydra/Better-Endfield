@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { connectDesktopBridge } from "./lib/desktopBridge";
 import { ArchivePage } from "./components/ArchivePage";
 import { ArchiveSaveDialog } from "./components/ArchiveSaveDialog";
@@ -11,7 +11,7 @@ import { dictionary, stageName } from "./lib/dict";
 import { SUPPORTED_SCHEMA } from "./lib/combat";
 import { decodeGachaSnapshot, isGachaSnapshotFragment, parseGachaSnapshotJson } from "./lib/gacha";
 import { GACHA_HANDOFF_PARAM, HANDOFF_PARAM, fetchHandoffRecord, parseHandoffRoute, parseHandoffValue } from "./lib/handoff";
-import { loadGachaCloudSnapshot, saveGachaCloudSnapshot } from "./lib/gachaCloud";
+import { gachaSyncKey, loadGachaCloudSnapshot, mergeGachaSnapshots, saveGachaCloudSnapshot } from "./lib/gachaCloud";
 import { recordUrl, requestToyProfile, shareRecord, type ToyProfile } from "./lib/toy";
 import ShareDialog from "./components/ShareDialog";
 import type { CombatRecord, GachaWebSnapshot, Route } from "./types";
@@ -43,6 +43,7 @@ function parseRoute(): Route {
 }
 
 function navigate(path: string) {
+  dropQueryParam("mode");
   location.hash = path === "home" ? "#/" : `#/${path}`;
 }
 
@@ -55,21 +56,35 @@ function navigate(path: string) {
  * instead of going anywhere. replaceState fires no hashchange, so the route
  * state already in hand is left alone.
  */
-function dropQueryParam(name: string) {
+function dropQueryParam(name: string, replacementHash?: string) {
   const url = new URL(location.href);
   if (!url.searchParams.has(name)) return;
   url.searchParams.delete(name);
+  if (replacementHash !== undefined) url.hash = replacementHash;
   history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
+// Private browsing, embedded clients and full storage must still be able to
+// open records. The live component state remains authoritative this session.
+function preference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function savePreference(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* session-only */ }
+}
+
 export default function App() {
+  const [recordAttempt, retryRecord] = useState(0);
   const [route, setRoute] = useState<Route>(parseRoute);
-  const [theme, setTheme] = useState(() => localStorage.getItem("be-theme") || "light");
-  const [railCollapsed, setRailCollapsed] = useState(() => localStorage.getItem("be-rail-collapsed") === "1");
+  const [theme, setTheme] = useState(() => preference("be-theme") || "light");
+  const [railCollapsed, setRailCollapsed] = useState(() => preference("be-rail-collapsed") === "1");
   const [profile, setProfile] = useState<ToyProfile | null>(null);
   const [record, setRecord] = useState<CombatRecord | null>(null);
   const [sourceLabel, setSourceLabel] = useState("LOCAL / 本地记录");
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const [loadingRecord, setLoadingRecord] = useState(false);
+  const [recordError, setRecordError] = useState("");
+  const busy = working || (route.page === "record" && loadingRecord);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   /** Link the share dialog is showing, empty when it is closed. */
@@ -77,7 +92,9 @@ export default function App() {
   const [gachaSnapshot, setGachaSnapshot] = useState<GachaWebSnapshot | null>(null);
   const [gachaError, setGachaError] = useState("");
   const [gachaSyncing, setGachaSyncing] = useState(false);
-  const [gachaAutoSyncKey, setGachaAutoSyncKey] = useState("");
+  const gachaSync = useRef({ completed: "", failed: "", attempts: 0 });
+  const latestGacha = useRef(gachaSnapshot);
+  latestGacha.current = gachaSnapshot;
   const [savingArchive, setSavingArchive] = useState(false);
   /** Short id of the current record's upload, so 分享 and 参与排行榜 share one. */
   const [shareId, setShareId] = useState("");
@@ -146,30 +163,40 @@ export default function App() {
     }
   }, [route]);
 
-  async function loadGachaCloud() {
-    setGachaSyncing(true);
-    setGachaError("");
-    try {
-      const cloud = await loadGachaCloudSnapshot();
-      if (!cloud) throw new Error("Toy 云端尚未保存寻访记录");
-      setGachaSnapshot(cloud);
-      setNotice("已读取云端寻访记录");
-    } catch (reason) {
-      setGachaError(reason instanceof Error ? reason.message : "寻访云存档读取失败");
-    } finally {
-      setGachaSyncing(false);
-    }
-  }
+  const gachaKey = (value: GachaWebSnapshot | null) => JSON.stringify([profile?.toyOpenId, gachaSyncKey(value)]);
 
-  async function saveGachaCloud() {
-    if (!gachaSnapshot) return;
+  async function syncGachaCloud(upload: boolean, automatic = false) {
+    if (gachaSyncing || (upload && !gachaSnapshot)) return;
+    const state = gachaSync.current;
+    const key = gachaKey(gachaSnapshot);
     setGachaSyncing(true);
     setGachaError("");
     try {
-      const result = await saveGachaCloudSnapshot(gachaSnapshot);
-      setGachaSnapshot(result.snapshot);
-      setNotice(result.changed ? "寻访记录已增量合并并保存" : "寻访云端记录已是最新");
+      let updated: GachaWebSnapshot;
+      let message: string;
+      if (upload && gachaSnapshot) {
+        const result = await saveGachaCloudSnapshot(gachaSnapshot);
+        updated = result.snapshot;
+        message = result.cleanupPending ? "寻访记录已保存，旧分片清理未完成"
+          : result.changed ? "寻访记录已增量合并并保存" : "寻访云端记录已是最新";
+      } else {
+        const cloud = await loadGachaCloudSnapshot();
+        if (!cloud) throw new Error("Toy 云端尚未保存寻访记录");
+        updated = gachaSnapshot ? mergeGachaSnapshots(cloud, gachaSnapshot) : cloud;
+        message = gachaSnapshot ? "已合并云端记录到本地，未上传" : "已读取云端寻访记录";
+      }
+      if (latestGacha.current !== gachaSnapshot) return;
+      // A read-only merge is complete too. Do not turn the resulting render
+      // into a new automatic upload.
+      state.completed = gachaKey(updated);
+      state.failed = "";
+      state.attempts = 0;
+      setGachaSnapshot(updated);
+      setNotice(message);
     } catch (reason) {
+      if (latestGacha.current !== gachaSnapshot) return;
+      state.attempts = automatic ? (state.failed === key ? state.attempts + 1 : 1) : 3;
+      state.failed = key;
       setGachaError(reason instanceof Error ? reason.message : "寻访云存档同步失败");
     } finally {
       setGachaSyncing(false);
@@ -178,41 +205,48 @@ export default function App() {
 
   useEffect(() => {
     if (desktopPending || route.page !== "gacha" || route.port || route.nonce || !profile || gachaSyncing) return;
-    const key = gachaSnapshot ? `snapshot:${gachaSnapshot.createdAt}:${gachaSnapshot.pools.length}` : "cloud-only";
-    if (gachaAutoSyncKey === key) return;
-    setGachaAutoSyncKey(key);
-    if (gachaSnapshot) void saveGachaCloud();
-    else void loadGachaCloud();
-  }, [desktopPending, route.page, profile, gachaSnapshot, gachaSyncing, gachaAutoSyncKey]);
+    const key = gachaKey(gachaSnapshot);
+    const state = gachaSync.current;
+    if (state.completed === key) return;
+    const attempt = state.failed === key ? state.attempts : 0;
+    if (attempt >= 3) return;
+    const timer = setTimeout(() => void syncGachaCloud(Boolean(gachaSnapshot), true), [0, 1000, 4000][attempt]);
+    return () => clearTimeout(timer);
+  }, [desktopPending, route, profile, gachaSnapshot, gachaSyncing]);
 
   useEffect(() => {
     // A different fight is a different upload.
     setShareId("");
     setShareRanked(false);
-  }, [record?.sessionId]);
+  }, [record, profile?.toyOpenId]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("be-theme", theme);
+    savePreference("be-theme", theme);
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem("be-rail-collapsed", railCollapsed ? "1" : "0");
+    savePreference("be-rail-collapsed", railCollapsed ? "1" : "0");
   }, [railCollapsed]);
 
   useEffect(() => {
     if (route.page !== "record" || !route.id) return;
-    setBusy(true);
+    let stale = false;
+    dropQueryParam("r", `#/record/${encodeURIComponent(route.id)}`);
+    setLoadingRecord(true);
+    setRecordError("");
+    setRecord(null);
     setError("");
-    dropQueryParam("r");
     getPublicRecord(route.id)
       .then(({ record: value, meta }) => {
+        if (stale) return;
         setRecord(value);
-        setSourceLabel(`PUBLIC / ${meta.nickname || route.id}`);
+        setSourceLabel("PUBLIC / " + (meta.nickname || route.id));
       })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "公开记录读取失败"))
-      .finally(() => setBusy(false));
-  }, [route]);
+      .catch((reason) => { if (!stale) setRecordError(reason instanceof Error ? reason.message : "公开记录读取失败"); })
+      .finally(() => { if (!stale) setLoadingRecord(false); });
+    return () => { stale = true; };
+  }, [route, recordAttempt]);
 
   // Desktop handoff. The port only answers for a few minutes and only once, so
   // a reloaded or shared link fails rather than showing someone stale data.
@@ -284,6 +318,7 @@ export default function App() {
    */
   async function ensurePublished(): Promise<string> {
     if (!record) throw new Error("没有可上传的记录");
+    if (!record.dungeonId) throw new Error("这份手动记录没有关联关卡，可以本地分析或保存到云存档。");
     if (!profile) throw new Error("上传需要先登录 Toy");
     if (shareId) return shareId;
     // The owner token lives in Toy cloud storage, so only this account's
@@ -384,7 +419,7 @@ export default function App() {
           <button class="button secondary" onClick={pickAnotherRecord} disabled={busy}>打开另一个记录</button>
           <button class="button secondary" onClick={() => { if (route.page === "record" && route.id) setShareUrl(recordUrl(route.id)); }}>二维码</button>
           <button class="button primary" onClick={() => { if (route.page === "record" && route.id) void shareRecordById(route.id); }}>分享记录</button>
-        </>} /> : <LoadingState busy={busy} error={error} />)}
+        </>} /> : <LoadingState busy={busy} error={recordError} onRetry={() => retryRecord(recordAttempt + 1)} />)}
         {route.page === "board" && (route.dungeonId
           ? <StageBoardPage
             dungeonId={route.dungeonId}
@@ -422,7 +457,7 @@ export default function App() {
           />
         )}
         {route.page === "download" && <DownloadPage />}
-        {route.page === "gacha" && <GachaPage snapshot={gachaSnapshot} error={gachaError} profileReady={Boolean(profile)} onLogin={login} onLoadCloud={gachaSnapshot ? saveGachaCloud : loadGachaCloud} onSaveCloud={gachaSnapshot ? saveGachaCloud : undefined} busy={gachaSyncing} />}
+        {route.page === "gacha" && <GachaPage snapshot={gachaSnapshot} error={gachaError} profileReady={Boolean(profile)} onLogin={login} onLoadCloud={() => syncGachaCloud(false)} onSaveCloud={gachaSnapshot ? () => syncGachaCloud(true) : undefined} busy={gachaSyncing} />}
       </div>
       <nav class="mobile-nav">{navItems.map(([path, label]) => <button class={route.page === path ? "active" : ""} onClick={() => navigate(path)} key={path}>{label}</button>)}</nav>
       {busy && <div class="busy-bar" />}
@@ -457,11 +492,12 @@ function DownloadPage() {
   return <main class="download-page"><section class="download-hero"><div><span class="eyebrow">BETTER ENDFIELD / DESKTOP</span><h1>战斗数据，<br />从游戏内一直延伸到复盘。</h1><p>实时伤害统计、rDPS 贡献归因、战斗历史、桌面覆盖层，以及一键跳转网页分析。</p><a class="button primary large" href="https://github.com/Dr-hydra/Better-Endfield/releases/latest" target="_blank" rel="noreferrer">前往 GitHub 下载 ↗</a></div><div class="software-card"><span>WINDOWS / LATEST</span><b>BE</b><ul><li>实时 DPS 与 rDPS</li><li>队伍配置快照</li><li>战斗历史与 JSON 导出</li><li>网页时间轴复盘</li></ul></div></section></main>;
 }
 
-function LoadingState({ busy, error, busyHint, failHint }: {
+function LoadingState({ busy, error, busyHint, failHint, onRetry }: {
+  onRetry?: () => void;
   busy: boolean;
   error: string;
   busyHint?: string;
   failHint?: string;
 }) {
-  return <main class="loading-page"><section class="panel empty-state"><b>{busy ? "正在读取战斗记录…" : error || "记录不存在"}</b><p>{busy ? busyHint ?? "仅在打开详情时请求完整 JSON。" : failHint ?? "请检查分享链接或返回排行榜。"}</p><button class="button secondary" onClick={() => navigate("board")}>返回排行榜</button></section></main>;
+  return <main class="loading-page"><section class="panel empty-state"><b>{busy ? "正在读取战斗记录…" : error || "未能读取记录"}</b><p>{busy ? busyHint ?? "仅在打开详情时请求完整 JSON。" : failHint ?? "请检查分享链接或返回排行榜。"}</p>{!busy && onRetry && <button class="button primary" onClick={onRetry}>重试</button>}<button class="button secondary" onClick={() => navigate("board")}>返回排行榜</button></section></main>;
 }

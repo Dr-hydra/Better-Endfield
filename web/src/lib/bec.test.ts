@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { deflateSync } from "fflate";
 import { LAYER, TIER, createIdSpace, decodeSnapshot, encodeSnapshot, readSnapshotMeta } from "./bec";
 import { SUPPORTED_SCHEMA, parseCombatRecord } from "./combat";
 import type { CombatDictionary } from "../types";
@@ -87,6 +88,8 @@ describe("BEC snapshot round trip", () => {
     const decoded = decodeSnapshot(encodeSnapshot(source, space, { tier: "full" }), space, source.dictionary);
 
     expect(decoded.provenance).toBe("snapshot");
+    expect(decoded).toMatchObject({ snapshotVersion: 2, unmappedIds: 0, filteredLanes: 0 });
+    for (const key of ["schemaVersion", "actions", "effects"]) expect(decoded).not.toHaveProperty(key);
     expect(decoded.sessionId).toBe(source.sessionId);
     expect(decoded.dungeonId).toBe("dung_ss02");
     expect(decoded.durationSeconds).toBeCloseTo(source.durationSeconds, 2);
@@ -182,6 +185,69 @@ describe("BEC snapshot round trip", () => {
     expect(decoded.contributors.length).toBe(source.contributors.length);
   });
 
+  it("reads an independent v1 HEAD and BUFFDEF fixture without a nominal-effects column", () => {
+    const stream = Uint8Array.from([
+      177, 134, 149, 146, 4, 1, 10, LAYER.HEAD | LAYER.BUFFDEF,
+      1, 0, 10, 100, 3, 0, 12, 15, 1, 0, 0,
+      1, 9, 0, 0, 0, 1, 0, 0,
+    ]);
+    const bytes = deflateSync(stream);
+    const decoded = decodeSnapshot(bytes, space, undefined);
+    expect(decoded).toMatchObject({ snapshotVersion: 1, durationSeconds: 1, dungeonId: "dung_ss02", totalDamage: 12 });
+    expect(decoded.schemaVersion).toBeUndefined();
+  });
+
+  it("reports unmapped ids, preserves independent totals and reads appends to the id table", () => {
+    const source = record();
+    const sparse = createIdSpace(["", "chr_test", "chr_support"], 11);
+    const onCoverage = vi.fn();
+    const bytes = encodeSnapshot(source, sparse, { tier: "complete", onCoverage });
+    const decoded = decodeSnapshot(bytes, sparse, source.dictionary);
+    const count = onCoverage.mock.calls[0][0].unmappedIds;
+    expect(count).toBeGreaterThan(0);
+    expect(decoded).toMatchObject({ unmappedIds: count, totalDamage: 3000 });
+    expect(readSnapshotMeta(bytes).layers & LAYER.COVERAGE).toBeTruthy();
+    const original = encodeSnapshot(source, space);
+    const tiny = decodeSnapshot(original, createIdSpace([""], 1), source.dictionary);
+    expect(tiny.provenance === "snapshot" && tiny.unmappedIds).toBeGreaterThan(0);
+    expect(Object.values(tiny.characters).reduce((n, actor) => n + actor.damage, 0)).toBe(3000);
+    const append = createIdSpace(Array.from({ length: 10 }, (_, i) => space.id(i)).concat("new_skill"), 12);
+    expect(decodeSnapshot(original, append, source.dictionary).dungeonId).toBe(source.dungeonId);
+  });
+
+  it("keeps all lanes by default and reports opt-in filtering and incomplete captures", () => {
+    const source = record();
+    source.buffIntervals.push({ ...source.buffIntervals[0], contributionType: 12, contributionKind: "other", credited: 0 });
+    source.completeness = { queued: 20, dropped: 1, omittedDamage: 2, omittedActions: 3, omittedStatuses: 4, truncatedAttribution: 5 };
+    for (const tier of ["full", "complete"] as const) {
+      const full = decodeSnapshot(encodeSnapshot(source, space, { tier }), space, source.dictionary);
+      expect(full.buffIntervals).toHaveLength(2);
+      expect(full.completeness).toEqual(source.completeness);
+      for (const lanes of ["semantic", "credited"] as const) {
+        const reduced = decodeSnapshot(encodeSnapshot(source, space, { tier, lanes }), space, source.dictionary);
+        expect(reduced.buffIntervals).toHaveLength(1);
+        expect(reduced).toMatchObject({ filteredLanes: 1, unmappedIds: 0 });
+      }
+    }
+  });
+
+  it("can retry a failed lazy id-space load without refreshing the page", async () => {
+    vi.resetModules();
+    let loads = 0;
+    vi.doMock("../data/combat-ids.min.json", () => {
+      if (++loads === 1) throw new Error("temporary dictionary failure");
+      return { default: { version: 9, ids: ["", "chr_test"] } };
+    });
+    try {
+      const { ensureIdSpace } = await import("./dict");
+      await expect(ensureIdSpace()).rejects.toThrow();
+      vi.doUnmock("../data/combat-ids.min.json");
+      const retried = await ensureIdSpace();
+      expect(retried.version).toBeGreaterThan(0);
+      expect(await ensureIdSpace()).toBe(retried);
+    } finally { vi.doUnmock("../data/combat-ids.min.json"); }
+  });
+
   it("gets smaller as the tier drops", () => {
     const source = record();
     const sizes = (["card", "summary", "full", "complete"] as const)
@@ -192,20 +258,20 @@ describe("BEC snapshot round trip", () => {
   });
 });
 
-// The synthetic fixture cannot cover attribution at scale; when the scratch
-// sample is present, round trip the real thing.
-//
-// Every schema bump so far has been additive, so a sample recorded against an
-// older one still exercises the codec at full size -- it just carries none of
-// the newer fields. The version is rewritten rather than the sample re-recorded
-// because re-recording means playing the game.
-const samplePaths = [15, 14].map((schema) =>
-  resolve(__dirname, `../../../tmp_analysis/sample-${schema}.json`));
-const samplePath = samplePaths.find((path) => existsSync(path));
-describe.skipIf(!samplePath)("BEC against the real record", () => {
-  it("reproduces the analysed model within quantisation error", () => {
-    const raw = readFileSync(samplePath!, "utf8")
-      .replace(/"schemaVersion":\s*\d+/, `"schemaVersion":${SUPPORTED_SCHEMA}`);
+// Real-file checks are optional. An old recording must still be rejected by
+// the public parser and must never be relabelled as a current recording.
+const samplePath = resolve(__dirname, `../../../tmp_analysis/sample-${SUPPORTED_SCHEMA}.json`);
+const previousSample = resolve(__dirname, `../../../tmp_analysis/sample-${SUPPORTED_SCHEMA - 1}.json`);
+it.skipIf(!existsSync(previousSample))("rejects an unmodified older real recording", () => {
+  expect(() => parseCombatRecord(readFileSync(previousSample, "utf8"), dictionary)).toThrow(/schema 14/);
+});
+const nativeSample = process.env.BE_NATIVE_COMBAT_RECORD;
+describe.each([
+  { kind: "current real recording", path: samplePath, native: false },
+  ...(nativeSample ? [{ kind: "native writer fixture", path: nativeSample, native: true }] : []),
+])("BEC with $kind", ({ path, native }) => {
+  it.skipIf(!native && !existsSync(path))("reproduces the analysed model within quantisation error", () => {
+    const raw = readFileSync(path, "utf8");
     const source = parseCombatRecord(raw, dictionary);
     const ids = new Set<string>([""]);
     for (const member of source.squad) {
@@ -241,6 +307,13 @@ describe.skipIf(!samplePath)("BEC against the real record", () => {
     // Damage rides a varint, so it lands on the nearest integer.
     expect(decoded.totalDamage).toBe(Math.round(source.totalDamage));
     expect(decoded.dps).toBeCloseTo(source.dps, 1);
+    if (native) {
+      expect(decoded).toMatchObject({ totalDamage: 200, hitCount: 2, dps: 20, durationSeconds: 10,
+        completeness: { queued: 1, dropped: 1, omittedDamage: 1 } });
+      expect(decoded.characters.chr_main.damageByCategory[2]).toBe(100);
+      expect(decoded.rdpsCharacters.chr_main.damage).toBeCloseTo(70);
+      expect(decoded.rdpsCharacters.chr_assist.damage).toBeCloseTo(30);
+    }
 
     // Every lane keeps its buff, owner and window.
     const sortedSource = [...source.buffIntervals].sort((a, b) => a.start - b.start);
@@ -254,12 +327,12 @@ describe.skipIf(!samplePath)("BEC against the real record", () => {
     const decodedEntities = new Set(decoded.buffIntervals.map((lane) => lane.ownerEntityId));
     expect(decodedEntities.size).toBe(sourceEntities.size);
 
-    // The default filter drops the VFX/state markers the timeline hides anyway.
+    // The optional semantic filter drops VFX and state markers.
     const semantic = decodeSnapshot(
       encodeSnapshot(source, realSpace, { tier: "full", lanes: "semantic" }), realSpace, source.dictionary);
     const kept = source.buffIntervals.filter((lane) => lane.contributionKind !== "other");
     expect(semantic.buffIntervals).toHaveLength(kept.length);
-    expect(kept.length).toBeLessThan(source.buffIntervals.length);
+    expect(semantic).toMatchObject({ filteredLanes: source.buffIntervals.length - kept.length });
     expect(semantic.buffIntervals.every((lane) => lane.contributionKind !== "other")).toBe(true);
 
     const full = encodeSnapshot(source, realSpace, { tier: "full" });

@@ -39,19 +39,26 @@ const emailAddress = value => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/u.test(email)) fail(400, '邮箱地址格式不正确。');
   return email;
 };
+function validateRelease(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, '表单格式不正确。');
+  const fileId = text(body.file_id, 36, '上传文件');
+  if (fileId && !/^[a-f0-9-]{36}$/.test(fileId)) fail(400, '上传文件格式不正确。');
+  return {
+    url: fileId ? '' : link(body.url, '下载链接', true),
+    file_id: fileId, version: text(body.version, 80, '版本'),
+    notes: text(body.notes, 4000, '更新说明'),
+  };
+}
 export function validateDraft(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, '表单格式不正确。');
   const category = text(body.type, 40, '类型', true);
   if (!typeIds.has(category)) fail(400, '请选择列表中的资源类型。');
-  const fileId = text(body.file_id, 36, '上传文件');
-  if (fileId && !/^[a-f0-9-]{36}$/.test(fileId)) fail(400, '上传文件格式不正确。');
   const imageIds = body.image_ids;
   if (imageIds !== undefined && (!Array.isArray(imageIds) || imageIds.length > uploadLimits.imagesPerWork || new Set(imageIds).size !== imageIds.length || imageIds.some(id => typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)))) fail(400, '每个作品最多上传 6 张图片。');
   return {
     name: text(body.name, 120, '名字', true), type: category, target_ids: validateTargets(category, body.target_ids),
-    url: link(body.url, '下载链接', !fileId), file_id: fileId, image_ids: imageIds, version: text(body.version, 80, '版本'),
+    ...validateRelease(body), image_ids: imageIds,
     cover: link(body.cover, '封面链接'), description: text(body.description, 16000, '作品介绍'),
-    notes: text(body.notes, 4000, '更新说明'),
   };
 }
 export function makeSession(db, userId) {
@@ -92,6 +99,8 @@ export function createApp(options = {}) {
     CREATE TABLE IF NOT EXISTS email_codes (challenge_hash TEXT PRIMARY KEY, code_hash TEXT NOT NULL, email TEXT NOT NULL, user_id TEXT REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS resources (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, description TEXT NOT NULL, cover TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS releases (id TEXT PRIMARY KEY, resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE, number INTEGER NOT NULL, url TEXT NOT NULL, version TEXT NOT NULL, notes TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(resource_id,number));
+    -- Independent drive workers may be offline when the work or upload is removed.
+    CREATE TABLE IF NOT EXISTS deleted_release_files (resource_id TEXT NOT NULL, number INTEGER NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(resource_id,number));
     CREATE UNIQUE INDEX IF NOT EXISTS release_version ON releases(resource_id,version) WHERE version <> '';
     CREATE INDEX IF NOT EXISTS resource_type ON resources(type,updated_at DESC);
     CREATE INDEX IF NOT EXISTS resource_owner ON resources(owner_id,updated_at DESC);
@@ -176,14 +185,18 @@ export function createApp(options = {}) {
     const images = uploads.gallery(row.id);
     return { id: row.id, name: row.name, type: row.type, target_ids: categories.list(row.id), thumbnail: images[0]?.thumbnail || "", description: row.description, cover: images[0]?.url || row.cover, cover_link: row.cover, images, visibility: visibilityOf(row), author_hidden: Boolean(row.author_hidden), admin_hidden: Boolean(row.admin_hidden), hide_reason: row.hide_reason, ...social.stats(row.id, userId), downloads: uploads.downloadCount(row.id), created_at: row.created_at, updated_at: row.updated_at, author: userView(author), ...(canAdmin(viewer) ? { authorBanned: moderation.isBanned(author), authorBanReason: author.ban_reason || '', canBanAuthor: moderation.canBanTarget(viewer, author) } : {}), latest: releaseView(latest), ...(history ? { releases: db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC').all(row.id).map(releaseView) } : {}) };
   };
-  const prepareDraft = (body, user) => {
-    const draft = validateDraft(body);
+  const prepareDraft = (body, user, releaseOnly = false) => {
+    const draft = releaseOnly ? validateRelease(body) : validateDraft(body);
     for (const id of draft.image_ids || []) uploads.getOwned(id, user, 'image');
     if (draft.file_id) {
       if (!canUploadFiles(user)) fail(403, '当前账号没有作品文件上传权限。');
       const file = uploads.getOwned(draft.file_id, user, 'file');
       draft.url = uploads.view(file).url;
-    } else if (new URL(draft.url).pathname.startsWith(`${prefix}media/`)) fail(400, '请选择上传的作品文件。');
+    } else {
+      const address = new URL(draft.url);
+      if (allowedOrigins.has(address.origin) && address.pathname.startsWith(prefix + 'media/'))
+        fail(400, '请选择上传的作品文件。');
+    }
     return draft;
   };
   const owned = (id, user) => {
@@ -245,8 +258,7 @@ export function createApp(options = {}) {
           const viewer = session(req);
           if (!viewer) fail(401, '请先登录。');
           moderation.requireNotBanned(viewer);
-          const uploadSession = uploads.getSession(id, viewer);
-          return json(res, 200, { id, offset: uploadSession.offset, size: uploadSession.size, chunkSize: 4 * 1024 ** 2 });
+          return json(res, 200, uploads.progress(id, viewer));
         }
         const user = authorize(req);
         if (req.method === 'PATCH' && !uploadSessionRoute[2]) {
@@ -443,6 +455,26 @@ export function createApp(options = {}) {
         const body = await bodyOf(req);
         return json(res, 200, moderation.setBan({ actor, targetId: banRoute[1], banned: body?.banned, reason: body?.reason, hideWorks: Boolean(body?.hideWorks), deleteComments: Boolean(body?.deleteComments) }));
       }
+      const releaseRoute = /^api\/resources\/([a-f0-9-]{36})\/releases\/([a-f0-9-]{36})$/.exec(route);
+      if (releaseRoute && req.method === 'DELETE') {
+        const [, id, releaseId] = releaseRoute;
+        const user = authorize(req);
+        rate(`write:${user.id}`, 60, 3600000);
+        const { resource, fileId } = transaction(() => {
+          const row = owned(id, user);
+          const release = db.prepare('SELECT number,file_id FROM releases WHERE resource_id=? AND id=?').get(id, releaseId);
+          if (!release) fail(404, '版本不存在或已被删除。');
+          if (!db.prepare('SELECT 1 FROM releases WHERE resource_id=? AND number>? LIMIT 1').get(id, release.number))
+            fail(409, '不能删除最新版本，请先发布新版本。');
+          if (release.file_id) {
+            db.prepare('INSERT INTO deleted_release_files(resource_id,number,file_id) VALUES (?,?,?)').run(id, release.number, release.file_id);
+          }
+          db.prepare('DELETE FROM releases WHERE resource_id=? AND id=?').run(id, releaseId);
+          return { resource: resourceView(row, true, user), fileId: release.file_id };
+        });
+        if (fileId) await uploads.purgeUnused([fileId]);
+        return json(res, 200, resource);
+      }
       const resourceRoute = /^api\/resources\/([a-f0-9-]{36})(\/releases)?$/.exec(route);
       if (resourceRoute) {
         const id = resourceRoute[1];
@@ -454,8 +486,7 @@ export function createApp(options = {}) {
         }
         if (resourceRoute[2] && req.method === 'POST') {
           const user = authorize(req); rate(`write:${user.id}`, 60, 3600000); const row = owned(id, user);
-          const body = await bodyOf(req);
-          const draft = prepareDraft({ ...body, name: row.name, type: row.type, target_ids: undefined }, user);
+          const draft = prepareDraft(await bodyOf(req), user, true);
           transaction(() => { addRelease(id, draft); db.prepare('UPDATE resources SET updated_at=? WHERE id=?').run(Date.now(), id); });
           return json(res, 201, resourceView(db.prepare('SELECT * FROM resources WHERE id=?').get(id), true, user.id));
         }
@@ -463,8 +494,11 @@ export function createApp(options = {}) {
           const user = authorize(req); rate(`write:${user.id}`, 60, 3600000); const row = owned(id, user);
           const draft = prepareDraft(await bodyOf(req), user);
           const latest = db.prepare('SELECT * FROM releases WHERE resource_id=? ORDER BY number DESC LIMIT 1').get(id);
+          const newRelease = draft.url !== releaseView(latest).url || draft.version !== latest.version;
+          if (!newRelease && draft.notes && draft.notes !== latest.notes)
+            fail(400, '更新说明随新版本发布，请先修改下载链接或版本名。');
           transaction(() => {
-            if (draft.url !== releaseView(latest).url || draft.version !== latest.version) addRelease(id, draft);
+            if (newRelease) addRelease(id, draft);
             db.prepare('UPDATE resources SET name=?,description=?,cover=?,updated_at=? WHERE id=?').run(draft.name, draft.description, draft.cover, Date.now(), id);
             if (draft.type !== row.type || draft.target_ids !== undefined) categories.save(id, draft.type, draft.target_ids || []);
             if (draft.image_ids !== undefined) uploads.setGallery(id, draft.image_ids);

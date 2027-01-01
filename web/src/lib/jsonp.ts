@@ -10,9 +10,9 @@
 // database bills for being awake and function egress is the priciest line on
 // the price list, while a CDN read is neither.
 
-type Resolver = (value: unknown) => void;
-
-const pending = new Map<string, Resolver[]>();
+// A retry can outlive a timed-out script, and the two scripts use the same key.
+// The JSONP body runs synchronously inside its own classic script.
+const pending = new WeakMap<Element, { key: string; receive: (value: unknown) => void }>();
 
 declare global {
   interface Window {
@@ -22,12 +22,10 @@ declare global {
 
 function ensureCallback() {
   if (typeof window === "undefined" || window.__be) return;
-  // One callback for every object, keyed by what was asked for, so several
-  // loads can be in flight without inventing a callback name per request.
   window.__be = (key, value) => {
-    const waiting = pending.get(key);
-    pending.delete(key);
-    waiting?.forEach((resolve) => resolve(value));
+    const script = document.currentScript;
+    const request = script && pending.get(script);
+    if (request && request.key === key) request.receive(value);
   };
 }
 
@@ -38,35 +36,40 @@ export interface JsonpOptions {
 }
 
 /**
- * Loads one storage object. Resolves `null` when it is not there — a stage with
- * no records has no board object, and that is a normal answer, not an error.
+ * Only an explicit null payload denotes absence. The script error event
+ * cannot distinguish a missing file from an interrupted connection.
  */
 export function loadJsonp<T>(base: string, key: string, options: JsonpOptions = {}): Promise<T | null> {
   const { freshness = 30_000, timeoutMs = 12_000 } = options;
-  if (!base) return Promise.resolve(null);
+  if (!base) return Promise.reject(new Error("尚未配置排行榜存储地址"));
+  if (typeof document === "undefined" || typeof window === "undefined")
+    return Promise.reject(new Error("当前环境无法读取排行榜"));
   ensureCallback();
 
-  return new Promise<T | null>((resolve) => {
+  return new Promise<T | null>((resolve, reject) => {
     let settled = false;
-    const finish = (value: T | null) => {
+    const finish = (value: T | null, error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       script.remove();
-      const waiting = (pending.get(key) ?? []).filter((item) => item !== onData);
-      if (waiting.length) pending.set(key, waiting);
-      else pending.delete(key);
-      resolve(value);
+      pending.delete(script);
+      if (error) reject(error);
+      else resolve(value);
     };
-    const onData = (value: unknown) => finish(value as T);
-
-    pending.set(key, [...(pending.get(key) ?? []), onData]);
-
     const script = document.createElement("script");
+    pending.set(script, {
+      key,
+      receive: (value) => value === undefined
+        ? finish(null, new Error("存储返回的内容无效，请重试"))
+        : finish(value as T | null),
+    });
     script.src = `${base}/${key}.js?t=${Math.floor(Date.now() / freshness)}`;
     script.async = true;
-    script.addEventListener("error", () => finish(null));
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    document.head.appendChild(script);
+    script.addEventListener("error", () => finish(null, new Error("未取得排行榜或分享数据，请检查网络后重试")));
+    script.addEventListener("load", () => finish(null, new Error("存储返回的内容无效，请重试")));
+    const timer = setTimeout(() => finish(null, new Error("读取超时，请重试")), timeoutMs);
+    try { document.head.appendChild(script); }
+    catch { finish(null, new Error("无法请求排行榜或分享数据，请重试")); }
   });
 }

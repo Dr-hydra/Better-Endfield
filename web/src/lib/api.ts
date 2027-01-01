@@ -10,7 +10,7 @@
 // rest of the app keeps seeing LeaderboardEntry.
 
 import { decodeSnapshot, encodeSnapshot, type TierName } from "./bec";
-import { dictionary, ensureIdSpace } from "./dict";
+import { dictionary, ensureIdSpace, stageCategory } from "./dict";
 import { loadJsonp } from "./jsonp";
 import type { CombatRecord } from "../types.combat";
 import type { BoardPayload, CategoryBoard, LeaderboardEntry, PublicRecord } from "../types";
@@ -31,7 +31,9 @@ function endpoint(path: string): string {
 }
 
 async function responseJson<T>(response: Response): Promise<T> {
-  const payload = (await response.json().catch(() => ({}))) as { message?: string } & T;
+  const payload = await response.json().catch(() => null);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload))
+    throw new Error("服务未返回有效的确认信息，请重试");
   if (!response.ok) throw new Error(payload.message || `请求失败（${response.status}）`);
   return payload;
 }
@@ -57,10 +59,12 @@ interface WireRow {
   du: number; dp: number; rd: number; dm: number; hc: number;
   ly: number; iv: number; sq: Array<[string, number, number]>; t: number;
   /** Owner-only: board opt-in and the moment it fell off every board. */
-  x?: boolean; f?: number; c?: string;
+  x?: boolean; f?: number; c?: string; r?: boolean; e?: number; pendingRemoval?: boolean;
 }
 
 function widen(row: WireRow, rank: number): LeaderboardEntry {
+  if (!row?.i || !row.d || !Number.isFinite(row.t) || !Number.isFinite(row.dp) || !Number.isFinite(row.du))
+    throw new Error("排行榜记录格式错误");
   return {
     shortId: row.i,
     rank,
@@ -76,9 +80,11 @@ function widen(row: WireRow, rank: number): LeaderboardEntry {
     layers: row.ly,
     idSpaceVersion: row.iv,
     squad: (row.sq ?? []).map(([charId, level, potential]) => ({ charId, level, potential })),
+    pendingRemoval: row.pendingRemoval === true,
     optIn: row.x !== false,
-    ranked: !row.f,
-    expireAt: row.f ? new Date(row.f).toISOString() : null,
+    ranked: row.r ?? (row.x !== false && !row.f),
+    expireAt: row.e ? new Date(row.e).toISOString() : row.e === undefined && row.f
+      ? new Date(row.f + 7 * 86400_000).toISOString() : null,
   };
 }
 
@@ -90,17 +96,30 @@ const widenAll = (rows: WireRow[] = []) => rows.map((row, index) => widen(row, i
 /** Per-category record counts; tells the nav which tabs have anything in them. */
 export async function getIndex(): Promise<Record<string, number>> {
   const payload = await loadJsonp<{ c?: Record<string, number> }>(STORAGE_BASE, "index", { freshness: 60_000 });
+  if (payload !== null && (!payload?.c || typeof payload.c !== "object" || Array.isArray(payload.c)
+      || Object.values(payload.c).some((count) => !Number.isSafeInteger(count) || count < 0)))
+    throw new Error("排行榜索引格式错误");
   return payload?.c ?? {};
 }
 
 /** Category overview: every stage with records, three names each. */
 export async function getCategoryBoard(categoryId: string): Promise<CategoryBoard> {
   const payload = await loadJsonp<{
-    t?: number;
+    c?: string; t?: number;
     s?: Record<string, { e: number; dps: WireRow[]; time: WireRow[] }>;
-  }>(STORAGE_BASE, `cat/${categoryId}`);
-  const stages: CategoryBoard["stages"] = {};
+  }>(STORAGE_BASE, `cat/${categoryId}`).catch(async (error) => {
+    // Older deployments do not write objects for empty categories.
+    const counts = await getIndex();
+    if (Object.hasOwn(counts, categoryId) && counts[categoryId] > 0) throw error;
+    return null;
+  });
+  if (payload !== null && (!payload?.s || typeof payload.s !== "object" || Array.isArray(payload.s)
+      || (payload.c !== undefined && payload.c !== categoryId)))
+    throw new Error("排行榜分类格式错误");
+  const stages: CategoryBoard["stages"] = Object.create(null);
   for (const [dungeonId, stage] of Object.entries(payload?.s ?? {})) {
+    if (!Number.isSafeInteger(stage?.e) || stage.e < 0 || !Array.isArray(stage.dps) || !Array.isArray(stage.time))
+      throw new Error("排行榜分类中的关卡格式错误");
     stages[dungeonId] = { entries: stage.e, dps: widenAll(stage.dps), time: widenAll(stage.time) };
   }
   return { categoryId, updatedAt: payload?.t ?? 0, stages };
@@ -108,10 +127,17 @@ export async function getCategoryBoard(categoryId: string): Promise<CategoryBoar
 
 /** One stage, the full twenty on both metrics. */
 export async function getBoard(dungeonId: string): Promise<BoardPayload | null> {
-  const payload = await loadJsonp<{ e: number; t: number; dps: WireRow[]; time: WireRow[] }>(
+  const payload = await loadJsonp<{ d?: string; e: number; t: number; dps: WireRow[]; time: WireRow[] }>(
     STORAGE_BASE, `stage/${dungeonId}`,
-  );
-  if (!payload) return null;
+  ).catch(async (error) => {
+    const category = stageCategory(dungeonId);
+    if (!category || (await getCategoryBoard(category.id)).stages[dungeonId]) throw error;
+    return null;
+  });
+  if (payload === null) return null;
+  if ((payload.d !== undefined && payload.d !== dungeonId) || !Number.isSafeInteger(payload.e) ||
+      payload.e < 0 || !Number.isFinite(payload.t) ||
+      !Array.isArray(payload.dps) || !Array.isArray(payload.time)) throw new Error("关卡榜单格式错误");
   return {
     dungeonId,
     entries: payload.e,
@@ -127,10 +153,13 @@ export async function getBoard(dungeonId: string): Promise<BoardPayload | null> 
  * than to the wrong entity, because the registry only ever appends.
  */
 export async function getPublicRecord(shortId: string): Promise<{ record: CombatRecord; meta: PublicRecord }> {
+  if (!/^[A-Za-z0-9_-]{6,32}$/.test(shortId)) throw new Error("分享链接无效");
   const payload = await loadJsonp<{
     i: string; d: string; n: string; a: string; b: string; ly: number; iv: number; t: number; p: string;
+    r?: boolean; e?: number;
   }>(STORAGE_BASE, `rec/${shortId}`, { freshness: 300_000 });
-  if (!payload) throw new Error("记录不存在或已过期");
+  if (payload === null) throw new Error("记录不存在或已过期");
+  if (payload?.i !== shortId || !payload.p || !Number.isFinite(payload.t)) throw new Error("公开记录响应不匹配，请重试");
   const record = decodeSnapshot(fromBase64Url(payload.p), await ensureIdSpace(), {
     schemaVersion: 1, gameVersion: "", hotfixVersion: "", sourceSha256: "",
   }, dictionary.zones as never);
@@ -145,7 +174,8 @@ export async function getPublicRecord(shortId: string): Promise<{ record: Combat
       layers: payload.ly,
       idSpaceVersion: payload.iv,
       uploadedAt: new Date(payload.t).toISOString(),
-      ranked: true,
+      ranked: payload.r,
+      expireAt: payload.e ? new Date(payload.e).toISOString() : null,
     },
   };
 }
@@ -165,12 +195,19 @@ export interface PublishArgs {
   optIn?: boolean;
 }
 
+const pendingUploads = new WeakMap<CombatRecord, string>();
+
 export async function publishRecord(args: PublishArgs): Promise<{ shortId: string; categoryId: string }> {
   const snapshot = encodeSnapshot(args.record, await ensureIdSpace(), { tier: args.tier ?? "complete" });
+  // A lost response after publication must not create a second share.
+  const requestId = pendingUploads.get(args.record) ?? globalThis.crypto?.randomUUID?.()
+    ?? globalThis.crypto?.getRandomValues?.(new Uint8Array(16)).join("-");
+  if (requestId) pendingUploads.set(args.record, requestId);
   const response = await fetch(endpoint("/records"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      requestId,
       payload: toBase64Url(snapshot),
       ownerToken: args.ownerToken,
       nickname: args.nickname,
@@ -183,12 +220,24 @@ export async function publishRecord(args: PublishArgs): Promise<{ shortId: strin
       })),
     }),
   });
-  return responseJson(response);
+  const result = await responseJson<{ shortId: string; categoryId: string }>(response);
+  if (typeof result.shortId !== "string" || !/^[A-Za-z0-9_-]{6,32}$/.test(result.shortId) ||
+      typeof result.categoryId !== "string" || !result.categoryId)
+    throw new Error("服务未确认分享编号，请重试");
+  if (pendingUploads.get(args.record) === requestId) pendingUploads.delete(args.record);
+  return result;
+}
+
+async function confirmed(response: Response) {
+  const result = await responseJson<{ ok: true }>(response);
+  if (result.ok !== true) throw new Error("服务未确认修改，请重试");
+  return result;
 }
 
 export async function myRecords(ownerToken: string): Promise<LeaderboardEntry[]> {
   const response = await fetch(endpoint(`/me/records?ownerToken=${encodeURIComponent(ownerToken)}`));
   const payload = await responseJson<{ records: WireRow[] }>(response);
+  if (!Array.isArray(payload.records)) throw new Error("分享列表格式错误");
   return payload.records.map((row, index) => widen(row, index + 1));
 }
 
@@ -198,7 +247,7 @@ export async function updateRecordVideo(shortId: string, ownerToken: string, bvi
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ownerToken, bvid }),
   });
-  return responseJson<{ ok: true }>(response);
+  return confirmed(response);
 }
 
 /** Leave or rejoin the board without deleting the share link. */
@@ -208,7 +257,7 @@ export async function setRecordRanked(shortId: string, ownerToken: string, optIn
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ownerToken, optIn }),
   });
-  return responseJson<{ ok: true }>(response);
+  return confirmed(response);
 }
 
 export async function deletePublicRecord(shortId: string, ownerToken: string) {
@@ -217,5 +266,5 @@ export async function deletePublicRecord(shortId: string, ownerToken: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ownerToken }),
   });
-  return responseJson<{ ok: true }>(response);
+  return confirmed(response);
 }

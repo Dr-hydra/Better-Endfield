@@ -119,6 +119,12 @@ class Baidu:
             raise DriveError("Baidu upload not confirmed")
         return result[0]
 
+    def remove(self, remote):
+        result = self.api("filemanager", {"opera": "delete"},
+                          {"async": 0, "filelist": json.dumps([str(self.root / remote)])})
+        if any(r.get("errno") for r in result.get("info", [])):
+            raise DriveError("Baidu deletion failed")
+
     def move(self, remote, ref, dest):
         current = self.lookup(remote)
         if current is None:

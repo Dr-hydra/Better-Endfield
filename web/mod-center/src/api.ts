@@ -1,3 +1,5 @@
+import { readLocal, saveLocal } from "./storage";
+
 export interface User { id: string; login: string; avatar: string; profile_url: string }
 export interface Upload { id: string; url: string; filename: string; size: number }
 export interface SocialStats { likes: number; comments: number; liked: boolean }
@@ -56,27 +58,62 @@ export function updateProfile(body: { login: string; avatar: string }, csrf: str
   return write<Session>("profile", "PUT", body, csrf);
 }
 
-async function resumableFileUpload(file: File, csrf: string, onProgress: (value: number) => void, onStatus?: (value: string) => void): Promise<Upload> {
-  type UploadSession = { id: string; offset: number; size: number; chunkSize: number };
+type UploadSession = { id: string; offset: number; size: number; chunkSize: number; completed?: Upload };
+const transientStorage = "浏览器存储不可用，当前页面可续传，刷新后进度可能丢失。";
+const badUploadResponse = "未能确认上传结果，请稍后重新选择同一文件。";
+
+async function resumableFileUpload(file: File, csrf: string, onProgress: (value: number) => void, onStatus?: (value: string) => void, account?: string): Promise<Upload> {
   const jsonRequest = async <T,>(path: string, method: string, body?: unknown): Promise<T> => {
     const response = await fetch(`${base}api/${path}`, { method, credentials: "same-origin", headers: { "X-CSRF-Token": csrf, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30000) });
-    const result = await response.json().catch(() => ({}));
+    const result = await response.json().catch(() => null);
+    if (!result || typeof result !== "object") throw new Error(badUploadResponse);
     if (!response.ok) throw Object.assign(new Error(result.error || "上传请求失败。"), { status: response.status });
     return result as T;
   };
-  const resumeKey = `endfield-upload:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
+  const legacyKey = `endfield-upload:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
+  const resumeKey = account ? `${legacyKey}:account:${encodeURIComponent(account)}` : legacyKey;
+  const validId = (id: string) => typeof id === "string" && /^[a-f0-9-]{36}$/.test(id);
+  const progress = async (id?: string) => {
+    const state = id
+      ? await jsonRequest<UploadSession>(`uploads/sessions/${id}`, "GET")
+      : await jsonRequest<UploadSession>("uploads/sessions", "POST", { filename: file.name, size: file.size });
+    if (!validId(state.id) || (id && state.id !== id) ||
+        (state.size !== undefined && state.size !== file.size) ||
+        !Number.isSafeInteger(state.offset) || state.offset < 0 || state.offset > file.size ||
+        (!state.completed && (!Number.isSafeInteger(state.chunkSize) || state.chunkSize < 1))) {
+      throw new Error(badUploadResponse);
+    }
+    return state;
+  };
   let session: UploadSession | undefined;
-  const previousId = localStorage.getItem(resumeKey);
-  if (previousId) {
-    try { session = await jsonRequest<UploadSession>(`uploads/sessions/${previousId}`, "GET"); }
-    catch { localStorage.removeItem(resumeKey); }
+  const stored = readLocal(resumeKey);
+  const previousId = stored ?? readLocal(legacyKey);
+  if (previousId && validId(previousId)) {
+    try {
+      session = await progress(previousId);
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (status !== 404 && status !== 410) throw new Error(badUploadResponse);
+      // The old unscoped key may still belong to another account.
+      if (stored) saveLocal(resumeKey, null);
+    }
   }
-  if (!session) {
-    session = await jsonRequest<UploadSession>("uploads/sessions", "POST", { filename: file.name, size: file.size });
-    localStorage.setItem(resumeKey, session.id);
-  }
+  const resumedLegacy = session && !stored;
+  session ??= await progress();
+  const persistent = saveLocal(resumeKey, session.id);
+  if (resumedLegacy && persistent) saveLocal(legacyKey, null);
+  const report = (value = "") => onStatus?.(value || (persistent ? "" : transientStorage));
+  const done = (result: Upload) => {
+    if (!result || result.id !== session.id || result.size !== file.size ||
+        typeof result.filename !== "string" || !result.url) throw new Error(badUploadResponse);
+    saveLocal(resumeKey, null);
+    if (resumedLegacy) saveLocal(legacyKey, null);
+    onProgress(100); onStatus?.("");
+    return result;
+  };
+  if (session.completed) return done(session.completed);
   let offset = session.offset, failures = 0;
-  onStatus?.(""); onProgress(0);
+  report(); onProgress(Math.floor(offset / file.size * 100));
   while (offset < file.size) {
     const end = Math.min(offset + session.chunkSize, file.size), chunk = file.slice(offset, end);
     try {
@@ -86,13 +123,16 @@ async function resumableFileUpload(file: File, csrf: string, onProgress: (value:
         xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(Object.assign(new Error("分片未被服务器确认。"), { status: xhr.status }));
         xhr.onerror = xhr.ontimeout = () => reject(new Error("网络暂时中断。")); xhr.send(chunk);
       });
-      const confirmed = await jsonRequest<UploadSession>(`uploads/sessions/${session.id}`, "GET");
-      offset = confirmed.offset; failures = 0; onStatus?.(""); onProgress(Math.floor(offset / file.size * 100));
+      const confirmed = await progress(session.id);
+      if (confirmed.completed) return done(confirmed.completed);
+      if (confirmed.offset <= offset) throw new Error(badUploadResponse);
+      offset = confirmed.offset; failures = 0; report(); onProgress(Math.floor(offset / file.size * 100));
     } catch (error) {
       // A response can be lost after the server has saved the chunk. Query its
       // committed offset before retrying so bytes are never appended twice.
       try {
-        const confirmed = await jsonRequest<UploadSession>(`uploads/sessions/${session.id}`, "GET");
+        const confirmed = await progress(session.id);
+        if (confirmed.completed) return done(confirmed.completed);
         if (confirmed.offset > offset) { offset = confirmed.offset; failures = 0; onProgress(Math.floor(offset / file.size * 100)); continue; }
       } catch { /* Keep the same session and retry after the backoff. */ }
       if ((error as { status?: number }).status === 403 || (error as { status?: number }).status === 413) throw error;
@@ -103,12 +143,18 @@ async function resumableFileUpload(file: File, csrf: string, onProgress: (value:
     }
   }
   onStatus?.("分片已全部确认，正在完成文件…");
-  const result = await jsonRequest<Upload>(`uploads/sessions/${session.id}/complete`, "POST");
-  localStorage.removeItem(resumeKey); onProgress(100); onStatus?.(""); return result;
+  try {
+    return done(await jsonRequest<Upload>(`uploads/sessions/${session.id}/complete`, "POST"));
+  } catch (error) {
+    const confirmed = await progress(session.id).catch(() => null);
+    if (confirmed?.completed) return done(confirmed.completed);
+    if ((error as { status?: number }).status) throw error;
+    throw new Error(badUploadResponse);
+  }
 }
 
-export function upload(file: File, kind: "image" | "file", csrf: string, onProgress: (value: number) => void, onStatus?: (value: string) => void): Promise<Upload> {
-  if (kind === "file") return resumableFileUpload(file, csrf, onProgress, onStatus);
+export function upload(file: File, kind: "image" | "file", csrf: string, onProgress: (value: number) => void, onStatus?: (value: string) => void, account?: string): Promise<Upload> {
+  if (kind === "file") return resumableFileUpload(file, csrf, onProgress, onStatus, account);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${base}api/uploads?kind=${kind}`); xhr.timeout = 900000;

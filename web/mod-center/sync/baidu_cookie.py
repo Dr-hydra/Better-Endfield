@@ -113,6 +113,9 @@ class BaiduCookie:
             raise DriveError("Baidu PCS upload not confirmed")
         return found[0]
 
+    def remove(self, remote):
+        self.call("remove", str(self.root / remote))
+
     def move(self, remote, ref, dest):
         current = self.lookup(remote)
         if current is None:

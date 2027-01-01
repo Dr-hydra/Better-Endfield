@@ -22,108 +22,125 @@
 // which is what makes the missing CORS headers irrelevant here.
 
 const zlib = require("node:zlib");
-const cloud = require("@cloudbase/node-sdk");
-
-const app = cloud.init({ env: cloud.SYMBOL_CURRENT_ENV });
-
 const BASE = String(process.env.COMBAT_STORAGE_BASE || "").replace(/\/$/, "");
 const BUCKET = String(process.env.COMBAT_BUCKET || "combat");
 /** Path segment guarding the private half; set from an env variable. */
 const DATA_KEY = String(process.env.COMBAT_DATA_KEY || "data");
 
-const publicPath = (key) => `${BUCKET}/${key}`;
-const privatePath = (key) => `${BUCKET}/${DATA_KEY}/${key}`;
+function createStore(app, base = BASE, request = fetch) {
+  const publicPath = (key) => `${BUCKET}/${key}`;
+  const privatePath = (key) => `${BUCKET}/${DATA_KEY}/${key}`;
 
-/**
- * `deleteFile` wants a fileID, not a path, and the SDK offers no way to build
- * one. `getUploadMetadata` returns the fileID for any path without uploading,
- * so one call on a cold container gives us the prefix for all of them.
- */
-let idPrefix = null;
-async function fileId(path) {
-  if (idPrefix === null) {
-    const probe = publicPath(".probe");
-    const meta = await app.getUploadMetadata({ cloudPath: probe });
-    const id = String(meta?.data?.fileId || "");
-    if (!id.endsWith(probe)) throw new Error("无法解析存储 fileID 前缀");
-    idPrefix = id.slice(0, id.length - probe.length);
+  /**
+   * `deleteFile` wants a fileID, not a path, and the SDK offers no way to build
+   * one. `getUploadMetadata` returns the fileID for any path without uploading,
+   * so one call on a cold container gives us the prefix for all of them.
+   */
+  let idPrefix = null;
+  async function fileId(path) {
+    if (idPrefix === null) {
+      const probe = publicPath(".probe");
+      const meta = await app.getUploadMetadata({ cloudPath: probe });
+      const id = String(meta?.data?.fileId || "");
+      if (!id.endsWith(probe)) throw new Error("无法解析存储 fileID 前缀");
+      idPrefix = id.slice(0, id.length - probe.length);
+    }
+    return idPrefix + path;
   }
-  return idPrefix + path;
-}
 
-/**
- * There is a CDN in front of the bucket, and it will happily serve a copy of
- * an object from seconds ago even though the object says `no-cache`. That is
- * fine for the browser and fatal here: this function read-modify-writes its own
- * state, and one stale read silently drops whatever the previous write added.
- * A unique query makes it a different cache key, so the read reaches the origin.
- */
-async function readPath(path, { fresh = false } = {}) {
-  if (!BASE) throw new Error("未配置 COMBAT_STORAGE_BASE");
-  const url = fresh ? `${BASE}/${path}?t=${Date.now()}-${Math.random().toString(36).slice(2)}` : `${BASE}/${path}`;
-  const response = await fetch(url, { cache: "no-store" });
-  if (response.status === 404 || response.status === 403) return null;
-  if (!response.ok) throw new Error(`存储读取失败（${response.status}）`);
-  return Buffer.from(await response.arrayBuffer());
-}
-
-async function writePath(path, body) {
-  await app.uploadFile({ cloudPath: path, fileContent: body });
-}
-
-/** Private JSON, gzip on the wire and at rest. Missing objects read as null. */
-async function readPrivate(key) {
-  const raw = await readPath(privatePath(key), { fresh: true });
-  if (!raw) return null;
-  try {
-    return JSON.parse(zlib.gunzipSync(raw).toString("utf8"));
-  } catch {
-    // Not gzip: an object written before compression was turned on.
-    return JSON.parse(raw.toString("utf8"));
+  /**
+   * There is a CDN in front of the bucket, and it will happily serve a copy of
+   * an object from seconds ago even though the object says `no-cache`. That is
+   * fine for the browser and fatal here: this function read-modify-writes its own
+   * state, and one stale read silently drops whatever the previous write added.
+   * A unique query makes it a different cache key, so the read reaches the origin.
+   */
+  async function readPath(path, { fresh = false } = {}) {
+    if (!base) throw new Error("未配置 COMBAT_STORAGE_BASE");
+    const url = fresh ? `${base}/${path}?t=${Date.now()}-${Math.random().toString(36).slice(2)}` : `${base}/${path}`;
+    let response = await request(url, { cache: "no-store" });
+    if (response.status === 403) {
+      // Some buckets mask missing paths as 403. Only a confirmed miss may
+      // initialise a new document, never a permissions or transport error.
+      const id = await fileId(path);
+      const result = await app.getTempFileURL({
+        fileList: [{ fileID: id, urlType: "COS_URL", maxAge: 60 }],
+      });
+      const file = result?.fileList?.[0];
+      if (file?.fileID !== id) throw new Error("无法确认存储对象的读取权限");
+      if (file.code === "STORAGE_FILE_NONEXIST") return null;
+      if (file.code !== "SUCCESS" || !file.tempFileURL) throw new Error("存储读取被拒绝（403）");
+      response = await request(file.tempFileURL, { cache: "no-store", redirect: "error" });
+    }
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`存储读取失败（${response.status}）`);
+    return Buffer.from(await response.arrayBuffer());
   }
+
+  async function writePath(path, body) {
+    const result = await app.uploadFile({ cloudPath: path, fileContent: body });
+    if (!result?.fileID || result.code) throw new Error("存储写入未确认");
+  }
+
+  /** Private JSON, gzip on the wire and at rest. Missing objects read as null. */
+  async function readPrivate(key) {
+    const raw = await readPath(privatePath(key), { fresh: true });
+    if (!raw) return null;
+    // Accept old uncompressed JSON, never reinterpret a failed gzip stream.
+    const bytes = raw[0] === 0x1f && raw[1] === 0x8b ? zlib.gunzipSync(raw) : raw;
+    const document = JSON.parse(bytes.toString("utf8"));
+    if (!document || typeof document !== "object" || Array.isArray(document))
+      throw new Error("存储对象格式错误，已保留原数据");
+    return document;
+  }
+
+  async function writePrivate(key, value) {
+    await writePath(privatePath(key), zlib.gzipSync(Buffer.from(JSON.stringify(value), "utf8"), { level: 6 }));
+  }
+
+  /**
+   * Public JSONP. The body is `__be("<key>", <json>)` — one global callback for
+   * every object, keyed by what was asked for, so the client can have several
+   * loads in flight without a callback-name scheme.
+   *
+   * The `.js` extension is what makes the bucket answer with a JavaScript
+   * content type; an object served as `application/json` is dropped by Chrome's
+   * opaque-response blocking before it ever executes.
+   */
+  async function writeScript(key, value) {
+    const body = `__be(${JSON.stringify(key)},${JSON.stringify(value)});\n`;
+    await writePath(publicPath(`${key}.js`), Buffer.from(body, "utf8"));
+  }
+
+  async function removeObjects(paths) {
+    if (!paths.length) return;
+    const fileList = await Promise.all(paths.map(fileId));
+    const result = await app.deleteFile({ fileList });
+    if (result?.code || !fileList.every((id) => result?.fileList?.some((item) =>
+      item.fileID === id && (item.code === "SUCCESS" || item.code === "STORAGE_FILE_NONEXIST"))))
+      throw new Error("删除未完成，可重试");
+  }
+
+  const removeScript = (key) => removeObjects([publicPath(`${key}.js`)]);
+  const removePrivate = (key) => removeObjects([privatePath(key)]);
+
+  /** Reads a published JSONP object back. The body is `__be("<key>",<json>);`. */
+  async function readScript(key) {
+    const raw = await readPath(publicPath(`${key}.js`), { fresh: true });
+    if (!raw) return null;
+    const text = raw.toString("utf8");
+    const prefix = "__be(" + JSON.stringify(key) + ",";
+    const body = text.trim();
+    if (!body.startsWith(prefix) || !body.endsWith(");")) throw new Error("公开对象格式错误");
+    const value = JSON.parse(body.slice(prefix.length, -2));
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("公开对象数据损坏");
+    return value;
+  }
+
+  return {
+    BUCKET, readPrivate, writePrivate, writeScript, readScript, removeScript,
+    removePrivate, removeObjects, publicPath, privatePath,
+  };
 }
 
-async function writePrivate(key, value) {
-  await writePath(privatePath(key), zlib.gzipSync(Buffer.from(JSON.stringify(value), "utf8"), { level: 6 }));
-}
-
-/**
- * Public JSONP. The body is `__be("<key>", <json>)` — one global callback for
- * every object, keyed by what was asked for, so the client can have several
- * loads in flight without a callback-name scheme.
- *
- * The `.js` extension is what makes the bucket answer with a JavaScript
- * content type; an object served as `application/json` is dropped by Chrome's
- * opaque-response blocking before it ever executes.
- */
-async function writeScript(key, value) {
-  const body = `__be(${JSON.stringify(key)},${JSON.stringify(value)});\n`;
-  await writePath(publicPath(`${key}.js`), Buffer.from(body, "utf8"));
-}
-
-async function removeObjects(paths) {
-  if (!paths.length) return;
-  const fileList = await Promise.all(paths.map(fileId));
-  await app.deleteFile({ fileList });
-}
-
-const removeScript = (key) => removeObjects([publicPath(`${key}.js`)]);
-const removePrivate = (key) => removeObjects([privatePath(key)]);
-
-/** Reads a published JSONP object back. The body is `__be("<key>",<json>);`. */
-async function readScript(key) {
-  const raw = await readPath(publicPath(`${key}.js`), { fresh: true });
-  if (!raw) return null;
-  const text = raw.toString("utf8");
-  const start = text.indexOf(",");
-  const end = text.lastIndexOf(")");
-  if (start < 0 || end < start) return null;
-  try { return JSON.parse(text.slice(start + 1, end)); } catch { return null; }
-}
-
-module.exports = {
-  app, BUCKET, BASE,
-  publicPath, privatePath,
-  readPrivate, writePrivate,
-  writeScript, readScript, removeScript, removePrivate, removeObjects,
-};
+module.exports = { createStore };

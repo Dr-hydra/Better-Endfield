@@ -82,6 +82,30 @@ def public_files(data):
         yield Item(str(path), data / "uploads" / row["upload"], row["upload"], row["size"], "public")
 
 
+def deleted_release_files(data):
+    """Only explicit release deletions authorize removing a public mirror copy."""
+    db = connect(data)
+    try:
+        # The worker may be upgraded before the website creates this table.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deleted_release_files'").fetchone():
+            return
+        for row in db.execute("SELECT file_id,resource_id,number FROM deleted_release_files"):
+            yield row["file_id"], row["resource_id"][:8], str(row["number"]).zfill(2)
+    finally:
+        db.close()
+
+
+def is_deleted_release(remote, upload, deleted):
+    # Existing ledgers store the upload ID, not the release ID. Work suffix and
+    # sequence number are stable across renames, target changes and shared files.
+    path = PurePosixPath(remote)
+    if len(path.parts) < 5 or path.parts[0] != PUBLIC or ".." in path.parts:
+        return False
+    work = re.search(r" \[([a-f0-9]{8})\]$", path.parent.parent.name)
+    number = path.parent.name.partition(" ")[0]
+    return bool(work and (upload, work[1], number) in deleted)
+
+
 def release_files(outbox):
     # Re-publishing a tag replaces that tag's assets. Expiry of the local
     # handoff does not request deletion of already mirrored release history.

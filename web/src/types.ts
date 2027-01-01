@@ -84,6 +84,7 @@ export interface LeaderboardEntry {
   ranked?: boolean;
   /** Present on /me/records: whether the uploader wants it on a board at all. */
   optIn?: boolean;
+  pendingRemoval?: boolean;
   expireAt?: string | null;
   example?: boolean;
 }
@@ -114,7 +115,7 @@ export interface PublicRecord {
   avatar?: string;
   bvid?: string;
   uploadedAt: string;
-  ranked: boolean;
+  ranked?: boolean;
   expireAt?: string | null;
 }
 
@@ -161,6 +162,8 @@ export interface GachaSnapshotStar {
   pity: number;
   carryPity: number;
   isUp: boolean;
+  /** Older v1 snapshots had only isUp. Explicit false means no reliable UP data. */
+  isUpKnown?: boolean;
   isFree: boolean;
   seqId: string;
   gachaTs: string | null;

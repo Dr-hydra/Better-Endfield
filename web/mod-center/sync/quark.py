@@ -116,6 +116,10 @@ class Quark:
                 return existing[0]
         raise DriveError("Quark upload not confirmed")
 
+    def remove(self, remote):
+        path = self.root / remote
+        self.api("fs/remove", {"dir": str(path.parent), "names": [path.name]})
+
     def move(self, remote, ref, dest):
         current = self.lookup(remote)
         if current is None:

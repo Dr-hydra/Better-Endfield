@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   CombatSchemaError,
@@ -158,6 +159,19 @@ function validRecord() {
 }
 
 describe("schema 15 parser", () => {
+  const nativeFixture = process.env.BE_NATIVE_COMBAT_RECORD;
+  it.skipIf(!nativeFixture)("reads the matching native writer fixture without converting it", () => {
+    const record = parseCombatRecord(readFileSync(nativeFixture!, "utf8"));
+    expect(record).toMatchObject({
+      totalDamage: 200, hitCount: 2, dps: 20, durationSeconds: 10,
+      completeness: { dropped: 1, omittedDamage: 1, queued: 1 },
+    });
+    expect(record.events).toHaveLength(1);
+    expect(record.characters.chr_main.damageByCategory[2]).toBe(100);
+    expect(record.rdpsCharacters.chr_main.damage).toBeCloseTo(70);
+    expect(record.rdpsCharacters.chr_assist.damage).toBeCloseTo(30);
+  });
+
   it("accepts a complete latest record", () => {
     const record = parseCombatRecord(JSON.stringify(validRecord()));
     expect(record.schemaVersion).toBe(15);
@@ -168,11 +182,63 @@ describe("schema 15 parser", () => {
     expect(record.zones[0].name).toBe("NormalCalcZone");
   });
 
+  it("resolves older damage masks in native order and accepts an unassigned manual battle", () => {
+    for (const [skillId, decorateMask, category] of [
+      ["chr_test_attack1_ult", 1 << 7, 2], ["unknown", (1 << 8) | (1 << 13), 3],
+      ["unknown", 1 << 29, 4], ["unknown", 1 << 7, 0],
+      ["chr_test_normal_skill", 0, 1], ["unknown", 0, 5],
+    ] as const) {
+      const source = validRecord();
+      source.battle.dungeonId = "";
+      const effects = source.effects.map(effect => effect.type === "damage" ? { ...effect, skillId, decorateMask } : effect);
+      const result = parseCombatRecord(JSON.stringify({ ...source, effects }));
+      expect(result.characters.chr_test.damageByCategory[category]).toBe(1000);
+    }
+    const raw = validRecord() as Record<string, unknown>;
+    delete (raw.battle as Record<string, unknown>).dungeonId;
+    expect(() => parseCombatRecord(JSON.stringify(raw))).toThrow(/dungeonId/);
+  });
+
   it("rejects older schemas", () => {
-    for (const schemaVersion of [12, 13]) {
+    for (const schemaVersion of [11, 12, 13, 14]) {
       const value = { ...validRecord(), schemaVersion };
       expect(() => parseCombatRecord(JSON.stringify(value))).toThrow(CombatSchemaError);
     }
+  });
+
+  it("honors the native damage category and completes totals from an explicitly truncated ledger", () => {
+    const raw = validRecord();
+    const value = {
+      ...raw,
+      summary: { ...raw.summary, totalDamage: 3000, hitCount: 4, criticalCount: 2 },
+      completeness: { queued: 4, dropped: 1, omittedDamage: 3, omittedActions: 0, omittedStatuses: 0, truncatedAttribution: 2 },
+      effects: raw.effects.map(effect => effect.type === "damage" ? { ...effect, category: "ultimate" } : effect),
+    };
+    const result = parseCombatRecord(JSON.stringify(value));
+    expect(result).toMatchObject({ totalDamage: 3000, hitCount: 4, criticalCount: 2, dps: 300, completeness: value.completeness });
+    expect(result.characters.chr_test.damageByCategory[2]).toBe(1000);
+    expect(result.events).toHaveLength(1);
+    expect(parseCombatRecord(JSON.stringify({ ...value, completeness: undefined })).totalDamage).toBe(1000);
+  });
+
+  it("handles missing optional dictionaries but preserves numeric and reference validation", () => {
+    const value = validRecord();
+    expect(parseCombatRecord(JSON.stringify({ ...value, dictionary: undefined })).zones).toEqual([]);
+    expect(() => parseCombatRecord(JSON.stringify({ ...value, dictionary: [] }))).toThrow(/dictionary/);
+    expect(() => parseCombatRecord(JSON.stringify({ ...value, actions: [...value.actions, ...value.actions] }))).toThrow(/重复/);
+    expect(() => parseCombatRecord(JSON.stringify({ ...value, effects: [{ ...value.effects[0], value: null }] }))).toThrow(/value/);
+    expect(() => parseCombatRecord(JSON.stringify({ ...value, completeness: { dropped: -1 } }))).toThrow(/dropped/);
+  });
+
+  it("keeps the first apply time when a buff instance refreshes", () => {
+    const raw = validRecord();
+    const result = parseCombatRecord(JSON.stringify({ ...raw, effects: [
+      { ...raw.effects[1], time: 1 },
+      { ...raw.effects[1], id: 7, type: "statusRefresh", time: 3 },
+      { ...raw.effects[2], time: 5 },
+    ] }));
+    expect(result.buffIntervals).toHaveLength(1);
+    expect(result.buffIntervals[0]).toMatchObject({ start: 1, end: 5 });
   });
 
   it("builds action clips carrying their hits", () => {

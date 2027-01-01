@@ -79,12 +79,20 @@ const SKILL_CATEGORY_INDEX: Record<string, number> = Object.fromEntries(
   SKILL_CATEGORIES.map((category, index) => [category.id, index]),
 );
 
-export function skillCategoryFromId(skillId: string): number {
-  if (/_attack\d*$/.test(skillId) || /_attack\d*_/.test(skillId)) return SKILL_CATEGORY_INDEX.attack;
-  if (skillId.includes("_normal_skill")) return SKILL_CATEGORY_INDEX.skill;
-  if (skillId.includes("_ultimate")) return SKILL_CATEGORY_INDEX.ultimate;
+// Keep the fallback for older schema 15 events in sync with damage_category.h.
+// Transformed attacks can still have the ordinary attack bit.
+export function skillCategoryFromId(skillId: string, decorateMask = 0): number {
   if (skillId.includes("_combo_skill")) return SKILL_CATEGORY_INDEX.combo;
+  if (skillId.includes("_ultimate") || (skillId.includes("_attack") && skillId.endsWith("_ult")))
+    return SKILL_CATEGORY_INDEX.ultimate;
   if (skillId.includes("_talent") || skillId.includes("passive")) return SKILL_CATEGORY_INDEX.passive;
+  if (decorateMask & (1 << 13)) return SKILL_CATEGORY_INDEX.combo;
+  if (decorateMask & (1 << 9)) return SKILL_CATEGORY_INDEX.ultimate;
+  if (decorateMask & (1 << 8)) return SKILL_CATEGORY_INDEX.skill;
+  if (decorateMask & (1 << 7)) return SKILL_CATEGORY_INDEX.attack;
+  if (decorateMask & (1 << 29)) return SKILL_CATEGORY_INDEX.passive;
+  if (skillId.includes("_normal_skill")) return SKILL_CATEGORY_INDEX.skill;
+  if (skillId.includes("_attack")) return SKILL_CATEGORY_INDEX.attack;
   return SKILL_CATEGORY_INDEX.other;
 }
 
@@ -195,11 +203,14 @@ function analyze(raw: CombatRecordRaw, dictionary?: CombatDictionary): CombatRec
   const durationSeconds = raw.battle.durationSeconds;
   const squadIds = new Set(raw.squad.map((member) => member.charId));
   const { categoryBySkill, ownerBySkill } = skillMetadata(dictionary);
-  const categoryOf = (skillId: string) => categoryBySkill.get(skillId) ?? skillCategoryFromId(skillId);
+  const categoryOf = (skillId: string, mask?: number) => {
+    const category = skillCategoryFromId(skillId, mask);
+    return category === SKILL_CATEGORY_INDEX.other ? categoryBySkill.get(skillId) ?? category : category;
+  };
 
-  const characters: Record<string, CharacterAggregate> = {};
-  const rdpsCharacters: Record<string, CharacterAggregate> = {};
-  const skills: Record<string, SkillAggregate> = {};
+  const characters: Record<string, CharacterAggregate> = Object.create(null);
+  const rdpsCharacters: Record<string, CharacterAggregate> = Object.create(null);
+  const skills: Record<string, SkillAggregate> = Object.create(null);
   const events: DamageEvent[] = [];
   let totalDamage = 0;
   let hitCount = 0;
@@ -225,13 +236,16 @@ function analyze(raw: CombatRecordRaw, dictionary?: CombatDictionary): CombatRec
     if (effect.type !== "damage") continue;
     const amount = Math.abs(Number(effect.value) || 0);
     const skillId = effect.skillId || effect.ledger?.originSkillId || "<unknown>";
-    const runtimeActor = effect.creditedActorId || effect.sourceId;
-    const dictionaryActor = ownerBySkill.get(skillId);
+    const actor = effect.creditedActorId || effect.sourceId;
+    const runtimeActor = squadIds.has(actor) ? actor : actor.replace(/_\d+$/, "");
+    const dictionaryActor = effect.actorAttribution === "unknown" ? undefined : ownerBySkill.get(skillId);
     const attackerId = runtimeActor && squadIds.has(runtimeActor)
       ? runtimeActor
       : dictionaryActor && squadIds.has(dictionaryActor) ? dictionaryActor : "<unknown>";
     const critical = Boolean(effect.critical);
-    const category = categoryOf(skillId);
+    const declared = effect.category === "basic_attack" ? "attack" : effect.category;
+    const category = declared && Object.hasOwn(SKILL_CATEGORY_INDEX, declared)
+      ? SKILL_CATEGORY_INDEX[declared] : categoryOf(skillId, effect.decorateMask);
     totalDamage += amount;
     hitCount += 1;
     if (critical) criticalCount += 1;
@@ -350,7 +364,7 @@ function analyze(raw: CombatRecordRaw, dictionary?: CombatDictionary): CombatRec
     .map((action: CombatAction) => {
       const hits = eventsByAction.get(action.id) ?? [];
       const skillId = action.skillId || "";
-      const category = skillId ? categoryOf(skillId) : SKILL_CATEGORY_INDEX.other;
+      const category = skillId ? (skills[skillId]?.category ?? categoryOf(skillId)) : SKILL_CATEGORY_INDEX.other;
       const end = action.end ?? action.observedUntil ?? action.start;
       return {
         id: action.id,
@@ -486,6 +500,14 @@ function analyze(raw: CombatRecordRaw, dictionary?: CombatDictionary): CombatRec
     };
   }).sort((a, b) => b.credited - a.credited);
 
+  if (raw.completeness?.omittedDamage) {
+    // Only recorded totals cover omitted hits. Keep charts limited to the
+    // individual events actually present and flag the gap in the detail view.
+    totalDamage = Math.max(totalDamage, raw.summary.totalDamage);
+    hitCount = Math.max(hitCount, raw.summary.hitCount);
+    criticalCount = Math.max(criticalCount, raw.summary.criticalCount);
+  }
+  if (!Number.isFinite(totalDamage / durationSeconds)) throw new CombatSchemaError("战报伤害数据超出范围");
   return {
     ...raw,
     provenance: "events",
@@ -507,7 +529,7 @@ function analyze(raw: CombatRecordRaw, dictionary?: CombatDictionary): CombatRec
     staggerIntervals,
     fieldSegments,
     contributors,
-    zones: raw.dictionary.zones ?? [],
+    zones: raw.dictionary?.zones ?? [],
   };
 }
 
@@ -521,15 +543,29 @@ export function parseCombatRecordObject(raw: unknown, dictionary?: CombatDiction
   for (const field of ["squad", "actions", "effects"] as const) {
     if (!Array.isArray(raw[field])) throw new CombatSchemaError(`schema ${SUPPORTED_SCHEMA} 必须包含 ${field}`);
   }
-  for (const field of ["battle", "dictionary", "summary"] as const) {
+  for (const field of ["battle", "summary"] as const) {
     if (!isObject(raw[field])) throw new CombatSchemaError(`schema ${SUPPORTED_SCHEMA} 必须包含 ${field}`);
+  }
+  if (raw.dictionary !== undefined && (!isObject(raw.dictionary) ||
+      (raw.dictionary.zones !== undefined && !Array.isArray(raw.dictionary.zones))))
+    throw new CombatSchemaError("dictionary 无效");
+  if (raw.completeness !== undefined) {
+    if (!isObject(raw.completeness)) throw new CombatSchemaError("completeness 无效");
+    for (const key of ["queued", "dropped", "omittedDamage", "omittedActions", "omittedStatuses", "truncatedAttribution"]) {
+      const n = raw.completeness[key];
+      if (n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0))
+        throw new CombatSchemaError(`completeness.${key} 无效`);
+    }
   }
   const battle = raw.battle as Record<string, unknown>;
   const summary = raw.summary as Record<string, unknown>;
+  finiteNumber(battle.sessionId, "battle.sessionId");
+  finiteNumber(battle.startedUnixSeconds, "battle.startedUnixSeconds");
   if (finiteNumber(battle.durationSeconds, "battle.durationSeconds") <= 0) {
     throw new CombatSchemaError("战斗时长必须大于 0");
   }
-  if (typeof battle.dungeonId !== "string" || !battle.dungeonId) {
+  // A manual open-world capture can have no dungeon. It is still analysable.
+  if (typeof battle.dungeonId !== "string") {
     throw new CombatSchemaError("battle.dungeonId 缺失");
   }
   for (const field of ["totalDamage", "dps", "rdps", "hitCount", "criticalCount"] as const) {
@@ -549,6 +585,7 @@ export function parseCombatRecordObject(raw: unknown, dictionary?: CombatDiction
     if (typeof action.actorId !== "string" || typeof action.type !== "string") {
       throw new CombatSchemaError(`actions[${index}] 缺少操作主体或类型`);
     }
+    if (actionIds.has(id)) throw new CombatSchemaError(`actions[${index}] 操作编号重复`);
     actionIds.add(id);
   }
   for (const [index, effect] of (raw.effects as unknown[]).entries()) {
@@ -564,6 +601,7 @@ export function parseCombatRecordObject(raw: unknown, dictionary?: CombatDiction
     if (typeof effect.type !== "string" || typeof effect.sourceId !== "string") {
       throw new CombatSchemaError(`effects[${index}] 缺少结果类型或来源`);
     }
+    if (effect.type === "damage") finiteNumber(effect.value, `effects[${index}].value`);
     if (effect.type === "statusApply" || effect.type === "statusRefresh" || effect.type === "statusRemove") {
       unsignedIntegerString(effect.statusInstanceId, `effects[${index}].statusInstanceId`);
     }

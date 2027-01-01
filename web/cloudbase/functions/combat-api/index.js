@@ -17,7 +17,7 @@
 const crypto = require("node:crypto");
 const zlib = require("node:zlib");
 
-const store = require("./store");
+const { createStore } = require("./store");
 const boards = require("./board");
 const STAGE_MAP = require("./stage-map.json");
 
@@ -67,7 +67,7 @@ const methodOf = (event) => String(event.httpMethod || event.method || "GET").to
 const queryOf = (event) => event.queryStringParameters || event.queryString || {};
 const sha256 = (value) => crypto.createHash("sha256").update(String(value)).digest("hex");
 const shortId = () => crypto.randomBytes(9).toString("base64url");
-const categoryOf = (dungeonId) => STAGE_MAP[dungeonId] || OTHER_CATEGORY;
+const categoryOf = (dungeonId) => Object.hasOwn(STAGE_MAP, dungeonId) ? STAGE_MAP[dungeonId] : OTHER_CATEGORY;
 
 function normalizeBvid(value) {
   const text = String(value || "").trim();
@@ -131,271 +131,402 @@ function readHead(payload) {
 const categoryKey = (categoryId) => `cat/${categoryId}.json`;
 const ownerKey = (ownerHash) => `own/${ownerHash}.json`;
 
-const readCategory = async (categoryId) => (await store.readPrivate(categoryKey(categoryId)))?.rows ?? [];
-const readOwner = async (ownerHash) => (await store.readPrivate(ownerKey(ownerHash)))?.rows ?? [];
 
-/**
- * Rewrite what one write actually changed: the private row file, the category
- * overview, and the board of every stage named in `touched`. Rewriting all of
- * a category's stages would be up to 49 objects for a one-row edit.
- *
- * A stage whose last row just went away gets its board object deleted rather
- * than left behind as a page that says nothing.
- */
-async function republish(categoryId, rows, touched) {
-  await store.writeScript(`cat/${categoryId}`, boards.categoryBoard(categoryId, rows));
-  const grouped = boards.groupByStage(rows);
-  await Promise.all([...new Set(touched)].map((dungeonId) => {
-    const stageRows = grouped.get(dungeonId);
-    return stageRows
-      ? store.writeScript(`stage/${dungeonId}`, boards.stageBoard(dungeonId, stageRows))
-      : store.removeScript(`stage/${dungeonId}`).catch(() => undefined);
-  }));
-  await refreshIndex(categoryId, rows.length);
-}
+const { isDeepStrictEqual } = require("node:util");
 
-/**
- * Read-modify-write of one category's rows, then republish what it feeds.
- *
- * Object storage has no compare-and-set, so two uploads landing on the same
- * category in the same instant can still lose one. Writing and then reading
- * back turns that from a silent loss into a retry: if our change is not in the
- * settled copy, someone else's write landed on top and we redo it against the
- * new state. `apply` therefore has to work from whatever it is handed.
- */
-async function mutateCategory(categoryId, apply, verify, touched) {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const rows = apply(await readCategory(categoryId));
-    await store.writePrivate(categoryKey(categoryId), { rows });
-    const settled = await readCategory(categoryId);
-    if (verify(settled)) {
-      await republish(categoryId, settled, touched);
-      return settled;
+function createHandler(store) {
+  async function readRows(key) {
+    const doc = await store.readPrivate(key);
+    if (doc === null) {
+      const category = /^cat\/([^/]+)\.json$/.exec(key)?.[1];
+      if (category && (await readIndex()).c[category] > 0)
+        throw new Error("索引中的分类记录暂时不可读，已停止写入");
+      return { rows: [] };
     }
-  }
-  throw new Error("存储写入冲突，请稍后重试");
-}
-
-/** Per-category totals, so the browser can tell which tabs have anything in them. */
-async function refreshIndex(categoryId, count) {
-  const index = (await store.readPrivate("index.json")) || { c: {} };
-  if (count > 0) index.c[categoryId] = count;
-  else delete index.c[categoryId];
-  index.t = Date.now();
-  await store.writePrivate("index.json", index);
-  await store.writeScript("index", index);
-}
-
-// ---------------------------------------------------------------------------
-// handlers
-
-async function ingest(body) {
-  const payload = String(body.payload || "");
-  const ownerToken = String(body.ownerToken || "");
-  if (ownerToken.length < 32) throw new Error("缺少 owner token");
-  if (!payload) throw new Error("缺少快照数据");
-  if (payload.length > MAX_PAYLOAD_CHARS) throw new Error("快照过大");
-  if (!/^[A-Za-z0-9_-]+$/.test(payload)) throw new Error("快照不是 base64url");
-
-  const dungeonId = String(body.dungeonId || "").slice(0, 64);
-  if (!/^[A-Za-z0-9_]{1,64}$/.test(dungeonId)) throw new Error("关卡 id 无效");
-
-  const head = readHead(payload);
-  const ownerHash = sha256(ownerToken);
-  const mine = await readOwner(ownerHash);
-  if (mine.length >= MAX_SHARES) {
-    throw new Error(`分享数量已达上限（${MAX_SHARES} 条），请先在云存档页删除旧分享`);
+    if (!Array.isArray(doc?.rows) || doc.rows.some((row) => !row || !row.i || !row.d || !row.o)
+        || new Set(doc.rows.map((row) => row.i)).size !== doc.rows.length)
+      throw new Error("存储列表格式错误，已保留原数据");
+    return doc;
   }
 
-  const categoryId = categoryOf(dungeonId);
-  const row = {
-    i: shortId(),
-    d: dungeonId,
-    // Full owner hash: it is what dedupes a board to one entry per player, and
-    // what lets pruning find the owner file of a record it just deleted. It
-    // only ever lives in the private half, and it is not a credential — writes
-    // are authorised by the token, which this is the hash of.
-    o: ownerHash,
-    n: String(body.nickname || "匿名玩家").slice(0, 32),
-    a: String(body.avatar || "").slice(0, 512),
-    b: normalizeBvid(body.bvid),
-    du: head.durationSeconds,
-    dp: head.dps,
-    rd: head.rdps,
-    dm: head.totalDamage,
-    hc: head.hitCount,
-    ly: head.layers,
-    iv: head.idSpaceVersion,
-    sq: Array.isArray(body.squad)
-      ? body.squad.slice(0, 8).map((member) => [
-        String(member?.charId || "").slice(0, 64),
-        Number(member?.level) || 0,
-        Number(member?.potential) || 0,
-      ])
-      : [],
-    t: Date.now(),
-    // Sharing joins the board unless the uploader says otherwise; the toggle
-    // afterwards lives in 我的分享管理.
-    x: body.optIn !== false,
-    f: 0,
-  };
+  async function readIndex() {
+    const doc = await store.readPrivate("index.json");
+    if (doc === null) return { c: {} };
+    if (!doc?.c || typeof doc.c !== "object" || Array.isArray(doc.c)
+        || Object.values(doc.c).some((count) => !Number.isSafeInteger(count) || count < 0))
+      throw new Error("排行榜索引格式错误，已保留原数据");
+    return doc;
+  }
 
-  // The record object first: a row pointing at a record that is not there yet
-  // would be a broken link on the board for as long as the rest takes.
-  await store.writeScript(`rec/${row.i}`, {
-    i: row.i, d: dungeonId, n: row.n, a: row.a, b: row.b,
-    ly: row.ly, iv: row.iv, t: row.t, p: payload,
-  });
+  // Serialise mutations inside one function instance. The storage API has no
+  // atomic compare-and-set across containers. Recheck before committing and
+  // verify the full version, including other users' rows, after writing it.
+  let writers = Promise.resolve();
+  function serial(operation) {
+    const result = writers.then(operation);
+    writers = result.catch(() => {});
+    return result;
+  }
 
-  await mutateCategory(
-    categoryId,
-    (rows) => [...rows.filter((item) => item.i !== row.i), row],
-    (rows) => rows.some((item) => item.i === row.i),
-    [dungeonId],
-  );
-  await store.writePrivate(ownerKey(ownerHash), { rows: [...mine, { ...row, c: categoryId }] });
+  async function revise(key, change) {
+    const read = key === "index.json" ? readIndex : () => readRows(key);
+    for (let attempt = 0; attempt < 3; ++attempt) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 15 * (2 ** attempt)));
+      const before = await read();
+      const next = change(structuredClone(before));
+      if (!next || isDeepStrictEqual(before, next)) return before;
+      if (!isDeepStrictEqual(before, await read())) continue;
+      next.revision = crypto.randomUUID();
+      await store.writePrivate(key, next);
+      const settled = await read();
+      if (isDeepStrictEqual(next, settled)) return settled;
+    }
+    throw new Error("存储写入冲突，请重试");
+  }
 
-  return { shortId: row.i, categoryId };
-}
-
-/** Finds one of the caller's own records; the owner file is the authority. */
-async function ownedRow(shortIdValue, ownerToken) {
-  if (String(ownerToken || "").length < 32) throw new Error("缺少 owner token");
-  const ownerHash = sha256(ownerToken);
-  const mine = await readOwner(ownerHash);
-  const index = mine.findIndex((row) => row.i === shortIdValue);
-  if (index < 0) throw new Error("记录不存在或无权修改");
-  return { ownerHash, mine, index, row: mine[index] };
-}
-
-async function patchRow(shortIdValue, ownerToken, mutate) {
-  const { ownerHash, mine, index, row } = await ownedRow(shortIdValue, ownerToken);
-  mutate(row);
-  await mutateCategory(
-    row.c,
-    (rows) => rows.map((item) => (item.i === shortIdValue ? { ...item, x: row.x, b: row.b, f: row.f } : item)),
-    (rows) => rows.some((item) => item.i === shortIdValue && item.x === row.x && item.b === row.b),
-    [row.d],
-  );
-  await store.writePrivate(ownerKey(ownerHash), { rows: mine.map((item, at) => (at === index ? row : item)) });
-  return row;
-}
-
-async function removeRecord(shortIdValue, ownerToken) {
-  const { ownerHash, mine, row } = await ownedRow(shortIdValue, ownerToken);
-  await mutateCategory(
-    row.c,
-    (rows) => rows.filter((item) => item.i !== shortIdValue),
-    (rows) => !rows.some((item) => item.i === shortIdValue),
-    [row.d],
-  );
-  await store.writePrivate(ownerKey(ownerHash), { rows: mine.filter((item) => item.i !== shortIdValue) });
-  await store.removeScript(`rec/${shortIdValue}`).catch(() => undefined);
-}
-
-/**
- * Marks rows that have fallen off every board and deletes the ones past the
- * grace period. Runs from a timer trigger on this same function — the logic
- * needs the storage layout, and a second function would be a second copy of it.
- *
- * The mark is only set once: a row that dropped off days ago keeps its original
- * timestamp, so the grace period counts from when it actually fell off. Getting
- * back onto a board clears it.
- */
-async function prune() {
-  const index = (await store.readPrivate("index.json")) || { c: {} };
-  const now = Date.now();
-  const report = { categories: 0, marked: 0, restored: 0, deleted: 0 };
-
-  for (const categoryId of Object.keys(index.c || {})) {
-    const rows = await readCategory(categoryId);
-    if (!rows.length) continue;
+  function markRanks(rows, now) {
     const held = boards.rankedIds(rows);
-    const survivors = [];
-    const expired = [];
-    let changed = 0;
+    for (const row of rows) row.f = held.has(row.i) ? 0 : row.f || now;
+  }
+
+  function rankState(row) {
+    return { r: row.x !== false && !row.f, e: row.f ? row.f + GRACE_MS : 0 };
+  }
+
+  async function recordPayload(row, incoming) {
+    const key = "rec/" + row.i;
+    if (incoming?.id === row.i) return incoming.payload;
+    const old = await store.readScript(key);
+    if (old?.i !== row.i || typeof old.p !== "string") throw new Error("无法确认待更新的公开记录");
+    return old.p;
+  }
+
+  // The category contains the authoritative rows and a single replayable change.
+  // It is never cleared before public objects, owner lists and the index agree.
+  // A subsequent edit or the maintenance timer can finish an interrupted write.
+  async function finish(category, doc) {
+    const job = doc.pending;
+    if (!job) return doc;
+    const { rows } = doc;
+    const changed = new Set(job.changed);
+    const owners = new Set(job.removed.map((row) => row.o));
     for (const row of rows) {
-      if (held.has(row.i)) {
-        if (row.f) { row.f = 0; report.restored += 1; changed += 1; }
-        survivors.push(row);
+      if (!changed.has(row.i)) continue;
+      owners.add(row.o);
+      const payload = await recordPayload(row, job.incoming);
+      await store.writeScript("rec/" + row.i, {
+        i: row.i, d: row.d, n: row.n, a: row.a || "", b: row.b || "",
+        ly: row.ly, iv: row.iv, t: row.t, p: payload, ...rankState(row),
+      });
+    }
+    const grouped = boards.groupByStage(rows);
+    await store.writeScript("cat/" + category, boards.categoryBoard(category, rows));
+    for (const stage of job.stages) {
+      // Publish a confirmed empty board. A failed JSONP load is not an empty board.
+      await store.writeScript("stage/" + stage, boards.stageBoard(stage, grouped.get(stage) || []));
+    }
+    for (const row of job.removed) await store.removeScript("rec/" + row.i);
+    // Retain a zero-count maintenance entry until the last deletion is
+    // observable publicly. Otherwise an interrupted empty category is lost.
+    const index = await revise("index.json", (item) => {
+      item.c[category] = rows.length;
+      item.t = Date.now();
+      return item;
+    });
+    const counts = Object.fromEntries(Object.entries(index.c).filter(([, count]) => count > 0));
+    await store.writeScript("index", { t: index.t, c: counts });
+    for (const owner of owners) {
+      const ids = new Set(job.removed.filter((row) => row.o === owner).map((row) => row.i));
+      const updated = rows.filter((row) => row.o === owner && changed.has(row.i));
+      for (const row of updated) ids.add(row.i);
+      await revise(ownerKey(owner), (mine) => {
+        mine.rows = mine.rows.filter((row) => !ids.has(row.i));
+        for (const row of updated) mine.rows.push({ ...row, c: category });
+        mine.rows.sort((a, b) => a.t - b.t);
+        return mine;
+      });
+    }
+    const result = await revise(categoryKey(category), (latest) => {
+      if (latest.pending?.id !== job.id) {
+        if (latest.pending || !isDeepStrictEqual(rows, latest.rows))
+          throw new Error("分类正在更新，请重试");
+        return latest;
+      }
+      delete latest.pending;
+      return latest;
+    });
+    if (!result.rows.length) await forgetEmptyCategory(category);
+    return result;
+  }
+
+  async function forgetEmptyCategory(category) {
+    await revise("index.json", (index) => {
+      if (index.c[category] === 0) delete index.c[category];
+      return index;
+    });
+  }
+
+  async function resume(category) {
+    return finish(category, await readRows(categoryKey(category)));
+  }
+
+  async function changeCategory(category, apply, incoming = null) {
+    await resume(category);
+    const now = Date.now();
+    // A new category needs a maintenance entry even if its first publish fails.
+    await revise("index.json", (index) => {
+      if (!Object.hasOwn(index.c, category)) index.c[category] = 0;
+      return index;
+    });
+    const id = crypto.randomUUID();
+    const doc = await revise(categoryKey(category), (current) => {
+      if (current.pending?.id === id) return current;
+      if (current.pending) throw new Error("分类正在更新，请重试");
+      const before = new Map(current.rows.map((row) => [row.i, structuredClone(row)]));
+      const rows = apply(current.rows);
+      markRanks(rows, now);
+      const changed = rows.filter((row) => !isDeepStrictEqual(before.get(row.i), row));
+      for (const row of rows) before.delete(row.i);
+      const removed = [...before.values()];
+      if (!changed.length && !removed.length) return current;
+      return {
+        rows,
+        pending: {
+          id,
+          incoming,
+          changed: changed.map((row) => row.i),
+          removed: removed.map(({ i, o }) => ({ i, o })),
+          stages: [...new Set([...changed, ...removed].map((row) => row.d))],
+        },
+      };
+    });
+    return (await finish(category, doc)).rows;
+  }
+
+  const readOwner = async (ownerHash) => (await readRows(ownerKey(ownerHash))).rows;
+
+  // Use the category for current status, including legacy owners whose f field
+  // was not refreshed when an entry fell off the board.
+  async function currentShares(ownerHash) {
+    const mine = await readOwner(ownerHash);
+    const categories = new Map();
+    for (const row of mine) {
+      if (!categories.has(row.c)) {
+        const doc = await readRows(categoryKey(row.c));
+        const held = boards.rankedIds(doc.rows);
+        const records = new Map(doc.rows.filter((item) => item.o === ownerHash)
+          .map((item) => [item.i, { ...item, c: row.c, r: held.has(item.i),
+            e: !held.has(item.i) && item.f ? item.f + GRACE_MS : 0 }]));
+        for (const removed of doc.pending?.removed ?? []) {
+          if (removed.o !== ownerHash) continue;
+          const source = mine.find((item) => item.i === removed.i);
+          if (source) records.set(removed.i, { ...source, pendingRemoval: true, r: false, e: 0 });
+        }
+        categories.set(row.c, records);
+      }
+    }
+    return mine.map((row) => {
+      const record = categories.get(row.c).get(row.i);
+      if (!record) throw new Error("分享列表与分类暂时不一致，请刷新重试");
+      const { o, k, ...visible } = record;
+      return visible;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // handlers
+
+  async function ingest(body) {
+    const payload = String(body.payload || "");
+    const ownerToken = String(body.ownerToken || "");
+    if (ownerToken.length < 32) throw new Error("缺少 owner token");
+    if (!payload) throw new Error("缺少快照数据");
+    if (payload.length > MAX_PAYLOAD_CHARS) throw new Error("快照过大");
+    if (!/^[A-Za-z0-9_-]+$/.test(payload)) throw new Error("快照不是 base64url");
+
+    const dungeonId = String(body.dungeonId || "");
+    if (!/^[A-Za-z0-9_]{1,64}$/.test(dungeonId)) throw new Error("关卡 id 无效");
+
+    const head = readHead(payload);
+    const ownerHash = sha256(ownerToken);
+    const categoryId = categoryOf(dungeonId);
+    const requestId = typeof body.requestId === "string" && /^[a-zA-Z0-9_-]{12,80}$/.test(body.requestId)
+      ? body.requestId : "";
+    const current = await resume(categoryId);
+    if (requestId) {
+      const existing = current.rows.find((row) => row.o === ownerHash && row.k === requestId);
+      if (existing) return { shortId: existing.i, categoryId };
+    }
+    const mine = await readOwner(ownerHash);
+    if (mine.length >= MAX_SHARES) {
+      throw new Error(`分享数量已达上限（${MAX_SHARES} 条），请先在云存档页删除旧分享`);
+    }
+
+    const row = {
+      i: shortId(),
+      k: requestId,
+      d: dungeonId,
+      // Full owner hash: it is what dedupes a board to one entry per player, and
+      // what lets pruning find the owner file of a record it just deleted. It
+      // only ever lives in the private half, and it is not a credential — writes
+      // are authorised by the token, which this is the hash of.
+      o: ownerHash,
+      n: String(body.nickname || "匿名玩家").slice(0, 32),
+      a: String(body.avatar || "").slice(0, 512),
+      b: normalizeBvid(body.bvid),
+      du: head.durationSeconds,
+      dp: head.dps,
+      rd: head.rdps,
+      dm: head.totalDamage,
+      hc: head.hitCount,
+      ly: head.layers,
+      iv: head.idSpaceVersion,
+      sq: Array.isArray(body.squad)
+        ? body.squad.slice(0, 8).map((member) => [
+          String(member?.charId || "").slice(0, 64),
+          Number(member?.level) || 0,
+          Number(member?.potential) || 0,
+        ])
+        : [],
+      t: Date.now(),
+      // Sharing joins the board unless the uploader says otherwise; the toggle
+      // afterwards lives in 我的分享管理.
+      x: body.optIn !== false,
+      f: 0,
+    };
+
+    await changeCategory(categoryId, (rows) => {
+      if (rows.some((item) => item.i === row.i && item.o !== ownerHash))
+        throw new Error("记录编号冲突，请重试");
+      return [...rows.filter((item) => item.i !== row.i), row];
+    }, { id: row.i, payload });
+    return { shortId: row.i, categoryId };
+  }
+
+  /** Finds one of the caller's own records; the owner file is the authority. */
+  async function ownedRow(shortIdValue, ownerToken) {
+    if (String(ownerToken || "").length < 32) throw new Error("缺少 owner token");
+    const ownerHash = sha256(ownerToken);
+    const mine = await readOwner(ownerHash);
+    const index = mine.findIndex((row) => row.i === shortIdValue);
+    if (index < 0) throw new Error("记录不存在或无权修改");
+    return { ownerHash, row: mine[index] };
+  }
+
+  async function patchRow(shortIdValue, ownerToken, mutate) {
+    const { ownerHash, row } = await ownedRow(shortIdValue, ownerToken);
+    const rows = await changeCategory(row.c, (current) => {
+      const record = current.find((item) => item.i === shortIdValue && item.o === ownerHash);
+      if (!record) throw new Error("记录不存在或无权修改");
+      mutate(record);
+      return current;
+    });
+    return rows.find((item) => item.i === shortIdValue);
+  }
+
+  async function removeRecord(shortIdValue, ownerToken) {
+    const { ownerHash, row } = await ownedRow(shortIdValue, ownerToken);
+    const current = await readRows(categoryKey(row.c));
+    if (current.pending?.removed.some((item) => item.i === shortIdValue && item.o === ownerHash)) {
+      await finish(row.c, current);
+      return;
+    }
+    await changeCategory(row.c, (rows) => {
+      if (!rows.some((item) => item.i === shortIdValue && item.o === ownerHash))
+        throw new Error("无法核对分类记录，删除未完成");
+      return rows.filter((item) => item.i !== shortIdValue);
+    });
+  }
+
+  async function prune() {
+    const index = await readIndex();
+    const now = Date.now();
+    const report = { categories: 0, marked: 0, restored: 0, deleted: 0 };
+    for (const category of Object.keys(index.c)) {
+      const current = await resume(category);
+      if (!current.rows.length) {
+        if (index.c[category] === 0) await forgetEmptyCategory(category);
         continue;
       }
-      if (!row.f) { row.f = now; report.marked += 1; changed += 1; }
-      if (now - row.f > GRACE_MS) { expired.push(row); changed += 1; }
-      else survivors.push(row);
+      report.categories++;
+      const { rows } = structuredClone(current);
+      markRanks(rows, now);
+      if (isDeepStrictEqual(rows, current.rows) && !rows.some((row) => row.f && now - row.f >= GRACE_MS)) continue;
+      const settled = await changeCategory(category, (items) => {
+        markRanks(items, now);
+        return items.filter((row) => !row.f || now - row.f < GRACE_MS);
+      });
+      const before = new Map(current.rows.map((row) => [row.i, row.f]));
+      for (const row of settled) {
+        if (row.f && !before.get(row.i)) report.marked++;
+        if (!row.f && before.get(row.i)) report.restored++;
+        before.delete(row.i);
+      }
+      report.deleted += before.size;
     }
-    report.categories += 1;
-    report.deleted += expired.length;
-    if (!changed) continue;
-    await store.writePrivate(categoryKey(categoryId), { rows: survivors });
-    await republish(categoryId, survivors, expired.map((row) => row.d));
-    await Promise.all(expired.map((row) => store.removeScript(`rec/${row.i}`).catch(() => undefined)));
-    await forgetFromOwners(expired);
+    return report;
   }
-  return report;
+
+  async function handle(event) {
+    // Timer triggers arrive as a bare object, not an HTTP request.
+    if (event && (event.Type === "Timer" || event.TriggerName)) return prune();
+
+    const method = methodOf(event);
+    const path = pathOf(event);
+    if (method === "OPTIONS") return json(204, {});
+    try {
+      const recordMatch = /^\/records\/([A-Za-z0-9_-]{6,32})$/.exec(path);
+      const videoMatch = /^\/records\/([A-Za-z0-9_-]{6,32})\/video$/.exec(path);
+      const rankedMatch = /^\/records\/([A-Za-z0-9_-]{6,32})\/ranked$/.exec(path);
+
+      if (method === "GET" && path === "/health") {
+        const index = await readIndex();
+        return json(200, { ok: true, storage: store.BUCKET, categories: Object.keys(index.c || {}).length });
+      }
+      if (method === "POST" && path === "/records") {
+        return json(201, await ingest(requestBody(event)));
+      }
+      if (method === "GET" && path === "/me/records") {
+        const ownerToken = String(queryOf(event).ownerToken || "");
+        if (ownerToken.length < 32) throw new Error("缺少 owner token");
+        const mine = await currentShares(sha256(ownerToken));
+        return json(200, { records: mine, limit: MAX_SHARES });
+      }
+      if (method === "PATCH" && videoMatch) {
+        const body = requestBody(event);
+        const bvid = normalizeBvid(body.bvid);
+        await patchRow(videoMatch[1], body.ownerToken, (item) => { item.b = bvid; });
+        return json(200, { ok: true });
+      }
+      if (method === "PATCH" && rankedMatch) {
+        const body = requestBody(event);
+        const optIn = body.optIn !== false;
+        await patchRow(rankedMatch[1], body.ownerToken, (item) => { item.x = optIn; });
+        return json(200, { ok: true });
+      }
+      if (method === "DELETE" && recordMatch) {
+        await removeRecord(recordMatch[1], requestBody(event).ownerToken);
+        return json(200, { ok: true });
+      }
+      return json(404, { message: "未知接口" });
+    } catch (error) {
+      return json(400, { message: error?.message || "请求失败" });
+    }
+  }
+
+  return (event) => {
+    const read = event && !event.TriggerName && event.Type !== "Timer" &&
+      ["GET", "OPTIONS"].includes(methodOf(event));
+    return read ? handle(event) : serial(() => handle(event));
+  };
 }
 
-/** Drops expired records from their owners' lists so 我的分享 has no ghosts. */
-async function forgetFromOwners(expired) {
-  const byOwner = new Map();
-  for (const row of expired) {
-    if (!byOwner.has(row.o)) byOwner.set(row.o, new Set());
-    byOwner.get(row.o).add(row.i);
+let handler;
+exports.main = (event) => {
+  if (!handler) {
+    const cloud = require("@cloudbase/node-sdk");
+    handler = createHandler(createStore(cloud.init({ env: cloud.SYMBOL_CURRENT_ENV })));
   }
-  for (const [ownerHash, ids] of byOwner) {
-    const mine = await readOwner(ownerHash);
-    const kept = mine.filter((row) => !ids.has(row.i));
-    if (kept.length !== mine.length) await store.writePrivate(ownerKey(ownerHash), { rows: kept });
-  }
-}
-
-exports.main = async (event) => {
-  // Timer triggers arrive as a bare object, not an HTTP request.
-  if (event && (event.Type === "Timer" || event.TriggerName)) return prune();
-
-  const method = methodOf(event);
-  const path = pathOf(event);
-  if (method === "OPTIONS") return json(204, {});
-  try {
-    const recordMatch = /^\/records\/([A-Za-z0-9_-]{6,32})$/.exec(path);
-    const videoMatch = /^\/records\/([A-Za-z0-9_-]{6,32})\/video$/.exec(path);
-    const rankedMatch = /^\/records\/([A-Za-z0-9_-]{6,32})\/ranked$/.exec(path);
-
-    if (method === "GET" && path === "/health") {
-      const index = (await store.readPrivate("index.json")) || { c: {} };
-      return json(200, { ok: true, storage: store.BUCKET, categories: Object.keys(index.c || {}).length });
-    }
-    if (method === "POST" && path === "/records") {
-      return json(201, await ingest(requestBody(event)));
-    }
-    if (method === "GET" && path === "/me/records") {
-      const ownerToken = String(queryOf(event).ownerToken || "");
-      if (ownerToken.length < 32) throw new Error("缺少 owner token");
-      const mine = await readOwner(sha256(ownerToken));
-      return json(200, { records: mine, limit: MAX_SHARES });
-    }
-    if (method === "PATCH" && videoMatch) {
-      const body = requestBody(event);
-      const bvid = normalizeBvid(body.bvid);
-      const row = await patchRow(videoMatch[1], body.ownerToken, (item) => { item.b = bvid; });
-      // The record object carries the video id too, so it has to be rewritten.
-      const published = await store.readScript(`rec/${row.i}`);
-      if (published) await store.writeScript(`rec/${row.i}`, { ...published, b: bvid });
-      return json(200, { ok: true });
-    }
-    if (method === "PATCH" && rankedMatch) {
-      const body = requestBody(event);
-      const optIn = body.optIn !== false;
-      await patchRow(rankedMatch[1], body.ownerToken, (item) => { item.x = optIn; item.f = 0; });
-      return json(200, { ok: true });
-    }
-    if (method === "DELETE" && recordMatch) {
-      await removeRecord(recordMatch[1], requestBody(event).ownerToken);
-      return json(200, { ok: true });
-    }
-    return json(404, { message: "未知接口" });
-  } catch (error) {
-    return json(400, { message: error?.message || "请求失败" });
-  }
+  return handler(event);
 };
-
+exports.createHandler = createHandler;

@@ -27,6 +27,9 @@ export async function ensureIdSpace(): Promise<IdSpace> {
     const table = (module.default ?? module) as { version: number; ids: string[] };
     cachedSpace = createIdSpace(table.ids, table.version);
     return cachedSpace;
+  }).catch((error) => {
+    pending = null;
+    throw error;
   });
   return pending;
 }

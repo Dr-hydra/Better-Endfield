@@ -278,7 +278,14 @@
 .latest-label { padding: 3px 6px; color: var(--accent-ink); background: var(--yellow); font-size: 9px; white-space: nowrap; }
 .release-item time { display: block; color: var(--muted); font-size: 10px; margin: 9px 0; }
 .release-item > p { font-size: 11px; color: var(--muted); line-height: 1.8; }
-.release-item > a { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; text-underline-offset: 4px; margin-top: 8px; }
+.release-actions { flex-wrap: wrap; justify-content: space-between; }
+.release-actions a { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; text-underline-offset: 4px; min-height: 34px; }
+.release-actions button { background: transparent; border: 0; padding: 8px 0; font-size: 11px; color: var(--red); cursor: pointer; }
+.release-actions button:hover { text-decoration: underline; text-underline-offset: 4px; }
+.versions-panel .portal-notice, .release-dialog { overflow-wrap: anywhere; }
+.release-dialog { width: calc(100% - 32px); margin: auto; color: var(--ink); }
+.release-dialog::backdrop { background: #0008; }
+.release-dialog .form-error { color: var(--red); }
 .delete-area { margin-top: 22px; text-align: right; }
 .delete-area button { background: transparent; border: 0; color: var(--red); font-size: 11px; cursor: pointer; }
 .dialog-overlay { position: fixed; inset: 0; background: #0008; z-index: 80; display: grid; place-items: center; padding: 20px; }

@@ -84,66 +84,99 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
     if (!row || row.owner_id !== user.id || row.kind !== kind) fail(403, '上传文件不存在或不属于当前账号。');
     return row;
   };
-  let active = 0, reserved = 0;
-  const activeOwners = new Map();
+  // Active requests share one concurrency pool. A session holds its full
+  // declared size in SQLite; each PATCH only occupies a transfer slot.
+  const transfers = new Set();
+  function checkBudget(owner, kind, bytes, adding) {
+    let reserved = 0, accountReserved = 0, pending = 0;
+    for (const active of transfers) {
+      reserved += active.bytes;
+      if (active.owner !== owner) continue;
+      if (active.kind === kind) accountReserved += active.bytes;
+      if (active.bytes) pending++;
+    }
+    const stored = db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM uploads').get().total;
+    const sessions = db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM upload_sessions').get().total;
+    if (stored + sessions + reserved + bytes > storageQuotas.siteBytes)
+      fail(507, '存储空间不足，请稍后重试。');
+    const limit = kind === 'image' ? storageQuotas.accountImageBytes : storageQuotas.accountFileBytes;
+    if (limit !== null) {
+      const used = db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM uploads WHERE owner_id=? AND kind=?').get(owner, kind).total;
+      const held = kind === 'file' ? db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM upload_sessions WHERE owner_id=?').get(owner).total : 0;
+      if (used + held + accountReserved + bytes > limit)
+        fail(413, kind === 'image' ? '账号图片存储额度已用完。' : '账号作品文件存储额度已用完。');
+    }
+    if (adding) {
+      pending += db.prepare('SELECT COUNT(*) AS n FROM uploads u WHERE owner_id=? AND NOT EXISTS(SELECT 1 FROM resource_images WHERE upload_id=u.id) AND NOT EXISTS(SELECT 1 FROM releases WHERE file_id=u.id)').get(owner).n
+        + db.prepare('SELECT COUNT(*) AS n FROM upload_sessions WHERE owner_id=?').get(owner).n;
+      if (pending >= pendingUploadLimit) fail(429, '未发布的上传文件过多，请先发布作品或删除文件。');
+    }
+  }
+  function reserve(owner, kind, bytes = 0) {
+    if (transfers.size >= uploadConcurrency.global ||
+        [...transfers].filter(t => t.owner === owner).length >= uploadConcurrency.perAccount)
+      fail(429, '操作太频繁，请稍后再试。');
+    if (bytes) checkBudget(owner, kind, bytes, true);
+    const transfer = { owner, kind, bytes };
+    transfers.add(transfer);
+    return () => transfers.delete(transfer);
+  }
+  function checkedFilename(value) {
+    if (typeof value !== 'string' || !value.isWellFormed()) fail(400, '文件名格式不正确。');
+    const filename = Array.from(value.replace(/[\\/\u0000-\u001f\u007f]/g, '_').trim()).slice(0, 180).join('');
+    if (!filename) fail(400, '文件名不能为空。');
+    return filename;
+  }
   async function receive(req, user, kind) {
     if (!['image', 'file'].includes(kind)) fail(400, '上传类型不正确。');
     if (kind === 'file' && !canUploadFiles(user)) fail(403, '当前账号没有作品文件上传权限。');
-    const ownerActive = activeOwners.get(user.id) || 0;
-    if (active >= uploadConcurrency.global || ownerActive >= uploadConcurrency.perAccount) fail(429, '操作太频繁，请稍后再试。');
     const maximum = kind === 'image' ? limits.imageBytes : limits.fileBytes;
-    const declared = Number(req.headers['content-length']);
+    const declared = req.headers['content-length'] === undefined ? null : Number(req.headers['content-length']);
+    if (declared !== null && (!Number.isSafeInteger(declared) || declared < 1)) fail(400, '上传文件为空或长度不正确。');
     if (declared > maximum) fail(413, sizeMessage(kind, limits));
-    let filename;
-    try { filename = decodeURIComponent(String(req.headers['x-upload-name'] || '')); } catch { fail(400, '文件名格式不正确。'); }
-    filename = Array.from(filename.replace(/[\\/\u0000-\u001f\u007f]/g, '_').trim()).slice(0, 180).join('');
-    if (!filename) fail(400, '文件名不能为空。');
-    const used = db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM uploads').get().total;
-    if (used + reserved + maximum > storageQuotas.siteBytes) fail(507, '存储空间不足，请稍后重试。');
-    const account = db.prepare("SELECT COALESCE(SUM(size),0) AS total,COUNT(*) AS n FROM uploads WHERE owner_id=? AND kind='image'").get(user.id);
-    if (kind === 'image' && account.total + maximum > storageQuotas.accountImageBytes) fail(413, '账号图片存储额度已用完。');
-    if (kind === 'file' && storageQuotas.accountFileBytes !== null) {
-      const files = db.prepare("SELECT COALESCE(SUM(size),0) AS total FROM uploads WHERE owner_id=? AND kind='file'").get(user.id);
-      if (files.total + maximum > storageQuotas.accountFileBytes) fail(413, '账号作品文件存储额度已用完。');
-    }
-    const pending = db.prepare('SELECT COUNT(*) AS n FROM uploads u WHERE owner_id=? AND NOT EXISTS(SELECT 1 FROM resource_images WHERE upload_id=u.id) AND NOT EXISTS(SELECT 1 FROM releases WHERE file_id=u.id)').get(user.id).n
-      + db.prepare('SELECT COUNT(*) AS n FROM upload_sessions WHERE owner_id=?').get(user.id).n;
-    if (pending >= pendingUploadLimit) fail(429, '未发布的上传文件过多，请先发布作品或删除文件。');
-    active++; reserved += maximum; activeOwners.set(user.id, ownerActive + 1);
+    let decoded;
+    try { decoded = decodeURIComponent(req.headers['x-upload-name'] || ''); } catch { fail(400, '文件名格式不正确。'); }
+    const filename = checkedFilename(decoded);
     const id = randomUUID(), destination = filenameOf(id);
+    const release = reserve(user.id, kind, declared ?? maximum);
+    let created = false;
     let handle, size = 0, first = Buffer.alloc(0), mime = 'application/octet-stream';
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
       handle = await open(destination, 'wx', 0o600);
+      created = true;
       for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         size += chunk.length;
         if (size > maximum) fail(413, sizeMessage(kind, limits));
+        if (declared !== null && size > declared) fail(400, '上传长度与声明不符。');
         if (first.length < 32) first = Buffer.concat([first, chunk.subarray(0, 32 - first.length)]);
         let offset = 0;
         while (offset < chunk.length) offset += (await handle.write(chunk, offset)).bytesWritten;
       }
-      if (!size || (Number.isFinite(declared) && size !== declared)) fail(400, '上传文件为空或传输未完成。');
+      if (!size || (declared !== null && size !== declared)) fail(400, '上传文件为空或传输未完成。');
       if (kind === 'image') mime = imageMime(first);
       await handle.close(); handle = null;
       db.prepare('INSERT INTO uploads VALUES (?,?,?,?,?,?,?)').run(id, user.id, kind, filename, mime, size, Date.now());
       return view(db.prepare('SELECT * FROM uploads WHERE id=?').get(id));
     } catch (error) {
       await handle?.close().catch(() => {});
-      await unlink(destination).catch(() => {});
+      if (created) await unlink(destination).catch(() => {});
       throw error;
     } finally {
-      active--; reserved -= maximum;
-      if (ownerActive > 1) activeOwners.set(user.id, ownerActive - 1); else activeOwners.delete(user.id);
+      release();
     }
   }
-  function checkedFilename(value) {
-    let filename;
-    try { filename = decodeURIComponent(String(value || '')); } catch { fail(400, '文件名格式不正确。'); }
-    filename = Array.from(filename.replace(/[\\/\u0000-\u001f\u007f]/g, '_').trim()).slice(0, 180).join('');
-    if (!filename) fail(400, '文件名不能为空。');
-    return filename;
+  function progress(id, user) {
+    const session = db.prepare('SELECT * FROM upload_sessions WHERE id=? AND owner_id=?').get(id, user.id);
+    if (session) return { id, offset: session.offset, size: session.size, chunkSize: uploadChunkBytes };
+    // The response to /complete can be lost after commit. An authenticated
+    // read confirms that exact result without replaying the write.
+    const stored = db.prepare("SELECT * FROM uploads WHERE id=? AND owner_id=? AND kind='file'").get(id, user.id);
+    if (!stored) fail(404, '上传会话不存在或已过期。');
+    return { id, offset: stored.size, size: stored.size, completed: view(stored) };
   }
   function getSession(id, user) {
+    if (!canUploadFiles(user)) fail(403, '当前账号没有作品文件上传权限。');
     const row = db.prepare('SELECT * FROM upload_sessions WHERE id=?').get(id);
     if (!row || row.owner_id !== user.id) fail(404, '上传会话不存在或已过期。');
     return row;
@@ -151,17 +184,23 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
   async function beginFile(user, filename, size) {
     if (!canUploadFiles(user)) fail(403, '当前账号没有作品文件上传权限。');
     if (!Number.isSafeInteger(size) || size < 1 || size > limits.fileBytes) fail(413, sizeMessage('file', limits));
-    const used = db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM uploads').get().total
-      + db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM upload_sessions').get().total;
-    if (used + size > storageQuotas.siteBytes) fail(507, '存储空间不足，请稍后重试。');
-    const pending = db.prepare('SELECT COUNT(*) AS n FROM uploads u WHERE owner_id=? AND NOT EXISTS(SELECT 1 FROM resource_images WHERE upload_id=u.id) AND NOT EXISTS(SELECT 1 FROM releases WHERE file_id=u.id)').get(user.id).n
-      + db.prepare('SELECT COUNT(*) AS n FROM upload_sessions WHERE owner_id=?').get(user.id).n;
-    if (pending >= pendingUploadLimit) fail(429, '未发布的上传文件过多，请先发布作品或删除文件。');
+    filename = checkedFilename(filename);
     const id = randomUUID();
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const handle = await open(sessionFilenameOf(id), 'wx', 0o600); await handle.close();
-    db.prepare('INSERT INTO upload_sessions VALUES (?,?,?,?,?,?)').run(id, user.id, checkedFilename(filename), size, 0, Date.now());
-    return { id, offset: 0, chunkSize: uploadChunkBytes };
+    const release = reserve(user.id, 'file', size);
+    let handle, created = false;
+    try {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      handle = await open(sessionFilenameOf(id), 'wx', 0o600);
+      created = true;
+      await handle.close();
+      handle = null;
+      db.prepare('INSERT INTO upload_sessions VALUES (?,?,?,?,?,?)').run(id, user.id, filename, size, 0, Date.now());
+      return { id, offset: 0, size, chunkSize: uploadChunkBytes };
+    } catch (error) {
+      await handle?.close().catch(() => {});
+      if (created) await unlink(sessionFilenameOf(id)).catch(() => {});
+      throw error;
+    } finally { release(); }
   }
   async function appendFileChunk(req, id, user, offset) {
     const session = getSession(id, user);
@@ -169,6 +208,7 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
     if (!Number.isSafeInteger(offset) || offset !== session.offset) fail(409, '上传位置已变化，请重新查询进度。');
     const declared = Number(req.headers['content-length']);
     if (!Number.isSafeInteger(declared) || declared < 1 || declared > uploadChunkBytes || offset + declared > session.size) fail(400, '分片大小或位置不正确。');
+    const release = reserve(user.id, 'file');
     sessionsBusy.add(id);
     let handle;
     try {
@@ -187,26 +227,30 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
     } catch (error) {
       await handle?.truncate(offset).catch(() => {});
       throw error;
-    } finally { await handle?.close().catch(() => {}); sessionsBusy.delete(id); }
+    } finally { await handle?.close().catch(() => {}); sessionsBusy.delete(id); release(); }
   }
   async function finishFile(id, user) {
     const session = getSession(id, user);
+    if (sessionsBusy.has(id)) fail(409, '上传会话正在处理，请稍后查询进度。');
     if (session.offset !== session.size) fail(409, '文件尚未全部上传。');
-    const used = db.prepare('SELECT COALESCE(SUM(size),0) AS total FROM uploads').get().total;
-    if (used + session.size > storageQuotas.siteBytes) fail(507, '存储空间不足，请稍后重试。');
-    if (storageQuotas.accountFileBytes !== null) {
-      const files = db.prepare("SELECT COALESCE(SUM(size),0) AS total FROM uploads WHERE owner_id=? AND kind='file'").get(user.id);
-      if (files.total + session.size > storageQuotas.accountFileBytes) fail(413, '账号作品文件存储额度已用完。');
-    }
-    const info = await stat(sessionFilenameOf(id)).catch(() => null);
-    if (!info || info.size !== session.size) fail(400, '上传文件不完整，请继续上传后重试。');
-    const idForFile = session.id;
-    await rename(sessionFilenameOf(idForFile), filenameOf(idForFile));
+    checkBudget(user.id, 'file', 0, false);
+    sessionsBusy.add(id);
     try {
-      db.prepare('INSERT INTO uploads VALUES (?,?,?,?,?,?,?)').run(idForFile, user.id, 'file', session.filename, 'application/octet-stream', session.size, Date.now());
-      db.prepare('DELETE FROM upload_sessions WHERE id=?').run(idForFile);
-      return view(db.prepare('SELECT * FROM uploads WHERE id=?').get(idForFile));
-    } catch (error) { await rename(filenameOf(idForFile), sessionFilenameOf(idForFile)).catch(() => {}); throw error; }
+      const info = await stat(sessionFilenameOf(id)).catch(() => null);
+      if (!info || info.size !== session.size) fail(400, '上传文件不完整，请继续上传后重试。');
+      await rename(sessionFilenameOf(id), filenameOf(id));
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        db.prepare('INSERT INTO uploads VALUES (?,?,?,?,?,?,?)').run(id, user.id, 'file', session.filename, 'application/octet-stream', session.size, Date.now());
+        db.prepare('DELETE FROM upload_sessions WHERE id=?').run(id);
+        db.exec('COMMIT');
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        await rename(filenameOf(id), sessionFilenameOf(id)).catch(() => {});
+        throw error;
+      }
+      return view(db.prepare('SELECT * FROM uploads WHERE id=?').get(id));
+    } finally { sessionsBusy.delete(id); }
   }
   async function serve(req, res, id, user, thumb = false) {
     const row = db.prepare('SELECT * FROM uploads WHERE id=?').get(id);
@@ -270,7 +314,7 @@ export function createUploads({ db, directory, prefix, canUploadFiles, visibilit
       if (!referenced(id)) { db.prepare('DELETE FROM uploads WHERE id=?').run(id); await purgeFiles(id); }
     }
   }
-  return { receive, beginFile, getSession, appendFileChunk, finishFile, serve, remove, cleanup, purgeUnused, view, getOwned, limits,
+  return { receive, beginFile, progress, appendFileChunk, finishFile, serve, remove, cleanup, purgeUnused, view, getOwned, limits,
     downloadCount: id => db.prepare('SELECT downloads AS count FROM resource_download_counts WHERE resource_id=?').get(id)?.count ?? 0,
     gallery: id => db.prepare('SELECT u.* FROM resource_images i JOIN uploads u ON i.upload_id=u.id WHERE i.resource_id=? ORDER BY i.position').all(id).map(view),
     file: id => id ? view(db.prepare('SELECT * FROM uploads WHERE id=?').get(id)) : null,

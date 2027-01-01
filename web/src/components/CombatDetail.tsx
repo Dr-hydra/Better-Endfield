@@ -56,6 +56,17 @@ function imageFallback(event: Event) {
 export function CombatDetail({ record, dictionary, sourceLabel = `SCHEMA ${SUPPORTED_SCHEMA}`, actions }: Props) {
   const [tab, setTab] = useState<"overview" | "contributors" | "skills" | "diagnostics">("overview");
   const rdps = totalRdps(record);
+  const info = record.completeness;
+  const warnings = [
+    info?.dropped && `有 ${info.dropped} 条事件未记录，总量可能不完整`,
+    info?.omittedDamage && `有 ${info.omittedDamage} 次命中未保存明细，总伤害取自战报汇总`,
+    info?.omittedActions && `有 ${info.omittedActions} 条动作未保存明细`,
+    info?.omittedStatuses && `有 ${info.omittedStatuses} 条状态未保存明细`,
+    info?.truncatedAttribution && `有 ${info.truncatedAttribution} 处归因信息被截断`,
+    record.provenance === "snapshot" && record.unmappedIds && `有 ${record.unmappedIds} 个标识无法映射`,
+    record.provenance === "snapshot" && record.filteredLanes && `有 ${record.filteredLanes} 条增益轨道被过滤`,
+    !record.dictionary && "缺少字典信息，部分标签或归因可能无法显示",
+  ].filter(Boolean);
   const criticalRate = record.hitCount ? record.criticalCount / record.hitCount * 100 : 0;
   const skillIndex = useMemo(() => buildSkillIndex(record.squad, dictionary), [record.squad, dictionary]);
   // Changes when the shipped buff table arrives, so the icons it carries
@@ -73,6 +84,7 @@ export function CombatDetail({ record, dictionary, sourceLabel = `SCHEMA ${SUPPO
         <div class="hero-actions">{actions}</div>
       </header>
 
+      {warnings.length > 0 && <p class="data-note" role="status">{warnings.join(" · ")}</p>}
       <section class="metric-grid" aria-label="核心战斗数据">
         <article class="metric-card metric-primary"><span>DPS</span><strong>{formatNumber(record.dps)}</strong><small>每秒有效伤害</small></article>
         <article class="metric-card"><span>rDPS</span><strong>{formatNumber(rdps)}</strong><small>含队伍贡献归因</small></article>
@@ -517,7 +529,7 @@ function DiagnosticsPanel({ record }: { record: CombatRecord }) {
     <section class="panel diagnostics-panel">
       <div class="section-heading">
         <div><span class="eyebrow">SELF-CHECK / 记录自检</span><h2>归因质量</h2></div>
-        <span class="data-note">游戏版本 {record.dictionary.gameVersion} · {record.dictionary.hotfixVersion}</span>
+        {record.dictionary?.gameVersion && <span class="data-note">游戏版本 {record.dictionary.gameVersion} · {record.dictionary.hotfixVersion}</span>}
       </div>
       {attribution ? (
         <div class="diagnostic-grid">

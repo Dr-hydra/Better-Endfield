@@ -69,7 +69,7 @@ function stageBoard(dungeonId, rows) {
 
 /** Category overview: three names per stage, which is all the cards show. */
 function categoryBoard(categoryId, rows) {
-  const stages = {};
+  const stages = Object.create(null);
   for (const [dungeonId, stageRows] of groupByStage(rows)) {
     const dps = rankStage(stageRows, "dps");
     if (!dps.length) continue;
