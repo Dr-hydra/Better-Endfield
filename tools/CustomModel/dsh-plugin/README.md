@@ -34,7 +34,7 @@ Without a compatible Windows host the built-in JavaScript viewer remains availab
 
 ```sh
 # from the release tarball
-dsh plugin --profile web add ./dsh-bem-creator-1.7.7.tgz
+dsh plugin --profile web add ./dsh-bem-creator-1.7.8.tgz
 
 # from a checkout
 dsh plugin --profile web add ./tools/CustomModel/dsh-plugin
@@ -53,7 +53,7 @@ Restart the harness afterwards.
 
 ```sh
 dsh plugin --profile desktop remove dsh-bem-creator
-$plugin = (Resolve-Path .\dsh-bem-creator-1.7.7.tgz).Path
+$plugin = (Resolve-Path .\dsh-bem-creator-1.7.8.tgz).Path
 dsh plugin --profile desktop add "$plugin"
 ```
 
