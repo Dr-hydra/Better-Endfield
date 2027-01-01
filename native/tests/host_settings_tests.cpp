@@ -122,6 +122,32 @@ static void TestStore(const fs::path& root) {
     policy.Configure(store.LoggingSection().text);
     CHECK(!policy.Enabled("music", BE_Log_Info) && !policy.Enabled("actions", BE_Log_Trace));
 
+    // Two delayed assemblies straddle the initial wait. An unavailable
+    // contract leaves the work list permanently, even after a settings edit.
+    using namespace std::chrono_literals;
+    const auto start = PendingManifests::Clock::time_point{};
+    PendingManifests pending{{"early", "late", "rejected"}, start + 90s};
+    int early = 0, late = 0, rejected = 0;
+    const auto probe = [&](auto elapsed) {
+        pending.Probe(start + elapsed, [&](const fs::path& path) {
+            if (path == "early") { ++early; return elapsed < 89s; }
+            if (path == "late") { ++late; return elapsed < 91s; }
+            ++rejected;
+            return false;
+        });
+    };
+    probe(0ms);
+    probe(5ms);
+    CHECK(early == 1 && late == 1 && rejected == 1);
+    probe(89s);
+    CHECK(early == 2 && late == 2 && pending.Fast(start + 89s));
+    probe(90s);
+    probe(91s);
+    CHECK(!pending.Fast(start + 91s) && late == 3 && !pending.Due(start + 94s));
+    probe(95s);
+    probe(110s);
+    CHECK(pending.paths.empty() && late == 4 && early == 2 && rejected == 1);
+
     SectionDelivery delivery;
     int calls = 0;
     const auto apply = [&](const char* section) {

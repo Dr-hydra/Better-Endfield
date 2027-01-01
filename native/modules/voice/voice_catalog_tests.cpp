@@ -120,6 +120,33 @@ void TestRouting() {
     };
     g_host=&api;
     g_voice_language.pointer=reinterpret_cast<void*>(+[](void*){return 1;});
+    // A failed managed allocation keeps the original event source and must
+    // not leave a pending narrative lip route from an earlier successful call.
+    api.copy_managed_string=[](void*,const void* text,char* destination,size_t capacity) {
+        const auto length=std::strlen(static_cast<const char*>(text));
+        if (length>=capacity) return 0;
+        std::memcpy(destination,text,length+1);
+        return static_cast<int>(length);
+    };
+    static char routed[]="voice/japanese/v1d0/narrating/story.wem";
+    char source[]="voice/chinese/v1d0/narrating/story.wem";
+    static bool allocate=true;
+    api.string_new=[](void*,const char* text)->void* {
+        Check(std::string_view(text)==routed);
+        return allocate ? routed : nullptr;
+    };
+    g_package_routes_enabled.store(true);
+    g_language_package_ready[2]=true;
+    g_try_load_language_package.pointer=reinterpret_cast<void*>(+[](void*,void*){return false;});
+    g_get_language_name.pointer=reinterpret_cast<void*>(+[](int,void*)->void*{return nullptr;});
+    g_original_load_file_package=[](void*,uint32_t*,void*){return 0;};
+    g_original_unload_file_package=[](uint32_t,void*){return 0;};
+    bool armed=false;
+    Check(RouteExternalSource(nullptr,1,"test",source,armed)==routed && armed && g_pending_lip_route.armed);
+    allocate=false;
+    Check(RouteExternalSource(nullptr,1,"test",source,armed)==source && !armed && !g_pending_lip_route.armed);
+    g_package_routes_enabled.store(false);
+    g_language_package_ready[2]=false;
     g_original_play_voice=[](void*,void*){};
     g_set_media.resolved=g_unset_media.resolved=true;
     static uint32_t fail_set=0, fail_unset=0;

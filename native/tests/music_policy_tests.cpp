@@ -11,7 +11,10 @@ static void TestConfiguration() {
     const std::string on = "enabled=on\nclient_id=local\nbackend_exe=C:\\test\\backend.exe\n";
     CHECK(ConfigurationChanged(on.c_str()) == BE_Result_Ok);
     const auto before = CopyConfiguration();
-    CHECK(before.enabled);
+    CHECK(before.enabled && before.fallback_to_native);
+    CHECK(ParseConfiguration("fallback_to_native=mistyped\n").fallback_to_native);
+    CHECK(!ParseConfiguration("fallback_to_native=off\n").fallback_to_native);
+    CHECK(!ParseConfiguration("enabled=mistyped\nmusic_replacement_enabled=true\n").enabled);
     ConfigurationChanged((on + "diagnostics=yes\nreplace_gameplay=false\nprebuffer_ms=300\n").c_str());
     ConfigurationChanged("backend_exe=c:\\test\\BACKEND.exe\nenabled=1\nclient_id=local\n");
     CHECK(CopyConfiguration().connection_generation == before.connection_generation);

@@ -114,7 +114,7 @@ void Refresh(bool force=true) {
         current=std::move(latest);current_text=source;binding=hotkey;
         observed_ini=true;observed_mtime=mtime;observed_size=size;
     }
-    library.Refresh(current); // package cache uses mtime/size, including failed reads
+    library.Refresh(current,force);
 }
 bool SavePending() {
     if(!pending) return true;
@@ -297,8 +297,8 @@ void DrawDrivers(Graphics& g,const Management::Package& package,float& y) {
         const LONG state=std::clamp<LONG>(
             InterlockedCompareExchange(&entry.state,0,0),0,3);
         const bool once=InterlockedCompareExchange(&entry.playback,0,0)!=0;
-        const uint32_t speed=std::clamp<uint32_t>(static_cast<uint32_t>(std::max<LONG>(
-            InterlockedCompareExchange(&entry.speed_millis,0,0),1000)),kSpeedMin,kSpeedMax);
+        const LONG reported=InterlockedCompareExchange(&entry.speed_millis,0,0);
+        const uint32_t speed=reported>0?std::clamp<uint32_t>(reported,kSpeedMin,kSpeedMax):1000u;
         const std::wstring name=entry.name[0]?entry.name:entry.id;
         // Leave room for the three buttons on the right of this row.
         UI::Label(g,name,{32,y,window.width-288,30},text);

@@ -76,18 +76,38 @@ struct Runtime {
     }
     bool Resolve(uint64_t now) {
         if(resolved)return true;
-        if(resolve_attempts>=3 || now<next_resolve)return false;
+        if(now<next_resolve)return false;
         ++resolve_attempts;
-        next_resolve=now+2000;
+        // Assembly discovery can lag behind camera startup. Keep probing only
+        // missing entries at a low rate after the first three attempts.
+        next_resolve=now+(resolve_attempts<3?2000:30000);
         if(!g_host||!g_host->resolve_method||!g_host->resolve_class||!g_host->resolve_field||
             !g_host->field_get_value_object||!g_host->object_new||!g_host->object_unbox||
-            !g_host->gchandle_new||!g_host->gchandle_free||!g_host->string_new)return false;
+            !g_host->gchandle_new||!g_host->gchandle_free||!g_host->string_new) {
+            next_resolve=UINT64_MAX;
+            return false;
+        }
+        auto accepted=[&](BE_Result status) {
+            if(status==BE_Result_InvalidArgument||status==BE_Result_ContractMismatch)next_resolve=UINT64_MAX;
+            return status==BE_Result_Ok;
+        };
         resolved=true;
-        for(auto& method:methods)if(g_host->resolve_method(g_host->context,&method.spec,&method.value)!=BE_Result_Ok) {
-            resolved=false;BE_LOG(Warn, std::string("Character outline contract missing: ")+method.spec.class_name+"."+method.spec.method_name);
+        for(auto& method:methods) {
+            if(method.value.method_info)continue;
+            BE_ResolvedMethodV1 value{};
+            if(accepted(g_host->resolve_method(g_host->context,&method.spec,&value))&&value.method_info)
+                method.value=value;
+            else {
+                resolved=false;
+                if(resolve_attempts<=3)BE_LOG(Warn, std::string("Character outline contract missing: ")+method.spec.class_name+"."+method.spec.method_name);
+            }
         }
         auto cls=[&](const char* assembly,const char* ns,const char* name,BE_ResolvedClassV1& value) {
-            resolved=(g_host->resolve_class(g_host->context,assembly,ns,name,&value)==BE_Result_Ok&&value.class_info)&&resolved;
+            if(value.class_info && (&value!=&effect_class || value.type_object))return;
+            BE_ResolvedClassV1 candidate{};
+            if(accepted(g_host->resolve_class(g_host->context,assembly,ns,name,&candidate))&&candidate.class_info)
+                value=candidate;
+            else resolved=false;
         };
         cls("Common.Beyond.dll","Beyond.Resource","StringPathHash",hash_class);
         cls("UnityEngine.CoreModule.dll","UnityEngine","Material",material_class);
@@ -95,15 +115,22 @@ struct Runtime {
         cls("Rendering.Beyond.dll","Beyond.Rendering","EntityVFXAddictiveMaterialAsset",effect_class);
         const BE_FieldDescriptorV1 effect_data{"Rendering.Beyond.dll","Beyond.Rendering","EntityVFXAddictiveMaterialAsset","data","Beyond.Rendering.EntityVFXAddictiveMaterialData"};
         const BE_FieldDescriptorV1 effect_material{"Rendering.Beyond.dll","Beyond.Rendering","EntityVFXAddictiveMaterialData","material","UnityEngine.Material"};
-        resolved=(g_host->resolve_field(g_host->context,&effect_data,&effect_data_field)==BE_Result_Ok&&effect_data_field.field_info)&&resolved;
-        resolved=(g_host->resolve_field(g_host->context,&effect_material,&effect_material_field)==BE_Result_Ok&&effect_material_field.field_info)&&resolved;
         const BE_FieldDescriptorV1 squad{"Gameplay.Beyond.dll","Beyond.Gameplay","GamePlayer","squadManager","Beyond.Gameplay.Core.SquadManager"};
         const BE_FieldDescriptorV1 controller{"Gameplay.Beyond.dll","Beyond.Gameplay.View","EntityRenderHelper","m_rendererAndMaterialController","Beyond.Rendering.EntityRenderHelperMaterialController"};
-        resolved=(g_host->resolve_field(g_host->context,&squad,&squad_field)==BE_Result_Ok)&&resolved;
-        resolved=(g_host->resolve_field(g_host->context,&controller,&controller_field)==BE_Result_Ok)&&resolved;
-        resolved=resolved&&effect_class.type_object&&squad_field.field_info&&controller_field.field_info;
-        if(!resolved)BE_LOG(Warn, "Character outline unavailable: native additive-material contracts did not resolve.");
-        else BE_LOG(Debug, "Character outline: native additive-material contracts ready.");
+        auto field=[&](const BE_FieldDescriptorV1& spec,BE_ResolvedFieldV1& value) {
+            if(value.field_info)return;
+            BE_ResolvedFieldV1 candidate{};
+            if(accepted(g_host->resolve_field(g_host->context,&spec,&candidate))&&candidate.field_info)
+                value=candidate;
+            else resolved=false;
+        };
+        field(effect_data,effect_data_field);
+        field(effect_material,effect_material_field);
+        field(squad,squad_field);
+        field(controller,controller_field);
+        resolved=resolved&&effect_class.type_object;
+        if(resolved)BE_LOG(Debug, "Character outline: native additive-material contracts ready.");
+        else if(resolve_attempts<=3)BE_LOG(Warn, "Character outline unavailable: native additive-material contracts did not resolve.");
         return resolved;
     }
     void DestroyMaterial(Slot& slot) {

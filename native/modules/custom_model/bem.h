@@ -11,6 +11,13 @@
 #include <vector>
 #include "material_overrides.h"
 namespace BetterEndfieldNext::CustomModel {
+inline bool IsBemPackagePath(const std::filesystem::path& path, bool allow_zip = true) {
+    auto extension = path.extension().u8string();
+    for (auto& ch : extension)
+        if (ch >= u8'A' && ch <= u8'Z') ch += u8'a' - u8'A';
+    return extension == u8".bem" || (allow_zip && extension == u8".zip");
+}
+
 constexpr uint32_t kMaxBemComponents = 64;
 // BEM 1.2 limits; 1.0/1.1 packages keep their own tighter limits in bem.cpp.
 constexpr uint32_t kMaxBemTextures = 64;

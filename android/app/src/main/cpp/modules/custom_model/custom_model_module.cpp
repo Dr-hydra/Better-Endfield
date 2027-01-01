@@ -3,6 +3,7 @@
 #include "core/log.h"
 #include "core/command_pump.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -29,6 +30,7 @@ std::atomic<uint32_t> g_create_probe_count{0};
 namespace {
 std::mutex g_update_mutex;
 std::string g_pending_update;
+std::chrono::steady_clock::time_point g_retry_update_at{};
 std::atomic_bool g_update_ready{false};
 std::vector<std::string> ConfigStrings(std::string_view value);
 std::string ConfigValue(std::string_view config, std::string_view key) {
@@ -268,14 +270,26 @@ bool CustomModelModule::InitializeSharedReplacement(const std::string& config) {
 }
 bool CustomModelModule::QueueConfiguration(const std::string& configuration) {
     if (!g_update_ready.load(std::memory_order_acquire) || configuration.empty() || configuration.size()>1024*1024) return false;
-    std::lock_guard lock(g_update_mutex); g_pending_update=configuration;
+    std::lock_guard lock(g_update_mutex);
+    g_pending_update=configuration;
+    g_retry_update_at={};
     return true;
 }
 void CustomModelModule::ApplyPendingConfiguration() {
     if (!g_update_ready.load(std::memory_order_acquire)) return;
     std::string config;
-    { std::lock_guard lock(g_update_mutex); config.swap(g_pending_update); }
-    if (!config.empty() && instance_) instance_->UpdateSharedReplacement(config);
+    {
+        std::lock_guard lock(g_update_mutex);
+        if (g_pending_update.empty() || std::chrono::steady_clock::now()<g_retry_update_at) return;
+        config.swap(g_pending_update);
+    }
+    if (instance_ && instance_->UpdateSharedReplacement(config)) return;
+    // Java has already handed us ownership. A newer selection always wins.
+    std::lock_guard lock(g_update_mutex);
+    if (g_pending_update.empty()) {
+        g_pending_update=std::move(config);
+        g_retry_update_at=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+    }
 }
 bool CustomModelModule::UpdateSharedReplacement(const std::string& config) {
     if (!replacement_active_ || !replacement_api_ || !replacement_api_->configuration_changed ||

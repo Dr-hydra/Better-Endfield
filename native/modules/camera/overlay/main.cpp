@@ -82,6 +82,7 @@ HANDLE g_game_process = nullptr;
 HANDLE g_mapping = nullptr;
 Proto::Shared* g_shared = nullptr;
 Proto::Status g_status{};
+float g_seek_seconds = Proto::SeekSeconds(0);
 bool g_status_valid = false;
 Proto::StatusWatch g_watch;
 ULONGLONG g_command_error_until = 0;
@@ -155,6 +156,12 @@ bool IsEnglish() {
 
 const wchar_t* T(const wchar_t* zh, const wchar_t* en) { return IsEnglish() ? en : zh; }
 
+std::wstring FormatSeek(float delta) {
+    wchar_t text[32]{};
+    swprintf_s(text, L"%+.4g %ls", delta, T(L"秒", L"s"));
+    return text;
+}
+
 std::wstring FormatTime(double seconds) {
     const int total = static_cast<int>(std::max(0.0, seconds));
     wchar_t text[32]{};
@@ -199,6 +206,7 @@ bool ReadStatus(ULONGLONG now) {
         }
         MemoryBarrier();
         Proto::Status status;
+        const float seek_seconds = g_shared->seek_seconds;
         std::memcpy(&status, &g_shared->status, sizeof(status));
         MemoryBarrier();
         if (before == g_shared->sequence) {
@@ -209,6 +217,7 @@ bool ReadStatus(ULONGLONG now) {
                     !std::isfinite(status.seconds) || !std::isfinite(status.duration)) return false;
             g_watch.Observe(static_cast<uint32_t>(before), now, g_game_process != nullptr);
             g_status = status;
+            g_seek_seconds = Proto::SeekSeconds(seek_seconds);
             return g_watch.Current(now);
         }
     }
@@ -510,12 +519,12 @@ void Render() {
             return RectF(20.0f + index * (transport_width + gap), static_cast<float>(kTransportTop),
                 transport_width, 34.0f);
         };
-        DrawButton(graphics, ButtonSeekBack, transport_rect(0), T(L"-5 秒", L"-5 s"), label, active);
+        DrawButton(graphics, ButtonSeekBack, transport_rect(0), FormatSeek(-g_seek_seconds), label, active);
         DrawButton(graphics, ButtonPlayPause, transport_rect(1),
             state == State::Playing ? T(L"暂停", L"Pause") : T(L"播放", L"Play"), strong, true,
             state == State::Playing);
         DrawButton(graphics, ButtonStop, transport_rect(2), T(L"停止", L"Stop"), label, state != State::Idle);
-        DrawButton(graphics, ButtonSeekForward, transport_rect(3), T(L"+5 秒", L"+5 s"), label, active);
+        DrawButton(graphics, ButtonSeekForward, transport_rect(3), FormatSeek(g_seek_seconds), label, active);
         DrawButton(graphics, ButtonLoop, transport_rect(4), T(L"循环", L"Loop"), label, true, g_status.loop != 0);
 
         // Camera mode
@@ -591,10 +600,10 @@ void Activate(int id, int x) {
         Send(Type::SeekAbsolute, 0, ratio * g_status.duration);
         break;
     }
-    case ButtonSeekBack: Send(Type::SeekRelative, 0, -5.0); break;
+    case ButtonSeekBack: Send(Type::SeekRelative, 0, -g_seek_seconds); break;
     case ButtonPlayPause: Send(Type::PlayPause); break;
     case ButtonStop: Send(Type::Stop); break;
-    case ButtonSeekForward: Send(Type::SeekRelative, 0, 5.0); break;
+    case ButtonSeekForward: Send(Type::SeekRelative, 0, g_seek_seconds); break;
     case ButtonLoop: Send(Type::ToggleLoop); break;
     case ButtonModeVmd: Send(Type::CameraMode, 0); break;
     case ButtonModeFree: Send(Type::CameraMode, 1); break;

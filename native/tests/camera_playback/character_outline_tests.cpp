@@ -78,7 +78,23 @@ int main() {
 
     BE_HostApiV2 host{};host.runtime_invoke=InvokeFake;host.object_new=NewFake;host.string_new=StringFake;
     host.field_get_value_object=FieldFake;host.object_unbox=UnboxFake;host.gchandle_new=PinFake;host.gchandle_free=UnpinFake;host.log=LogFake;g_host=&host;
-    for(size_t i=0;i<std::size(CO::methods);++i)CO::methods[i].value.method_info=reinterpret_cast<void*>(i+1);
+    static int lookups=0;
+    static BE_Result status=BE_Result_NotFound;
+    host.resolve_method=[](void*,const BE_MethodDescriptorV1* spec,BE_ResolvedMethodV1* out) {
+        ++lookups;
+        if(spec==&CO::methods[CO::Load].spec && status!=BE_Result_Ok)return status;
+        for(size_t i=0;i<std::size(CO::methods);++i)if(spec==&CO::methods[i].spec) {
+            out->method_info=reinterpret_cast<void*>(i+1);
+            return BE_Result_Ok;
+        }
+        return BE_Result_InvalidArgument;
+    };
+    host.resolve_class=[](void*,const char*,const char*,const char*,BE_ResolvedClassV1* out) {
+        *out={effect_type,effect_type,effect_type};return BE_Result_Ok;
+    };
+    host.resolve_field=[](void*,const BE_FieldDescriptorV1*,BE_ResolvedFieldV1* out) {
+        out->field_info=effect_type;return BE_Result_Ok;
+    };
     CO::Runtime runtime;
     CO::Settings no_slots;no_slots.enabled=true;
     for(auto& slot:no_slots.slots)slot.enabled=false;
@@ -86,6 +102,14 @@ int main() {
     CHECK(!runtime.Resolve(1000));CHECK(!runtime.Resolve(1100));CHECK(runtime.resolve_attempts==1);
     CHECK(!runtime.Resolve(3000));CHECK(!runtime.Resolve(5000));CHECK(!runtime.Resolve(7000));
     CHECK(runtime.resolve_attempts==3);
+    CHECK(lookups==static_cast<int>(std::size(CO::methods))+2);
+    status=BE_Result_Ok;
+    CHECK(!runtime.Resolve(34999)&&runtime.Resolve(35000));
+    CHECK(lookups==static_cast<int>(std::size(CO::methods))+3);
+    CO::methods[CO::Load].value={};runtime.resolved=false;
+    status=BE_Result_ContractMismatch;
+    CHECK(!runtime.Resolve(70000)&&!runtime.Resolve(170000)&&runtime.resolve_attempts==5);
+    status=BE_Result_Ok;
     runtime.Tick(no_slots);no_slots.slots[0].enabled=true;
     runtime.Tick(no_slots);CHECK(runtime.resolve_attempts==1); // re-enabled after a scene/loading boundary
     runtime.effect_class.type_object=effect_type;

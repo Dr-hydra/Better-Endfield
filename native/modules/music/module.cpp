@@ -154,12 +154,12 @@ std::atomic<bool> g_replace_gameplay{true};
 std::atomic<bool> g_fallback_to_native{true};
 
 bool ParseBool(const std::unordered_map<std::string, std::string>& values,
-    const char* key, bool fallback) {
+    const char* key, bool fallback, bool malformed = false) {
     const auto found = values.find(key);
     if (found == values.end()) {
         return fallback;
     }
-    return BetterEndfieldNext::Config::Boolean(std::string_view(found->second)).value_or(false);
+    return BetterEndfieldNext::Config::Boolean(std::string_view(found->second)).value_or(malformed);
 }
 
 double ParseNumber(const std::unordered_map<std::string, std::string>& values,
@@ -223,7 +223,8 @@ MusicConfig ParseConfiguration(const char* configuration) {
         values, "target_latency", 0.4, 0.1, 2.0);
     result.prebuffer_ms = static_cast<uint32_t>(ParseNumber(
         values, "prebuffer_ms", 150.0, 50.0, 1000.0));
-    result.fallback_to_native = ParseBool(values, "fallback_to_native", true);
+    // Only an explicit opt-out should silence the original music on a stream failure.
+    result.fallback_to_native = ParseBool(values, "fallback_to_native", true, true);
     return result;
 }
 

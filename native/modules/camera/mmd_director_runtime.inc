@@ -77,8 +77,15 @@ struct OverlayHost {
     HANDLE mapping = nullptr;
     Proto::Shared* view = nullptr;
     HANDLE process = nullptr;
-    uint64_t last_launch = 0;
+    uint64_t next_launch = 0;
     bool initial_visibility_applied = false;
+
+    bool BeginLaunch(uint64_t now) {
+        if (now < next_launch) return false;
+        next_launch = now + kOverlayRelaunchMs;
+        return true;
+    }
+    void MissingExecutable(uint64_t now) { next_launch = now + 60000; }
 };
 OverlayHost g_overlay;
 
@@ -751,6 +758,7 @@ void Publish(bool force) {
 #else
     InterlockedIncrement(&shared->sequence);
     MemoryBarrier();
+    shared->seek_seconds = g_mmd_seek_seconds.load(std::memory_order_acquire);
     std::memcpy(&shared->status, &status, sizeof(status));
     MemoryBarrier();
     InterlockedIncrement(&shared->sequence);
@@ -818,13 +826,12 @@ void EnsureOverlayProcess() {
         g_overlay.process = nullptr;
     }
     const uint64_t now = GetTickCount64();
-    if (g_overlay.last_launch && now - g_overlay.last_launch < kOverlayRelaunchMs) return;
-    g_overlay.last_launch = now;
+    if (!g_overlay.BeginLaunch(now)) return;
     const std::filesystem::path executable = OverlayExecutable();
     std::error_code status;
     if (executable.empty() || !std::filesystem::is_regular_file(executable, status)) {
         BE_LOG(Warn, "MMD overlay: BetterEndfieldNext.MmdOverlay.exe not found beside the Camera DLL.");
-        g_overlay.last_launch = now + 60000; // do not spam the log
+        g_overlay.MissingExecutable(now);
         return;
     }
     std::wstring command = L"\"" + executable.wstring() + L"\" --game-pid " +

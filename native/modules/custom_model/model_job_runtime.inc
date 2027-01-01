@@ -54,6 +54,7 @@ struct KnownModelTarget {
     // full identity check walks every renderer and bone path per call.
     std::string verified_selection;
     uint64_t next_verify_ms=0;
+    uint64_t retry_build_at=0;
 };
 std::vector<KnownModelTarget> g_model_targets;
 struct PendingModelDelivery {
@@ -362,6 +363,9 @@ AsyncBemLoader::Ticket RequestModelCpu(const EnabledMod& mod,const std::shared_p
 std::shared_ptr<SmallModelPlan> MakeSmallModelPlan(const BemPocData& data) {
     auto plan=std::make_shared<SmallModelPlan>();auto& small=plan->data;
     small.header=data.header;small.skip_validation=data.skip_validation;small.loading_optimization=data.loading_optimization;
+    small.skeletons=data.skeletons;
+    small.prop_offsets=data.prop_offsets;
+    small.root_offset=data.root_offset;
     for (const auto& component:data.components) {
         BemComponent c;c.info=component.info;c.skip_validation=component.skip_validation;c.layout_crc=component.layout_crc;
         c.static_mesh=component.static_mesh;
@@ -370,6 +374,7 @@ std::shared_ptr<SmallModelPlan> MakeSmallModelPlan(const BemPocData& data) {
         c.attributes=component.attributes;c.bone_names=component.bone_names;c.material_names=component.material_names;
         c.keep_material_names=component.keep_material_names;c.bone_aliases=component.bone_aliases;
         c.bone_aliases_by_resource=component.bone_aliases_by_resource;
+        c.skeleton_palettes=component.skeleton_palettes;
         uint64_t bytes=component.indices.size();for (const auto& stream:component.streams) bytes+=stream.size();
         plan->mesh_bytes.push_back(bytes);small.components.push_back(std::move(c));
     }
@@ -756,7 +761,8 @@ const char* LoadPriorityName(LoadPriority priority) {
 // Returns false when this target has no Job of its own yet (it waits behind
 // its role's builder or a full queue) and must be offered again later.
 bool ModelInstanceRebindPending(const CharacterAdapter& adapter);
-bool EnqueueResourceBuild(void* asset,const EnabledMod& mod,LoadPriority priority=LoadPriority::Visible) {
+bool EnqueueResourceBuild(void* asset,const EnabledMod& mod,LoadPriority priority=LoadPriority::Visible,
+                          KnownModelTarget* pending=nullptr) {
     if (!IsGameObjectResource(asset)) return false;
     // A scene rebind can take several frames. Keep a later UI/world target
     // from recreating a Job while this role still has synchronous work queued.
@@ -779,8 +785,12 @@ bool EnqueueResourceBuild(void* asset,const EnabledMod& mod,LoadPriority priorit
     auto job=std::make_unique<ModelBuildJob>();job->mod=mod;job->owner=OwnAdapter(*mod.adapter);
     job->priority=priority;job->scope.delivery_mode="frame-sliced";
     job->file_lease=AcquireModelFileLease(mod.package);
-    if (!job->file_lease) {BE_LOG(Debug, "Model Job not queued: package unreadable "+mod.package.string());return true;}
-    if (!job->target.Set(asset)) {BE_LOG(Error, "Model Job not queued: target weak reference failed");return true;}
+    if (!job->file_lease || !job->target.Set(asset)) {
+        if (pending) pending->retry_build_at=GetTickCount64()+1000;
+        if (!job->file_lease) BE_LOG(Debug, "Model Job not queued: package unreadable "+mod.package.string());
+        else BE_LOG(Warn, "Model Job not queued: target weak reference failed");
+        return false;
+    }
     job->served=++g_model_service_serial;
     const bool cached=g_model_plans.contains(mod.selection_key);
     if (cached) {
@@ -1568,7 +1578,8 @@ void PumpModelJobs(uint64_t frame) {
         // In synchronous template mode `desired` gates every later rebuild, so
         // it is recorded only once this target owns a Job (world and UI of one
         // role are built one after the other, never silently skipped).
-        if (EnqueueResourceBuild(asset,*mod,target.priority)) target.desired=mod->selection_key;
+        if (now>=target.retry_build_at && EnqueueResourceBuild(asset,*mod,target.priority,&target))
+            target.desired=mod->selection_key;
     }
     PumpInstanceRebind(frame);
 #if defined(__ANDROID__)
@@ -1605,7 +1616,8 @@ void PumpModelJobs(uint64_t frame) {
             BE_LOG(Error, "Model Job failed resource="+resource+" phase="+ModelJobPhaseName(job->phase)+
                 " component="+std::to_string(job->component)+" texture="+std::to_string(job->texture)+
                 " reason="+(job->failure.empty()?std::string("unspecified"):job->failure));
-            if (job->decode_failed) BE_LOG(Warn, "Model fallback skipped resource="+resource+" reason=package decode refused");
+            if (job->scope.published) BE_LOG(Error, "Model fallback skipped resource="+resource+" reason=bindings may still be live");
+            else if (job->decode_failed) BE_LOG(Warn, "Model fallback skipped resource="+resource+" reason=package decode refused");
             else if (target_asset && ActiveSelectionKey(*job->mod.adapter)==job->mod.selection_key) {
                 FailedModelJob failed{std::make_unique<StrongReference>(),resource,job->failure};
                 if (failed.asset->Set(target_asset)) fallbacks.push_back(std::move(failed));

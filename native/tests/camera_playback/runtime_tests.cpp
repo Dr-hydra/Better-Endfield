@@ -32,6 +32,12 @@ void SetupDirector() {
     g_mmd_music_enabled=true;
 }
 void CheckOverlay() {
+    Mmd::OverlayHost launcher;
+    CHECK(launcher.BeginLaunch(0) && !launcher.BeginLaunch(2999));
+    CHECK(launcher.BeginLaunch(3000));
+    launcher.MissingExecutable(3000);
+    CHECK(!launcher.BeginLaunch(3005) && !launcher.BeginLaunch(6000) && !launcher.BeginLaunch(62999));
+    CHECK(launcher.BeginLaunch(63000) && !launcher.BeginLaunch(63001));
     namespace P=MmdOverlayProtocol;
     P::StatusWatch watch;
     watch.Observe(6,100,false);
@@ -48,6 +54,11 @@ void CheckOverlay() {
     P::Shared shared{};
     shared.command_read=shared.command_write=std::numeric_limits<LONG>::max()-1;
     Mmd::g_overlay.view=&shared;
+    CHECK(P::SeekSeconds(shared.seek_seconds)==5.0f && P::SeekSeconds(61.0f)==5.0f);
+    g_mmd_seek_seconds=2.5f;
+    Mmd::Publish(true);
+    CHECK(P::SeekSeconds(shared.seek_seconds)==2.5f);
+    g_mmd_seek_seconds=5.0f;
     CHECK(!P::TrySend(shared,P::CommandType::SelectWork,0,0,std::string(P::kTextCapacity,'x')));
     for(uint32_t i=0;i<P::kCommandCapacity;++i)
         CHECK(P::TrySend(shared,P::CommandType::SelectWork,0,0,std::to_string(i)));

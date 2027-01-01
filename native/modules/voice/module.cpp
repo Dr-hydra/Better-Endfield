@@ -1458,8 +1458,10 @@ void* RouteExternalSource(void* event_name, uint32_t event_id,
     if (package_ready &&
         BuildVoiceReplacementSource(source, rule.language, replacement) &&
         replacement != source) {
-        routed_source = g_host->string_new(g_host->context, replacement.c_str());
-        replaced = routed_source != nullptr;
+        if (void* key = g_host->string_new(g_host->context, replacement.c_str())) {
+            routed_source = key;
+            replaced = true;
+        }
     }
     const bool already_routed = matched && !replacement.empty() &&
         replacement == source;

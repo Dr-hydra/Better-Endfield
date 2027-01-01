@@ -413,7 +413,23 @@ void RegistryTests(const std::filesystem::path& path) {
     Check(InstallRegistryUpdate("[CustomModel]\nhot_switch=true\n") && g_registry.enabled.empty(),
         "explicitly disabling all packages rejected");
     std::string reenabling=default_selection; reenabling.insert(reenabling.find('\n')+1,"hot_switch=true\n");
-    Check(InstallRegistryUpdate(reenabling) && g_registry.enabled.size()==1,"re-enabling a valid package rejected");
+    const auto generation=g_registry_generation;
+    g_registry_root=path.parent_path()/"absent";
+    DeliverRegistryText(reenabling,100);
+    Check(g_registry.enabled.empty() && g_registry_generation==generation &&
+        g_last_registry_text!=reenabling && g_registry_retry_at==600,"refused hot switch consumed the selection");
+    g_registry_root=path.parent_path();
+    DeliverRegistryText(reenabling,500);
+    Check(g_registry.enabled.empty(),"failed selection retried before cooldown");
+    DeliverRegistryText(reenabling,600);
+    Check(g_registry.enabled.size()==1 && g_registry_generation==generation+1 && g_failed_registry_text.empty(),
+        "same selection did not recover when the package became readable");
+    DeliverRegistryText(reenabling,700);
+    Check(g_registry_generation==generation+1,"unchanged valid selection reloaded");
+    DeliverRegistryText("[CustomModel]\nhot_switch=true\n[Mod.bad]\nenabled=true\npackage=missing.bem\n",750);
+    DeliverRegistryText(reenabling,760);
+    Check(g_failed_registry_text.empty() && g_registry.enabled.size()==1,"superseded failure kept retrying");
+    g_last_registry_text.clear();
     g_registry={}; g_payload_cache.clear();
     experimental.replace(experimental.find("hot_switch=true"),15,"hot_switch=invalid");
     Check(!ParseModRegistry(experimental,path.parent_path(),registry,error),"invalid hot switch flag accepted");
@@ -1048,7 +1064,17 @@ void AsyncGeometryAndFallbackTests(const std::filesystem::path& path) {
     payload.loading_optimization=true;
     {
         // Root cause in isolation: the Job plan drops vertex streams.
-        auto plan=MakeSmallModelPlan(payload);
+        auto fixture=payload;
+        fixture.skeletons.push_back({"world","root",{}});
+        fixture.prop_offsets.push_back({"world",{}});
+        fixture.root_offset.path="root";
+        fixture.components[0].skeleton_palettes.push_back({"world",{"bone"},{}});
+        auto plan=MakeSmallModelPlan(fixture);
+        Check(!plan->data.skeletons.empty() && !plan->data.prop_offsets.empty() &&
+              !plan->data.components[0].skeleton_palettes.empty() &&
+              plan->data.skeletons.back().root_path=="root" && plan->data.prop_offsets.back().first=="world" &&
+              plan->data.root_offset.path=="root" && plan->data.components[0].skeleton_palettes.back().bone_paths[0]=="bone",
+              "Job plan lost skeleton or attachment metadata");
         Check(plan->data.components[0].streams[2].empty(),"Job plan unexpectedly retained skin payload");
         std::vector<uint8_t> counts;std::vector<BoneWeight1Raw> weights;
         Check(!DecodeComponentSkin(plan->data.components[0],counts,weights) &&
@@ -1472,6 +1498,15 @@ void ResourceTypeBoundaryTests(const std::filesystem::path& package_path) {
         backend.plan=[](const BemRequest&,BemLoadPlan& plan,std::string&){plan.reservation_bytes=1024;return true;};
         backend.load=[payload](const BemRequest&,uint64_t,BemPocData& out,BemLoadStats&,std::string&){out=*payload;return true;};
         g_model_loader=std::make_unique<AsyncBemLoader>(AsyncBemLoader::Config{},std::move(backend));
+        auto missing=mod;
+        missing.package=mod.package.parent_path()/"absent"/"missing.bem";
+        KnownModelTarget waiting;
+        Check(!EnqueueResourceBuild(pending,missing,LoadPriority::Visible,&waiting) && g_model_jobs.empty() &&
+              waiting.retry_build_at!=0,"a missing package claimed a successful model job");
+        auto* make_weak=g_weak_new;
+        g_weak_new=nullptr;
+        Check(!EnqueueResourceBuild(pending,mod) && g_model_jobs.empty(),"a missing target handle claimed a successful model job");
+        g_weak_new=make_weak;
         Check(EnqueueResourceBuild(pending,mod) && g_model_jobs.size()==1 && g_model_jobs[0]->target.Get()==pending,
             "valid static/skinned clone was refused by the production async queue");
         {ConstructionScope scope;CancelModelJobs();}

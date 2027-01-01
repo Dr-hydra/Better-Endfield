@@ -78,11 +78,12 @@ public final class XposedEntry extends XposedModule {
                             boolean releaseRetiredResources = Boolean.TRUE.equals(snapshot.get(BemInstaller.RELEASE_RETIRED_RESOURCES));
                             boolean fastLoading = Boolean.TRUE.equals(snapshot.get(BemInstaller.FAST_LOADING));
                             boolean forceApply = Boolean.TRUE.equals(snapshot.get(BemInstaller.FORCE_APPLY));
-                            BemInstalledResources.configuration = BemInstalledResources.prepare(context,
+                            var prepared = BemInstalledResources.prepareSelection(context,
                                     initialIndex, modelSource, message -> AppLog.i("custom_model", message), skipValidation, hotSwitch, fastLoading,
-                                    true, cloneSupport, releaseRetiredResources, forceApply);
+                                    true, cloneSupport, releaseRetiredResources, forceApply, null);
+                            BemInstalledResources.configuration = prepared.configuration();
                             startHotSwitch = () -> BemHotSwitchUpdater.start(context,
-                                    () -> getRemotePreferences("module_settings"), modelSource, initialIndex,
+                                    () -> getRemotePreferences("module_settings"), modelSource, initialIndex, prepared,
                                     skipValidation, hotSwitch, fastLoading, cloneSupport, releaseRetiredResources, forceApply, message -> AppLog.i("custom_model", message));
                         } catch (Exception error) { AppLog.e("custom_model", "Installed BEM preparation failed: " + error); }
                         if (!configs.mediaScreen().isEmpty()) try {

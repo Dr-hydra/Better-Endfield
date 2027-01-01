@@ -326,6 +326,28 @@ public final class BemPackageStateTest {
                 name->new ByteArrayInputStream(new byte[3]),diagnostics::add,false,true,false);
         check(!partial.contains(incomplete.getString("generation")) && partial.contains(legacy.getString("generation")),
                 "A truncated stream was accepted or invalidated its healthy sibling");
+        var working=BemInstalledResources.prepareSelection(game,new JSONArray().put(legacy).toString(),
+                source,diagnostics::add,false,true,false,false,false,false,false,null);
+        JSONObject unavailable=entry("legacy",true);
+        String request=new JSONArray().put(unavailable).toString();
+        BemInstalledResources.Source offline=name->{throw new IOException("offline");};
+        rejects(()->BemInstalledResources.prepareSelection(game,request,offline,diagnostics::add,
+                false,true,false,false,false,false,false,working),"A failed preparation sent disable-all");
+        var startup=BemInstalledResources.prepareSelection(game,request,offline,diagnostics::add,
+                false,true,false,true,false,false,false,null);
+        check(!startup.complete(),"Failed startup suppressed later preparation");
+        var mixed=BemInstalledResources.prepareSelection(game,new JSONArray().put(first).put(unavailable).toString(),
+                offline,diagnostics::add,false,true,false,false,false,false,false,working);
+        check(!mixed.complete() && mixed.configuration().contains(legacy.getString("generation")) &&
+                mixed.configuration().contains(first.getString("generation")),
+                "Partial preparation removed a working owner or blocked a healthy sibling");
+        var recovered=BemInstalledResources.prepareSelection(game,request,source,diagnostics::add,
+                false,true,false,false,false,false,false,mixed);
+        check(recovered.complete() && recovered.configuration().contains(unavailable.getString("generation"))
+                && !recovered.configuration().contains(legacy.getString("generation")),"Retry retained a stale model");
+        var disabled=BemInstalledResources.prepareSelection(game,"[]",offline,diagnostics::add,
+                false,true,false,false,false,false,false,recovered);
+        check(disabled.complete() && disabled.configuration().contains("packages=;"),"Explicit disable was blocked");
         byte[] original=Files.readAllBytes(new File(game.root,"betterendfieldnext/installed-models/"+first.getString("generation")+".bem").toPath());
         check(java.util.Arrays.equals(original,new byte[4]),"Runtime materialization rewrote package payload");
         System.out.println("PASS BEM 1.3 defaults, atomic saves, hidden weights, upgrades, runtime payload preservation and selection updates");

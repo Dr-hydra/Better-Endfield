@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 using System.Text.Json;
 using BetterEndfieldNext.Core.Models;
 
@@ -7,6 +10,9 @@ namespace BetterEndfieldNext.Core.Services;
 
 public sealed class GachaSessionClient
 {
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
     public async Task<GachaSession?> TryGetSessionAsync(CancellationToken cancellationToken = default)
@@ -21,8 +27,13 @@ public sealed class GachaSessionClient
                 try
                 {
                     await using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut,
-                        PipeOptions.Asynchronous);
+                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
                     await client.ConnectAsync(250, cancellationToken);
+                    if (!GetNamedPipeServerProcessId(client.SafePipeHandle, out uint serverId) || serverId != process.Id)
+                    {
+                        failure = "无法确认寻访管道所属的游戏进程。";
+                        continue;
+                    }
                     using var response = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     response.CancelAfter(TimeSpan.FromSeconds(3));
                     await client.WriteAsync("GET\n"u8.ToArray(), response.Token);

@@ -70,6 +70,7 @@ int display_blits=0;
 int fixture_cursor_lock=0, fixture_cursor_visible=1;
 std::vector<unsigned char> uploaded_window;
 BE_LocalMusicStatusV1 audio_state{};
+float live_gain = 1;
 int audio_closes = 0;
 bool has_screen = true, has_renderer = true;
 bool refuse_material_write = false, has_image_property = true;
@@ -328,10 +329,18 @@ void Controls(const std::filesystem::path& source) {
     int count = finds; screen->alive = true; for (int i = 0; i < 5; ++i) Frame();
     Check(!bound && finds == count && roots.empty(), "scene loss must stop and never rebind");
     BetterEndfieldNext_MediaScreenCommandV1(0, 0); Frame(); AwaitImage();
+    Check(Configure((config + "toggle_hotkey=F9\n").c_str()) == BE_Result_Ok, "live hotkey rejected");
+    Frame();
+    Check(bound && running.hotkey == VK_F9 && finds == count + 1, "changing hotkey interrupted the active image");
     Configure((config + "width=640\n").c_str()); Frame(); count = finds; Frame();
     Check(!bound && finds == count && roots.empty(), "settings change must stop without starting");
     BetterEndfieldNext_MediaScreenCommandV1(0, 0); Frame();
-    BetterEndfieldNext_MediaScreenCommandV1(1, 0); Frame();
+    for (int i = 0; i < 16; ++i)
+        Check(BetterEndfieldNext_MediaScreenCommandV1(3, i), "seek queue filled early");
+    Check(!BetterEndfieldNext_MediaScreenCommandV1(3, 17), "playback queue exceeded capacity");
+    Check(BetterEndfieldNext_MediaScreenCommandV1(1, 0), "queue saturation prevented stop");
+    Frame();
+    Check(!bound && commands.empty(), "queued stop did not drain playback actions");
     for (int i = 0; i < 30; ++i) { Frame(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
     Check(renderer->material == screen_material && screen_material->texture == original_texture && roots.empty(), "cancelled image request repainted after stop");
     Configure("enabled=false\n"); BetterEndfieldNext_MediaScreenCommandV1(0, 0); Frame();
@@ -789,13 +798,22 @@ void VideoControls(const std::filesystem::path& source) {
         [](uint64_t) { audio_state.state = BE_LocalMusic_Paused; return 1; },
         [](uint64_t, double position) { audio_state.position_seconds = position; return 1; },
         [](uint64_t) { ++audio_closes; },
-        [](uint64_t, BE_LocalMusicStatusV1* out) { *out = audio_state; return 1; }, nullptr};
+        [](uint64_t, BE_LocalMusicStatusV1* out) { *out = audio_state; return 1; },
+        [](uint64_t token, float value) { live_gain = value; return token == 42 ? 1 : 0; }};
     audio_token = 42; music = &audio_api; audio_state.state = BE_LocalMusic_Loading;
     Frame(); Check(!video_started && video_plays == 0, "video started before audio preparation");
     audio_state.state = BE_LocalMusic_Ready; Frame();
     Check(video_started && video_playing && audio_state.state == BE_LocalMusic_Playing, "prepared video/audio did not start together");
     audio_state.position_seconds = 3.75; Frame(); Check(external_clock == 3.75, "video did not follow audio clock");
-    int bound_finds = finds; Frame(true);
+    int bound_finds = finds;
+    const auto plays_before = video_plays;
+    Check(Configure((config + "source=video\nloop=false\ngain=0.25\npause_hotkey=F9\n").c_str()) == BE_Result_Ok,
+          "gain configuration rejected");
+    Frame();
+    Check(bound && video_plays == plays_before && finds == bound_finds && audio_token == 42 &&
+          live_gain == 0.25f && external_clock == 3.75 && running.pause_hotkey == VK_F9,
+          "live gain or binding edit interrupted playback");
+    Frame(true);
     Check(background_paused && !paused && !video_playing && audio_state.state == BE_LocalMusic_Paused, "background suspend did not pause both channels");
     Frame(); Check(!background_paused && video_playing && finds == bound_finds, "foreground resume performed a new bind");
     Check(Configure((config + "source=video\nloop=false\n").c_str()) == BE_Result_Ok, "video key configuration");

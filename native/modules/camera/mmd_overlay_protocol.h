@@ -101,7 +101,9 @@ struct Shared {
     volatile LONG sequence = 0; // odd while Status is being written
     volatile LONG visible = 0;  // owned by the game (hotkey / Hide command)
     volatile LONG shutdown_requested = 0;
-    uint32_t reserved = 0;
+    // Formerly reserved in version 1. Published under the same sequence lock
+    // as status. A zero from an older game module means the original 5 s.
+    float seek_seconds = 0.0f;
     wchar_t library_root[kPathCapacity]{};
     Status status;
     volatile LONG command_write = 0; // overlay: slot filled, then incremented
@@ -109,6 +111,11 @@ struct Shared {
     Command commands[kCommandCapacity];
 };
 #pragma pack(pop)
+static_assert(offsetof(Shared, library_root) == 32);
+
+inline float SeekSeconds(float value) {
+    return value >= 0.5f && value <= 60.0f ? value : 5.0f;
+}
 
 // The writer publishes every 50 ms, including idle and paused states. A
 // consistent read of unchanged memory proves neither liveness nor delivery.

@@ -1,5 +1,8 @@
 // Production parser and capability selection, no game or registry access.
 #include "../module.cpp"
+#if defined(_WIN32)
+#include "../../../shared/host/module_manager.h"
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -75,6 +78,11 @@ void CheckSettings(const char* managed_logo) {
         && value.crossfade_duration==0.5f);
     CHECK(parse(std::string(replacement).substr(std::string(replacement).find("model_path="))+"enabled=true\n")
         && value.model_replacement_enabled);
+    CHECK(parse(std::string(replacement) + "logo_theme_enabled=true\nenabled=false\n") && !AnyFeatureEnabled(value));
+    CHECK(parse("enabled=off\nmodel_replacement_enabled=bad\nlogo_theme_enabled=true\nlogo_theme_color=bad\n") &&
+        !AnyFeatureEnabled(value));
+    CHECK(parse("model_replacement_enabled=false\nlogo_theme_enabled=true\n") && value.logo_theme_enabled);
+    CHECK(!parse("enabled=bad\n"));
     CHECK(!parse("enabled=true\nmodel_replacement_enabled=true\n"));
     CHECK(!parse("enabled=true\nmodel_replacement_enabled=false\nlogo_theme_enabled=true\nlogo_theme_color=bad\n"));
 }
@@ -183,13 +191,27 @@ void CheckCapabilities() {
     CHECK(game.logo_queries == queries + 2);
 
     const auto both = std::string(replacement) + "logo_theme_enabled=true\n";
+#if defined(_WIN32)
+    BetterEndfieldNext::Host::SectionDelivery delivery;
+    CHECK(delivery.Apply(both, ConfigurationChanged) && delivery.status == BE_Result_NotReady);
+    CHECK(g_state.load() == ModuleState::Active && game.theme_hooks == theme && game.actor_hooks.empty());
+#endif
     game.animation = true;
     game.actor_hook_failure = true;
+#if defined(_WIN32)
+    CHECK(delivery.Apply(both, ConfigurationChanged) && delivery.status == BE_Result_NotReady);
+#else
     CHECK(ConfigurationChanged(both.c_str()) == BE_Result_Ok);
+#endif
     CHECK(!g_model_hooks_installed && game.actor_releases == 1 && game.actor_hooks.empty());
     CHECK(game.theme_releases == 0 && theme == game.theme_hooks && g_login_band_hook_installed);
     game.actor_hook_failure = false;
+#if defined(_WIN32)
+    CHECK(delivery.Apply(both, ConfigurationChanged) && delivery.status == BE_Result_Ok);
+    CHECK(!delivery.Apply(both, ConfigurationChanged));
+#else
     CHECK(ConfigurationChanged(both.c_str()) == BE_Result_Ok);
+#endif
     CHECK(g_model_hooks_installed && !game.actor_hooks.empty() && game.theme_hooks == theme);
 
     g_cleanup_requested.store(false);
@@ -223,6 +245,24 @@ void CheckCapabilities() {
     game.available = true;
     CHECK(ConfigurationChanged(logo) == BE_Result_Ok && g_logo_hooks_installed);
     Shutdown();
+
+#if defined(_WIN32)
+    // A permanently missing actor capability cannot keep triggering callbacks
+    // on unrelated edits, and the already working theme stays live.
+    game.animation = false;
+    CHECK(Initialize(&host) == BE_Result_Ok);
+    delivery = {};
+    for (unsigned i = 0; i < kContractRetryLimit; ++i) {
+        CHECK(delivery.Apply(both, ConfigurationChanged) && delivery.status == BE_Result_NotReady);
+        if (!i) theme = game.theme_hooks;
+        CHECK(!theme.empty() && game.theme_hooks == theme && game.actor_hooks.empty());
+    }
+    CHECK(delivery.Apply(both, ConfigurationChanged) && delivery.status == BE_Result_Ok);
+    CHECK(!delivery.Apply(both, ConfigurationChanged) && game.theme_hooks == theme);
+    CHECK(delivery.Apply("enabled=false\nlogo_theme_enabled=true\n", ConfigurationChanged));
+    CHECK(delivery.status == BE_Result_Ok && g_state.load() == ModuleState::Disabled);
+    Shutdown();
+#endif
 
     // A reduced host may only color GameLogoRaw. No actor bind or band value
     // callback exists to signal the beginning of the next decoration scene.

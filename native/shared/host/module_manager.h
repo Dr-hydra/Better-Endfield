@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <optional>
@@ -31,6 +32,24 @@ struct SectionDelivery {
     }
 };
 
+// The first runtime pass establishes the candidates. Later polls may only
+// revisit manifests still missing assemblies, never a rejected or idle one.
+struct PendingManifests {
+    using Clock = std::chrono::steady_clock;
+    std::vector<std::filesystem::path> paths;
+    Clock::time_point fast_until{}, next_probe{};
+
+    bool Fast(Clock::time_point now) const { return !paths.empty() && now < fast_until; }
+    bool Due(Clock::time_point now) const { return !paths.empty() && now >= next_probe; }
+
+    template<typename StillWaiting>
+    void Probe(Clock::time_point now, StillWaiting waiting) {
+        if (!Due(now)) return;
+        std::erase_if(paths, [&](const auto& path) { return !waiting(path); });
+        next_probe = now + (Fast(now) ? std::chrono::milliseconds(100) : std::chrono::seconds(5));
+    }
+};
+
 class ModuleManager {
 public:
     ModuleManager(HostRuntime& runtime, Logger& logger, SettingsStore& settings);
@@ -38,7 +57,8 @@ public:
 
     enum class Phase { Startup, Runtime };
     void LoadAll(Phase phase = Phase::Runtime);
-    bool HasPendingModules() const;
+    const PendingManifests& Pending() const { return pending_; }
+    void ProbePending(PendingManifests::Clock::time_point now);
     size_t LoadedCount() const;
     bool ReloadConfigurations();
     void Shutdown();
@@ -77,7 +97,7 @@ private:
         bool notified = false;
     };
     std::unordered_map<std::string, Dormant> dormant_;
-    size_t pending_module_count_ = 0;
+    PendingManifests pending_;
 };
 
 } // namespace BetterEndfieldNext::Host

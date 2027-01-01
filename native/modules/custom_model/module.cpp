@@ -4978,6 +4978,9 @@ std::unordered_set<std::string> g_pending_model_resources;
 #include "model_asset_cache.inc"
 std::filesystem::path g_registry_root;
 std::string g_last_registry_text,g_pending_registry_text;
+std::string g_failed_registry_text;
+uint64_t g_registry_retry_at=0;
+unsigned g_registry_retry_ms=0;
 std::mutex g_registry_request_mutex;
 uint64_t g_next_registry_scan=0;
 std::shared_ptr<OwnedCharacterAdapter> OwnAdapter(const CharacterAdapter& adapter) {
@@ -5037,14 +5040,40 @@ bool InstallRegistryUpdate(std::string_view text) {
     }
     return true;
 }
+// Only an accepted registry advances the cache. A temporary file lock must
+// not consume the change, nor should an invalid file be parsed every frame.
+void DeliverRegistryText(const std::string& text,uint64_t now) {
+    if (text==g_failed_registry_text && now<g_registry_retry_at) return;
+    if (text!=g_failed_registry_text) g_registry_retry_ms=0;
+    g_failed_registry_text.clear();
+    g_registry_retry_at=0;
+    if (text==g_last_registry_text) return;
+    const bool accepted=InstallRegistryUpdate(text);
+    if (accepted) {
+        g_last_registry_text=text;
+        ++g_registry_generation;
+        g_registry_retry_ms=0;
+    } else {
+        g_failed_registry_text=text;
+        g_registry_retry_ms=g_registry_retry_ms?std::min(30000u,g_registry_retry_ms*2):500u;
+        g_registry_retry_at=now+g_registry_retry_ms;
+    }
+#if defined(_WIN32)
+    g_model_overlay.Result(text,accepted);
+#endif
+}
 void ReloadRegistryAtDelivery() {
     if (!g_hot_switch_runtime.load()) return;
     std::string text;
+    const uint64_t now=GetTickCount64();
 #if defined(__ANDROID__)
     { std::lock_guard lock(g_registry_request_mutex); text.swap(g_pending_registry_text); }
-    if (text.empty()) return;
+    if (text.empty()) {
+        if (g_failed_registry_text.empty() || now<g_registry_retry_at) return;
+        text=g_failed_registry_text;
+    }
 #else
-    const uint64_t now=GetTickCount64(); if (now<g_next_registry_scan) return;
+    if (now<g_next_registry_scan) return;
     g_next_registry_scan=now+500;
     // Atomic writers may rename the file during this short read. Share DELETE
     // and close before registry/manifest processing; never hold the settings
@@ -5052,13 +5081,7 @@ void ReloadRegistryAtDelivery() {
     try { text=Settings::ReadFile(g_registry_root/"runtime.ini"); }
     catch(const std::exception&) {return;}
 #endif
-    if (text==g_last_registry_text) return;
-    g_last_registry_text=text;
-    ++g_registry_generation;
-    const bool accepted=InstallRegistryUpdate(text);
-#if defined(_WIN32)
-    g_model_overlay.Result(text,accepted);
-#endif
+    DeliverRegistryText(text,now);
 }
 #include "../../../tools/CustomModel/developer-tools/native_probe.inl"
 LodState g_lod;
@@ -5807,6 +5830,9 @@ bool ReadRuntimeRegistry() {
     g_fast_loading=g_registry.fast_loading;
     BE_LOG(Info, std::string("Model loading mode=")+(g_fast_loading?"fast (render sync every 128MiB)":"low-peak (render sync every 4MiB)"));
     g_last_registry_text=text;
+    g_failed_registry_text.clear();
+    g_registry_retry_ms=0;
+    g_registry_retry_at=0;
     g_hot_switch_runtime.store(g_registry.hot_switch);
     g_force_apply_runtime.store(g_registry.force_apply);
     // Hot switch owns the whole live-instance refresh; owner reload is no

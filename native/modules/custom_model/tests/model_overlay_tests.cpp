@@ -180,6 +180,26 @@ int main() {try {
     const auto runtime=temp.root/"runtime.ini";
     const std::string initial="; keep this comment\n[CustomModel]\nhot_switch=true\nfast_loading=true\nskip_validation=false\nunknown=retain-me\n[Foreign]\nopaque=x=y\n[Mod.pkg.one]\npackage=packages/one.bem\nenabled=true\noptions=style:on\nparameters_saved=width:700\nunknown_mod=keep\n[Mod.pkg.two]\npackage=packages/two.bem\nenabled=false\n[Mod.pkg.other]\npackage=packages/other.bem\nenabled=true\n";
     {Settings::MutexLock lock;Settings::ReplaceLocked(runtime,initial);}
+    {
+        Management::Library retry;
+        retry.root=temp.root/"retry";
+        const auto path=retry.root/"packages"/"test.BeM";
+        std::filesystem::create_directories(path.parent_path());
+        Package(path,"pkg.retry","chr_retry");
+        const auto mtime=std::filesystem::last_write_time(path);
+        const auto size=std::filesystem::file_size(path);
+        {std::ofstream out(path,std::ios::binary);out<<std::string(static_cast<size_t>(size),'!');}
+        std::filesystem::last_write_time(path,mtime);
+        retry.Refresh(Settings::Ini(""));
+        Check(retry.packages.size()==1 && !retry.packages[0].metadata->error.empty(),"Mixed-case invalid package not discovered");
+        Package(path,"pkg.retry","chr_retry");
+        std::filesystem::last_write_time(path,mtime);
+        retry.Refresh(Settings::Ini(""),true);
+        Check(retry.packages.size()==1 && retry.packages[0].metadata->error.empty() && retry.metadata_reads==2,
+              "Manual refresh retained a transient package error");
+        Check(IsBemPackagePath("model.ZiP") && !IsBemPackagePath("model.zip",false) && !IsBemPackagePath("test.txt"),
+              "Archive extension handling confused discovery and explicit inputs");
+    }
     Management::Library library;library.root=temp.root;
     library.Refresh(Settings::Ini(initial));const auto reads=library.metadata_reads;
     library.Refresh(Settings::Ini(initial));Check(library.metadata_reads==reads,"Unchanged metadata reread");

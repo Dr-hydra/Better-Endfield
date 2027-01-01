@@ -104,12 +104,13 @@ void ModuleManager::LoadAll(Phase phase) {
             return left.filename().wstring() < right.filename().wstring();
         });
 
-    pending_module_count_ = 0;
-    for (const auto& manifest : manifests) {
-        if (LoadManifest(manifest, phase) == LoadResult::Deferred) {
-            ++pending_module_count_;
-        }
+    if (phase == Phase::Startup) {
+        for (const auto& manifest : manifests) LoadManifest(manifest, phase);
+        return;
     }
+    const auto now = PendingManifests::Clock::now();
+    pending_ = {std::move(manifests), now + std::chrono::seconds(90)};
+    ProbePending(now);
 }
 
 bool ModuleManager::IsLoaded(const std::string& module_id) const {
@@ -285,8 +286,10 @@ ModuleManager::LoadResult ModuleManager::LoadManifest(
     return LoadResult::Loaded;
 }
 
-bool ModuleManager::HasPendingModules() const {
-    return pending_module_count_ != 0;
+void ModuleManager::ProbePending(PendingManifests::Clock::time_point now) {
+    pending_.Probe(now, [this](const auto& manifest) {
+        return LoadManifest(manifest, Phase::Runtime) == LoadResult::Deferred;
+    });
 }
 
 size_t ModuleManager::LoadedCount() const {
@@ -338,7 +341,7 @@ void ModuleManager::Shutdown() {
     dormant_.clear();
     rejected_modules_.clear();
     deferred_log_once_.clear();
-    pending_module_count_ = 0;
+    pending_ = {};
 }
 
 } // namespace BetterEndfieldNext::Host

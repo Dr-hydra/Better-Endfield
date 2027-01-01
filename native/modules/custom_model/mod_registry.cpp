@@ -116,8 +116,7 @@ bool ParseModRegistry(std::string_view ini,const std::filesystem::path& root,Mod
             if(!enabled) continue;
             auto file=get("package");
             auto path=std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(file.data()),file.size()));
-            auto ext = path.extension();
-            if(file.empty()||(ext!=".bem"&&ext!=".zip"&&ext!=".BEM"&&ext!=".ZIP")) {parsed.diagnostics.push_back("Refused non-BEMv1 package: "+name);continue;}
+            if(file.empty()||!IsBemPackagePath(path)) {parsed.diagnostics.push_back("Refused non-BEMv1 package: "+name);continue;}
             if(path.is_relative()) path=root/path;
             BemPackageInfo info; std::string why;
             if(!CachedPackageInfo(path,info,why,parsed.skip_validation)) {parsed.diagnostics.push_back("Package refused: "+name+": "+why);continue;}

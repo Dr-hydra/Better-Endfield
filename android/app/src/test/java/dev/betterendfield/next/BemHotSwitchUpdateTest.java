@@ -3,11 +3,11 @@ package dev.betterendfield.next;
 /** Host JVM regression tests for the production selection transaction. */
 public final class BemHotSwitchUpdateTest {
     public static void main(String[] args) throws Exception {
-        BemHotSwitchUpdate transaction=new BemHotSwitchUpdate("A");
+        var transaction=new BemHotSwitchUpdate<>("A","config:A");
         String[] index={"A"};int[] prepared={0},published={0};
         BemHotSwitchUpdate.IndexReader reader=()->index[0];
-        BemHotSwitchUpdate.Preparer preparer=value->{++prepared[0];return "config:"+value;};
-        BemHotSwitchUpdate.Publisher publisher=value->{++published[0];return true;};
+        BemHotSwitchUpdate.Preparer<String> preparer=value->{++prepared[0];return "config:"+value;};
+        BemHotSwitchUpdate.Publisher<String> publisher=value->{++published[0];return true;};
         check(!transaction.update(reader,preparer,publisher)&&prepared[0]==0,"unchanged selection");
         index[0]="B";
         check(transaction.update(reader,preparer,publisher)&&published[0]==1,"A to B");
@@ -26,10 +26,13 @@ public final class BemHotSwitchUpdateTest {
         check(!transaction.update(reader,value->{index[0]="D";return "stale C";},publisher),"superseded preparation");
         check(published[0]==previousPublished,"stale configuration published");
         check(transaction.update(reader,preparer,publisher),"latest selection after superseded preparation");
+        transaction.retryIncomplete();
+        check(transaction.queued().equals("config:D") && transaction.update(reader,preparer,publisher),
+            "partial preparation lost the prior selection or suppressed same-index retry");
         index[0]="[]";
         check(transaction.update(reader,preparer,publisher),"disable all packages");
         String[] shapeIndex={"{\"selected_options\":\"body:on\",\"selected_parameters\":\"shape:400\"}"};
-        BemHotSwitchUpdate shapeTransaction=new BemHotSwitchUpdate(shapeIndex[0]);
+        var shapeTransaction=new BemHotSwitchUpdate<>(shapeIndex[0],shapeIndex[0]);
         java.util.List<String> queuedShapes=new java.util.ArrayList<>();
         shapeIndex[0]="{\"selected_options\":\"body:on\",\"selected_parameters\":\"shape:450\"}";
         check(shapeTransaction.update(()->shapeIndex[0],value->value,value->{queuedShapes.add(value);return true;}),"parameter-only update");

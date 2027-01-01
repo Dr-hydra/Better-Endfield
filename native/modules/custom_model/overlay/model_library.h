@@ -2,6 +2,7 @@
 #include "../bem.h"
 #include "../runtime_ini.h"
 #include "../../../shared/third_party/nlohmann/json.hpp"
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <set>
@@ -101,7 +102,12 @@ public:
     std::filesystem::path root,installed_directory;
     std::vector<Package> packages;
     size_t metadata_reads=0;
-    void Refresh(const Settings::Ini& ini) {
+    void Refresh(const Settings::Ini& ini,bool force=false) {
+        const auto now=std::chrono::steady_clock::now();
+        if(force || now>=retry_errors_at_) {
+            std::erase_if(cache_,[](const auto& item){return !item.second->error.empty();});
+            retry_errors_at_=now+std::chrono::seconds(10);
+        }
         previous_=std::move(packages);packages.clear();const bool unchecked=ini.Flag("CustomModel","skip_validation");
         std::set<std::filesystem::path> used;
         std::set<std::string> sections;
@@ -116,7 +122,7 @@ public:
         for(const auto& dir:{installed_directory,root/"packages"}) {
             std::error_code error;if(dir.empty()||!std::filesystem::is_directory(dir,error)) continue;
             for(std::filesystem::directory_iterator it(dir,error),end;!error&&it!=end;it.increment(error)) {
-                if(it->path().extension()!=L".bem") continue;
+                if(!IsBemPackagePath(it->path(),false)) continue;
                 const auto path=std::filesystem::absolute(it->path()).lexically_normal();if(!used.insert(path).second) continue;
                 const auto metadata=Get(path,unchecked);const auto section="Mod."+metadata->info.package_id;
                 // A saved package path is authoritative, including missing/error entries.
@@ -185,6 +191,7 @@ public:
         ini.Set(action.section,"parameters_saved",next.parameters_saved);
     }
 private:
+    std::chrono::steady_clock::time_point retry_errors_at_{};
     std::map<std::filesystem::path,std::shared_ptr<Metadata>> cache_;
     std::vector<Package> previous_;
     std::shared_ptr<const Metadata> Get(const std::filesystem::path& path,bool unchecked) {

@@ -158,66 +158,72 @@ void HostRuntime::Run() {
         logger_->Write("host", BE_Log_Warn, "Waiting for readable settings: " + error);
         configuration_token.reset();
     }
-    const auto module_deadline = std::chrono::steady_clock::now() + kRuntimeWait;
-    do {
-        if (!configuration_token) {
-            configuration_token = settings_->ChangeToken();
-            if (!configuration_token || !refresh(error)) {
-                configuration_token.reset();
-                if (std::chrono::steady_clock::now() >= module_deadline) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                continue;
-            }
-        }
-        modules_->LoadAll();
-        if (!modules_->HasPendingModules() ||
-            std::chrono::steady_clock::now() >= module_deadline) {
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    } while (!stop_requested_.load(std::memory_order_acquire));
-
-    if (modules_->HasPendingModules()) {
-        logger_->Write("host", BE_Log_Error, "One or more modules timed out waiting for IL2CPP assemblies.");
-    }
+    // Assembly discovery, configuration delivery and file changes are
+    // independent. One late assembly must not stall updates to a live module.
     bool initialized = configuration_token.has_value();
-    if (initialized && !modules_->ReloadConfigurations()) configuration_token.reset();
-    logger_->Write("host", BE_Log_Info, "Module initialization completed.");
-    resolver_->DetachCurrentThread();
-
-    auto backoff = std::chrono::milliseconds(500);
-    auto next_attempt = std::chrono::steady_clock::time_point{};
+    if (initialized) modules_->LoadAll();
+    const auto& pending = modules_->Pending();
     bool diagnostics = settings_->DiagnosticsEnabled();
+    bool need_delivery = initialized;
+    bool notified = false;
+    constexpr auto poll = std::chrono::milliseconds(500);
+    auto backoff = poll;
+    auto next_attempt = std::chrono::steady_clock::time_point{};
+    auto next_poll = std::chrono::steady_clock::now() + poll;
     while (!stop_requested_.load(std::memory_order_acquire)) {
         const auto now = std::chrono::steady_clock::now();
-        hooks_->Poll(diagnostics);
-        const auto next_token = settings_->ChangeToken();
-        if ((!configuration_token || next_token != configuration_token) && now >= next_attempt) {
-            bool delivered = false;
-            error.clear();
-            if (next_token && refresh(error) && resolver_->AttachCurrentThread(error)) {
-                diagnostics = settings_->DiagnosticsEnabled();
-                if (!initialized) {
-                    modules_->LoadAll();
-                    initialized = true;
-                }
-                delivered = modules_->ReloadConfigurations();
-                resolver_->DetachCurrentThread();
-            }
-            if (delivered) {
-                configuration_token = next_token;
-                backoff = std::chrono::milliseconds(500);
+        if (now >= next_poll) {
+            hooks_->Poll(diagnostics);
+            next_poll = now + poll;
+            const auto next_token = settings_->ChangeToken();
+            const bool changed = !configuration_token || configuration_token != next_token;
+            if (changed && configuration_token) {
+                // A new edit supersedes a delayed retry for the previous one.
+                backoff = poll;
                 next_attempt = {};
-            } else {
-                if (backoff.count() == 500)
-                    logger_->Write("host", BE_Log_Warn, "Configuration update pending; will retry. " + error);
-                configuration_token.reset();
-                next_attempt = now + backoff;
-                backoff = std::min(backoff * 2, std::chrono::milliseconds(5000));
+            }
+            if ((changed || need_delivery) && now >= next_attempt) {
+                error.clear();
+                if (next_token && (!changed || refresh(error)) && resolver_->AttachCurrentThread(error)) {
+                    diagnostics = settings_->DiagnosticsEnabled();
+                    configuration_token = next_token;
+                    if (!initialized) {
+                        modules_->LoadAll();
+                        initialized = true;
+                    }
+                    need_delivery = !modules_->ReloadConfigurations();
+                } else {
+                    configuration_token.reset();
+                }
+                if (configuration_token && !need_delivery) {
+                    backoff = poll;
+                    next_attempt = {};
+                } else {
+                    if (backoff == poll)
+                        logger_->Write("host", BE_Log_Warn, "Configuration update pending; will retry. " + error);
+                    next_attempt = now + backoff;
+                    backoff = std::min(backoff * 2, std::chrono::milliseconds(5000));
+                }
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (configuration_token && pending.Due(now) && resolver_->AttachCurrentThread(error)) {
+            const auto loaded = modules_->LoadedCount();
+            modules_->ProbePending(now);
+            if (modules_->LoadedCount() != loaded) need_delivery = true;
+        }
+        if (!pending.Fast(now)) {
+            resolver_->DetachCurrentThread();
+            if (!notified && initialized) {
+                if (!pending.paths.empty())
+                    logger_->Write("host", BE_Log_Warn, "Some modules still await assemblies; retrying in the background.");
+                else
+                    logger_->Write("host", BE_Log_Info, "Module initialization completed.");
+                notified = true;
+            }
+        }
+        std::this_thread::sleep_for(pending.Fast(now) ? kRuntimePoll : poll);
     }
+    resolver_->DetachCurrentThread();
 }
 
 void HostRuntime::RequestStop() {

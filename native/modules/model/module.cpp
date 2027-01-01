@@ -621,7 +621,7 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
     output = {};
     output.clips[0].loop = true;
     output.clips[3].loop = true;
-    bool model_switch_present = false;
+    std::string_view module_switch, model_switch, logo_switch;
     std::vector<std::pair<std::string, std::string_view>> settings;
     std::string_view crossfade_switch;
     error.clear();
@@ -648,22 +648,12 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
         const std::string key = Lower(line.substr(0, separator));
         const std::string_view value = Trim(line.substr(separator + 1));
         if (key == "enabled") {
-            if (!ParseBoolean(value, output.module_enabled)) {
-                error = "enabled must be a boolean";
-                return false;
-            }
+            module_switch = value;
         } else if (key == "model_enabled" ||
             key == "model_replacement_enabled") {
-            model_switch_present = true;
-            if (!ParseBoolean(value, output.model_replacement_enabled)) {
-                error = "model_replacement_enabled must be a boolean";
-                return false;
-            }
+            model_switch = value;
         } else if (key == "logo_theme_enabled") {
-            if (!ParseBoolean(value, output.logo_theme_enabled)) {
-                error = "logo_theme_enabled must be a boolean";
-                return false;
-            }
+            logo_switch = value;
         } else if (key == "use_crossfade") {
             crossfade_switch = value;
         } else {
@@ -671,10 +661,24 @@ bool ParseConfiguration(const char* text, ModelConfiguration& output,
         }
     }
 
-    // Old profiles used enabled as the model switch. Newer ones include empty
-    // hashes for inactive presets, often before their feature switches.
-    if (!model_switch_present) {
-        output.model_replacement_enabled = output.module_enabled;
+    // Honor an explicit master-off on hot reload just as the Host does on
+    // startup. A stale preset or a malformed inactive option cannot block it.
+    if (module_switch.data()) {
+        if (!ParseBoolean(module_switch, output.module_enabled)) {
+            error = "enabled must be a boolean";
+            return false;
+        }
+        if (!output.module_enabled) return true;
+    }
+    // Old profiles used enabled as the model switch.
+    output.model_replacement_enabled = output.module_enabled;
+    if (model_switch.data() && !ParseBoolean(model_switch, output.model_replacement_enabled)) {
+        error = "model_replacement_enabled must be a boolean";
+        return false;
+    }
+    if (logo_switch.data() && !ParseBoolean(logo_switch, output.logo_theme_enabled)) {
+        error = "logo_theme_enabled must be a boolean";
+        return false;
     }
     if (output.model_replacement_enabled && crossfade_switch.data() &&
         !ParseBoolean(crossfade_switch, output.use_crossfade)) {
@@ -5123,24 +5127,39 @@ BE_Result InstallHooks(const ModelConfiguration& configuration, const char* text
     const bool actor = configuration.model_replacement_enabled && g_model_hooks_installed;
     const bool theme = configuration.logo_theme_enabled &&
         (g_logo_hooks_installed || g_login_band_hook_installed);
-    if (actor || theme) {
-        g_contract_retries = 0;
-        g_retry_configuration.clear();
+    const bool active = actor || theme;
+    if (active) {
         g_state.store(ModuleState::Active);
         LogState(ModuleState::Active,
             actor && theme ? "actor and theme active" : actor ? "actor active" : "theme active");
-        return BE_Result_Ok;
     }
-    // The resolver reports NotFound for both late assemblies and obsolete
-    // members. Reprobe on a bounded number of host polls per configuration.
-    if (g_retry_configuration != text) {
-        g_retry_configuration = text;
+    // Only the desktop Host redelivers NotReady. The Android adapter treats
+    // every non-OK result as a request to tear down the entire instance.
+    bool pending = !active;
+#if defined(_WIN32)
+    pending = pending || (configuration.model_replacement_enabled && !actor &&
+        g_host->gchandle_new && g_host->gchandle_free) || (configuration.logo_theme_enabled && !theme);
+#endif
+    if (pending) {
+        // A missing contract can also be an obsolete member. Reprobe only
+        // for a bounded number of polls and leave working callbacks in place.
+        if (g_retry_configuration != text) {
+            g_retry_configuration = text;
+            g_contract_retries = 0;
+        }
+        if (g_contract_retries++ < kContractRetryLimit) {
+            if (!active) {
+                g_state.store(ModuleState::Resolving);
+                LogState(ModuleState::Resolving, "requested features are not ready");
+            }
+            return BE_Result_NotReady;
+        }
+    }
+    if (active) {
+        if (pending) BE_LOG(Warn, "[model-hook] only part of the requested opening screen is available");
+        g_retry_configuration.clear();
         g_contract_retries = 0;
-    }
-    if (g_contract_retries++ < kContractRetryLimit) {
-        g_state.store(ModuleState::Resolving);
-        LogState(ModuleState::Resolving, "requested features are not ready");
-        return BE_Result_NotReady;
+        return BE_Result_Ok;
     }
     g_state.store(ModuleState::ContractMismatch);
     LogState(ModuleState::ContractMismatch, "requested features unavailable");

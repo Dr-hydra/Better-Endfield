@@ -896,6 +896,25 @@ void WindowFrame(bool receive=true) {
     Paint(); if (fresh) Status(bgm_unavailable ? "playing:window:bgm_active" : "playing:window");
 }
 #endif
+// Only values read directly by the frame thread (or the existing audio
+// session) can change without rebuilding receivers and source resources.
+bool ApplyLiveSettings(const Configuration& next) {
+    auto live = running;
+    live.hotkey = next.hotkey;
+    live.pause_hotkey = next.pause_hotkey;
+    live.control_hotkey = next.control_hotkey;
+    live.gain = next.gain;
+    live.interval = next.interval;
+    if (live.source == "slideshow") live.loop = next.loop;
+    if (live != next) return false;
+
+    const auto token = audio_token.load();
+    if (token && live.gain != running.gain &&
+        (!music || !music->set_gain || !music->set_gain(token, static_cast<float>(live.gain))))
+        ContinueMuted("audio gain unavailable");
+    running = std::move(live);
+    return true;
+}
 void Frame(bool suspended = false) {
     std::lock_guard frame_lock(frame_mutex);
     if (!host || (!initialized.load() && !stopping.load())) return;
@@ -916,7 +935,10 @@ void Frame(bool suspended = false) {
                 applied_revision = config_revision.load(std::memory_order_relaxed);
             }
             // Editing source/configuration never implicitly starts a session.
-            if (bound && frame_config != running) { Stop(); Status("idle:settings_changed"); }
+            if (bound && frame_config != running && !ApplyLiveSettings(frame_config)) {
+                Stop();
+                Status("idle:settings_changed");
+            }
             keys_armed = false;
         }
         const auto& config = frame_config;
@@ -1260,8 +1282,13 @@ BE_EXPORT const BE_ModuleApiV2* BE_CALL BetterEndfieldNext_GetModuleApiV2() { re
 BE_EXPORT int BE_CALL BetterEndfieldNext_MediaScreenCommandV1(unsigned action, double value) {
     using namespace BetterEndfieldNext::MediaScreen;
     if (!initialized.load() || stopping.load() || action > 3 || !std::isfinite(value)) return 0;
-    std::lock_guard lock(command_mutex); if (commands.size() >= 16) return 0;
-    commands.push_back({action, value}); return 1;
+    std::lock_guard lock(command_mutex);
+    if (commands.size() >= 16) {
+        if (action != 1) return 0;
+        commands.clear(); // An explicit stop supersedes all waiting playback actions.
+    }
+    commands.push_back({action, value});
+    return 1;
 }
 BE_EXPORT int BE_CALL BetterEndfieldNext_MediaScreenStatusV1(char* destination, size_t capacity) {
     using namespace BetterEndfieldNext::MediaScreen;

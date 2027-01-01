@@ -129,6 +129,26 @@ void ServeClient(HANDLE pipe, const std::string& token, const std::string& uid,
     SecureClear(json);
 }
 
+// The bridge carries account data. Grant access to the game's local user
+// only, including when the process runs elevated with a different default owner.
+PSECURITY_DESCRIPTOR SessionPipeSecurity() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return nullptr;
+    alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+    DWORD bytes = 0;
+    const BOOL ok = GetTokenInformation(token, TokenUser, storage, sizeof(storage), &bytes);
+    CloseHandle(token);
+    if (!ok) return nullptr;
+    LPWSTR sid = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(storage)->User.Sid, &sid)) return nullptr;
+    const std::wstring policy = std::wstring(L"O:") + sid + L"D:P(A;;GA;;;" + sid + L")";
+    LocalFree(sid);
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            policy.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) return nullptr;
+    return descriptor;
+}
+
 void WorkerMain(std::stop_token stop_token) {
     void* attached_thread = nullptr;
     for (int attempt = 0; attempt < 120 && !stop_token.stop_requested(); ++attempt) {
@@ -163,9 +183,12 @@ void WorkerMain(std::stop_token stop_token) {
         g_thread_detach(attached_thread);
         attached_thread = nullptr;
     }
-    BE_LOG(Info, token.empty() ? "Gacha session bridge stopped before session became available."
-                      : "Gacha session bridge is ready; session captured once.");
-    if (stop_token.stop_requested()) {
+    auto* descriptor = stop_token.stop_requested() ? nullptr : SessionPipeSecurity();
+    if (!descriptor) {
+        if (!stop_token.stop_requested()) {
+            g_enabled.store(false, std::memory_order_release);
+            BE_LOG(Error, "Cannot restrict the session pipe to the current user; session bridge disabled.");
+        }
         SecureClear(token);
         SecureClear(uid);
         SecureClear(channel);
@@ -174,19 +197,14 @@ void WorkerMain(std::stop_token stop_token) {
     }
     const std::wstring pipe_name = L"\\\\.\\pipe\\BetterEndfieldNext.Gacha." +
         std::to_wstring(GetCurrentProcessId());
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    SECURITY_ATTRIBUTES security_attributes{};
-    security_attributes.nLength = sizeof(security_attributes);
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;;GA;;;AU)", SDDL_REVISION_1, &descriptor, nullptr)) {
-        security_attributes.lpSecurityDescriptor = descriptor;
-    }
+    SECURITY_ATTRIBUTES security_attributes{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+    BE_LOG(Info, "Gacha session bridge is ready; session captured once.");
     while (!stop_token.stop_requested()) {
         HANDLE pipe = CreateNamedPipeW(pipe_name.c_str(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1, kMaximumResponseBytes, 64, 1000,
-            security_attributes.lpSecurityDescriptor ? &security_attributes : nullptr);
+            &security_attributes);
         if (pipe == INVALID_HANDLE_VALUE) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
             continue;
@@ -210,7 +228,7 @@ void WorkerMain(std::stop_token stop_token) {
     SecureClear(uid);
     SecureClear(channel);
     SecureClear(region);
-    if (descriptor) LocalFree(descriptor);
+    LocalFree(descriptor);
 }
 
 BE_Result BE_CALL Initialize(const BE_HostApiV2* host) {
